@@ -1,5 +1,4 @@
-//! Where a workspace keeps what Prometheon writes (IMPLEMENTATION_PLAN.md §2.8, hard
-//! constraint 8).
+//! Where a workspace keeps what Prometheon writes (AGENTS.md §3.4).
 //!
 //! Prometheon manages no code, assets or outputs. Agents work inside the target project
 //! folder, and everything that records their work lives in a `.prometheon` folder inside it,

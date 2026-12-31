@@ -1,5 +1,5 @@
 //! Harness contracts: everything the rest of the system needs to know about a CLI harness
-//! without knowing which CLI it is (IMPLEMENTATION_PLAN.md §2.3, §2.7).
+//! without knowing which CLI it is.
 //!
 //! What a harness *does* is code: one struct per CLI implementing
 //! [`crate::CliHarnessBackend`]. What a harness *offers* is data: its model catalog and its

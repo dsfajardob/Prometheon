@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * The type-scale codemod of the themes epic (TOKENS-02, docs/plan/LINE-C-THEMES-BUILD.md and spec
- * §5.4 of docs/plan/LINE-C-THEMES.md): pixel type sizes and literal radii become the named steps a
+ * The type-scale codemod of the themes epic (TOKENS-02, docs/THEMES.md): pixel type sizes and literal radii become the named steps a
  * theme can change.
  *
  *   node scripts/codemods/type-scale.mjs [--round] [--check] [--list] [<repo root>]

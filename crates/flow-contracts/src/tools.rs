@@ -1,4 +1,4 @@
-//! Agent tool contracts (IMPLEMENTATION_PLAN.md §2.3): what an agent can ask the app to do
+//! Agent tool contracts: what an agent can ask the app to do
 //! while it runs, and how a running CLI reaches the service that answers.
 //!
 //! A run proves who it is with a [`RunTicket`]. A ticket lives in the daemon's memory and in

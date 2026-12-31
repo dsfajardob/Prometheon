@@ -1,4 +1,4 @@
-//! `/api/themes` (EPC-025, PACK-01; `docs/plan/LINE-C-THEMES.md` §6.5): store, preview, install,
+//! `/api/themes` (EPC-025, PACK-01; `docs/THEMES.md` §6.5): store, preview, install,
 //! compile and serve installable theme packs.
 //!
 //! - A pack is read from a folder, a single-file pack (`<id>.prometheon-theme-pack.json`) or that
@@ -192,7 +192,7 @@ impl ThemeIconWatch {
     }
 }
 
-/// The theme pack routes of `docs/plan/LINE-C-THEMES.md` §6.5, including raw CSS consent and
+/// The theme pack routes of `docs/THEMES.md` §6.5, including raw CSS consent and
 /// serving (`RAW-01`).
 pub fn themes_router() -> Router<AppState> {
     Router::new()

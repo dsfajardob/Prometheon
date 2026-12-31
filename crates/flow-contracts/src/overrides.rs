@@ -1,4 +1,4 @@
-//! Scoped agent overrides and project settings (IMPLEMENTATION_PLAN.md §2.4).
+//! Scoped agent overrides and project settings.
 //!
 //! An agent is defined once. A flow node, a project and a session may each change some of its
 //! settings without copying it. Each of those changes is an [`AgentOverride`]; the pure

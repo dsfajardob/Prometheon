@@ -1,4 +1,4 @@
-//! Session runtime contracts (IMPLEMENTATION_PLAN.md §2.2, §2.7).
+//! Session runtime contracts.
 //!
 //! A session is the run of a flow. Everything that happens in it is a [`SessionEvent`]: a fact,
 //! stored with a sequence number before anyone sees it. The pure session engine reads events

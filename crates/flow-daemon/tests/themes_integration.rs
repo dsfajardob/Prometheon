@@ -5,7 +5,7 @@
     clippy::wildcard_enum_match_arm
 )]
 
-//! Theme packs (EPC-025, PACK-01; `docs/plan/LINE-C-THEMES.md` §6): store, preview, install,
+//! Theme packs (EPC-025, PACK-01; `docs/THEMES.md` §6): store, preview, install,
 //! replace, remove, compile and serve theme pack assets, plus picture metadata/trailing-byte
 //! stripping, bidi/format consent notice refusal, `dev` origin labeling, `needs_newer_core`
 //! preview vs install, `report.ignored` carriage, and strict read-only GET behavior. No CLI is

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The icon codemod of the themes epic (ICONS-01 / SKIN-05, docs/plan/LINE-C-THEMES-BUILD.md):
+ * The icon codemod of the themes epic (ICONS-01 / SKIN-05):
  * rewrites every `lucide-react` import and JSX usage across the four UI packages to
  * `<Icon name="..." />` from `@prometheon/ui` (or relative `./theming/Icon` inside `packages/ui/src`),
  * using canonical kebab-case names from `definitions/theme-contract.json`.

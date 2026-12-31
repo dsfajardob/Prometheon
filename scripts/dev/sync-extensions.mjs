@@ -2,7 +2,7 @@
 // Development-only script: installs sibling plugins (`../plugins/*`), language packs
 // (`../languages/*`), and theme packs (`../themes/*`) into a running development flow-daemon
 // instance through its public HTTP API (docs/PLUGINS.md §6.12, docs/LANGUAGES.md §7,
-// docs/plan/LINE-C-THEMES.md §6.9).
+// docs/THEMES.md).
 //
 // Rules enforced by design:
 // - Never writes into FLOW_DATA_DIR or any workspace folder.

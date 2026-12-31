@@ -893,7 +893,7 @@ pub trait CliHarnessBackend: Send + Sync {
         capabilities: &[String],
     ) -> Vec<String>;
 
-    // ── The harness contract of IMPLEMENTATION_PLAN.md §2.3 ──────────────────────────────
+    // ── The harness contract ─────────────────────────────────────────────────────────────
     // Each method has a default so a harness class can adopt them one at a time.
 
     /// What this class implements. Callers branch on these flags, never on the harness id.

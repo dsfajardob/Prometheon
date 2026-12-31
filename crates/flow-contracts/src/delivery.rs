@@ -1,4 +1,4 @@
-//! Git delivery contracts (IMPLEMENTATION_PLAN.md §2.3): the types of [`crate::DeliveryDriver`].
+//! Git delivery contracts: the types of [`crate::DeliveryDriver`].
 //!
 //! Agents work in worktrees on branches the app owns (`prometheon/*`). Their work reaches the
 //! user's own branch only through a delivery, which records where that branch was so it can be

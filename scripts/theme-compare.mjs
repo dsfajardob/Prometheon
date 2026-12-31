@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // The comparison sheet of the themes epic, and the one tool that says whether two captures are the
-// same (KIT-01, docs/plan/LINE-C-THEMES-BUILD.md §F.3, §F.6).
+// same (KIT-01).
 //
 //   node scripts/theme-compare.mjs <captures> <proposal folder> <out.html>
 //   node scripts/theme-compare.mjs --same <captures a> <captures b> [--levels N] [--pixels N]
@@ -205,7 +205,7 @@ function main() {
 .cap{position:relative;overflow:hidden}.heat{position:absolute;left:0;top:0;width:1440px;transform-origin:0 0;pointer-events:none}.heat i{position:absolute;background:#e5484d;box-shadow:inset 0 0 0 1px #fff}
 body.noheat .heat{display:none}.missing{padding:40px;border:1px dashed #aaa;text-align:center;color:#666}</style></head><body>
 <h1>Proposal ${esc(basename(dirname(screens)))} beside the captures</h1>
-<p>Captures: ${esc(shortName(captures))}<br>Proposal pictures: ${esc(shortName(screens))}<br>The numbers and the red cells only show where the pictures differ most; they decide nothing. Accepted differences: docs/plan/LINE-C-THEMES-BUILD.md §F.6.</p>
+<p>Captures: ${esc(shortName(captures))}<br>Proposal pictures: ${esc(shortName(screens))}<br>The numbers and the red cells only show where the pictures differ most; they decide nothing.</p>
 <label><input type="checkbox" checked onchange="document.body.classList.toggle('noheat', !this.checked)"> Show the heat grid</label>
 ${rows}
 <script>for (const c of document.querySelectorAll('.cap')) { const img = c.querySelector('img'); const fit = () => { c.querySelector('.heat').style.transform = 'scale(' + img.clientWidth / 1440 + ')'; }; img.complete ? fit() : img.addEventListener('load', fit); addEventListener('resize', fit); }</script>

@@ -1,4 +1,4 @@
-//! The harness definition file (IMPLEMENTATION_PLAN.md §2.4): everything about a CLI that is
+//! The harness definition file: everything about a CLI that is
 //! data. `definitions/harnesses/<harness_id>.json` ships the defaults and a file of the same
 //! name under `{FLOW_DATA_DIR}/harnesses/` overrides them key by key (`models` are matched by
 //! `id`, `commands` by `command`), so adding a model, an effort level or a personalized command

@@ -7,7 +7,7 @@
 
 //! Daemon raw CSS serving, two-key consent (`appearance.raw_theme_css` + per-version notice hash
 //! in `install.json`), settings import refusal, diagnostics reporting, and `theme reset`
-//! (EPC-025 RAW-01; `docs/plan/LINE-C-THEMES.md` §4.6, §6.5). No CLI is probed or run.
+//! (EPC-025 RAW-01; `docs/THEMES.md` §4.6, §6.5). No CLI is probed or run.
 
 mod support;
 

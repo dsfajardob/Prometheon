@@ -1,9 +1,6 @@
 # Known issues
 
-Open bugs and documented limitations, kept by the independent quality check (FTR-QUALITY).
-Sources: the epic audit `docs/plan/EPIC-AUDITS-006-015.md` (on `dev`, 2026-12-26), the Line B
-reviews in `docs/plan/lane-b/reviews/`, and the QUALITY tasks. An entry leaves this file in the
-commit that fixes it.
+Open bugs and documented limitations. An entry leaves this file in the commit that fixes it.
 
 **Timing** says whether the issue, or the test that shows it, depends on machine load or on
 the order in which concurrent work ends. Timing-sensitive tests never run in `make check`;

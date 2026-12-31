@@ -31,7 +31,7 @@ export type ThemeInstallRequest = Omit<InstallThemePackRequest, 'source'> & {
 };
 
 /**
- * The theme routes of the daemon (docs/plan/LINE-C-THEMES.md §6.5). A pack is data: every call is a plain
+ * The theme routes of the daemon (docs/THEMES.md). A pack is data: every call is a plain
  * HTTP request, and every answer is read against the wire types, never taken on trust. Applying a theme
  * is the settings PATCH of `appearance.theme_pack`, which has no route here.
  */

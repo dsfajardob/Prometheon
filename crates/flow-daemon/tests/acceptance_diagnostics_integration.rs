@@ -11,8 +11,7 @@
 //! `tests/acceptance/fixtures/acceptance-flow.json`: the diagnostics report the Diagnostics page
 //! reads (`GET /api/diagnostics`, `DiagnosticsReport`), a session socket that drops and
 //! reconnects from the last seen sequence number misses and repeats nothing, and a request or
-//! socket from a foreign Origin is refused. Expectations follow `docs/api-reference.md` (3.2),
-//! `docs/development-and-testing.md` (the Origin check) and the wire contracts. Every wait is
+//! socket from a foreign Origin is refused. Expectations follow the wire contracts. Every wait is
 //! on an event or a state with a bounded deadline.
 
 mod support;

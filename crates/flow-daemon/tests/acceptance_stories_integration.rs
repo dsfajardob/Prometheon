@@ -10,7 +10,7 @@
 //! data folder and workspace, over the fake CLI of `tests/acceptance/fixtures/acceptance-flow.json`
 //! (never a real CLI, no network). Every agent, flow, session request and expected number
 //! comes from that fixture. Expectations follow the specs: AGENTS.md (sessions, Steps, Board,
-//! Git isolation and result branches), `docs/api-reference.md`, the wire contracts in
+//! Git isolation and result branches), the wire contracts in
 //! `crates/flow-contracts` and, for delivery, D-057 with EPC-009 R1/R5 (only a session's
 //! Delivery writes the person's branch, under its `DeliveryPolicy`; `AfterEachCard` is the
 //! default).

@@ -31,7 +31,7 @@
 //!
 //! Types only: no logic, no I/O. The pure checks and the compiler live in `flow-engine`.
 //!
-//! Routes (docs/plan/LINE-C-THEMES.md §6.5):
+//! Routes (docs/THEMES.md):
 //! - `GET /api/themes`: a [`ThemesListResponse`]. A read: it changes nothing.
 //! - `POST /api/themes/preview` with a [`ThemePackSource`]: a [`ThemePackPreview`]. Nothing is
 //!   written. A pack for a newer core is previewed, with

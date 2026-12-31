@@ -1,4 +1,4 @@
-//! Parts of the flow definition that steer a session (IMPLEMENTATION_PLAN.md §2.4): the gate a
+//! Parts of the flow definition that steer a session: the gate a
 //! step opens and the settings a flow runs with. They are data in `flows/<flow_id>.json`, so
 //! when work waits for the user is decided by the flow and never by code.
 //!

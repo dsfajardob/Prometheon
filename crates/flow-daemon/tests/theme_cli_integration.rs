@@ -7,7 +7,7 @@
 
 //! `flow-daemon theme check`, `pack` and `reset`, `definitions/bundled-themes.json`, effective
 //! `appearance.theme_pack` / `appearance.effects`, and `GET /api/diagnostics` / `doctor --json`
-//! `extensions.themes` (EPC-025, PACK-02; `docs/plan/LINE-C-THEMES.md` §6.5, §6.7, §6.9).
+//! `extensions.themes` (EPC-025, PACK-02; `docs/THEMES.md` §6.5, §6.7, §6.9).
 //! No real CLI is probed or started.
 
 mod support;

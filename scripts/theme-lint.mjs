@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Theme contract lint with a falling baseline (PARTS-07, docs/plan/LINE-C-THEMES.md §5.5).
+ * Theme contract lint with a falling baseline (PARTS-07, docs/THEMES.md).
  *
  *   node scripts/theme-lint.mjs [--strict] [--update-baseline] [--json] [<repo root>]
  *

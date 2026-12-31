@@ -1,5 +1,4 @@
-// The ten screens of the theme proposals, in the states they draw (KIT-01; the definitive table is
-// in docs/plan/themes/reviews/KIT-01.md). Each screen says when it is taken (`step`: after the
+// The ten screens of the theme proposals, in the states they draw (KIT-01). Each screen says when it is taken (`step`: after the
 // first or the second part of the seed), whether the data-folder line shows (`line`), how to open
 // it, and `ready`: page expressions that all hold only when the screen is in its state, with the
 // counts content.json knows. The driver (scripts/orchestration/theme-screens.driver.mjs) waits for
