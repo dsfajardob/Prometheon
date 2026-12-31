@@ -52,5 +52,8 @@ describe('TalkingLine', () => {
     expect(line.textContent).toBe('Reviewer · 2 questions+1');
     expect(line.title).toBe('Keep the old order.\nTester · 1 question');
     expect(screen.queryByTestId('line-pulse')).toBeNull();
+    // The row's own ink, never the muted one: a theme that fills a selected row keeps it readable.
+    expect(line.className).toContain('text-current/70');
+    expect(line.className).not.toContain('text-muted-foreground');
   });
 });
