@@ -363,16 +363,26 @@ pub enum MergeOutcome {
 ///   `git update-ref refs/heads/<target> <new> <old>` moves it.
 ///
 /// A conflict, changes in the way or a target that moved meanwhile changes nothing.
+///
+/// The target gets the session's work as one commit (decision 3, squash on delivery): its tree
+/// is the session branch's tip (merged in memory with what the target gained, when it moved),
+/// its only parent the target's head, its message `message` followed by the trailers
+/// `Prometheon-Session: <session_id>` (when given) and `Prometheon-Session-Head: <session tip>`.
+/// The session branch keeps its whole history; none of its commits (the engine's checkpoints
+/// among them) becomes part of the target's. A later delivery of the same session merges from
+/// the tip its last squash recorded, so only what the session gained since then comes in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeliverRequest {
     pub delivery_id: DeliveryId,
     pub repo: PathBuf,
     pub session_branch: String,
     pub target_branch: String,
-    /// Message of the merge commit, used when the target branch has moved on since the session
-    /// branch was made from it, so the result is not the session branch's head itself.
+    /// The delivery commit's message (subject and body), before its trailers.
     pub message: String,
     pub author_mode: CommitAuthorMode,
+    /// The session delivered, named in the commit's `Prometheon-Session` trailer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
 }
 
 /// How taking a delivery back ended. Only `TakenBack` changed anything.

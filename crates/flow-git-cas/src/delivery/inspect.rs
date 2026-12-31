@@ -12,9 +12,9 @@ use flow_contracts::{
 
 use super::{
     GitDeliveryDriver,
-    merge::{CARD_TRAILER, squashed_card_head},
+    merge::{CARD_TRAILER, holds_delivered, squashed_card_head, squashed_session_heads},
     refs::{
-        app_branch_ref, busy, checked_out_at, has_open_card_worktree, holds, is_ancestor, ref_head,
+        app_branch_ref, busy, checked_out_at, has_open_card_worktree, is_ancestor, ref_head,
         refuse_symbolic, require_commit_ids, require_head, short_name, worktree_branches,
     },
 };
@@ -135,15 +135,25 @@ impl GitDeliveryDriver {
         delivered: &str,
     ) -> ContractResult<bool> {
         if let Some(head) = ref_head(repo, &app_branch_ref(card_branch)?).await?
-            && is_ancestor(repo, &head, delivered).await?
+            && holds_delivered(repo, delivered, &head).await?
         {
-            return Ok(!is_ancestor(repo, &head, previous).await?);
+            return Ok(!holds_delivered(repo, previous, &head).await?);
         }
         let format = format!(
             "--format=%P%x1d%s%x1d%(trailers:key={CARD_TRAILER},valueonly,separator=%x1f)%x1e"
         );
-        let range = format!("{previous}..{delivered}");
-        let log = git(repo, ["log", format.as_str(), range.as_str(), "--"]).await?;
+        // What `delivered` holds and `previous` did not, the session commits their delivery
+        // squashes brought included.
+        let (brought, before) = (
+            squashed_session_heads(repo, delivered).await?,
+            squashed_session_heads(repo, previous).await?,
+        );
+        let mut args = vec!["log", format.as_str(), delivered];
+        args.extend(brought.iter().map(String::as_str));
+        args.extend(["--not", previous]);
+        args.extend(before.iter().map(String::as_str));
+        args.push("--");
+        let log = git(repo, args).await?;
         let merge = format!("Merge {code}:");
         Ok(log.split('\x1e').any(|commit| {
             let mut fields = commit.trim().splitn(3, '\x1d');
@@ -171,7 +181,8 @@ impl GitDeliveryDriver {
         delivered: &str,
     ) -> ContractResult<bool> {
         require_commit_ids(repo, &[commit, previous, delivered]).await?;
-        Ok(holds(repo, delivered, commit).await? && !holds(repo, previous, commit).await?)
+        Ok(holds_delivered(repo, delivered, commit).await?
+            && !holds_delivered(repo, previous, commit).await?)
     }
 
     /// The head of each app branch whose name starts with `card_prefix` (a session's
@@ -421,6 +432,7 @@ impl GitDeliveryDriver {
         let _guard = lock.lock().await;
 
         let target_head = require_head(repo, &target_ref).await?;
+        let squashed = squashed_session_heads(repo, &target_head).await?;
         let open = worktree_branches(repo).await?;
         let mut deleted = Vec::new();
         for branch in branches {
@@ -431,9 +443,13 @@ impl GitDeliveryDriver {
             let Some(head) = ref_head(repo, &full).await? else {
                 continue;
             };
+            let mut delivered = is_ancestor(repo, &head, &target_head).await?;
+            for tip in &squashed {
+                delivered = delivered || is_ancestor(repo, &head, tip).await?;
+            }
             if full == target_ref
                 || refuse_symbolic(repo, &full).await.is_err()
-                || !is_ancestor(repo, &head, &target_head).await?
+                || !delivered
                 || busy(repo, &full, &open).await?.is_some()
                 || has_open_card_worktree(name, &open)
             {
@@ -473,7 +489,8 @@ impl GitDeliveryDriver {
     }
 
     /// Reads with [`read_only_git`] only: `for-each-ref` of the app's branches, then one
-    /// `rev-list --count <head> --not <target head>` per branch, the count `tidy_branches`
+    /// `rev-list --count <head> --not <target head> <squashed session tips>` per branch (the
+    /// session tips the target's delivery squashes recorded), the count `tidy_branches`
     /// proves zero (`merge-base --is-ancestor`) before it deletes.
     pub(super) async fn undelivered_branches_impl(
         &self,
@@ -485,6 +502,8 @@ impl GitDeliveryDriver {
         app_branch_ref(&format!("{prefix}x"))?;
         let target_ref = validate_branch_ref(target_branch)?;
         let target_head = require_head(repo, &target_ref).await?;
+        // The session tips its delivery squashes brought count as delivered.
+        let squashed = squashed_session_heads(repo, &target_head).await?;
         let pattern = format!("refs/heads/{APP_BRANCH_PREFIX}");
         let format = "--format=%(refname)%00%(objectname)%00%(symref)";
         let listing = read_only_git(repo, &["for-each-ref", format, &pattern], 4 << 20).await?;
@@ -498,7 +517,9 @@ impl GitDeliveryDriver {
             if full == target_ref || !short_name(full).starts_with(prefix) || !is_full_hex(head) {
                 continue;
             }
-            let count = ["rev-list", "--count", head, "--not", &target_head, "--"];
+            let mut count = vec!["rev-list", "--count", head, "--not", &target_head];
+            count.extend(squashed.iter().map(String::as_str));
+            count.push("--");
             let count = read_only_git(repo, &count, 64).await?;
             let count = String::from_utf8_lossy(&count)
                 .trim()

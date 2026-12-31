@@ -323,8 +323,9 @@ impl Driver {
             repo: folder.repo.clone(),
             session_branch: folder.session_branch.clone(),
             target_branch: folder.target.clone(),
-            message: format!("Deliver {}: {}", folder.session_branch, session.title),
+            message: delivery_message(&session, &folder.id),
             author_mode: session.commit_author_mode,
+            session_id: Some(self.sid.clone()),
         };
         let outcome = (delivery.deliver(&req).await).unwrap_or_else(|e| DeliveryOutcome::Refused {
             reason: e.to_string(),
@@ -1554,4 +1555,72 @@ pub(super) fn tidy_names(session: &Session, own: String) -> Vec<String> {
     let cards = session.cards.iter().filter(|c| !kept(c));
     let names = std::iter::once(own).chain(cards.filter_map(|c| c.branch_name.clone()));
     names.filter(|n| !in_use.contains(n)).collect()
+}
+
+/// One line of a delivery message: its words on one line, at most `max` characters.
+fn one_line(text: &str, max: usize) -> String {
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().count() <= max {
+        return words;
+    }
+    let cut: String = words.chars().take(max.saturating_sub(1)).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// The message of a delivery's one commit (decision 3, squash on delivery): the session's title,
+/// then what it did in words: its finished steps with their agents (latest round of each) and
+/// the folder's finished cards. Never an engine checkpoint or a hidden ref; the driver adds the
+/// trailers.
+pub(super) fn delivery_message(session: &Session, folder_id: &str) -> String {
+    const MAX_LINES: usize = 40;
+    let title = one_line(&session.title, 72);
+    let mut message = if title.is_empty() {
+        "Prometheon session".to_owned()
+    } else {
+        title
+    };
+    let mut steps: Vec<(&str, Vec<&str>)> = Vec::new();
+    let mut turns: Vec<_> = (session.turns.iter())
+        .filter(|t| t.status == TurnStatus::Done)
+        .collect();
+    turns.sort_by_key(|t| (t.order_index, std::cmp::Reverse(t.round)));
+    for turn in turns {
+        if steps.iter().any(|(title, _)| *title == turn.title.as_str()) {
+            continue;
+        }
+        let mut agents: Vec<&str> = Vec::new();
+        for agent in &turn.agents {
+            let name = agent.agent_name.trim();
+            if !name.is_empty() && !agents.contains(&name) {
+                agents.push(name);
+            }
+        }
+        steps.push((turn.title.as_str(), agents));
+    }
+    let cards: Vec<String> = (session.cards.iter())
+        .filter(|c| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_none())
+        .filter(|c| c.folder_id.as_deref().is_none_or(|f| f == folder_id))
+        .map(|c| one_line(&format!("{}: {}", c.code, c.title), 100))
+        .collect();
+    let mut section = |heading: &str, lines: Vec<String>| {
+        if lines.is_empty() {
+            return;
+        }
+        message.push_str(&format!("\n\n{heading}"));
+        for line in lines.iter().take(MAX_LINES) {
+            message.push_str(&format!("\n- {line}"));
+        }
+        if lines.len() > MAX_LINES {
+            message.push_str(&format!("\n- and {} more", lines.len() - MAX_LINES));
+        }
+    };
+    let steps = (steps.into_iter())
+        .map(|(title, agents)| match agents.as_slice() {
+            [] => one_line(title, 100),
+            _ => one_line(&format!("{title} ({})", agents.join(", ")), 100),
+        })
+        .collect();
+    section("Steps:", steps);
+    section("Cards:", cards);
+    message
 }

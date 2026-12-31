@@ -1817,6 +1817,7 @@ async fn git_commits_that_run_repository_hooks_get_the_check_environment_and_ref
             target_branch: "release".to_owned(),
             message: "Deliver session".to_owned(),
             author_mode: CommitAuthorMode::KeepAgentName,
+            session_id: None,
         })
         .await?;
     assert!(matches!(outcome, DeliveryOutcome::Delivered { .. }));

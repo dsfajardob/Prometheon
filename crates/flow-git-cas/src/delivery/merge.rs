@@ -10,18 +10,25 @@ use flow_contracts::{
 use super::{
     GitDeliveryDriver,
     refs::{
-        advance_target, app_branch_ref, busy, is_ancestor, refuse_symbolic,
+        advance_target, app_branch_ref, busy, holds, is_ancestor, refuse_symbolic,
         refuse_symbolic_or_checked_out, require_head, worktree_branches,
     },
 };
 use crate::{
-    git_cmd::{GitOut, git, git_raw, git_raw_env, git_with_hooks},
+    git_cmd::{
+        GitOut, git, git_raw, git_raw_env, git_with_hooks, is_full_hex, read_only_git,
+        read_only_raw,
+    },
     identity::IdentityEnv,
     worktree::validate_branch_ref,
 };
 
 pub(super) const CARD_TRAILER: &str = "Prometheon-Card";
 pub(super) const CARD_HEAD_TRAILER: &str = "Prometheon-Card-Head";
+/// Names the session a delivery squash brought.
+pub(super) const SESSION_TRAILER: &str = "Prometheon-Session";
+/// The session tip a delivery squash brought: a later delivery merges from it.
+pub(super) const SESSION_HEAD_TRAILER: &str = "Prometheon-Session-Head";
 
 /// What merging `theirs` into `ours` in memory gives.
 pub(super) enum Merged {
@@ -175,6 +182,112 @@ pub async fn squashed_card_head(
         (card.trim() == card_branch).then(|| head.trim().to_owned())
     });
     Ok(found.filter(|head| !head.is_empty()))
+}
+
+/// The message of a delivery's squash commit: the request's message, then its trailers.
+fn squash_message(req: &DeliverRequest, session_head: &str) -> String {
+    let mut message = req.message.trim_end().to_owned();
+    message.push_str("\n\n");
+    if let Some(id) = &req.session_id {
+        message.push_str(&format!("{SESSION_TRAILER}: {}\n", id.as_str()));
+    }
+    message.push_str(&format!("{SESSION_HEAD_TRAILER}: {session_head}"));
+    message
+}
+
+/// The session tips the delivery squashes in the history of `tip` recorded (their
+/// `Prometheon-Session-Head` trailers), newest first; only full commit ids this repository
+/// still has. Reads only, as [`read_only_git`].
+///
+/// # Errors
+/// When Git cannot read the history.
+pub(crate) async fn squashed_session_heads(repo: &Path, tip: &str) -> ContractResult<Vec<String>> {
+    let format =
+        format!("--format=%(trailers:key={SESSION_HEAD_TRAILER},valueonly,separator=%x1f)%x1e");
+    let grep = format!("--grep={SESSION_HEAD_TRAILER}: ");
+    let args = ["log", "--topo-order", "-F", &grep, &format, tip, "--"];
+    let log = read_only_git(repo, &args, 4 << 20).await?;
+    let mut heads: Vec<String> = Vec::new();
+    for head in String::from_utf8_lossy(&log).split(['\x1e', '\x1f']) {
+        let head = head.trim();
+        if is_full_hex(head) && !heads.iter().any(|h| h == head) {
+            let object = format!("{head}^{{commit}}");
+            let there = read_only_raw(repo, &["cat-file", "-e", object.as_str()], 1024).await?;
+            if there.code == Some(0) {
+                heads.push(head.to_owned());
+            }
+        }
+    }
+    Ok(heads)
+}
+
+/// The session tip the delivery squash `commit` recorded, when it is one. Reads only.
+///
+/// # Errors
+/// When Git cannot read the commit.
+pub(crate) async fn squash_session_head(
+    repo: &Path,
+    commit: &str,
+) -> ContractResult<Option<String>> {
+    let format = format!("--format=%(trailers:key={SESSION_HEAD_TRAILER},valueonly)");
+    let args = ["log", "-1", format.as_str(), commit, "--"];
+    let shown = read_only_git(repo, &args, 4096).await?;
+    let head = String::from_utf8_lossy(&shown).trim().to_owned();
+    Ok(is_full_hex(&head).then_some(head))
+}
+
+/// Where a delivery of `session_head` onto `target` merges from: the newest session tip a
+/// squash in the target's history recorded that `session_head` holds (where the session's
+/// work last reached the target), unless the two branches met later (a take-back's shared
+/// base, the target brought in): then `None`, Git's own merge base.
+async fn delivery_merge_base(
+    repo: &Path,
+    target: &str,
+    session_head: &str,
+) -> ContractResult<Option<String>> {
+    let Some(last) = last_squashed_head(repo, target, session_head).await? else {
+        return Ok(None);
+    };
+    let met = git_raw(repo, ["merge-base", target, session_head]).await?;
+    if met.code == Some(0)
+        && !met.stdout.is_empty()
+        && !is_ancestor(repo, &met.stdout, &last).await?
+    {
+        return Ok(None);
+    }
+    Ok(Some(last))
+}
+
+/// The newest session tip a squash in `target`'s history recorded that `session_head` holds:
+/// where the session's work last reached the target.
+async fn last_squashed_head(
+    repo: &Path,
+    target: &str,
+    session_head: &str,
+) -> ContractResult<Option<String>> {
+    for head in squashed_session_heads(repo, target).await? {
+        if is_ancestor(repo, &head, session_head).await? {
+            return Ok(Some(head));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `tip` holds `commit`: `tip` or an ancestor of it, or of a session tip one of its
+/// delivery squashes recorded. Reads only, as [`read_only_git`].
+///
+/// # Errors
+/// When Git cannot read the history.
+pub(crate) async fn holds_delivered(repo: &Path, tip: &str, commit: &str) -> ContractResult<bool> {
+    if holds(repo, tip, commit).await? {
+        return Ok(true);
+    }
+    for head in squashed_session_heads(repo, tip).await? {
+        if holds(repo, &head, commit).await? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl GitDeliveryDriver {
@@ -337,9 +450,13 @@ impl GitDeliveryDriver {
         Ok(MergeOutcome::Merged { commit })
     }
 
-    /// Computes the result in memory, then advances the target as [`DeliverRequest`] says.
-    /// When the target already holds the session's work, nothing changes and the outcome is
-    /// `Delivered` with both heads equal.
+    /// Computes the result in memory, then advances the target as [`DeliverRequest`] says: one
+    /// squash commit (the session tip's tree, merged with what the target gained when it moved;
+    /// the target's head its only parent), so no session commit, checkpoints included, becomes
+    /// part of the target's history. A target that moved is merged from the session tip its
+    /// last squash recorded (else from where the two branches meet). When the target already
+    /// holds the session's work, nothing changes and the outcome is `Delivered` with both
+    /// heads equal.
     pub(super) async fn deliver_impl(
         &self,
         req: &DeliverRequest,
@@ -356,21 +473,25 @@ impl GitDeliveryDriver {
             previous_head: old.clone(),
             delivered_head,
         };
-        let new = if is_ancestor(repo, &session_head, &old).await? {
+        if is_ancestor(repo, &session_head, &old).await? {
             return Ok(delivered(old.clone()));
-        } else if is_ancestor(repo, &old, &session_head).await? {
-            session_head
+        }
+        let tree = if is_ancestor(repo, &old, &session_head).await? {
+            let tree = git(repo, ["rev-parse", &format!("{session_head}^{{tree}}")]).await?;
+            if tree == git(repo, ["rev-parse", &format!("{old}^{{tree}}")]).await? {
+                return Ok(delivered(old.clone()));
+            }
+            tree
         } else {
-            match merge_tree(repo, &old, &session_head).await? {
+            let last = delivery_merge_base(repo, &old, &session_head).await?;
+            match merge_tree_on(repo, last.as_deref(), &old, &session_head).await? {
                 Merged::Conflict(files) => return Ok(DeliveryOutcome::Conflict { files }),
                 Merged::Unchanged => return Ok(delivered(old.clone())),
-                Merged::Tree(tree) => {
-                    let parents = merge_parents(&old, &session_head, req.author_mode);
-                    self.commit_tree(repo, &tree, &parents, &req.message)
-                        .await?
-                }
+                Merged::Tree(tree) => tree,
             }
         };
+        let message = squash_message(req, &session_head);
+        let new = self.commit_tree(repo, &tree, &[&old], &message).await?;
 
         Ok(
             match advance_target(repo, &target_ref, &old, &new, "deliver").await? {
