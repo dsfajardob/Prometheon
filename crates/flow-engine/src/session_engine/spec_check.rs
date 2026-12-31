@@ -85,6 +85,11 @@ pub struct CheckContext<'a> {
     /// The content hash of each document in the session's documents folder, by relative path.
     pub document_hashes: &'a BTreeMap<String, Blake3Hash>,
     pub yolo_enabled: bool,
+    /// The documents another step's passed check locked for this step
+    /// ([`documents_locked_for`]): the spec it follows and may not change.
+    pub locked_documents: &'a [String],
+    /// The turn's check stored last, when it is the one before this one in the same series.
+    pub previous: Option<&'a SpecCheckAttempt>,
 }
 
 /// What the driver does after an event.
@@ -109,6 +114,11 @@ pub enum CheckEffect {
     Revise { comment: String },
     /// Fail the turn and put the session in Needs you; YOLO never decides it.
     NeedsYou { sentence: String, yolo_held: bool },
+    /// The check rejected the work twice in a row for the same reason, and the step follows a
+    /// locked spec it may not change ([`CheckContext::locked_documents`]): another revision would
+    /// meet the same finding, so the turn waits in Needs you and the person is asked whether to
+    /// unlock the spec ([`UNLOCK_THE_SPEC`]) or accept the work ([`ACCEPT_THE_WORK`]).
+    AskLockedSpec { sentence: String, findings: String },
     /// Complete the turn without a passing check ([`record_unchecked`]).
     GoOnUnchecked,
 }
@@ -126,6 +136,64 @@ pub struct CheckStep {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UnexpectedCheckEvent {
     pub phase: CheckPhase,
+}
+
+/// How the sentence of a check that asked the person about its step's locked spec begins (on the
+/// turn and in its `SessionEvent::TurnHeld`), so the store tells the wait after a restart.
+pub const LOCKED_SPEC_ASKED: &str = "The spec is locked: ";
+/// What the `invocation_id` of the question such a check asks begins with: no CLI run asked it.
+pub const LOCKED_SPEC_ASKING: &str = "locked-spec:";
+
+/// The answer that unlocks the spec a step follows, so its writers may change it, and revises.
+pub const UNLOCK_THE_SPEC: &str = "Unlock the spec";
+/// The answer that lets the step's work through without a passing check.
+pub const ACCEPT_THE_WORK: &str = "Accept the work";
+
+/// A finding as two rejections are compared: its document's key and its words in lower case,
+/// every run of whitespace one space.
+fn finding_key(f: &OutputFinding) -> String {
+    let words = f.message.split_whitespace().collect::<Vec<_>>().join(" ");
+    let path = f.path.as_deref().map_or_else(String::new, document_key);
+    format!("{path}\n{}", words.to_lowercase())
+}
+
+/// Whether two failed checks rejected the work for the same reason: the same findings, in any
+/// order, as [`finding_key`] reads them.
+#[must_use]
+pub fn same_rejection(a: &SpecCheckAttempt, b: &SpecCheckAttempt) -> bool {
+    let keys = |c: &SpecCheckAttempt| {
+        let mut keys: Vec<String> = c.findings.iter().map(finding_key).collect();
+        keys.sort();
+        keys
+    };
+    !a.passed && !b.passed && keys(a) == keys(b)
+}
+
+/// The question's words when `record` rejected the work of a step that follows a locked spec
+/// for the same reason as the check before it ([`CheckEffect::AskLockedSpec`]); `None` otherwise.
+fn locked_spec_repeats(
+    ctx: &CheckContext<'_>,
+    record: &SpecCheckAttempt,
+) -> Option<(String, String)> {
+    let previous = ctx.previous?;
+    let follows = previous.attempt.get().saturating_add(1) == record.attempt.get();
+    if ctx.locked_documents.is_empty() || !follows || !same_rejection(previous, record) {
+        return None;
+    }
+    let sentence = format!(
+        "{LOCKED_SPEC_ASKED}the check of step '{}' rejected the work twice for the same reason, \
+         and the step may not change {}. Unlock the spec, or accept the work.",
+        ctx.step.title,
+        ctx.locked_documents.join(", ")
+    );
+    let findings = (record.findings.iter())
+        .map(|f| match &f.path {
+            Some(path) => format!("{path} — {}", f.message),
+            None => f.message.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Some((sentence, findings))
 }
 
 /// How many revisions a failed check of `step` asks for before a person is asked.
@@ -247,12 +315,19 @@ pub fn step_check(
                 checked_at_utc_ms,
             );
             let retries = check_retries(ctx.step);
+            let repeats = locked_spec_repeats(ctx, &record);
             Ok(if record.passed {
                 let (locked, dropped) = lock_documents(ctx, checked_at_utc_ms);
                 step(
                     CheckPhase::Passed,
                     Some(record),
                     CheckEffect::Lock { locked, dropped },
+                )
+            } else if let Some((sentence, findings)) = repeats {
+                step(
+                    CheckPhase::NeedsYou { attempt: *attempt },
+                    Some(record),
+                    CheckEffect::AskLockedSpec { sentence, findings },
                 )
             } else if attempt.get() <= retries {
                 let intro = format!(
@@ -629,6 +704,8 @@ mod tests {
             declared_documents: &declared,
             document_hashes: &docs,
             yolo_enabled: yolo,
+            locked_documents: &[],
+            previous: None,
         };
         let mut steps = Vec::new();
         for event in events {
@@ -1042,6 +1119,78 @@ mod tests {
         );
         let waiting = run_from(&s, false, waits, vec![CheckEvent::GoOnAnyway])?;
         assert_eq!(waiting[0].effect, CheckEffect::GoOnUnchecked);
+        Ok(())
+    }
+
+    /// UIFIX wave 6, decision 11: a step that follows a locked spec asks the person once its
+    /// check rejected the work twice in a row for the same reason (in other words and order
+    /// alike); a different reason, or a step with no locked spec, revises as before.
+    #[test]
+    fn a_locked_spec_asks_after_the_second_identical_rejection() -> Res {
+        let s = step(json!({"check_by": "checker", "max_check_retries": 3}))?;
+        let grants = ToolGrantSet::default();
+        let locked = [DOC.to_owned()];
+        let judge = |n: u32, verdict: Value, locked: &[String], previous| {
+            let attempt = NonZeroU32::new(n).ok_or("attempt 0")?;
+            let checker_node_id = NodeId::from("checker");
+            let phase = CheckPhase::Checking {
+                attempt,
+                checker_node_id,
+            };
+            let ctx = CheckContext {
+                step: &s,
+                checker_grants: &grants,
+                declared_documents: &[],
+                document_hashes: &BTreeMap::new(),
+                yolo_enabled: true,
+                locked_documents: locked,
+                previous,
+            };
+            let event = CheckEvent::Checked {
+                verdict: Some(FlowValue::Json(verdict)),
+                checked_at_utc_ms: 9,
+            };
+            step_check(&phase, event, &ctx).map_err(|e| format!("{e:?}"))
+        };
+        let reject = |message: &str| {
+            json!({"verdict": "rejected", "findings": [
+            {"document": DOC, "message": message}, "Tests are missing"]})
+        };
+        let first = judge(1, reject("Login  is not covered"), &locked, None)?;
+        assert!(
+            matches!(first.effect, CheckEffect::Revise { .. }),
+            "{first:?}"
+        );
+        let before = first.attempt.as_ref().ok_or("no attempt")?;
+        // The same findings, in other words' case and order: the person is asked.
+        let same = json!({"verdict": "rejected", "findings": ["tests are  missing",
+            {"document": DOC, "message": "login is not covered"}]});
+        let second = judge(2, same.clone(), &locked, Some(before))?;
+        assert_eq!(
+            second.phase,
+            CheckPhase::NeedsYou {
+                attempt: NonZeroU32::new(2).ok_or("0")?
+            }
+        );
+        let CheckEffect::AskLockedSpec { sentence, findings } = &second.effect else {
+            return Err(format!("not asked: {second:?}").into());
+        };
+        assert!(
+            sentence.contains("twice for the same reason") && sentence.contains(DOC),
+            "{sentence}"
+        );
+        assert!(findings.contains("login is not covered"), "{findings}");
+        // Another reason, or no locked spec: the step revises as before.
+        let other = judge(2, reject("Logout is not covered"), &locked, Some(before))?;
+        assert!(
+            matches!(other.effect, CheckEffect::Revise { .. }),
+            "{other:?}"
+        );
+        let free = judge(2, same, &[], Some(before))?;
+        assert!(
+            matches!(free.effect, CheckEffect::Revise { .. }),
+            "{free:?}"
+        );
         Ok(())
     }
 }

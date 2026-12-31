@@ -812,6 +812,9 @@ pub struct SessionRunContext {
     pub folder_bases: BTreeMap<String, String>,
     /// The session's snapshotted art direction (`None` when empty or for a step's verdict check).
     pub art_direction: Option<ArtDirection>,
+    /// The nodes that continue from the files their failed earlier try wrote (a Try again):
+    /// their brief says so ([`crate::recovery::earlier_try_line`]).
+    pub earlier_tries: BTreeSet<NodeId>,
 }
 
 /// The output kind each agent node of an authored `flow` asks for itself, for
@@ -1279,6 +1282,16 @@ pub fn apply_session_context_with_media(
                 .and_then(|rows| flow_engine::answers_part(rows)),
         );
         extra.extend(ctx.handed_in.get(&node.id).and_then(|r| handed_in_part(r)));
+        extra.extend(
+            ctx.earlier_tries
+                .contains(&node.id)
+                .then(|| ComposedPromptPart {
+                    origin: PromptPartOrigin::RuntimeFooter,
+                    source: Some("earlier try".to_owned()),
+                    content: crate::recovery::earlier_try_line(!ctx.folder_bases.is_empty())
+                        .to_owned(),
+                }),
+        );
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
@@ -1983,6 +1996,14 @@ impl HarnessAdapter for InvocationBridge {
         let (workdir, node_id, iteration) =
             (req.workdir.clone(), req.node_id.clone(), req.iteration);
         let run_id = req.run_id.clone();
+        // Where a session agent's try starts, so a failed one keeps what it wrote.
+        let start = if self.submit_commits && self.session.is_some() {
+            flow_git_cas::GitWorktreeDriver::head_rev(&workdir)
+                .await
+                .ok()
+        } else {
+            None
+        };
         let declared = declared_files(&snapshot.output_contract, &req.output_globs);
         let prepared = Arc::new(PreparedRun {
             inner: Arc::clone(&self.runner.adapter),
@@ -2015,14 +2036,33 @@ impl HarnessAdapter for InvocationBridge {
             self.warn_missing_files(&snapshot, &workdir, declared, &mut result)
                 .await;
         }
-        self.finalize_execution_outcome(
-            node,
-            &snapshot,
-            (&run_id, &node_id, &workdir, iteration),
-            result,
-            outcome,
-        )
-        .await
+        let at = (&run_id, &node_id, workdir.as_path(), iteration);
+        let finalized =
+            (self.finalize_execution_outcome(node, &snapshot, at, result, outcome)).await;
+        let failed = match &finalized {
+            Ok(o) => o.exit_code != 0 && !matches!(o.quota_status, QuotaStatus::Exhausted { .. }),
+            Err(err) => !matches!(err, ContractError::Cancelled),
+        };
+        if let Some(start) = start.filter(|_| failed) {
+            self.keep_failed_work(at, &start).await;
+        }
+        finalized
+    }
+}
+
+impl InvocationBridge {
+    /// A session agent whose try failed keeps what it wrote for its step's Try again: all of
+    /// its folder under the hidden ref `failed_<n>` (its commits and the files it left
+    /// uncommitted), beside the commit `start` it started from. Best effort.
+    async fn keep_failed_work(
+        &self,
+        (run_id, node_id, workdir, iteration): (&RunId, &NodeId, &Path, u32),
+        start: &str,
+    ) {
+        let suffix = format!("{}{iteration}", crate::recovery::FAILED_TRY_TAG);
+        let _ = (self.save_worktree_snapshots(run_id, node_id, workdir, &suffix, false)).await;
+        let failed = format!("refs/flows/{run_id}/{node_id}/{suffix}");
+        crate::recovery::note_failed_try_start(workdir, &failed, start).await;
     }
 }
 

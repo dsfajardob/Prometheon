@@ -22,7 +22,9 @@ use flow_contracts::{
     SessionQuestionsResponse, TurnId, UserQuestion, now_utc_ms,
 };
 use flow_engine::{
-    QuestionInputError, session_engine::lifecycle::is_ended, validate_question_answer,
+    QuestionInputError,
+    session_engine::{lifecycle::is_ended, spec_check::LOCKED_SPEC_ASKING},
+    validate_question_answer,
 };
 use serde::Deserialize;
 
@@ -131,6 +133,11 @@ async fn list_decisions(
     Ok(Json(SessionDecisionsResponse { decisions }))
 }
 
+/// Whether `q` is the question a step's check asked about the locked spec its step follows.
+fn is_locked_spec(q: &UserQuestion) -> bool {
+    q.invocation_id.starts_with(LOCKED_SPEC_ASKING)
+}
+
 /// `question` answered by the person in `mode` with `answer` at `now`; a turn's question also
 /// lets its node ask once more when `ask_more`.
 fn answer_by_person(
@@ -176,6 +183,22 @@ fn answered_rows(
             };
             refuse(status, &field, code, err.to_string())
         })?;
+        // A step check's question about its locked spec is the person's own to decide.
+        let leaves = matches!(
+            input.mode,
+            QuestionAnswerMode::Default | QuestionAnswerMode::YouDecide
+        );
+        if leaves && is_locked_spec(question) {
+            let message = "Only you can answer this question: unlock the spec, accept the work, \
+                           or write what to change"
+                .to_owned();
+            return Err(refuse(
+                StatusCode::BAD_REQUEST,
+                &field,
+                "yours_to_answer",
+                message,
+            ));
+        }
         let text = match input.mode {
             QuestionAnswerMode::Choice | QuestionAnswerMode::FreeText => input.answer.clone(),
             QuestionAnswerMode::Default => Some(question.default_answer.clone()),
@@ -185,7 +208,8 @@ fn answered_rows(
         answered.push(question.clone());
     }
     if req.you_decide_rest == Some(true) {
-        for question in covered.iter_mut().filter(|q| q.answered_by.is_none()) {
+        let rest = |q: &&mut UserQuestion| q.answered_by.is_none() && !is_locked_spec(q);
+        for question in covered.iter_mut().filter(rest) {
             answer_by_person(
                 question,
                 (QuestionAnswerMode::YouDecide, None),
@@ -230,6 +254,13 @@ async fn answer_questions(
     }
     let covered = covered(store.db(), &session, card.as_ref()).await?;
     let rows = answered_rows(covered, &req, now_utc_ms())?;
+    // The check that asked about a locked spec must still wait, or nothing is answered.
+    for q in rows.iter().filter(|q| is_locked_spec(q)) {
+        Box::pin(crate::sessions_routes::locked_spec_waits(
+            &state, &sid, &q.turn_id,
+        ))
+        .await?;
+    }
     let answered = (record_answers(&store, &session, rows).await).map_err(|err| {
         if let DaemonError::Conflict { message, .. } = err {
             Spec002ApiError::conflict(message, Vec::new())
@@ -237,10 +268,17 @@ async fn answer_questions(
             err.into()
         }
     })?;
+    // A question a step's check asked about its locked spec is answered by doing what it says;
+    // no agent asked it, so none runs again for it.
+    let (by_check, by_agents): (Vec<&UserQuestion>, Vec<&UserQuestion>) =
+        (answered.iter()).partition(|q| is_locked_spec(q));
+    for q in by_check {
+        Box::pin(crate::sessions_routes::answer_locked_spec(&state, &sid, q)).await?;
+    }
     let remaining = store.db().list_pending_questions(Some(&sid)).await?;
     let pending = remaining.len();
     let mut ready_units: Vec<(TurnId, Option<CardId>, NodeId)> = Vec::new();
-    for q in &answered {
+    for q in by_agents {
         let unit_still_pending = remaining
             .iter()
             .any(|p| p.turn_id == q.turn_id && p.card_id == q.card_id);

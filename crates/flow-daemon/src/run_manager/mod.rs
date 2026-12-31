@@ -8,7 +8,7 @@ mod lifecycle;
 mod validation;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
     sync::{
         Arc, OnceLock, Weak,
@@ -20,7 +20,7 @@ use async_trait::async_trait;
 use flow_contracts::{
     AgentId, AgentProfile, AttemptEnd, ContractError, ContractResult, FieldValidationError,
     FlowConfigFile, FlowGraph, HarnessAdapter, HarnessId, HarnessRegistry, NodeId, RunId,
-    SessionId, StoredEvent, ValidationError, WorktreeDriver,
+    SessionId, StoredEvent, ValidationError, WorktreeDriver, session_runtime::NodeContinuationMode,
 };
 use flow_engine::{branch_gate::QueueWaits, coordinator::RunCheckpoint};
 use flow_git_cas::{GitDeliveryDriver, IdentityEnv};
@@ -108,8 +108,9 @@ pub enum PickUp {
     /// whole checkpoint ([`crate::recovery::run_checkpoint`]). Nothing is planned.
     Cut(RunCheckpoint),
     /// After the attempt before it failed without being cut: from the recorded nodes whose
-    /// answer still holds ([`RunKeying::plan_after_failure`]), else from the beginning.
-    AfterFailure,
+    /// answer still holds ([`RunKeying::plan_after_failure`]), else from the beginning; each
+    /// node of the map continues from the files its failed try wrote (their patch replayed).
+    AfterFailure(BTreeMap<NodeId, NodeContinuationMode>),
 }
 
 /// Unified input accepted by [`RunManager::start_run`] across both `POST /api/flows/{id}/runs`

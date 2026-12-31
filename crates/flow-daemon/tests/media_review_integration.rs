@@ -1176,6 +1176,7 @@ async fn vision_source_path_preview_file_and_run_media_lifecycle() -> TestResult
                 round_report: None,
                 folder_bases: Default::default(),
                 art_direction: None,
+                earlier_tries: Default::default(),
             };
             let started = d
                 .state()

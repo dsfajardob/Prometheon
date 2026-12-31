@@ -523,6 +523,7 @@ impl Driver {
             session_flow: None,
             folder_bases: BTreeMap::new(),
             art_direction: self.art_direction.clone(),
+            earlier_tries: BTreeSet::new(),
         };
         // Its node worktrees start from the card's (or session's) branch, never the checkout.
         let ensured = match pre_branch {
@@ -671,9 +672,22 @@ impl Driver {
                 let (checkpoint, fresh) = recovery::run_checkpoint(db, &self.sid, from).await?;
                 (PickUp::Cut(checkpoint), fresh)
             }
-            None if plain => (PickUp::AfterFailure, Vec::new()),
+            None if plain => {
+                let earlier =
+                    (self.earlier_try_work(attempt, checkpoints, &slice.graph, branch.as_ref()))
+                        .await;
+                context.earlier_tries = earlier.keys().cloned().collect();
+                (PickUp::AfterFailure(earlier), Vec::new())
+            }
             None => (PickUp::Start, Vec::new()),
         };
+        for node in &context.earlier_tries {
+            let text = format!(
+                "{} continues from the files its earlier try wrote",
+                self.node_labels(std::slice::from_ref(node))
+            );
+            self.push_turn_activity(&key.turn_id, &text).await?;
+        }
         // It starts from the branch's tip, where the attempt it replaces left its work: what
         // that attempt finished is handed on from there, never from where it began.
         if let PickUp::Cut(cp) = &mut pick_up {
@@ -744,9 +758,11 @@ impl Driver {
             session: Some(Box::new(context)),
         };
         let base = branch.as_ref().map(|b| b.base.clone());
-        // A cut run picked up, or a retry that keeps finished nodes, hands nodes an earlier
-        // run's work; any other run with no flow step starts every node at the branch's tip.
-        let seeded = flow_step || matches!(pick_up, PickUp::Cut(_));
+        // A cut run picked up, a retry that keeps finished nodes or continues from a failed
+        // try's files, hands nodes an earlier run's work; any other run with no flow step starts
+        // every node at the branch's tip.
+        let carries = matches!(&pick_up, PickUp::AfterFailure(earlier) if !earlier.is_empty());
+        let seeded = flow_step || carries || matches!(pick_up, PickUp::Cut(_));
         let start = self
             .runs
             .start_run_picking_up_boxed(launch, pick_up, base, external_talk);
@@ -2002,7 +2018,8 @@ impl Driver {
         self.checkpoint(key, state, (state == Cp::Failed).then_some(failed_msg))
             .await?;
         if let Some(finding) = finding {
-            self.record_step_failure(key, result, &finding).await;
+            let repo = step_branch.map(|(r, _, _)| r.as_path());
+            self.record_step_failure(key, result, &finding, repo).await;
         }
         if state == Cp::Failed && self.sent_back_node_gate(key).await?.is_none() {
             let why = locked_conflict.as_deref();

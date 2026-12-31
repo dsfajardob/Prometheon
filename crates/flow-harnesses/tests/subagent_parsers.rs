@@ -737,6 +737,9 @@ mod antigravity {
     const OBJECT: &str =
         include_str!("../../../tests/fixtures/subagents/agy-first-json.stdout.json");
     const README: &str = include_str!("../../../tests/fixtures/subagents/README.md");
+    /// A 1.6.7 run with two sub-agents and three progress messages before its answer.
+    const MESSAGES: &str =
+        include_str!("../../../tests/fixtures/subagents/agy-messages.stdout.jsonl");
     const RUN: &str = "89907309-ead8-4c26-8627-cf8620ac0917";
     const ANSWER: &str = "done, first line of the notes, 3\n";
 
@@ -1086,6 +1089,67 @@ mod antigravity {
                 ..SubAgentStart::default()
             })]
         );
+    }
+
+    /// Bug 45 (night-20261230): `result.response` joins every message of the run, progress notes
+    /// too. The class marks where each `agent_response` step ends, so the run hands in the last
+    /// message only; the earlier ones stay as the run's live text and in its log.
+    #[test]
+    fn a_run_of_several_messages_hands_in_only_its_last_one() {
+        let lines: Vec<&str> = MESSAGES.lines().collect();
+        let events: Vec<Vec<HarnessStreamEvent>> = lines.iter().map(|l| run_events(l)).collect();
+        let all: Vec<&HarnessStreamEvent> = events.iter().flatten().collect();
+        assert!(!all.iter().any(|e| matches!(
+            e,
+            HarnessStreamEvent::Unknown { .. } | HarnessStreamEvent::UnknownEvent { .. }
+        )));
+        // Steps 1, 4, 6, 8 and 11 are `agent_response`: five ends, two of them with no words.
+        let ends = (all.iter())
+            .filter(|e| matches!(e, HarnessStreamEvent::MessageEnded))
+            .count();
+        assert_eq!(ends, 5);
+        // The pieces joined are agy's own answer byte for byte: no progress note is lost.
+        let result = json(lines.last().copied().unwrap_or_default());
+        let response = result["result"]["response"].as_str().unwrap_or_default();
+        let pieces: String = (all.iter())
+            .filter_map(|e| {
+                if let HarnessStreamEvent::TextDelta { text } = e {
+                    Some(text.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(pieces, response);
+        assert!(pieces.starts_with("Dispatched both independent subtasks"));
+        assert!(pieces.contains("Waiting for both to finish") && pieces.contains("Still waiting"));
+
+        let mut summary = StreamSummary::default();
+        for line_events in events {
+            summary.fold_events(StreamSource::Stdout, line_events);
+        }
+        let last = response
+            .find("Both files have been created")
+            .and_then(|at| response.get(at..))
+            .unwrap_or_default();
+        assert!(last.ends_with("[colors.json](file:///scratch/agy-messages/colors.json)\n"));
+        assert_eq!(summary.text, last);
+        // The CLI's own object stays whole, and the two sub-agents are read as before.
+        let kept = (summary.result_json.as_ref()).and_then(|v| v["response"].as_str());
+        assert_eq!(kept, Some(response));
+        assert_eq!(fold(&lines, false).1, 2);
+
+        // A run of one message with words (`agy-first`, ends marked too) hands in agy's answer.
+        let mut single = StreamSummary::default();
+        let mut marked = 0;
+        for l in STREAM.lines() {
+            let line_events = run_events(l);
+            marked += (line_events.iter())
+                .filter(|e| matches!(e, HarnessStreamEvent::MessageEnded))
+                .count();
+            single.fold_events(StreamSource::Stdout, line_events);
+        }
+        assert_eq!((marked, single.text.as_str()), (4, ANSWER));
     }
 
     /// The reader is trusted at the recorded version only, and the class offers no switch.
@@ -2589,6 +2653,89 @@ mod every_class {
                 "{id}: {line}"
             );
             assert!(line.matches(". ").count() <= 1, "{id}: {line}");
+        }
+    }
+}
+
+/// Bug 45: only Antigravity marks where its messages end. Every other class's recorded answer is
+/// handed in as it was, byte for byte, progress notes included where its CLI joins them.
+mod answers {
+    use flow_contracts::{CliHarnessBackend, HarnessStreamEvent, StreamSource};
+    use flow_harnesses::{
+        ClaudeCodeHarness, CodexHarness, HermesHarness, OpenCodeHarness, PiHarness,
+        runner::StreamSummary,
+    };
+
+    #[test]
+    fn no_other_class_marks_messages_and_their_recorded_answers_are_unchanged() {
+        let cases: [(&dyn CliHarnessBackend, &str, Option<&str>); 9] = [
+            (
+                &ClaudeCodeHarness,
+                include_str!("../../../tests/fixtures/subagents/claude-first.stdout.jsonl"),
+                Some("done, first line of the notes, 3"),
+            ),
+            (
+                &CodexHarness,
+                include_str!("../../../tests/fixtures/subagents/codex-first.stdout.jsonl"),
+                Some(
+                    "I\u{2019}ll start both agents, run the command, and wait for all three \
+                     results.\ndone, first line of the notes, 3",
+                ),
+            ),
+            (
+                &OpenCodeHarness,
+                include_str!("../../../tests/fixtures/subagents/opencode-first.stdout.jsonl"),
+                Some(
+                    "Started two background sub-agents (one to read `notes.txt`, one to count \
+                     visible files). Waiting for the second sub-agent result to finish.\ndone, \
+                     first line of the notes, 3",
+                ),
+            ),
+            (
+                &PiHarness,
+                include_str!("../../../tests/fixtures/subagents/pi-first.stdout.jsonl"),
+                Some("done, first line of the notes, 3"),
+            ),
+            (
+                &ClaudeCodeHarness,
+                include_str!("../../../tests/fixtures/streams/claude.jsonl"),
+                None,
+            ),
+            (
+                &CodexHarness,
+                include_str!("../../../tests/fixtures/streams/codex.jsonl"),
+                None,
+            ),
+            (
+                &OpenCodeHarness,
+                include_str!("../../../tests/fixtures/streams/opencode.jsonl"),
+                None,
+            ),
+            (
+                &PiHarness,
+                include_str!("../../../tests/fixtures/streams/pi.jsonl"),
+                None,
+            ),
+            (
+                &HermesHarness,
+                include_str!("../../../tests/fixtures/streams/hermes.txt"),
+                None,
+            ),
+        ];
+        for (class, stream, answer) in cases {
+            let name = class.class_name();
+            let mut summary = StreamSummary::default();
+            for line in stream.lines() {
+                let events = class.parse_stream_line(line, StreamSource::Stdout);
+                assert!(
+                    !events.contains(&HarnessStreamEvent::MessageEnded),
+                    "{name}"
+                );
+                summary.fold_events(StreamSource::Stdout, events);
+            }
+            if let Some(answer) = answer {
+                assert_eq!(summary.text, answer, "{name}");
+            }
         }
     }
 }

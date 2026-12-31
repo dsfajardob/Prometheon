@@ -628,9 +628,7 @@ fn parse_antigravity_json(
 
 /// One line of `--output-format stream-json` (1.6.4). `init` names the conversation. `result`
 /// holds the object `--output-format json` prints alone, with the same keys, and is read as that
-/// object. A `step_update` gives the run nothing: the `usage` of an `agent_response` step is
-/// inside the result's total, its `text_delta` pieces make the result's `response`, and a
-/// sub-agent's step is read by [`antigravity_sub_agent_event`].
+/// object. A `step_update` gives the run its messages ([`antigravity_message_events`]).
 fn parse_antigravity_stream_line(
     kind: &str,
     map: &Map<String, Value>,
@@ -639,13 +637,43 @@ fn parse_antigravity_stream_line(
 ) -> Vec<HarnessStreamEvent> {
     match kind {
         "init" => ev_session_started(first_non_empty_str(map, &["conversation_id"]), None),
-        "step_update" => Vec::new(),
+        "step_update" => antigravity_message_events(map),
         "result" => match map.get("result").and_then(Value::as_object) {
             Some(result) => parse_antigravity_object(result, trimmed, source),
             None => ev_unknown_event(kind, trimmed),
         },
         other => ev_unknown_event(other, trimmed),
     }
+}
+
+/// What a `step_update` gives the run: each `agent_response` step is one message of the run's
+/// own conversation, its `text_delta` pieces the message's text and its `DONE` the message's end.
+/// The result's `response` joins every message, progress notes too ("Waiting for both to
+/// finish…", 1.6.7, `tests/fixtures/subagents/agy-messages.stdout.jsonl`), so the end of each
+/// tells the runner where the last one starts ([`HarnessStreamEvent::MessageEnded`]). No other
+/// step gives anything here: the `usage` of a step is inside the result's total, and a
+/// sub-agent's step is read by [`antigravity_sub_agent_event`].
+fn antigravity_message_events(map: &Map<String, Value>) -> Vec<HarnessStreamEvent> {
+    let Some(step) = map.get("step_update").and_then(Value::as_object) else {
+        return Vec::new();
+    };
+    let field = |key: &str| step.get(key).and_then(Value::as_str);
+    if field("step_type") != Some("agent_response") {
+        return Vec::new();
+    }
+    // A piece is kept as printed, the `\n` that ends a message too: the pieces joined are the
+    // result's `response`, byte for byte.
+    let mut events: Vec<HarnessStreamEvent> = (field("text_delta"))
+        .filter(|piece| !piece.is_empty())
+        .map(|piece| HarnessStreamEvent::TextDelta {
+            text: piece.to_owned(),
+        })
+        .into_iter()
+        .collect();
+    if field("state") == Some("DONE") {
+        events.push(HarnessStreamEvent::MessageEnded);
+    }
+    events
 }
 
 /// The run's answer, usage and status: the one object `--output-format json` prints when the

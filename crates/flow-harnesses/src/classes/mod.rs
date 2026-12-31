@@ -1169,7 +1169,9 @@ mod tests {
                 Arc::new(AntigravityHarness),
                 "agy.jsonl",
                 Some("ses_agy_rec_01"),
-                "Image generation is running; I'll report the path when it finishes.\nI made a 64×64 PNG icon of a flat green leaf on a white background, and checked that it's exactly 64×64:\n\n**[green_leaf_icon_64.png](file:///Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64.png)**\n`/Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64.png`\n\nThe image generator only makes large images, so I shrank its output to 64×64 and saved it as PNG. The full-size original JPG is in the same folder: [green_leaf_icon_64_1798170054032.jpg](file:///Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64_1798170054032.jpg).\n",
+                // Its last message only: the progress note before it ("Image generation is
+                // running…") is one message of its own (bug 45).
+                "I made a 64×64 PNG icon of a flat green leaf on a white background, and checked that it's exactly 64×64:\n\n**[green_leaf_icon_64.png](file:///Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64.png)**\n`/Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64.png`\n\nThe image generator only makes large images, so I shrank its output to 64×64 and saved it as PNG. The full-size original JPG is in the same folder: [green_leaf_icon_64_1798170054032.jpg](file:///Users/user/.gemini/antigravity-cli/brain/ses_agy_rec_01/green_leaf_icon_64_1798170054032.jpg).\n",
                 (19813, 1062),
                 Some((Some(89780), Some(0))),
                 None,

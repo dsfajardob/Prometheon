@@ -1318,6 +1318,7 @@ export const en = {
   'turn.recordOutput': 'Record output and complete',
   'turn.retry': 'Try again',
   'turn.retryFailed': 'The turn could not be retried.',
+  'turn.retryKeepsFiles': 'Try again continues from the files it already wrote.',
   'turn.review': 'Review',
   'turn.reviewQueue': 'Waiting for your review',
   'turn.reviewQueueHint': '↑/↓ or j/k, Enter to review',

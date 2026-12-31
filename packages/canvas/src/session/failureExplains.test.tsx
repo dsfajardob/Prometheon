@@ -71,11 +71,22 @@ describe('A failed session explains itself (1440x900)', () => {
     expect(onOpenStep).toHaveBeenCalledWith('trn_spec');
     // The main action is Home's own retry, in the same words as everywhere a step can be retried.
     expect(screen.getByTestId('session-failure-retry').textContent).toBe('Try again');
+    // No try of it was saved: Try again does not claim to keep files.
+    expect(screen.getByTestId('session-failure-retry').getAttribute('title')).toBeNull();
     fireEvent.click(screen.getByTestId('session-failure-retry'));
     await waitFor(() => { expect(retrySessionTurn).toHaveBeenCalledWith('ses_p', 'trn_spec'); });
     expect(container.innerHTML).not.toMatch(FORBIDDEN_CLASSES);
   });
 
+
+  it('Try again says it continues from the files the failed agent wrote only when they were kept', () => {
+    const kept = pepito();
+    const spec = kept.turns[0];
+    if (spec === undefined) throw new Error('no spec turn');
+    const session = { ...kept, turns: [{ ...spec, failure: { ...REFUSED, keeps_files: true } }, ...kept.turns.slice(1)] };
+    render(<SessionFailureBanner session={session} onOpenStep={vi.fn()} />);
+    expect(screen.getByTestId('session-failure-retry').getAttribute('title')).toBe('Try again continues from the files it already wrote.');
+  });
   it('the banner\'s Details close when another view of the session opens', () => {
     const { rerender } = render(<SessionFailureBanner session={pepito()} view="summary" onOpenStep={vi.fn()} />);
     fireEvent.click(screen.getByTestId('session-failure-banner-details-toggle'));

@@ -711,6 +711,8 @@ mod tests {
             declared_documents: &[],
             document_hashes: &hashes,
             yolo_enabled: true,
+            locked_documents: &[],
+            previous: None,
         };
         for (verdict, moves_on) in [("approved", true), ("rejected", false)] {
             let fail = |e| format!("{e:?}");

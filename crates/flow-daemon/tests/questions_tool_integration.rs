@@ -997,6 +997,7 @@ fn session_ctx(
         session_flow: None,
         folder_bases: Default::default(),
         art_direction: None,
+        earlier_tries: Default::default(),
     }
 }
 

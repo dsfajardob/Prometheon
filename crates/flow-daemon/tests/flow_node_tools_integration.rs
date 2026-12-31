@@ -450,6 +450,7 @@ async fn talk_line_nodes_get_the_tool_server_or_the_path_helper_and_others_neith
         session_flow: None,
         folder_bases: Default::default(),
         art_direction: None,
+        earlier_tries: Default::default(),
     };
     let started = daemon
         .state()
@@ -629,6 +630,7 @@ async fn pinned_context_files_reach_session_workers_not_trials() -> TestResult {
         round_report: None,
         folder_bases: Default::default(),
         art_direction: None,
+        earlier_tries: Default::default(),
     };
     let started = (daemon.state().run_manager)
         .start_run(RunLaunch::Graph {
