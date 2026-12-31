@@ -342,11 +342,12 @@ function TriesSection(props: {
                 <StatusIndicator shape={item.outcome === 'stopped' && open && asked ? 'waiting' : TRY_SHAPE[item.outcome]} />
                 <span className="sr-only">{status}</span>
               </span>
-              <span className={cn('shrink-0 text-xs', open ? 'font-medium text-foreground' : 'text-foreground/90')}>{t('inspect.try', { n, total: tries.length })}</span>
-              <span className="min-w-0 flex-1 truncate text-right text-2xs tabular-nums text-muted-foreground">{item.outcome === 'running' ? status : facts(item.durationMs, item.tokens)}</span>
+              {/* The row sets the colour (a look may colour a chosen row its own way); its parts only inherit it. */}
+              <span className={cn('shrink-0 text-xs', open && 'font-medium')}>{t('inspect.try', { n, total: tries.length })}</span>
+              <span className="min-w-0 flex-1 truncate text-right text-2xs tabular-nums opacity-70">{item.outcome === 'running' ? status : facts(item.durationMs, item.tokens)}</span>
             </>
           );
-          const rowClass = '-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left';
+          const rowClass = '-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left text-foreground';
           return (
             <li key={item.invocationId} data-testid={`invocation-try-${String(n)}`} data-open={open ? 'true' : 'false'} className="min-w-0">
               {open || onOpen === undefined ? (
@@ -355,7 +356,7 @@ function TriesSection(props: {
                 <button
                   type="button" {...part('row')} data-testid={`invocation-try-open-${String(n)}`}
                   onClick={(): void => { onOpen(item.invocationId); }}
-                  className={cn(rowClass, 'cursor-pointer transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45')}
+                  className={cn(rowClass, 'cursor-pointer transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45')}
                 >
                   {body}
                 </button>

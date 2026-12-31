@@ -142,6 +142,9 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('invocation-try-2').textContent).toContain('Try 2 of 2');
     expect(screen.getByTestId('invocation-try-2').getAttribute('data-open')).toBe('true');
     expect(screen.getByTestId('invocation-try-2').querySelector('[aria-current="true"]')).not.toBeNull();
+    // Seen in a look that inverts a chosen row: the row's parts set no colour of their own, so its text stays readable.
+    const openRow = screen.getByTestId('invocation-try-2').querySelector('[aria-current="true"]');
+    expect(Array.from(openRow?.querySelectorAll('span') ?? []).filter((el) => /\btext-(foreground|muted-foreground)\b/.test(el.className))).toEqual([]);
     expect(screen.getByTestId('invocation-try-2').querySelector('button')).toBeNull();
     expect(screen.getByTestId('invocation-try-1').textContent).toContain('Try 1 of 2');
     expect(screen.getByTestId('invocation-try-1').textContent).toContain('3.1s · 2,688 tokens');
