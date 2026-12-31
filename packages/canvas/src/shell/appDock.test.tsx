@@ -145,6 +145,9 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
     expect(homeBtn.getAttribute('data-state')).toContain('current');
     expect(homeBtn.getAttribute('data-state')).toContain('attention');
     expect(screen.getByTestId('nav-home-attention-count').textContent).toBe('1');
+    // A themable warning badge whose number reads in the foreground ink (the warning colour alone read 3-4:1).
+    expect(screen.getByTestId('nav-home-attention-count').getAttribute('data-part')).toBe('badge');
+    expect(screen.getByTestId('nav-home-attention-count').className).toContain('text-foreground');
     expect(screen.getByTestId('nav-watch-live-dot')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));

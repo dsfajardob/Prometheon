@@ -89,17 +89,17 @@ export function NavPrimaryItems(props: NavPrimaryItemsProps): ReactElement {
                   className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-status-warning ring-2 ring-sidebar"
                 />
               ) : placement === 'under' ? (
-                <span
+                <span {...part('badge', { tone: 'warning' })}
                   data-testid="nav-home-attention-count"
                   aria-label={t('shell.sidebar.needYou', { count: attentionCount })}
-                  className="absolute top-1 right-1 rounded-full bg-status-warning/16 px-1 py-0.5 text-4xs leading-none font-medium tabular-nums text-status-warning"
+                  className="absolute top-1 right-1 rounded-full bg-status-warning/16 px-1 py-0.5 text-4xs leading-none font-medium tabular-nums text-foreground ring-1 ring-inset ring-status-warning/60"
                 >
                   {String(attentionCount)}
                 </span>
               ) : (
-                <span
+                <span {...part('badge', { tone: 'warning' })}
                   data-testid="nav-home-attention-count"
-                  className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-status-warning"
+                  className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-foreground ring-1 ring-inset ring-status-warning/60"
                 >
                   {String(attentionCount)}
                 </span>
