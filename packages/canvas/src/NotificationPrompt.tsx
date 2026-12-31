@@ -10,7 +10,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AppSettingsState, NotificationPort } from '@prometheon/domain';
-import { Button, Protected, useI18n } from '@prometheon/ui';
+import { Button, Protected, part, useI18n } from '@prometheon/ui';
 
 /** How long a session must have run, seen from this page, before the question is asked. */
 export const NOTIFICATION_PROMPT_DELAY_MS = 60_000;
@@ -87,6 +87,7 @@ export function NotificationPrompt(props: NotificationPromptProps): ReactElement
     <div role="status" className="shrink-0" data-testid="notification-prompt-region">
       {shown ? (
         <div
+          {...part('alert', { tone: 'neutral' })}
           className="flex items-center gap-3 border-b border-border bg-muted py-1 pr-2 pl-4 text-xs text-foreground"
           data-testid="notification-prompt" onKeyDown={onKeyDown}
         >
