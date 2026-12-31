@@ -508,6 +508,11 @@ pub struct SessionCheckpoint {
     /// Why the attempt failed, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Why the attempt failed, as recorded when it failed: its kind, the CLI's own words, its
+    /// exit status and the last lines of its log. Missing on an attempt that did not fail, or
+    /// that failed before failures were recorded (its `error` then speaks).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<crate::FailureInfo>,
     /// What the verdict of a reviewing step's passing attempt said: `true` approves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verdict_approved: Option<bool>,
@@ -1463,7 +1468,7 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_nodes: Option<Vec<crate::ActiveNodeState>>,
     /// Why each card whose latest attempt failed did, by card id. Filled when the session is
-    /// read, from the cards' checkpoints; never stored.
+    /// read (and for "Needs you"), from the cards' checkpoints; never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_failures: Option<Box<BTreeMap<CardId, crate::FailureInfo>>>,
     pub turns: Vec<SessionTurn>,
@@ -1587,7 +1592,8 @@ pub struct AttentionItem {
     /// path to it. A session above that the list was not given (it ended) reads `…`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_path_titles: Option<Vec<String>>,
-    /// Why the turn failed, on a `FailedTurn` row of a turn that failed.
+    /// Why the turn failed, on a `FailedTurn` row of a turn that failed; why the card's work
+    /// failed, on a `BlockedCard` row of a card whose latest attempt failed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<crate::FailureInfo>,
 }

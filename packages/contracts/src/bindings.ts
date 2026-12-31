@@ -1307,7 +1307,10 @@ export type AttentionItem = {
 	 *  path to it. A session above that the list was not given (it ended) reads `…`.
 	 */
 	session_path_titles?: string[] | null,
-	/**  Why the turn failed, on a `FailedTurn` row of a turn that failed. */
+	/**
+	 *  Why the turn failed, on a `FailedTurn` row of a turn that failed; why the card's work
+	 *  failed, on a `BlockedCard` row of a card whose latest attempt failed.
+	 */
 	failure?: FailureInfo | null,
 };
 
@@ -11475,7 +11478,7 @@ export type Session = {
 	active_nodes?: ActiveNodeState[] | null,
 	/**
 	 *  Why each card whose latest attempt failed did, by card id. Filled when the session is
-	 *  read, from the cards' checkpoints; never stored.
+	 *  read (and for "Needs you"), from the cards' checkpoints; never stored.
 	 */
 	card_failures?: { [key in CardId]: FailureInfo } | null,
 	turns: SessionTurn[],
@@ -11683,6 +11686,12 @@ export type SessionCheckpoint = {
 	output_validation: OutputValidationRecord[],
 	/**  Why the attempt failed, when it did. */
 	error?: string | null,
+	/**
+	 *  Why the attempt failed, as recorded when it failed: its kind, the CLI's own words, its
+	 *  exit status and the last lines of its log. Missing on an attempt that did not fail, or
+	 *  that failed before failures were recorded (its `error` then speaks).
+	 */
+	failure?: FailureInfo | null,
 	/**  What the verdict of a reviewing step's passing attempt said: `true` approves. */
 	verdict_approved?: boolean | null,
 	/**  Why an attempt that runs again ended: its next attempt takes over its review gates. */

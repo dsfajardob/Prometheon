@@ -502,6 +502,13 @@ fn card_row(s: &Session, c: &SessionCard, taken: &BTreeSet<&CardId>) -> Option<A
     let mut item = row(id, kind, sentence, action, c.updated_at_utc_ms);
     item.card_id = Some(c.id.clone());
     item.card_code = Some(c.code.clone());
+    // A card its failed work left Blocked says why: its latest attempt's failure.
+    if kind == Kind::BlockedCard
+        && let Some(f) = (s.card_failures.as_deref()).and_then(|all| all.get(&c.id))
+    {
+        item.reason = reason(&f.summary);
+        item.failure = Some(f.clone());
+    }
     Some(of_session(item, s))
 }
 

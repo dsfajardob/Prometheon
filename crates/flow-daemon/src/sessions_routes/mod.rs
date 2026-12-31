@@ -46,6 +46,7 @@ pub(crate) use control::{
     open_gates_state, pause_inside, pause_session_as_coordinator, pause_with_parent, purge_session,
     resume_with_parent, stop_inside, stop_session_now_as, stop_with_parent, wake_driver,
 };
+pub(crate) use failures::card_failures;
 pub(crate) use launch::{
     ChildLaunch, attached_by_person, create_session_as, data_url_mime, decode_attachments,
     launch_session, load_launch_flow, preflight_session,
