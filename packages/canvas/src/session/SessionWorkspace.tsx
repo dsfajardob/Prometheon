@@ -300,6 +300,8 @@ function getSessionStatusDotClass(status: SessionStatus): string {
 
 /** What the page announces itself (the questions chip, a banner or a row): the header does not count it again. */
 const ANNOUNCED_ON_PAGE: ReadonlySet<AttentionKind> = new Set<AttentionKind>(['AgentQuestion', 'FailedTurn', 'SessionPaused', 'DeliveryWaiting', 'PictureWanted']);
+/** How many workspaces show each session now: its open card diff closes once none does. */
+const diffHolders = new Map<SessionId, number>();
 
 export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const {
@@ -864,10 +866,19 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const diffCard = openDiff?.sessionId === session.id ? session.cards.find((c) => c.id === openDiff.cardId) : undefined;
   const diffExpanded = diffCard !== undefined && openDiff?.expanded === true;
   const detailCardRecord = detailCard?.sessionId === session.id ? session.cards.find((c) => c.id === detailCard.cardId) : undefined;
-  // The open diff belongs to this session: leaving it, or showing another, closes it.
+  // The open diff belongs to this session: showing another closes it at once, leaving it a moment
+  // later, so StrictMode's rehearsal (cleanup and setup again at once) keeps a diff "Look" opened.
   useEffect(() => {
     const shown = session.id;
-    return (): void => { if (useSessionStore.getState().cardDiff?.sessionId === shown) useSessionStore.getState().closeCardDiff(); };
+    diffHolders.set(shown, (diffHolders.get(shown) ?? 0) + 1);
+    const open = useSessionStore.getState().cardDiff;
+    if (open !== null && open.sessionId !== shown && !diffHolders.has(open.sessionId)) useSessionStore.getState().closeCardDiff();
+    return (): void => {
+      const left = (diffHolders.get(shown) ?? 1) - 1;
+      if (left > 0) diffHolders.set(shown, left);
+      else diffHolders.delete(shown);
+      queueMicrotask(() => { if (!diffHolders.has(shown) && useSessionStore.getState().cardDiff?.sessionId === shown) useSessionStore.getState().closeCardDiff(); });
+    };
   }, [session.id]);
 
   // The inspector's "Helpers (sub-agents)" section: the run's sub-agent lanes, once one is known

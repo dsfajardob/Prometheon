@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react';
+import { StrictMode, useContext, useState } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import {
   act,
@@ -2118,6 +2118,21 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     expect(useSessionStore.getState().cardDiff).toBeNull();
     view.rerender(<Harness initialSessionId="ses_diff" initialTab="board" />);
     expect(screen.queryByTestId('card-diff-drawer')).toBeNull();
+  });
+
+  it('under StrictMode keeps the card panel "Look" opened just before the session, and closes it once the session is left', async () => {
+    // StrictMode reads the diff twice.
+    stubDaemon({ 'GET diff': [() => json(diffOf('head1')), () => json(diffOf('head1'))] });
+    useSessionStore.getState().setSessions([sessionWith(['fld_api'])]);
+    // Home's "Look" on a blocked card opens its panel, then the session (the dev server runs under StrictMode).
+    useSessionStore.getState().openCardDiff('ses_diff', 'crd_a');
+    const view = render(<StrictMode><Harness initialSessionId="ses_diff" initialTab="board" /></StrictMode>);
+    expect(await screen.findByLabelText('Viewed src/a.ts')).toBeTruthy();
+    await act(async () => { await Promise.resolve(); });
+    expect(useSessionStore.getState().cardDiff).toEqual({ sessionId: 'ses_diff', cardId: 'crd_a', expanded: false });
+    expect(screen.getByTestId('card-diff-drawer')).toBeTruthy();
+    view.unmount();
+    await waitFor(() => { expect(useSessionStore.getState().cardDiff).toBeNull(); });
   });
 });
 
