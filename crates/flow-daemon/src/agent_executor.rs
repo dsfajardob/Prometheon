@@ -402,8 +402,8 @@ fn replace_main_template(main: &mut Vec<ComposedPromptPart>, mut with: Vec<Compo
 }
 
 /// The template slots whose text a part of its own records: the session's context, pinned and
-/// plugin context, the files made before, the peers, the asset tools, the art direction and the
-/// card. A brief is one too when the prompt has its handoff part.
+/// plugin context, the files made before, the peers, the asset tools, the art direction, the
+/// Multi-agent line and the card. A brief is one too when the prompt has its handoff part.
 pub(crate) fn slot_recorded_apart(key: &str, has_brief_part: bool) -> bool {
     [
         SESSION_CONTEXT_VAR,
@@ -2384,6 +2384,12 @@ mod tests {
             .map(|p| p.content.as_str())
             .collect();
         assert_eq!(texts, ["Do the task", line.as_str()]);
+        // A consult that opens with the node's own words leaves every slot recorded apart
+        // empty, so it never carries the line (`consultations::standing_instructions`).
+        let mut own = vars.clone();
+        own.retain(|key, _| !slot_recorded_apart(key, true));
+        let consulted = flow_engine::project_rules::render_node_prompt(prompt_template, &own);
+        assert!(!consulted.contains(&line), "{consulted}");
         Ok(())
     }
 
