@@ -521,7 +521,7 @@ describe('ProjectsPage active project center panel & ProjectOverviewTab', () => 
     expect(screen.getByTestId('project-stat-failed').textContent).toBe('0');
 
     // 2. 30-day Dashboard BigNumbers + project-scoped /api/usage?project_id= totals
-    expect((await screen.findByTestId('big-tokens')).textContent).toContain('24,500');
+    expect((await screen.findByTestId('project-usage-tokens')).textContent).toContain('24,500');
     expect(await screen.findByTestId('project-usage-duration')).toBeTruthy();
     expect(screen.getByTestId('project-usage-duration').textContent).toBe('2m');
     expect(screen.getByTestId('project-usage-tool-calls').textContent).toBe('42');

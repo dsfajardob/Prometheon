@@ -3,6 +3,7 @@ import type { ReactElement } from 'react';
 import type {
   AgentId,
   AgentProfile,
+  DashboardResponse,
   DashboardRow,
   FlowGraph,
   HarnessOverview,
@@ -15,11 +16,12 @@ import type {
 } from '@prometheon/contracts';
 import {
   createUsageApiClient,
+  moneyFigureParts,
   projectRowSessions,
   tokensShownParts,
   useNavigationStore,
 } from '@prometheon/domain';
-import type { ProjectWorkspaceTab, UsageApiClient } from '@prometheon/domain';
+import type { FigureParts, ProjectWorkspaceTab, UsageApiClient } from '@prometheon/domain';
 import {
   Badge,
   Button,
@@ -38,7 +40,6 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
-import { BigNumbers, Disclosures, KpiRow } from '../dashboard/DashboardChartsAndKpis';
 import { figureText, moneyFiguresIn } from '../dashboard/consumptionWords';
 import {
   DashboardClientContext,
@@ -57,6 +58,9 @@ import {
 } from '../session/sessionFormatters';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { formatUtcTimestamp, getFolderAccessMeta } from '../workspace/shared';
+import type { MessageKey, StatTileTone } from '@prometheon/ui';
+import { UNKNOWN_FIGURE, countFigure, figureOfParts, figuresToDraw, moneyFigure, ratioFigure } from '../figureSignal';
+import type { Figure } from '../figureSignal';
 
 const THIRTY_DAYS_MS = 30 * 86_400_000;
 const OVERVIEW_SESSION_LIMIT = 6;
@@ -168,6 +172,59 @@ function useProjectUsageTotals(
   }, [resolvedClient, projectId]);
 
   return read?.projectId === projectId ? read.totals : null;
+}
+
+/** A metric tile before the quiet-number rule decides whether it is drawn. */
+interface OverviewTile {
+  readonly key: string;
+  readonly label: string;
+  readonly figure: Figure;
+  readonly value: string;
+  readonly valueTestId: string;
+  readonly tone?: StatTileTone | undefined;
+}
+
+/** The project's last 30 days in a fixed order: tokens, run time, tool calls, checked outputs, then money once priced. */
+function projectUsageTiles(
+  r: DashboardResponse | null,
+  usage: UsageTotals | null,
+  locale: Locale,
+  t: (key: MessageKey) => string,
+): readonly OverviewTile[] {
+  const ran = usage !== null && usage.invocations > 0 ? usage : null;
+  const tokens: FigureParts | null = r === null
+    ? null
+    : r.runs == null ? { kind: 'value', amount: r.tokens.current } : tokensShownParts(Math.round(r.tokens.current), r.runs, r.tokens_not_reported);
+  const money = r?.money == null ? null : moneyFigureParts(r.money, r.runs ?? 0);
+  const moneyWords = r?.money == null ? null : moneyFiguresIn(r.money, r.runs ?? 0, locale);
+  // An older daemon gives no money breakdown: whether a run was priced is unknown, so no money is drawn.
+  const moneyTile = (key: 'billed' | 'apiEquivalent', label: MessageKey): OverviewTile => ({
+    key, label: t(label), valueTestId: `project-usage-${key === 'billed' ? 'billed' : 'api-equivalent'}`,
+    figure: r === null || money === null ? UNKNOWN_FIGURE : moneyFigure(money[key], r.runs ?? 0),
+    value: moneyWords === null ? '' : moneyWords[key],
+  });
+  return [
+    {
+      key: 'tokens', label: t('dashboard.col.tokens'), valueTestId: 'project-usage-tokens',
+      figure: tokens === null ? UNKNOWN_FIGURE : figureOfParts(tokens),
+      value: tokens === null ? '' : figureText(tokens, locale, (n) => formatNumber(n, locale)),
+    },
+    {
+      key: 'duration', label: t('projectsPage.overview.duration'), valueTestId: 'project-usage-duration',
+      figure: ran === null ? UNKNOWN_FIGURE : countFigure(ran.duration_ms), value: formatDurationMs(ran?.duration_ms ?? 0, locale),
+    },
+    {
+      key: 'toolCalls', label: t('projectsPage.overview.toolCalls'), valueTestId: 'project-usage-tool-calls',
+      figure: ran === null ? UNKNOWN_FIGURE : countFigure(ran.tool_calls), value: formatNumber(ran?.tool_calls ?? 0, locale),
+    },
+    {
+      key: 'validOutputs', label: t('projectsPage.overview.validOutputs'), valueTestId: 'project-usage-valid-outputs',
+      figure: ran === null ? UNKNOWN_FIGURE : ratioFigure(ran.valid_outputs, ran.checked_outputs),
+      value: ran === null ? '' : `${formatNumber(ran.valid_outputs, locale)} / ${formatNumber(ran.checked_outputs, locale)}`,
+    },
+    moneyTile('billed', 'dashboard.col.billed'),
+    moneyTile('apiEquivalent', 'dashboard.col.apiEquivalent'),
+  ];
 }
 
 /**
@@ -447,6 +504,17 @@ export function ProjectOverviewTab(props: ProjectOverviewTabProps): ReactElement
 
   const linkedFolders = project.linked_folders;
 
+  // The metrics in fixed orders, by the quiet-number rule: nothing measured is drawn; a zero only
+  // beside a figure that says something; the rest (KPIs, deltas, what the sums leave out) is on the Dashboard.
+  const sessionTiles = figuresToDraw<OverviewTile>([
+    { key: 'needsYou', label: t('projectsPage.overview.needsYou'), figure: countFigure(sessionCounts.needsYou), value: formatNumber(sessionCounts.needsYou, locale), valueTestId: 'project-stat-needs-you', tone: sessionCounts.needsYou > 0 ? 'warning' : 'neutral' },
+    { key: 'running', label: t('projectsPage.overview.running'), figure: countFigure(sessionCounts.running), value: formatNumber(sessionCounts.running, locale), valueTestId: 'project-stat-running', tone: sessionCounts.running > 0 ? 'accent' : 'neutral' },
+    { key: 'failed', label: t('projectsPage.overview.failed'), figure: countFigure(sessionCounts.failed), value: formatNumber(sessionCounts.failed, locale), valueTestId: 'project-stat-failed', tone: sessionCounts.failed > 0 ? 'danger' : 'neutral' },
+    { key: 'completed', label: t('projectsPage.overview.completed'), figure: countFigure(sessionCounts.completed), value: formatNumber(sessionCounts.completed, locale), valueTestId: 'project-stat-completed', tone: sessionCounts.completed > 0 ? 'success' : 'neutral' },
+  ]);
+  const usageTiles = figuresToDraw<OverviewTile>(projectUsageTiles(projectDashboard, usageTotals, locale, t));
+  const measured = projectDashboard !== null || usageTotals !== null;
+
   return (
     <section
       data-testid="project-overview-tab"
@@ -478,80 +546,35 @@ export function ProjectOverviewTab(props: ProjectOverviewTabProps): ReactElement
             }
           />
 
-          <div
-            data-testid="project-overview-session-stats"
-            className="grid grid-cols-2 gap-3 sm:grid-cols-4"
-          >
-            <StatTile
-              label={t('projectsPage.overview.running')}
-              value={formatNumber(sessionCounts.running, locale)}
-              valueTestId="project-stat-running"
-              tone={sessionCounts.running > 0 ? 'accent' : 'neutral'}
-            />
-            <StatTile
-              label={t('projectsPage.overview.needsYou')}
-              value={formatNumber(sessionCounts.needsYou, locale)}
-              valueTestId="project-stat-needs-you"
-              tone={sessionCounts.needsYou > 0 ? 'warning' : 'neutral'}
-            />
-            <StatTile
-              label={t('projectsPage.overview.completed')}
-              value={formatNumber(sessionCounts.completed, locale)}
-              valueTestId="project-stat-completed"
-              tone={sessionCounts.completed > 0 ? 'success' : 'neutral'}
-            />
-            <StatTile
-              label={t('projectsPage.overview.failed')}
-              value={formatNumber(sessionCounts.failed, locale)}
-              valueTestId="project-stat-failed"
-              tone={sessionCounts.failed > 0 ? 'danger' : 'neutral'}
-            />
-          </div>
-
-          {projectDashboard !== null ? (
-            <div className="space-y-3">
-              <BigNumbers response={projectDashboard} />
-              <KpiRow kpis={projectDashboard.kpis} />
-              <Disclosures omitted={projectDashboard.omitted} />
+          {sessionTiles.length > 0 ? (
+            <div
+              data-testid="project-overview-session-stats"
+              className="grid grid-cols-2 gap-3 sm:grid-cols-4"
+            >
+              {sessionTiles.map((tile) => (
+                <StatTile key={tile.key} label={tile.label} value={tile.value} valueTestId={tile.valueTestId} tone={tile.tone} />
+              ))}
             </div>
-          ) : projectSessions.length === 0 ? (
+          ) : null}
+
+          {usageTiles.length > 0 ? (
+            <div
+              data-testid="project-overview-usage-totals"
+              className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3"
+            >
+              {usageTiles.map((tile) => (
+                <StatTile key={tile.key} label={tile.label} value={tile.value} valueTestId={tile.valueTestId} />
+              ))}
+            </div>
+          ) : null}
+
+          {sessionTiles.length === 0 && usageTiles.length === 0 && (projectSessions.length === 0 || measured) ? (
             <p
               data-testid="project-overview-no-metrics"
               className="text-xs text-muted-foreground"
             >
-              {t('projectsPage.overview.noMetricsYet')}
+              {t(projectSessions.length === 0 ? 'projectsPage.overview.noMetricsYet' : 'projectsPage.overview.nothingMeasured')}
             </p>
-          ) : null}
-
-          {usageTotals !== null && usageTotals.invocations > 0 ? (
-            <div
-              data-testid="project-overview-usage-totals"
-              className="grid grid-cols-1 gap-3 sm:grid-cols-3"
-            >
-              <StatTile
-                label={t('projectsPage.overview.duration')}
-                value={formatDurationMs(usageTotals.duration_ms, locale)}
-                valueTestId="project-usage-duration"
-              />
-              <StatTile
-                label={t('projectsPage.overview.toolCalls')}
-                value={
-                  usageTotals.tool_calls == null
-                    ? '—'
-                    : formatNumber(usageTotals.tool_calls, locale)
-                }
-                valueTestId="project-usage-tool-calls"
-              />
-              <StatTile
-                label={t('projectsPage.overview.validOutputs')}
-                value={
-                  usageTotals.checked_outputs > 0
-                    ? `${formatNumber(usageTotals.valid_outputs, locale)} / ${formatNumber(usageTotals.checked_outputs, locale)}`
-                    : '—'
-                }
-                valueTestId="project-usage-valid-outputs"
-              />
-            </div>
           ) : null}
         </section>
 
