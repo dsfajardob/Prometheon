@@ -103,6 +103,16 @@ describe('a running step that agents do', () => {
     expect(executeOrAdvanceTurn).toHaveBeenLastCalledWith(SESSION_ID, 'trn_code', expect.objectContaining({ label: 'Level map', kind: 'Text' }));
   });
 
+  it('says why Send waits: its title asks for a message until one is written', () => {
+    render(<TurnView {...VIEW} session={session([CODE])} selectedTurnId="trn_code" onSelectTurn={vi.fn()} />);
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send.hasAttribute('disabled')).toBe(true);
+    expect(send.getAttribute('title')).toBe('Write a message first');
+    fireEvent.change(screen.getByLabelText('Message to this turn'), { target: { value: 'Use the blue palette' } });
+    expect(send.hasAttribute('disabled')).toBe(false);
+    expect(send.getAttribute('title')).toBeNull();
+  });
+
   it('says "No output recorded" only once the step has ended with none', () => {
     const view = render(<TurnView {...VIEW} session={session([CODE])} selectedTurnId="trn_code" onSelectTurn={vi.fn()} />);
     expect(screen.queryByText('No output recorded for this turn.')).toBeNull();

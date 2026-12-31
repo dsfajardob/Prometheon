@@ -239,7 +239,7 @@ export function FlowCanvasHud(props: FlowCanvasHudProps): ReactElement {
             data-testid="flow-canvas-undo"
             disabled={!canUndo}
             aria-label={t('flowGraph.toolbar.undo')}
-            title={t('flowCanvas.undoTitle')}
+            title={canUndo ? t('flowCanvas.undoTitle') : t('flowCanvas.nothingToUndo')}
             onClick={onUndo}
             className={HUD_ICON_BUTTON_CLASS}
           >
@@ -252,7 +252,7 @@ export function FlowCanvasHud(props: FlowCanvasHudProps): ReactElement {
             data-testid="flow-canvas-redo"
             disabled={!canRedo}
             aria-label={t('flowGraph.toolbar.redo')}
-            title={t('flowGraph.toolbar.redoTitle')}
+            title={canRedo ? t('flowGraph.toolbar.redoTitle') : t('flowCanvas.nothingToRedo')}
             onClick={onRedo}
             className={HUD_ICON_BUTTON_CLASS}
           >

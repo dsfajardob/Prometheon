@@ -1381,6 +1381,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             type="submit"
             variant="secondary"
             disabled={messageText.trim().length === 0}
+            title={messageText.trim().length === 0 ? t('turn.messageEmpty') : undefined}
           >
             <Icon name="send" />
             {t('turn.send')}

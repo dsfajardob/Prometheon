@@ -1320,6 +1320,10 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
 
     expect(undoBtn.hasAttribute('disabled')).toBe(true);
     expect(redoBtn.hasAttribute('disabled')).toBe(true);
+    // Off, each says why.
+    expect(undoBtn.getAttribute('title')).toBe('Nothing to undo yet');
+    expect(redoBtn.getAttribute('title')).toBe('Nothing to redo');
+    expect(screen.getByTestId('toolbar-group-as-loop-btn').getAttribute('title')).toBe('Select agents of one step (Shift+click for more) to group them in a loop');
     expect(canvas.getAttribute('data-hide-talk-lines')).toBe('false');
     fireEvent.click(screen.getByTestId('flow-canvas-view-menu'));
     fireEvent.click(screen.getByTestId('toggle-talk-lines'));
