@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fixedPosition } from '../floating';
-import { ActionMenu, Dialog, bottomClearance, DialogContent, DialogTitle, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger } from '../ShadcnOverlays';
+import { ActionMenu, Dialog, bottomClearance, clearToasts, DialogContent, DialogTitle, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger, toast, Toaster } from '../ShadcnOverlays';
 
 // A stand-in for layout: the trigger sits where the session header puts it, and a `fixed` box is
 // drawn where its own style says, so a placement that counts an offset twice shows up as a number.
@@ -125,5 +125,22 @@ describe('boxes fixed to a bottom corner clear the dock', () => {
     expect(bottomClearance('dock', 'line')).toBe('calc(var(--dock-clearance) + var(--command-line-height) + 1rem)');
     expect(bottomClearance('topbar', 'line')).toBe('calc(var(--command-line-height) + 1rem)');
     expect(bottomClearance('sidebar', 'palette')).toBeUndefined();
+  });
+});
+
+describe('toasts say their tone by shape and keep their own ink', () => {
+  afterEach(() => { clearToasts(); });
+
+  it('draws a status glyph per tone and leaves the words the colour of the toast part', () => {
+    render(<Toaster />);
+    act(() => {
+      toast.success('Saved', { durationMs: 0 });
+      toast.error('Not saved', { description: 'The folder is gone', durationMs: 0 });
+    });
+    const glyphs = [...screen.getByTestId('prometheon-toaster').querySelectorAll('[data-part="status-glyph"]')];
+    expect(glyphs.map((g) => g.getAttribute('data-status'))).toEqual(['done', 'failed']);
+    const title = screen.getByText('Not saved');
+    expect(title.className).not.toMatch(/text-(popover-foreground|muted-foreground)/);
+    expect(screen.getByText('The folder is gone').className).not.toMatch(/text-(popover-foreground|muted-foreground)/);
   });
 });
