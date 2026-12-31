@@ -484,11 +484,14 @@ fn the_built_in_scope_locks_and_guards_and_the_canvas_keeps_the_host_sizes() -> 
         .pack
         .stylesheet;
     assert!(css.contains("@layer theme {\n:root, [data-protected=\"locked\"] {\n"));
-    assert!(css.contains(
-        "\n:root.dark, :root.dark [data-protected=\"locked\"], .dark[data-theme] {\n"
-    ));
+    assert!(
+        css.contains("\n:root.dark, :root.dark [data-protected=\"locked\"], .dark[data-theme] {\n")
+    );
     // Dark is the root's class: xyflow's `.react-flow.dark` must not take the built-in tokens.
-    assert!(!css.lines().any(|l| l.starts_with(".dark ") || l.starts_with(".dark,")));
+    assert!(
+        !css.lines()
+            .any(|l| l.starts_with(".dark ") || l.starts_with(".dark,"))
+    );
     for selector in [
         "[data-protected=\"guarded\"]",
         ":root.dark [data-protected=\"guarded\"]",
