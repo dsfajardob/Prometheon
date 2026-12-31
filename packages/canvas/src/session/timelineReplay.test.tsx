@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactElement } from 'react';
 import type { FlowConfigFile, ReplayFrame, SessionTimelineResponse, SessionViewProps, SubRunRecord } from '@prometheon/contracts';
-import { createSpec003ApiClient, replayStateAt, useSessionStore } from '@prometheon/domain';
+import { COORDINATOR_NODE_ID, createSpec003ApiClient, replayStateAt, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { ReplayView, replayOutputWords } from './ReplayView';
 import {
@@ -235,13 +235,23 @@ describe('Timeline and Replay (1440x900)', () => {
       launch_snapshot: { flow, skipped_step_ids: [], launched_at_utc_ms: T0 },
       turns: [makeTurn({ step_id: 'step_1', agents: [makeExec({ agent_id: 'agt_claude', agent_name: 'Claude Code' }), makeExec({ agent_id: 'agt_rev', agent_name: 'Reviewer' })] })],
     });
-    const lanes = { ...TIMELINE, arrows: [], lanes: [{ name: 'Worker Agent', spans: [{ kind: 'Work' as const, label: 'Run', start_utc_ms: T0 + 1_000, end_utc_ms: T0 + 4_000, open: false }] }] };
+    const lanes: SessionTimelineResponse = {
+      ...TIMELINE,
+      arrows: [{ thread_id: 'th_o', from_lane: 'Worker Agent', to_lane: COORDINATOR_NODE_ID, asked_at_utc_ms: T0 + 2_000, answered_at_utc_ms: T0 + 2_200, preview: 'Which colour?' }],
+      lanes: [
+        { name: 'Worker Agent', spans: [{ kind: 'Work', label: 'Run', start_utc_ms: T0 + 1_000, end_utc_ms: T0 + 4_000, open: false }] },
+        { name: COORDINATOR_NODE_ID, spans: [{ kind: 'QuestionAnswer', label: 'Answered', start_utc_ms: T0 + 2_000, end_utc_ms: T0 + 2_200, open: false }] },
+      ],
+    };
     useSessionStore.setState({ client: { ...createSpec003ApiClient('http://daemon.test'), getSessionTimeline: vi.fn(() => Promise.resolve(lanes)) } });
     render(<TimelineView {...viewProps} session={ran} />);
     await screen.findByTestId('timeline-span-Worker Agent:0');
     const rows = within(screen.getByTestId('timeline-table')).getAllByRole('rowheader').map((th) => th.textContent);
-    expect(rows).toEqual(['Worker Agent']);
+    // The orchestrator's runs carry an engine id; its lane is named in words.
+    expect(rows).toEqual(['Worker Agent', 'Orchestrator']);
     expect(screen.queryByText('Claude Code')).toBeNull();
+    expect(screen.getByTestId('timeline-arrow-th_o').getAttribute('aria-label')).toBe('Worker Agent asked Orchestrator: Which colour?');
+    expect(screen.getByTestId('session-view-timeline').textContent).not.toContain(COORDINATOR_NODE_ID);
     // An agent that has not worked yet keeps its empty line.
     expect(screen.getByText('Reviewer')).toBeTruthy();
   });
@@ -282,7 +292,9 @@ describe('Timeline and Replay (1440x900)', () => {
       replayOutputWords('{"deliverable":"agent-output.md","effort":null,"is_error":false,"mo'),
       replayOutputWords('{"model":"m","result":"Painted \\"it\\" well","usage":{"inp'),
       replayOutputWords('[1,2]'),
-    ]).toEqual(['First line', 'Made the page', 'Data · 3 fields', 'Data · 1 field', 'Data', 'Painted "it" well', 'List · 2 items']);
+      replayOutputWords('workspace'),
+      replayOutputWords('skipped'),
+    ]).toEqual(['First line', 'Made the page', 'Data · 3 fields', 'Data · 1 field', 'Data', 'Painted "it" well', 'List · 2 items', 'Its work in the project folder', 'Skipped']);
   });
 
   it('plays and pauses with Space only while the focus is in the replay and not on a control', async () => {

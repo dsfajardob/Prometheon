@@ -194,6 +194,9 @@ const SUMMARY_FIELD_RE = new RegExp(`"(?:${OUTPUT_SUMMARY_FIELDS.join('|')})"\\s
 export function replayOutputWords(preview: string): string {
   const firstLine = (text: string): string => text.trim().split(/\r?\n/u)[0] ?? '';
   const trimmed = preview.trim();
+  // The daemon's words for an output that is not text: the project folder, or nothing.
+  if (trimmed === 'workspace') return translate(getLocale(), 'replay.outputWorkspace');
+  if (trimmed === 'skipped') return translate(getLocale(), 'replay.outputSkipped');
   if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return firstLine(trimmed);
   let parsed: unknown;
   try {

@@ -4528,6 +4528,8 @@
   "replay.hint": "The session as it went, from what was stored. Nothing runs again. Space plays and pauses.",
   "replay.noCompleted": "No cards completed at this point in the replay.",
   "replay.noRuns": "No agent runs recorded yet.",
+  "replay.outputSkipped": "Skipped",
+  "replay.outputWorkspace": "Its work in the project folder",
   "replay.outputs": "{n} outputs",
   "replay.outputsSoFar": "Outputs so far",
   "replay.play": "Play",

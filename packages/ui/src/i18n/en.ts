@@ -2167,6 +2167,8 @@ export const en = {
   'replay.noCompleted': 'No cards completed at this point in the replay.',
   'replay.noRuns': 'No agent runs recorded yet.',
   'replay.outputs': '{n} outputs',
+  'replay.outputSkipped': 'Skipped',
+  'replay.outputWorkspace': 'Its work in the project folder',
   'replay.outputsSoFar': 'Outputs so far',
   'replay.play': 'Play',
   'replay.storedEvents': '{n} of {total} stored events · nothing runs again',

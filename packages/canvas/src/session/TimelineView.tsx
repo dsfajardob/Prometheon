@@ -15,7 +15,7 @@ import type {
   TurnAgentExecution,
 } from '@prometheon/contracts';
 import {
-  buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, useQuestionStore, useRunTelemetryStore, useSessionStore,
+  COORDINATOR_NODE_ID, buildSubRunTree, insideNotices, isActiveSubRunState, selectSessionQuestions, subRunStatus, useQuestionStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
 import type { InsideReadState, SubRunTreeNode } from '@prometheon/domain';
 import { Badge, Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
@@ -66,20 +66,23 @@ function markClass(mark: TimelineMark): string {
   }
 }
 
+const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
+/** A lane as people read it: the session's orchestrator works under an engine id, not a flow node. */
+const laneName = (name: string): string => (name === COORDINATOR_NODE_ID ? tr('glossary.orchestrator.label') : name);
+
 /** The bars to draw: the server's lanes when read (stored overrides kept), else the session's spans. */
 function displaySpans(session: Session, server: SessionTimelineResponse | null): readonly DisplaySpan[] {
-  if (server === null) return session.timeline;
+  if (server === null) return session.timeline.map((s) => (s.agent_name === COORDINATOR_NODE_ID ? { ...s, agent_name: laneName(s.agent_name) } : s));
   const stored = new Map(session.timeline.map((s) => [`${s.agent_name}|${s.kind}|${String(s.start_utc_ms)}`, s]));
   return server.lanes.flatMap((lane) => lane.spans.map((span, i) => ({
     ...span,
     id: `${lane.name}:${String(i)}`,
-    agent_name: lane.name,
+    agent_name: laneName(lane.name),
     override_audit: stored.get(`${lane.name}|${span.kind}|${String(span.start_utc_ms)}`)?.override_audit ?? null,
   })));
 }
-
-const ZOOM_LEVELS: readonly number[] = [0.5, 1, 2, 4];
-const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
 export interface TimelineActivityEntry {
   readonly id: string;
@@ -721,8 +724,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                 />
               ))}
               {(serverTimeline?.arrows ?? []).map((arrow) => {
-                const from = rowIndex(arrow.from_lane);
-                const to = rowIndex(arrow.to_lane);
+                const fromLane = laneName(arrow.from_lane);
+                const toLane = laneName(arrow.to_lane);
+                const from = rowIndex(fromLane);
+                const to = rowIndex(toLane);
                 if (from < 0 || to < 0 || from === to) return null;
                 const top = Math.min(from, to) * LANE_ROW_PX + LANE_ROW_PX / 2;
                 const height = Math.abs(to - from) * LANE_ROW_PX;
@@ -734,8 +739,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                     data-testid={`timeline-arrow-${arrow.thread_id}`}
                     data-direction={to > from ? 'down' : 'up'}
                     data-answered={answered ? 'true' : 'false'}
-                    aria-label={t('timeline.asked', { from: arrow.from_lane, to: arrow.to_lane, preview: arrow.preview })}
-                    title={t('timeline.asked', { from: arrow.from_lane, to: arrow.to_lane, preview: arrow.preview })}
+                    aria-label={t('timeline.asked', { from: fromLane, to: toLane, preview: arrow.preview })}
+                    title={t('timeline.asked', { from: fromLane, to: toLane, preview: arrow.preview })}
                     style={{ left: `${Math.max(0, Math.min(100, ((arrow.asked_at_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%`, top: `${String(top)}px`, height: `${String(height)}px` }}
                     className={`pointer-events-auto absolute w-0 border-l ${answered ? 'border-status-accent' : 'border-dashed border-status-accent'}`}
                   >
