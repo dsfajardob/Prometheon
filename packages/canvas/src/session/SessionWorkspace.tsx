@@ -120,6 +120,7 @@ import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDraft
 import { AnswerContext, type AnswerContextValue, invocationAsked } from './AnswerGatePanel';
 import { LiveActivityScope } from './LiveNodeBadge';
 import { useRunningInvocations } from './LiveActivityLine';
+import { SubagentPanel, useSubagentCounts } from './subagents';
 import { inspectedInvocationFacts } from './inspectorFacts';
 import { SessionTreeBreadcrumb } from './SessionTreeBreadcrumb';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
@@ -824,10 +825,20 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     return (): void => { if (useSessionStore.getState().cardDiff?.sessionId === shown) useSessionStore.getState().closeCardDiff(); };
   }, [session.id]);
 
-  // UIFIX-SUBAGENTS integration point: the inspector's "Helpers (sub-agents)" section. Mount the
-  // `SubagentPanel` of `./subagents/` here for `inspectedInvocationId` (session `session.id`);
-  // `undefined` leaves the section out.
-  const inspectorHelpers: ReactNode = undefined;
+  // The inspector's "Helpers (sub-agents)" section: the run's sub-agent lanes, once one is known
+  // (from its record, a read or its live frames); a run that started none leaves the section out.
+  const inspectedRecord = inspectedInvocationId === null ? undefined : resolvedInvocations.find((r) => r.id === inspectedInvocationId);
+  const inspectedRunning = inspectedInvocationId !== null && runningNow.some((r) => r.invocationId === inspectedInvocationId);
+  const inspectedSubagents = useSubagentCounts(
+    inspectedInvocationId,
+    inspectedRecord === undefined || inspectedRunning ? null : { count: inspectedRecord.sub_agent_count, failed: inspectedRecord.sub_agents_failed },
+  );
+  const inspectorHelpers: ReactNode = inspectedInvocationId !== null && inspectedSubagents !== null ? (
+    <SubagentPanel
+      key={inspectedInvocationId} sessionId={session.id} invocationId={inspectedInvocationId} running={inspectedRunning}
+      agentName={inspectedFacts?.context.agentName ?? t('insideRun.untitled')} heading={false} testId="inspector-subagents"
+    />
+  ) : undefined;
 
   const quietFieldClass =
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
