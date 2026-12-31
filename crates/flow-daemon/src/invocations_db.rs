@@ -254,6 +254,26 @@ impl WorkspaceDb {
         Ok(out)
     }
 
+    /// Adds `record` to the end of the stored output checks of invocation `invocation_id`
+    /// (masked like the others), so the run's Inspect shows it with them.
+    pub(crate) async fn add_output_check(
+        &self,
+        invocation_id: &str,
+        record: &flow_contracts::OutputValidationRecord,
+    ) -> Result<(), DaemonError> {
+        sqlx::query(
+            "UPDATE invocations SET output_validation_json = json_insert(
+                CASE WHEN json_valid(output_validation_json) THEN output_validation_json
+                     ELSE '[]' END, '$[#]', json(?1))
+             WHERE id = ?2",
+        )
+        .bind(json(record))
+        .bind(invocation_id)
+        .execute(self.pool())
+        .await?;
+        Ok(())
+    }
+
     /// How many consults the invocation `parent_invocation_id` has already made.
     pub async fn count_consults(&self, parent_invocation_id: &str) -> Result<u32, DaemonError> {
         let count: i64 = sqlx::query_scalar(
