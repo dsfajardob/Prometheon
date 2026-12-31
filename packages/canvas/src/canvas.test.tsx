@@ -1300,7 +1300,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId(`loop-package-grid-${loopNode!.id}`)).toBeTruthy();
   });
 
-  it('13) supports Undo and Redo via toolbar buttons and Ctrl+Shift+Z guarded by isEditableElementFocused, plus last-instance delete confirmation (1440x900)', () => {
+  it('13) supports Undo and Redo via the canvas HUD (each once: none in the toolbar) and Ctrl+Shift+Z guarded by isEditableElementFocused, plus last-instance delete confirmation (1440x900)', () => {
     const mockApi = createMockApiClient();
     render(
       <FlowWorkbench
@@ -1311,15 +1311,18 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     fireEvent.click(screen.getByTestId('flows-open-active-graph'));
 
-    const undoBtn = screen.getByTestId('toolbar-undo-btn');
-    const redoBtn = screen.getByTestId('toolbar-redo-btn');
-    const toggleTalkBtn = screen.getByTestId('toolbar-toggle-talk-lines');
+    // Undo, Redo, Fit and talk-line visibility live in the canvas HUD only, never twice.
+    for (const id of ['toolbar-undo-btn', 'toolbar-redo-btn', 'toolbar-fit-btn', 'toolbar-toggle-talk-lines']) expect(screen.queryByTestId(id)).toBeNull();
+    expect(screen.getAllByTestId('flow-canvas-fit-view')).toHaveLength(1);
+    const undoBtn = screen.getByTestId('flow-canvas-undo');
+    const redoBtn = screen.getByTestId('flow-canvas-redo');
     const canvas = screen.getByTestId('flow-canvas');
 
     expect(undoBtn.hasAttribute('disabled')).toBe(true);
     expect(redoBtn.hasAttribute('disabled')).toBe(true);
     expect(canvas.getAttribute('data-hide-talk-lines')).toBe('false');
-    fireEvent.click(toggleTalkBtn);
+    fireEvent.click(screen.getByTestId('flow-canvas-view-menu'));
+    fireEvent.click(screen.getByTestId('toggle-talk-lines'));
     expect(canvas.getAttribute('data-hide-talk-lines')).toBe('true');
 
     const initialCount = useFlowGraphStore.getState().nodes.length;
@@ -1335,7 +1338,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
     expect(undoBtn.hasAttribute('disabled')).toBe(false);
     expect(redoBtn.hasAttribute('disabled')).toBe(true);
 
-    // Toolbar Undo -> Redo
+    // HUD Undo -> Redo
     fireEvent.click(undoBtn);
     expect(useFlowGraphStore.getState().nodes).toHaveLength(initialCount);
     expect(redoBtn.hasAttribute('disabled')).toBe(false);

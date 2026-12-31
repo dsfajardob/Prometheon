@@ -56,6 +56,8 @@ export interface FlowCanvasHudProps {
   readonly hasOverlap: boolean;
   readonly canUndo: boolean;
   readonly onUndo: () => void;
+  readonly canRedo: boolean;
+  readonly onRedo: () => void;
   readonly onTidyLayout: () => void;
   readonly onFitView: () => void;
   readonly zoomPercent: number;
@@ -90,6 +92,8 @@ export function FlowCanvasHud(props: FlowCanvasHudProps): ReactElement {
     hasOverlap,
     canUndo,
     onUndo,
+    canRedo,
+    onRedo,
     onTidyLayout,
     onFitView,
     zoomPercent,
@@ -240,6 +244,19 @@ export function FlowCanvasHud(props: FlowCanvasHudProps): ReactElement {
             className={HUD_ICON_BUTTON_CLASS}
           >
             <Icon name="undo-2" className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+
+          <button
+            type="button"
+            {...part('button', { variant: 'ghost', size: 'icon-sm' })}
+            data-testid="flow-canvas-redo"
+            disabled={!canRedo}
+            aria-label={t('flowGraph.toolbar.redo')}
+            title={t('flowGraph.toolbar.redoTitle')}
+            onClick={onRedo}
+            className={HUD_ICON_BUTTON_CLASS}
+          >
+            <Icon name="redo-2" className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
 
           <button
