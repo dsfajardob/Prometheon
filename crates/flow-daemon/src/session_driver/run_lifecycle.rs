@@ -18,7 +18,7 @@ use flow_contracts::{
     TimelineSpanKind, TurnId, TurnOutputRecord, card_branch_name, documents_of_record_paths,
     generate_prefixed_ulid, now_utc_ms, session_branch_name, session_runtime::GateDecision,
 };
-use flow_contracts::{ContextNodeValue, StepInputDef};
+use flow_contracts::{ContextNodeValue, StepInputDef, TokenUsage};
 use flow_engine::{
     coordinator::continuations_restarting_with_loop,
     flow_context::context_snapshot,
@@ -2362,15 +2362,32 @@ impl Driver {
                     | NodeKind::SubFlow { .. } => None,
                 })
         };
-        let spent: Vec<_> = (details.nodes.iter())
-            .filter_map(|n| Some((agent_of(&n.node_id)?, n.token_usage)))
-            .collect();
         // What the CLIs reported, "not reported" kept (FTR-USAGE), from the run's usage records.
         let pool = self.store.db().pool();
         let run_id = &details.summary.run_id;
-        let reported: Vec<_> = (crate::usage_db::reported_by_node(pool, run_id).await)
-            .map_err(DaemonError::from)?
-            .into_iter()
+        let by_node =
+            (crate::usage_db::reported_by_node(pool, run_id).await).map_err(DaemonError::from)?;
+        // A node that failed after its CLI worked keeps no usage of its own: what its CLI
+        // reported is what the failure cost, and the turn and its agent count it.
+        let spent: Vec<_> = (details.nodes.iter())
+            .filter_map(|n| {
+                let agent = agent_of(&n.node_id)?;
+                let none = n.token_usage.input_tokens == 0 && n.token_usage.output_tokens == 0;
+                let failed = n.status != NodeRunStatus::Succeeded;
+                let cli = (by_node.iter())
+                    .find(|(id, _)| id == &n.node_id)
+                    .map(|(_, r)| r);
+                let used = match cli.filter(|_| none && failed) {
+                    Some(r) => TokenUsage {
+                        input_tokens: r.input_tokens.unwrap_or(0),
+                        output_tokens: r.output_tokens.unwrap_or(0),
+                    },
+                    None => n.token_usage,
+                };
+                Some((agent, used))
+            })
+            .collect();
+        let reported: Vec<_> = (by_node.into_iter())
             .filter_map(|(node, tokens)| Some((agent_of(&node)?, tokens)))
             .collect();
         let now = now_utc_ms();
