@@ -1739,6 +1739,59 @@ impl InvocationBridge {
         Ok(())
     }
 
+    /// Tells, as a warning, each of `declared` (the files the agent was asked to write) that
+    /// is not in `workdir` once its run ended well: on the run's output check, so its Inspect
+    /// shows it, and in its step's activity. It never fails the run nor changes its step.
+    async fn warn_missing_files(
+        &self,
+        snapshot: &AgentConfigFile,
+        workdir: &Path,
+        declared: Vec<String>,
+        result: &mut session_runtime::InvocationResult,
+    ) {
+        let agent = match snapshot.name.trim() {
+            "" => snapshot.agent_id.as_str(),
+            name => name,
+        };
+        let missing = missing_files(workdir, declared).await;
+        let findings = missing_file_findings(agent, &missing);
+        if findings.is_empty() {
+            return;
+        }
+        let kind = snapshot.output_contract.kind();
+        let record = OutputValidationRecord {
+            expected_kind: kind,
+            delivered_kind: Some(kind),
+            passed: true,
+            errors: findings.clone(),
+            attempt: NonZeroU32::MIN,
+        };
+        let db = self.store.db();
+        if let Err(err) = db.add_output_check(&result.invocation_id, &record).await {
+            tracing::warn!(error = %err, "the missing-file warning was not stored");
+        }
+        result.output_validation.push(record);
+        let Some(session) = self.session.as_ref() else {
+            return;
+        };
+        let turn_id = &session.turn_id;
+        let noted = crate::session_driver::edit_session(db, &session.session_id, None, |s| {
+            let Some(turn) = s.turns.iter_mut().find(|t| &t.id == turn_id) else {
+                return Ok(false);
+            };
+            let now = now_utc_ms();
+            for finding in &findings {
+                let item =
+                    crate::sessions_db::make_turn_activity_item(finding.message.clone(), now);
+                turn.activity.push(item);
+            }
+            Ok(true)
+        });
+        if let Err(err) = noted.await {
+            tracing::warn!(error = %err, "the missing-file warning was not put on its step");
+        }
+    }
+
     async fn finalize_execution_outcome(
         &self,
         node: &PlannedNode,
@@ -1935,6 +1988,7 @@ impl HarnessAdapter for InvocationBridge {
         let (workdir, node_id, iteration) =
             (req.workdir.clone(), req.node_id.clone(), req.iteration);
         let run_id = req.run_id.clone();
+        let declared = declared_files(&snapshot.output_contract, &req.output_globs);
         let prepared = Arc::new(PreparedRun {
             inner: Arc::clone(&self.runner.adapter),
             wired: !node.grants.tools.is_empty(),
@@ -1954,8 +2008,18 @@ impl HarnessAdapter for InvocationBridge {
             cancel,
             coordinator: None,
         };
-        let result = runner.run(&self.store, request).await;
+        let mut result = runner.run(&self.store, request).await;
         let outcome = prepared.outcome.lock().ok().and_then(|mut o| o.take());
+        // A run that ended well is told, as a warning, of each file it was asked to write and
+        // did not: its step's status is not changed by it.
+        let ended_well = result.error_class.is_none()
+            && outcome.as_ref().is_some_and(|o| {
+                o.exit_code == 0 && !matches!(o.quota_status, QuotaStatus::Exhausted { .. })
+            });
+        if ended_well {
+            self.warn_missing_files(&snapshot, &workdir, declared, &mut result)
+                .await;
+        }
         self.finalize_execution_outcome(
             node,
             &snapshot,
@@ -2092,6 +2156,62 @@ async fn hand_cas_pictures(
         *text = with_picture_paths(text, &shown);
     }
     Ok(media.read_only_dirs)
+}
+
+/// The files an agent node was asked to write: its agent's own text contract's expected files,
+/// then its node's output globs, each once.
+fn declared_files(own: &OutputContract, globs: &[String]) -> Vec<String> {
+    let expected = match own {
+        OutputContract::Text { expected_files } => expected_files.as_slice(),
+        OutputContract::Any
+        | OutputContract::Code { .. }
+        | OutputContract::Data { .. }
+        | OutputContract::Verdict
+        | OutputContract::Asset { .. }
+        | OutputContract::Cards { .. } => &[],
+    };
+    let mut out: Vec<String> = Vec::new();
+    for path in expected.iter().chain(globs).map(|p| p.trim()) {
+        if !path.is_empty() && !out.iter().any(|o| o == path) {
+            out.push(path.to_owned());
+        }
+    }
+    out
+}
+
+/// Those of `declared` (paths or globs) that match no real file in `workdir`. One that cannot
+/// be read as a glob is not counted: nothing can be said of it.
+async fn missing_files(workdir: &Path, declared: Vec<String>) -> Vec<String> {
+    if declared.is_empty() {
+        return declared;
+    }
+    let dir = workdir.to_path_buf();
+    let look = tokio::task::spawn_blocking(move || {
+        let found = |p: &String| {
+            flow_harnesses::runner::collect_output_globs(&dir, std::slice::from_ref(p), 1)
+                .map_or(true, |files| !files.is_empty())
+        };
+        declared.into_iter().filter(|p| !found(p)).collect()
+    });
+    look.await.unwrap_or_default()
+}
+
+/// The warning, in plain words, for each file `agent` was asked to write and did not.
+fn missing_file_findings(agent: &str, missing: &[String]) -> Vec<OutputFinding> {
+    let is_glob = |p: &str| p.contains(['*', '?', '[', '{']);
+    (missing.iter())
+        .map(|path| OutputFinding {
+            severity: FindingSeverity::Warning,
+            message: if is_glob(path) {
+                format!(
+                    "{agent} was asked to write files matching {path}, but none is in its work."
+                )
+            } else {
+                format!("{agent} was asked to write {path}, but the file is not in its work.")
+            },
+            path: None,
+        })
+        .collect()
 }
 
 /// Runs the node's own prepared command line (bound agent, library injection, local model
