@@ -3,7 +3,7 @@ import type { AgentProfile, FlowNode, HarnessOverview, NodeRunStatus, NodeRuntim
 import { flowNodeHarnessId } from '@prometheon/contracts';
 import { IdenticonAvatar, agentAvatarSrc, formatNumber, part, useAgentAvatarUrls, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { isMultiAgentWorker, multiAgentAvailability } from './MultiAgentControl';
+import { multiAgentAvailability, multiAgentReaches } from './MultiAgentControl';
 
 // The back of an agent node in the flow editor (UIFIX-FLIPED, decision 8): what matters about
 // this node, read-only. Its agent, what runs it, the first lines of its task, what it hands on,
@@ -118,7 +118,7 @@ export function AgentNodeBack(props: AgentNodeBackProps): ReactElement {
   const multiOn = (overrides?.multi_agent ?? patch?.multi_agent) === true && subAgents !== false;
   const multiText = availability.kind === 'unknown'
     ? null
-    : !isMultiAgentWorker(node, agents)
+    : !multiAgentReaches(node.ui_meta?.gate_role)
       ? t('nodes.back.notHere')
       : availability.kind === 'none'
         ? t('nodes.back.notOffered', { cli: availability.cli })
