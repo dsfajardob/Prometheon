@@ -5,14 +5,15 @@ import { Icon } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 /**
- * A page's nav item pressed. Home always leaves the open project; Projects pressed again from
- * inside a project goes back to the list of projects (it used to do nothing). A leave guard that
- * holds the page holds the rest too.
+ * A page's nav item pressed. Home always leaves the open project; pressed again, a page goes back
+ * to its first screen: Projects to the list of projects, Flows from a flow to the list of flows
+ * (both used to do nothing). A leave guard that holds the page holds the rest too.
  */
 export function goToNavPage(page: AppPage, openProject: (projectId: null) => void): void {
   const wasOn = useNavigationStore.getState().activePage === page;
   useNavigationStore.getState().setActivePage(page);
   if (useNavigationStore.getState().activePage !== page) return;
+  if (wasOn) useNavigationStore.getState().reselectPage();
   if (page === 'home' || (page === 'projects' && wasOn)) openProject(null);
 }
 

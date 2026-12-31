@@ -261,6 +261,13 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
       expect(mockApi.listFlowsMock).toHaveBeenCalledTimes(1);
     });
 
+    // Flows in the navigation, pressed from inside a flow, goes back to the list of flows.
+    fireEvent.click(screen.getByTestId('nav-item-flows'));
+    expect(await screen.findByTestId('flows-overview-page')).toBeTruthy();
+    expect(screen.queryByTestId('dedicated-flow-graph-view')).toBeNull();
+    fireEvent.click(screen.getByTestId('flows-open-active-graph'));
+    expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
+
     fireEvent.click(screen.getByTestId('back-to-flows-directory'));
     fireEvent.click(screen.getByTestId('open-created-flow-flow-saved-custom'));
     await waitFor(() => {
