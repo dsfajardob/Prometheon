@@ -411,6 +411,70 @@ describe('sessionRules pure analytics & turn helpers', () => {
     expect(pricedUsage.agents[1]).toMatchObject({ agentName: 'agt_chat', apiEquivalentUsd: 0.0009 });
     expect(pricedUsage.apiEquivalentUsd).toBeCloseTo(0.0069, 6);
   });
+
+  it('costs every try of a step, each recorded run on its own model, though the rows keep only the latest try (FINDINGS #42)', () => {
+    // The reviewer failed (900 in, 90 out) and ran again (300, 30); its row keeps the retry, the step both.
+    const turn = makeTurn({
+      id: 'trn_build',
+      tokens: { input_tokens: 1_300, output_tokens: 130 },
+      agents: [
+        makeExec({ agent_id: 'agt_writer', agent_name: 'Writer', model_label: 'm-cheap', tokens: { input_tokens: 100, output_tokens: 10 } }),
+        makeExec({ agent_id: 'agt_reviewer', agent_name: 'Reviewer', model_label: 'm-dear', tokens: { input_tokens: 300, output_tokens: 30 } }),
+      ],
+    });
+    const session = makeSession({ id: 'ses_retry', turns: [turn] });
+    // Prices that give each run a whole number of the cent hundredths a cost is rounded to.
+    const flat = (): { input: number; output: number } => ({ input: 100, output: 1_000 });
+    const at = (input: number, output: number): number => (input * 100 + output * 1_000) / 1_000_000;
+    // No record: the step's own tokens, shared as the rows are, are what is costed.
+    const shared = computeSessionUsage(session, flat);
+    expect([shared.inputTokens, shared.outputTokens]).toEqual([1_300, 130]);
+    expect(shared.apiEquivalentUsd).toBeCloseTo(at(1_300, 130), 8);
+    expect(shared.agents.map((a) => [a.agentName, a.inputTokens, a.outputTokens])).toEqual([['Writer', 325, 32], ['Reviewer', 975, 98]]);
+    expect(computeLast30DaysOverview([session], session.updated_at_utc_ms, flat).apiEquivalentUsd).toBeCloseTo(at(1_300, 130), 8);
+    // A single agent is costed the whole step.
+    const alone = makeSession({ turns: [makeTurn({ tokens: turn.tokens, agents: [makeExec({ tokens: { input_tokens: 300, output_tokens: 30 } })] })] });
+    expect(computeSessionUsage(alone, flat).apiEquivalentUsd).toBeCloseTo(at(1_300, 130), 8);
+
+    // With records: each run on its own model and CLI, the failed try and a consulted peer's answer included.
+    const run = (id: string, agent: string, model: string, input: number, output: number, extra: Partial<InvocationRecord> = {}): InvocationRecord => ({
+      id, run_id: 'run_1', node_id: `node-${agent}`, agent_id: agent, iteration: 1, is_demo: false, succeeded: true,
+      started_at_utc_ms: 1, duration_ms: 1_000, input_tokens: input, output_tokens: output, incomplete_metrics: false,
+      kind: 'work', session_id: 'ses_retry', turn_id: 'trn_build',
+      usage: [{ model, usage: { input_tokens: input, output_tokens: output }, cached_input_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 }],
+      ...extra,
+    });
+    const records = [
+      run('inv_w', 'agt_writer', 'm-cheap', 100, 10),
+      run('inv_r1', 'agt_reviewer', 'm-dear', 900, 90, { succeeded: false, error_class: 'internal_error' }),
+      run('inv_r2', 'agt_reviewer', 'm-moved', 300, 30, {
+        moved: { meant_harness_id: 'cli_a', meant_model: 'm-dear', harness_id: 'cli_b', model: 'm-moved', reason: 'rate_limit' },
+      }),
+      run('inv_ask', 'agt_peer', 'm-cheap', 40, 4, { kind: 'consult' }),
+    ];
+    const prices: Record<string, { input: number; output: number }> = { 'm-cheap': { input: 100, output: 200 }, 'm-dear': { input: 1_000, output: 2_000 } };
+    const priceOf = (r: { readonly model_label: string; readonly harness_id?: string }) =>
+      r.harness_id === 'cli_b' ? { input: 500, output: 500 } : prices[r.model_label];
+    const roster: AgentProfile[] = [];
+    const usage = computeSessionUsage(session, priceOf, records, roster);
+    expect([usage.inputTokens, usage.outputTokens]).toEqual([1_340, 134]);
+    const writer = (100 * 100 + 10 * 200) / 1e6;
+    const reviewer = (900 * 1_000 + 90 * 2_000) / 1e6 + (300 * 500 + 30 * 500) / 1e6;
+    const peer = (40 * 100 + 4 * 200) / 1e6;
+    expect(usage.apiEquivalentUsd).toBeCloseTo(writer + reviewer + peer, 8);
+    expect(usage.agents.map((a) => [a.agentName, a.inputTokens, a.apiEquivalentUsd])).toEqual([
+      ['Writer', 100, expect.closeTo(writer, 8)],
+      ['Reviewer', 1_200, expect.closeTo(reviewer, 8)],
+      ['agt_peer', 40, expect.closeTo(peer, 8)],
+    ]);
+
+    // A step with no agent keeps its tokens and has no price, records or not.
+    const bare = makeSession({ turns: [makeTurn({ id: 'trn_build', tokens: { input_tokens: 500, output_tokens: 50 }, agents: [] })] });
+    for (const bareUsage of [computeSessionUsage(bare, flat), computeSessionUsage(bare, flat, records)]) {
+      expect([bareUsage.inputTokens, bareUsage.outputTokens, bareUsage.apiEquivalentUsd]).toEqual([500, 50, null]);
+      expect(bareUsage.agents).toEqual([]);
+    }
+  });
 });
 
 describe('useSessionStore personalized turns, cards, and attention resolution', () => {

@@ -66,5 +66,7 @@ describe('model price lookup', () => {
     expect(priceOf({ agent_id: 'agt_b', model_label: 'shared-m' })).toEqual(B_PRICE);
     expect(priceOf({ agent_id: null, model_label: 'shared-m' })).toBeUndefined();
     expect(priceOf({ agent_id: 'agt_gone', model_label: 'shared-m' })).toBeUndefined();
+    // A run a fallback moved is priced on the CLI it ran on.
+    expect(priceOf({ agent_id: 'agt_a', model_label: 'shared-m', harness_id: 'HarnessB' })).toEqual(B_PRICE);
   });
 });
