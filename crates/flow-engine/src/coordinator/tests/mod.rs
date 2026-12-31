@@ -1,4 +1,5 @@
 mod breakpoints;
+mod conversation;
 mod execution;
 mod loops;
 mod session_controls;
