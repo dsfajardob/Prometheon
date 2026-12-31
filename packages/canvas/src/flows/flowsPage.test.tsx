@@ -935,18 +935,18 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       within(agentsPage).getByTestId('agent-card-agt_starter_qa').textContent,
     ).toContain('QA');
 
-    // Open Nano Banana Artist into InsideAgentEditor and run /status and /usage
+    // Open Nano Banana Artist into InsideAgentEditor: /compact lives in the CLI, /usage runs
     fireEvent.click(
       within(agentsPage).getByRole('button', { name: 'Nano Banana Artist' }),
     );
     expect(screen.getByTestId('inside-agent-editor')).toBeTruthy();
 
     await waitFor(() => {
-      expect(screen.getByTestId('harness-cmd-info-/status').textContent).toContain(
-        'Inspect active Antigravity workspace',
+      expect(screen.getByTestId('harness-cmd-info-/compact').textContent).toContain(
+        'Summarize the conversation to free context',
       );
     });
-    expect(screen.queryByTestId('harness-cmd-/status')).toBeNull();
+    expect(screen.queryByTestId('harness-cmd-/compact')).toBeNull();
 
     fireEvent.click(screen.getByTestId('harness-cmd-/usage'));
     await waitFor(() => {

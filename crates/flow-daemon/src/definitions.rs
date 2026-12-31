@@ -1490,12 +1490,12 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let loaded = load_harness_definitions(None);
         let expected = [
-            ("ClaudeCode", "ClaudeCodeHarness", "claude", "", 0, 7),
-            ("Codex", "CodexHarness", "codex", "", 0, 6),
-            ("Antigravity", "AntigravityHarness", "agy", "", 0, 7),
-            ("Pi", "PiHarness", "pi", "", 0, 7),
+            ("ClaudeCode", "ClaudeCodeHarness", "claude", "", 0, 11),
+            ("Codex", "CodexHarness", "codex", "", 0, 12),
+            ("Antigravity", "AntigravityHarness", "agy", "", 0, 12),
+            ("Pi", "PiHarness", "pi", "", 0, 10),
             ("Hermes", "HermesHarness", "hermes", "hermes-default", 2, 3),
-            ("OpenCode", "OpenCodeHarness", "opencode", "", 0, 5),
+            ("OpenCode", "OpenCodeHarness", "opencode", "", 0, 8),
         ];
         assert_eq!(loaded.len(), expected.len());
 
@@ -1576,9 +1576,8 @@ mod tests {
             for cmd in &entry.definition.commands {
                 let expected_parser = match (id, cmd.command.as_str()) {
                     ("Antigravity" | "ClaudeCode" | "Codex", "/usage") => Some("usage"),
-                    ("Antigravity" | "ClaudeCode" | "Codex" | "OpenCode" | "Pi", "/models") => {
-                        Some("models")
-                    }
+                    ("Antigravity" | "OpenCode" | "Pi", "/models")
+                    | ("ClaudeCode" | "Codex", "/model") => Some("models"),
                     ("Pi", "/login") => Some("auth"),
                     _ => None,
                 };
@@ -1591,11 +1590,19 @@ mod tests {
                 let expected_args: Option<&[&str]> = match (id, cmd.command.as_str()) {
                     ("Antigravity", "/usage") => Some(&["usage", "--json"]),
                     ("Antigravity", "/models") => Some(&["models"]),
-                    ("ClaudeCode", "/usage" | "/models") => Some(claude_stdio_args),
-                    ("Codex", "/usage" | "/models") => Some(&["app-server", "--stdio"]),
+                    ("Antigravity", "/mcp") => Some(&["mcp", "list"]),
+                    ("Antigravity", "/plugin") => Some(&["plugin", "list"]),
+                    ("ClaudeCode", "/usage" | "/model") => Some(claude_stdio_args),
+                    ("ClaudeCode" | "Codex", "/doctor") => Some(&["doctor"]),
+                    ("ClaudeCode", "/status") => Some(&["auth", "status"]),
+                    ("Codex", "/usage" | "/model") => Some(&["app-server", "--stdio"]),
+                    ("Codex", "/features") => Some(&["features", "list"]),
                     ("OpenCode", "/models") => Some(&["models", "--standalone"]),
+                    ("OpenCode", "/agents") => Some(&["debug", "agents"]),
+                    ("OpenCode", "/stats") => Some(&["stats"]),
                     ("Pi", "/login") => Some(&["auth", "check", "--json", "--no-refresh"]),
                     ("Pi", "/models") => Some(&["--list-models"]),
+                    ("Pi", "/list") => Some(&["list"]),
                     _ => None,
                 };
                 assert_eq!(
@@ -1691,7 +1698,7 @@ mod tests {
         assert_eq!(usage.label, "Custom Quota");
         assert_eq!(
             usage.description,
-            "Show current Claude subscription usage and rolling limits"
+            "How much of your Claude plan is used, per rolling window"
         );
         assert!(usage.args.is_some());
 
@@ -1719,7 +1726,11 @@ mod tests {
         assert_eq!(val["billing_mode"], "plan");
         assert_eq!(val["x_meta"]["owner"], "team-a");
         assert_eq!(val["models"][0]["context_window"], 1_000_000);
-        assert_eq!(val["commands"][1]["x_cmd_tag"], true);
+        let usage_json = val["commands"]
+            .as_array()
+            .and_then(|commands| commands.iter().find(|c| c["command"] == "/usage"))
+            .ok_or("missing /usage after the round trip")?;
+        assert_eq!(usage_json["x_cmd_tag"], true);
         Ok(())
     }
 

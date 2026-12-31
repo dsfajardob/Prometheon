@@ -4,7 +4,7 @@ import type {
   AgentId, AgentMessageRecord, CardId, ConversationRecord, NodeId, SessionId, TurnAgentExecution, TurnId,
 } from '@prometheon/contracts';
 import type { ConversationsApiClient, ConversationsListing } from '@prometheon/domain';
-import { Badge, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -20,20 +20,23 @@ export interface ConversationsScope {
   readonly cardId?: CardId | undefined;
 }
 
-/** Loads the consultations of a scope, refreshing while `live`; `null` until loaded or without a client. */
-export function useConversations(scope: ConversationsScope | null, live: boolean): ConversationsListing | null {
+/**
+ * Loads the consultations of a scope, refreshing while `live`; `null` until loaded or without a
+ * client. A new `refreshKey` reads it again at once (a consult frame went by).
+ */
+export function useConversations(scope: ConversationsScope | null, live: boolean, refreshKey?: number): ConversationsListing | null {
   const client = useContext(ConversationsClientContext);
   const sessionId = scope?.sessionId;
   const turnId = scope?.turnId;
   const cardId = scope?.cardId;
   const key = `${client === null ? '' : 'client'}|${sessionId ?? ''}|${turnId ?? ''}|${cardId ?? ''}`;
-  const [loaded, setLoaded] = useState<{ readonly key: string; readonly listing: ConversationsListing } | null>(null);
+  const [loaded, setLoaded] = useState<{ readonly key: string; readonly listing: ConversationsListing; readonly read: number } | null>(null);
   useEffect(() => {
     if (client === null || sessionId === undefined) return undefined;
     let cancelled = false;
     const load = (): void => {
       client.listConversations({ sessionId, turnId, cardId }).then(
-        (listing) => { if (!cancelled) setLoaded({ key, listing }); },
+        (listing) => { if (!cancelled) setLoaded({ key, listing, read: refreshKey ?? 0 }); },
         () => { /* A failed read leaves the last listing in place. */ },
       );
     };
@@ -43,7 +46,7 @@ export function useConversations(scope: ConversationsScope | null, live: boolean
       cancelled = true;
       if (timer !== null) clearInterval(timer);
     };
-  }, [client, key, sessionId, turnId, cardId, live]);
+  }, [client, key, sessionId, turnId, cardId, live, refreshKey]);
   return loaded !== null && loaded.key === key ? loaded.listing : null;
 }
 
@@ -131,60 +134,5 @@ export function ConversationCounter(props: { readonly conversation: Conversation
     >
       {`${String(conversation.used)}/${String(conversation.max_messages)}`}
     </span>
-  );
-}
-
-export interface ConversationThreadsPanelProps extends ConversationsScope {
-  readonly labelFor: ConversationLabeler;
-  readonly live: boolean;
-}
-
-/** The consultations agents held along talk lines, grouped by conversation and thread. */
-export function ConversationThreadsPanel(props: ConversationThreadsPanelProps): ReactElement | null {
-  const { labelFor, live, sessionId, turnId, cardId } = props;
-  useI18n();
-  const listing = useConversations({ sessionId, turnId, cardId }, live);
-  if (listing === null || listing.conversations.length === 0) return null;
-  const groups = groupConversationThreads(listing);
-  return (
-    <section data-testid="conversation-threads-panel" className="space-y-2">
-      <SectionHeading title={tr('conversations.title')} count={groups.length} />
-      <div className="space-y-1.5">
-        {groups.map(({ conversation, threads }) => (
-          <div
-            {...part('panel')}
-            key={conversation.id}
-            data-testid={`conversation-group-${conversation.id}`}
-            className="space-y-2 rounded-md bg-muted/50 px-3.5 py-2.5 text-xs"
-          >
-            <div className="flex items-center justify-between gap-2 text-2xs">
-              <span className="truncate font-medium text-secondary-foreground">
-                {tr('conversations.pair', { from: labelFor(conversation, conversation.from_node), to: labelFor(conversation, conversation.to_node) })}
-              </span>
-              <span className="flex shrink-0 items-center gap-2">
-                {isConversationAtLimit(conversation) ? (
-                  <Badge tone="warning" testId={`conversation-limit-${conversation.id}`}>{tr('conversations.limit')}</Badge>
-                ) : null}
-                <ConversationCounter conversation={conversation} testId={`conversation-counter-${conversation.id}`} />
-              </span>
-            </div>
-            {threads.map((thread) => (
-              <div key={thread.threadId} data-testid={`conversation-thread-${thread.threadId}`} className="space-y-1 border-l border-border pl-3">
-                {thread.messages.map((message) => (
-                  <div key={message.id}>
-                    <div className="text-2xs text-muted-foreground">
-                      <span className="font-medium text-secondary-foreground">{labelFor(conversation, message.sender)}</span>
-                      {message.kind === 'question' ? tr('conversations.asked') : tr('conversations.answered')}
-                      <span className="font-medium text-secondary-foreground">{labelFor(conversation, message.recipient)}</span>
-                    </div>
-                    <p className="text-foreground">{message.content}</p>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </div>
-        ))}
-      </div>
-    </section>
   );
 }

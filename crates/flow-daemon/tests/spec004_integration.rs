@@ -192,7 +192,7 @@ async fn get_harnesses_returns_registry_order_overviews_with_detection_and_insta
         agy.descriptor
             .commands
             .iter()
-            .any(|c| c.command == "/status")
+            .any(|c| c.command == "/compact")
     );
     assert!(
         agy.descriptor
@@ -770,7 +770,7 @@ async fn harness_commands_route_runs_fake_cli_and_refuses_unlisted_or_interactiv
         ),
         (
             "/api/harnesses/Antigravity/commands",
-            "/status",
+            "/compact",
             StatusCode::UNPROCESSABLE_ENTITY,
             Some("interactive_only"),
         ),

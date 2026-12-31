@@ -221,9 +221,19 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
       'harness-command-/check',
       'harness-command-/status',
     ]);
-    expect(screen.getByTestId('harness-interactive-commands-hint').textContent).toBe(
-      "Commands without Run work only inside the CLI's interactive session.",
-    );
+    // The heading counts what answers here; the rest is one quiet line, described on request.
+    const commandsSection = screen.getByTestId('harness-section-commands');
+    expect(within(commandsSection).getByText('Answers here')).toBeTruthy();
+    expect(within(commandsSection).getAllByRole('listitem')).toHaveLength(1);
+    const inside = screen.getByTestId('harness-inside-cli');
+    expect(inside.textContent).toContain('Inside the CLI');
+    expect(inside.textContent).toContain('/status');
+    const toggle = screen.getByTestId('harness-inside-cli-toggle');
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('harness-inside-cli-details')).toBeNull();
+    fireEvent.click(toggle);
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByTestId('harness-inside-cli-details').textContent).toContain('Inspect active session status');
     const statusRow = screen.getByTestId('harness-command-/status');
     expect(statusRow.textContent).not.toContain('Interactive session only');
     expect(within(statusRow).queryByRole('button')).toBeNull();
@@ -516,6 +526,45 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
       expect(screen.getByTestId(`harness-command-raw-${c.command}`).textContent).toBe(c.report.raw);
       unmount();
     }
+  });
+
+  it('says how each CLI runs several agents at once, what a terminal answers, and what the daemon adds when it says so', () => {
+    const runCommand = vi.fn<(command: string) => Promise<HarnessCommandReport>>();
+    const { rerender } = render(
+      <HarnessScreenShell overview={makeAntigravityOverview(true)} plugin={defaultHarnessScreenPlugin} runCommand={runCommand} />,
+    );
+    expect(screen.getByTestId('harness-several-agents').textContent).toContain(
+      'Antigravity is asked to use its sub-agents. Its /swarm needs one recorded run first.',
+    );
+    // Print-mode answers are text to copy: no Run button for them.
+    expect(screen.getByTestId('harness-in-terminal').textContent).toContain('agy -p "/quota"');
+    expect(screen.queryByTestId('harness-command-run-/quota')).toBeNull();
+
+    // When the CLI's class has a Multi-agent way, the page quotes the line it adds to a task.
+    const base = makeDefaultOverview();
+    const withWay: HarnessOverview = {
+      ...base,
+      descriptor: { ...base.descriptor, multi_agent: { prompt_line: 'Split the work between sub-agents.', quota_heavy: true } },
+    };
+    rerender(<HarnessScreenShell overview={withWay} plugin={defaultHarnessScreenPlugin} runCommand={runCommand} />);
+    const several = screen.getByTestId('harness-several-agents').textContent;
+    expect(several).toContain('Claude Code starts sub-agents when the task asks in words');
+    expect(several).toContain('With Multi-agent on, each task also says: "Split the work between sub-agents."');
+    expect(several).toContain('This uses quota faster.');
+    expect(screen.queryByTestId('harness-in-terminal')).toBeNull();
+
+    // A CLI this page knows nothing about, with nothing served: no line, and nothing answers here.
+    const unknown: HarnessOverview = {
+      ...makeDefaultOverview(),
+      descriptor: {
+        ...makeDefaultOverview().descriptor,
+        harness_id: 'Hermes',
+        commands: [{ command: '/status', label: 'Status', description: 'Session status', cli_args_preview: '/status', args: null, output_parser: null }],
+      },
+    };
+    rerender(<HarnessScreenShell overview={unknown} plugin={defaultHarnessScreenPlugin} runCommand={runCommand} />);
+    expect(screen.queryByTestId('harness-several-agents')).toBeNull();
+    expect(screen.getByTestId('harness-answers-none').textContent).toBe("None of this CLI's commands runs without its own terminal.");
   });
 
   it('shows the daemon checked-version notice without disabling Run', async () => {

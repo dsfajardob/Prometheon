@@ -17,9 +17,10 @@ import type {
 import { buildSubRunTree, invocationTotal, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
-import { Button, DrawerLayer, DrawerShell, Icon, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Button, DrawerLayer, DrawerShell, Icon, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
+import { buildConversationLabeler, conversationAgentOf, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
+import { AgentFace } from './talk/AgentFace';
 import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
 import { ScreenshotGallery } from './ScreenshotGallery';
 import { OfflineGuard } from '../ConnectionStatusStrip';
@@ -301,7 +302,7 @@ function ConversationTab(props: { readonly session: Session; readonly card: Sess
         const name = labelFor(conversation, message.sender);
         return (
           <li key={message.id} data-testid={`card-detail-message-${message.id}`} className="flex items-start gap-2">
-            <IdenticonAvatar seed={message.sender} name={name} size={20} />
+            <AgentFace agentId={conversationAgentOf(conversation, message.sender) ?? undefined} name={name} size={20} />
             <span className="min-w-0 flex-1">
               <span className="block text-2xs text-muted-foreground">
                 <span className="font-medium text-secondary-foreground">{name}</span>
