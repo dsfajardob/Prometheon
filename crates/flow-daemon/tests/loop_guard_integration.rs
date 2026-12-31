@@ -103,6 +103,7 @@ impl HarnessRegistry for Registry {
     fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
         let backend = self.get(id)?;
         Some(HarnessDescriptor {
+            multi_agent: None,
             harness_id: id.clone(),
             harness_class: "FakeHarness".into(),
             display_name: "Fake".into(),

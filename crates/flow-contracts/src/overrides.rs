@@ -65,6 +65,11 @@ pub struct AgentOverride {
     pub tools: Option<ToolPermissions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_agents: Option<bool>,
+    /// The node's Multi-agent switch: ask the CLI to split the task between several agents
+    /// of its own, worded by its `MultiAgentWay`. `None`: the layer below decides (off at the
+    /// bottom). Never applies to a CLI with no way, nor when `sub_agents` is off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_agent: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub items_added: Option<Vec<LibraryItemId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

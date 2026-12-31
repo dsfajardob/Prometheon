@@ -152,9 +152,9 @@ pub use harness::{
     AgentInvocation, ConversationMode, DiscoveredModels, EnvChanges, HarnessCapabilities,
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandReport, HarnessDescriptor,
     HarnessDetection, HarnessId, HarnessOverview, HarnessReportSection, HarnessStreamEvent,
-    InvocationPreview, InvocationPreviewRequest, LoginState, McpServerSpec, ProviderProbeBatch,
-    ReportFact, ReportMeter, ReportTone, RunHarnessCommandRequest, ScratchFile, StreamSource,
-    UnreportedTokens, UsageScope,
+    InvocationPreview, InvocationPreviewRequest, LoginState, McpServerSpec, MultiAgentWay,
+    ProviderProbeBatch, ReportFact, ReportMeter, ReportTone, RunHarnessCommandRequest, ScratchFile,
+    StreamSource, UnreportedTokens, UsageScope,
 };
 pub use inside::*;
 pub use invocations::*;

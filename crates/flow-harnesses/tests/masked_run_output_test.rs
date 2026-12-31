@@ -539,6 +539,7 @@ async fn masks_runner_error_lines_session_file_notes_returned_errors_and_daemon_
     ];
     let backend: Arc<dyn CliHarnessBackend> = Arc::new(RecordNoteHarness(sessions_dir));
     let desc = HarnessDescriptor {
+        multi_agent: None,
         harness_id: backend.harness_id(),
         harness_class: backend.class_name().to_owned(),
         display_name: backend.display_name().to_owned(),

@@ -60,6 +60,7 @@ struct RegisteredHarness {
 impl RegisteredHarness {
     fn from_backend(backend: Arc<dyn CliHarnessBackend>) -> Self {
         let descriptor = HarnessDescriptor {
+            multi_agent: backend.multi_agent_way(),
             harness_id: backend.harness_id(),
             harness_class: backend.class_name().to_owned(),
             display_name: backend.display_name().to_owned(),
@@ -203,6 +204,7 @@ impl DefaultHarnessRegistry {
                         }
                         let env_facts = def.env_facts();
                         let descriptor = HarnessDescriptor {
+                            multi_agent: backend.multi_agent_way(),
                             harness_id: id,
                             harness_class: backend.class_name().to_owned(),
                             display_name: def.display_name,

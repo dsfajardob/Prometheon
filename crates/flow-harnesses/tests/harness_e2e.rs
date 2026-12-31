@@ -482,6 +482,7 @@ impl HarnessRegistry for TestCleanEnvRegistry {
     }
     fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
         (id.as_str() == "TestCli").then(|| HarnessDescriptor {
+            multi_agent: None,
             harness_id: HarnessId::new("TestCli"),
             harness_class: "TestCleanEnvHarness".to_owned(),
             display_name: "Test CLI".to_owned(),
@@ -703,8 +704,10 @@ async fn e2e_dash_prefixed_prompt_arrives_as_prompt_across_harnesses()
         );
         assert_eq!(outcome.quota_status, QuotaStatus::Healthy);
         let deliverable = tokio::fs::read_to_string(workdir.join("deliverable.md")).await?;
+        // Whole, or as the last paragraph after the class's own first one (agy's git note).
         assert!(
-            deliverable.contains(&format!("- Prompt: {prompt}")),
+            deliverable.contains(&format!("- Prompt: {prompt}"))
+                || deliverable.contains(&format!("\n\n{prompt}\n")),
             "expected prompt '{prompt}' in deliverable for {label}, got:\n{deliverable}"
         );
     }

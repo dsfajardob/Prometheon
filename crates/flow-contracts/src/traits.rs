@@ -1063,6 +1063,13 @@ pub trait CliHarnessBackend: Send + Sync {
         Vec::new()
     }
 
+    /// How this CLI is asked to use several agents of its own for one task (the node's
+    /// Multi-agent switch), in the words its docs use. `None` (the default): it has no way,
+    /// and no switch is offered.
+    fn multi_agent_way(&self) -> Option<crate::MultiAgentWay> {
+        None
+    }
+
     /// Whether this class reads its CLI's sub-agents at all. `false` (the default): the CLI
     /// says nothing about them that the class understands, and a run of it shows "This CLI
     /// does not report its sub-agents" where their tree would be.

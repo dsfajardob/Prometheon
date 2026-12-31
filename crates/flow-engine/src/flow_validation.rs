@@ -1358,6 +1358,7 @@ mod tests {
 
     fn mk_harness(id: &str, model: &str, efforts: &[&str]) -> HarnessDescriptor {
         HarnessDescriptor {
+            multi_agent: None,
             harness_id: HarnessId::from(id),
             harness_class: format!("{id}Harness"),
             display_name: id.to_owned(),

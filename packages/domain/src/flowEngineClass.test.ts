@@ -1084,7 +1084,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     // Every nested value Required too: a field the parser drops fails the deep equality below.
     const overrides: Required<AgentOverride> = {
       provider: 'codex', model: 'gpt-5', effort: 'high', temperature: 0.2, system_prompt: 'Be brief.', main_prompt: 'Review it.',
-      tools: { read: true, edit: false, shell: true, web: false, library_item_ids: ['lib_a'] }, sub_agents: true,
+      tools: { read: true, edit: false, shell: true, web: false, library_item_ids: ['lib_a'] }, sub_agents: true, multi_agent: true,
       items_added: ['lib_b'], items_removed: ['lib_c'],
       budgets: { timeout_secs: 600, max_turns: 4, max_consults: 2 }, fallback_models: ['gpt-5-mini'],
       fallbacks: [{ harness_id: 'claude', model: 'sonnet', effort: 'low' }], fallback_when_judging: true, context_mode: 'fresh',

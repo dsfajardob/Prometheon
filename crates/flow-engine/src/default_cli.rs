@@ -92,6 +92,7 @@ pub(crate) mod tests {
 
     pub(crate) fn descriptor(id: &str, mcp: bool) -> HarnessDescriptor {
         HarnessDescriptor {
+            multi_agent: None,
             harness_id: HarnessId::from(id),
             harness_class: format!("{id}Harness"),
             display_name: id.to_owned(),

@@ -968,6 +968,7 @@ mod tests {
         map.insert(
             HarnessId::new("ClaudeCode"),
             HarnessDescriptor {
+                multi_agent: None,
                 harness_id: HarnessId::new("ClaudeCode"),
                 harness_class: "ClaudeCodeHarness".to_owned(),
                 display_name: "Claude Code".to_owned(),
