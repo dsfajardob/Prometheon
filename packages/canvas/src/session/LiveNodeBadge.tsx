@@ -78,7 +78,7 @@ export function LiveNodeBadge(props: LiveNodeBadgeProps): ReactElement | null {
   const state = view.state === null ? null : formatLiveStateLabel(view.state);
   const action = view.lastAction === null ? null : formatLastAction(view.lastAction);
   return (
-    <div data-testid={`graph-live-badge-${invocationId}`} className="mt-0.5 flex min-w-0 max-w-full items-center gap-1 text-4xs text-muted-foreground tabular-nums">
+    <div data-testid={`graph-live-badge-${invocationId}`} className="mt-0.5 flex min-w-0 max-w-full items-center gap-1 text-4xs text-current/70 tabular-nums">
       {view.limitRatio !== null ? (
         <LimitRing ratio={view.limitRatio} label={t(view.limitKind === null ? 'watch.limit' : LIMIT_WORDS[view.limitKind])} testId={`graph-live-ring-${invocationId}`} />
       ) : null}

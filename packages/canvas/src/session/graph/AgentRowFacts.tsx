@@ -42,7 +42,8 @@ export interface AgentRowFactsProps {
 /**
  * The lines of a Graph agent row under its name: the CLI, model and effort in mono with the time,
  * tokens and tries on the right (the model stays while it runs), and only while it runs a third
- * line with its state, elapsed time and last action. Plain muted text, no box.
+ * line with its state, elapsed time and last action. Plain text, no box: the row's own ink at 70%,
+ * so a theme that fills a selected row with its accent and accent ink keeps it readable.
  */
 export function AgentRowFacts(props: AgentRowFactsProps): ReactElement {
   const { facts, compact = false, live, testId } = props;
@@ -51,7 +52,7 @@ export function AgentRowFacts(props: AgentRowFactsProps): ReactElement {
   const figures = formatAgentRowFigures(facts, t);
   return (
     <>
-      <div data-testid={testId} className="mt-0.5 flex min-w-0 items-center justify-between gap-2 text-4xs text-muted-foreground">
+      <div data-testid={testId} className="mt-0.5 flex min-w-0 items-center justify-between gap-2 text-4xs text-current/70">
         <span data-testid={`${testId}-ids`} title={compact && figures.length > 0 ? `${ids} · ${figures}` : ids} className="min-w-0 truncate font-mono">{ids}</span>
         {!compact && figures.length > 0 ? <span data-testid={`${testId}-figures`} className="shrink-0 tabular-nums">{figures}</span> : null}
       </div>

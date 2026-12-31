@@ -973,7 +973,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           {ownFailure !== null ? (
             <FailureReasonLine failure={ownFailure} testId={`graph-agent-reason-${turn.id}-${agentKey}`} className="mt-0.5 text-4xs" />
           ) : failedAs === 'not_run' ? (
-            <span data-testid={`graph-agent-reason-${turn.id}-${agentKey}`} title={t('failure.agent.notRun')} className="mt-0.5 block truncate text-4xs text-muted-foreground">
+            <span data-testid={`graph-agent-reason-${turn.id}-${agentKey}`} title={t('failure.agent.notRun')} className="mt-0.5 block truncate text-4xs text-current/70">
               {t('failure.agent.notRunLabel')}
             </span>
           ) : null}
@@ -983,7 +983,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           ) : null}
           {working !== undefined ? renderActiveCards(working, `${turn.id}-${agentKey}`) : null}
           {queueAhead?.[agentKey] !== undefined ? (
-            <div data-testid={`graph-agent-queue-${turn.id}-${agentKey}`} className="mt-0.5 flex items-center gap-1 text-4xs text-muted-foreground">
+            <div data-testid={`graph-agent-queue-${turn.id}-${agentKey}`} className="mt-0.5 flex items-center gap-1 text-4xs text-current/70">
               <Icon name="clock" className="h-2.5 w-2.5 shrink-0" />
               <span className="truncate tabular-nums">{t('graph.queue', { n: queueAhead[agentKey] })}</span>
             </div>
@@ -1323,7 +1323,7 @@ function sentBackWords(times: number): string {
 function renderActiveCards(working: ActiveAgentCards, key: string): ReactElement {
   const more = working.cards.length - MAX_CARD_CHIPS;
   return (
-    <div data-testid={`graph-agent-cards-${key}`} className="mt-1 flex flex-wrap items-center gap-1 text-4xs text-muted-foreground">
+    <div data-testid={`graph-agent-cards-${key}`} className="mt-1 flex flex-wrap items-center gap-1 text-4xs text-current/70">
       <span data-testid={`graph-agent-card-count-${key}`}>
         <span className="tabular-nums">{trNow(working.cards.length === 1 ? 'graph.cards.one' : 'plan.chainCards', { n: working.cards.length })}</span>
       </span>
@@ -1332,7 +1332,7 @@ function renderActiveCards(working: ActiveAgentCards, key: string): ReactElement
           key={card.id}
           data-testid={`graph-card-chip-${card.code}`}
           title={`${card.code}${card.max_iterations > 1 ? trNow('graph.loopOf', { n: card.iteration, max: card.max_iterations }) : ''}${sentBackWords(card.sent_back_count)}`}
-          className="inline-flex items-center gap-0.5 rounded-sm bg-status-running/10 px-1 py-px font-mono tabular-nums text-card-foreground"
+          className="inline-flex items-center gap-0.5 rounded-sm bg-status-running/10 px-1 py-px font-mono tabular-nums text-current"
         >
           {card.code}{card.max_iterations > 1 ? ` ${String(card.iteration)}/${String(card.max_iterations)}` : ''}
           {card.sent_back_count > 0 ? (
