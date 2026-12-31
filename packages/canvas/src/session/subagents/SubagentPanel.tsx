@@ -176,8 +176,9 @@ function SubagentLane(props: {
         {line !== null ? (
           <span data-testid={`${testId}-line-${subRun.id}`} className={`block truncate text-2xs ${tone === 'failed' ? 'text-status-error' : 'text-muted-foreground'}`}>{line}</span>
         ) : null}
+        {/* No track: a theme's meter track would draw a rule under every lane; only the segment shows. */}
         {bar !== null ? (
-          <span {...part('meter', { variant: 'bar' })} aria-hidden="true" title={t('subagents.timeBar')} className="relative mt-1 block h-0.5">
+          <span aria-hidden="true" title={t('subagents.timeBar')} className="relative mt-1 block h-0.5">
             <span {...part('meter-fill', { variant: 'bar' })} data-testid={`${testId}-bar-${subRun.id}`} className={`absolute inset-y-0 rounded-full ${SUBAGENT_BAR[tone]}`} style={{ left: percent(Math.min(bar.left, 0.98)), width: percent(Math.min(bar.width, 1 - Math.min(bar.left, 0.98))) }} />
           </span>
         ) : null}

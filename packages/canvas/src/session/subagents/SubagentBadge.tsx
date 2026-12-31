@@ -30,13 +30,16 @@ export function SubagentBadge(props: SubagentBadgeProps): ReactElement {
   const { locale, t } = useI18n();
   const tone = countsTone(counts);
   const parts = subagentCountParts(locale, counts);
+  // A pressed chip wears the theme's own fill: its text keeps the chip's colour, never a tone over it.
+  const inherit = expanded && onToggle !== undefined;
+  const quiet = inherit ? 'opacity-60' : 'text-muted-foreground';
   const body = (
     <>
       <span aria-hidden="true" data-testid={`${testId}-dot`} data-tone={tone} className={`size-1.5 shrink-0 rounded-full ${SUBAGENT_DOT[tone]}`} />
       <span data-testid={`${testId}-count`} className="min-w-0 truncate tabular-nums">
         {parts.map((piece, i) => (
-          <span key={piece.tone} className={COUNT_PART_TEXT[piece.tone]}>
-            {i > 0 ? <span aria-hidden="true" className="text-muted-foreground">{' · '}</span> : null}{piece.text}
+          <span key={piece.tone} className={inherit ? undefined : COUNT_PART_TEXT[piece.tone]}>
+            {i > 0 ? <span aria-hidden="true" className={quiet}>{' · '}</span> : null}{piece.text}
           </span>
         ))}
       </span>
@@ -61,7 +64,7 @@ export function SubagentBadge(props: SubagentBadgeProps): ReactElement {
       className={cn(pill, 'nodrag cursor-pointer transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45', className)}
     >
       {body}
-      <Icon name="chevron-down" aria-hidden="true" className={`size-3 shrink-0 text-muted-foreground transition-transform ${expanded ? 'rotate-180' : ''}`} />
+      <Icon name="chevron-down" aria-hidden="true" className={`size-3 shrink-0 transition-transform ${quiet} ${expanded ? 'rotate-180' : ''}`} />
     </button>
   );
 }

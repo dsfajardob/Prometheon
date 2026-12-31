@@ -360,7 +360,8 @@ function TurnAgentRow(props: {
   return (
     <li className="border-t border-border py-2.5 text-xs first:border-t-0">
       <div className="flex items-center justify-between gap-4">
-        <div className="flex min-w-0 items-center gap-3">
+        {/* Its own width (only the note gives way), so the badge never runs into the facts on the right. */}
+        <div className="flex items-center gap-3">
           <span className="font-medium text-foreground">
             {exec.agent_name}
           </span>
