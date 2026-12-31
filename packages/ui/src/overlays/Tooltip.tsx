@@ -1,5 +1,6 @@
 import { createContext, useContext, useRef, useState } from 'react';
 import type { ReactElement, ReactNode, RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { cn } from '../classNames';
 import { useFloating } from '../floating';
 import { part } from '../theming/part';
@@ -74,7 +75,8 @@ export function TooltipContent(
   if (!open) {
     return null;
   }
-  return (
+  // Portaled: a clipping or transformed ancestor (a scroll area, a glass bar) never cuts it off.
+  const tip = (
     <span
       ref={floatingRef}
       style={style}
@@ -88,4 +90,5 @@ export function TooltipContent(
       {children}
     </span>
   );
+  return typeof document !== 'undefined' ? createPortal(tip, document.body) : tip;
 }

@@ -360,6 +360,7 @@ export type {
 
 // The theme contract in the components: part names, protected surfaces and icons (EPC-025).
 // Whole-module exports, so the tasks that fill these folders never edit this file.
+export { copyText } from './clipboard';
 export * from './theming';
 export * from './meters';
 export * from './effects';

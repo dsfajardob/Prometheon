@@ -38,6 +38,7 @@ import {
   Separator,
   SettingRow,
   StatTile,
+  copyText,
   formatNumber,
   getLocale,
   translate,
@@ -127,7 +128,7 @@ function PathRow(props: { readonly label: string; readonly description: string; 
   const { label, description, path, testId } = props;
   const { t } = useI18n();
   const copy = (): void => {
-    if (path !== null && navigator.clipboard !== undefined) void navigator.clipboard.writeText(path).catch((): void => undefined);
+    if (path !== null) void copyText(path);
   };
   return (
     <SettingRow label={label} description={description} source="app_default" testId={testId}>

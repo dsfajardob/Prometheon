@@ -222,6 +222,8 @@ export const en = {
   'ui.theme.option': '{theme} theme',
   'ui.theme.system': 'System',
   'ui.toast.dismiss': 'Dismiss notification',
+  'ui.copy.done': 'Copied',
+  'ui.copy.failed': 'This window did not allow copying. Select the text and copy it with the keyboard.',
   'ui.tokens.breakdown': 'Input: {input} | Output: {output} | Total: {total}',
   'ui.tokens.in': '{count} in',
   'ui.tokens.out': '{count} out',
