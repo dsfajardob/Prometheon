@@ -620,6 +620,7 @@ export function parseAgentOverride(value: unknown, field: string): AgentOverride
   if (rec['model'] !== undefined) out.model = expectNullableString(rec['model'], `${field}.model`);
   if (rec['temperature'] !== undefined) out.temperature = expectNullableNumber(rec['temperature'], `${field}.temperature`);
   if (rec['sub_agents'] !== undefined) out.sub_agents = expectNullableBoolean(rec['sub_agents'], `${field}.sub_agents`);
+  if (rec['multi_agent'] !== undefined) out.multi_agent = expectNullableBoolean(rec['multi_agent'], `${field}.multi_agent`);
   if (rec['items_added'] !== undefined) out.items_added = nullableStrings(rec['items_added'], `${field}.items_added`);
   if (rec['items_removed'] !== undefined) out.items_removed = nullableStrings(rec['items_removed'], `${field}.items_removed`);
   if (rec['fallbacks'] !== undefined) {

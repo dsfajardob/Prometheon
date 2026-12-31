@@ -445,6 +445,12 @@ export type AgentOverride = {
 	main_prompt?: string | null,
 	tools?: ToolPermissions | null,
 	sub_agents?: boolean | null,
+	/**
+	 *  The node's Multi-agent switch: ask the CLI to split the task between several agents
+	 *  of its own, worded by its `MultiAgentWay`. `None`: the layer below decides (off at the
+	 *  bottom). Never applies to a CLI with no way, nor when `sub_agents` is off.
+	 */
+	multi_agent?: boolean | null,
 	items_added?: LibraryItemId[] | null,
 	items_removed?: LibraryItemId[] | null,
 	budgets?: InvocationBudgets | null,
@@ -5707,6 +5713,12 @@ export type HarnessDescriptor = {
 	 *  loop guard. From the definition file.
 	 */
 	polling_tools?: string[],
+	/**
+	 *  How this CLI is asked to split one task between several agents of its own, from its
+	 *  class (`CliHarnessBackend::multi_agent_way`). `None`: the CLI has no way, and an agent
+	 *  on it shows no Multi-agent switch.
+	 */
+	multi_agent?: MultiAgentWay | null,
 };
 
 /**  What the daemon found on this computer for one harness. */
@@ -7223,6 +7235,21 @@ export type MoneyBreakdown = {
  *  this says.
  */
 export type MotionPreference = "system" | "reduced";
+
+/**
+ *  How a CLI is asked to use several agents of its own for one task (the node's Multi-agent
+ *  switch). The daemon adds `prompt_line` as the last part of a work run's prompt, so the
+ *  recorded prompt holds it; the class's command line does not change.
+ */
+export type MultiAgentWay = {
+	/**
+	 *  The sentence added to the task, in the words this CLI's docs use to ask for
+	 *  sub-agents. Sent to the CLI, so it is not translated.
+	 */
+	prompt_line: string,
+	/**  The CLI's own docs say this way spends the plan much faster than one agent. */
+	quota_heavy?: boolean,
+};
 
 /**  Request body to add a new draft inline review comment on a card's diff. */
 export type NewReviewComment = {

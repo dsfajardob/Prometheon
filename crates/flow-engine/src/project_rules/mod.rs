@@ -284,6 +284,7 @@ mod tests {
         let harness_id = HarnessId::new(provider);
         HarnessOverview {
             descriptor: HarnessDescriptor {
+                multi_agent: None,
                 harness_id: harness_id.clone(),
                 harness_class: format!("{provider}Harness"),
                 display_name: display_name.to_owned(),

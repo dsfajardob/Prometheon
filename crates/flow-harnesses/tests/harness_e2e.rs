@@ -482,6 +482,7 @@ impl HarnessRegistry for TestCleanEnvRegistry {
     }
     fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
         (id.as_str() == "TestCli").then(|| HarnessDescriptor {
+            multi_agent: None,
             harness_id: HarnessId::new("TestCli"),
             harness_class: "TestCleanEnvHarness".to_owned(),
             display_name: "Test CLI".to_owned(),
