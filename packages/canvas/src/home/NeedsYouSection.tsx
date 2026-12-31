@@ -2,6 +2,7 @@ import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   CardId,
+  FailureInfo,
   HarnessId,
   OpenGate,
   PluginHostRunsApi,
@@ -29,6 +30,7 @@ import {
 } from '@prometheon/domain';
 import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient, PluginHostApiClient } from '@prometheon/domain';
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, SectionHeading, formatNumber, formatRelativeTime, part, useI18n } from '@prometheon/ui';
+import { describeFailure } from '@prometheon/contracts';
 const LazyRunBatchCard = lazy(() => import('./LazyRunBatchCard'));
 import { resolveApiBaseUrl } from '../origin';
 import { rememberSession } from '../session/SessionTreeBreadcrumb';
@@ -46,6 +48,18 @@ export function useMinuteNow(): number {
 }
 
 /** How long ago, in the app's one wording ("3 hours ago"); a moment ahead of the clock is "now". */
+/** Why a failed step failed, as one plain line: what usually went wrong, then its own words. */
+function FailedBecause(props: { readonly failure: FailureInfo; readonly testId: string }): ReactElement {
+  const { t } = useI18n();
+  const described = describeFailure(props.failure);
+  return (
+    <p data-testid={props.testId} data-failure-kind={props.failure.kind} className="line-clamp-2 break-words text-xs">
+      <span className="text-status-error">{t(described.keys.title)}</span>
+      {described.said !== null ? <span className="text-muted-foreground"> · {described.said}</span> : null}
+    </p>
+  );
+}
+
 export function formatAge(atUtcMs: number, now: number): string {
   return formatRelativeTime(Math.min(atUtcMs, now), now);
 }
@@ -367,7 +381,9 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
         <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${quiet ? 'bg-status-idle' : dotClass(item.kind)}`} />
         <div className="min-w-0 flex-1 break-words">
           <p className={`text-mid ${quiet ? 'text-muted-foreground' : 'font-medium text-card-foreground'}`}>{item.sentence}</p>
-          {reason.length > 0 ? <p className="text-xs text-muted-foreground">{reason}</p> : null}
+          {item.failure != null ? (
+            <FailedBecause failure={item.failure} testId={`attention-item-reason-${item.id}`} />
+          ) : reason.length > 0 ? <p className="text-xs text-muted-foreground">{reason}</p> : null}
           <p className="text-xs text-muted-foreground">
             {where.map((seg) => `${seg} · `).join('')}
             <span className="tabular-nums">{formatAge(item.waiting_since_utc_ms, now)}</span>

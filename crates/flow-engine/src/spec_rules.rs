@@ -834,6 +834,7 @@ mod tests {
                     incomplete_metrics: false,
                     reported_tokens: None,
                     override_audit: None,
+                    failure: None,
                 })
                 .collect(),
             outputs: Vec::new(),
@@ -844,6 +845,7 @@ mod tests {
             spec_checks: None,
             spec_unchecked: None,
             card_progress: None,
+            failure: None,
         }
     }
 
@@ -960,6 +962,7 @@ mod tests {
             protected_documents: None,
             spec_unchecked: None,
             active_nodes: None,
+            card_failures: None,
             archived_at_utc_ms: None,
             deleted_at_utc_ms: None,
         }

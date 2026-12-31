@@ -4,6 +4,7 @@ import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
 import type {
   AgentProfile,
   BoardColumn,
+  FailureInfo,
   CardDependencyEdge,
   CardId,
   CardMoveReason,
@@ -52,7 +53,9 @@ import {
   DialogHeader,
   DialogTitle,
   DropdownMenuItem,
+  ErrorBanner,
   FIELD_CLASS,
+  FailureReasonLine,
   Icon,
   getLocale,
   part,
@@ -528,6 +531,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const client = useSessionStore((state) => state.client);
   const moves = useSessionStore((state) => state.cardMoves[session.id]);
   const cardsIndex = useMemo<BoardCardIndex>(() => buildBoardCardIndex(session.cards), [session.cards]);
+  const cardFailures: Readonly<Partial<Record<string, FailureInfo>>> = session.card_failures ?? {};
   const { hasRunCards, takenBackCards } = cardsIndex;
   const [testRunsState, setTestRunsState] = useState<{ readonly sessionId: SessionId; readonly updatedAt: number; readonly runs: readonly TestRunReport[] }>({ sessionId: session.id, updatedAt: 0, runs: [] });
   useEffect(() => {
@@ -896,26 +900,15 @@ export function BoardView(props: SessionViewProps): ReactElement {
       {backlogErrorLine('all')}
 
       {bannerMessage !== null ? (
-        <div
-          data-testid="board-error-banner"
-          className="flex items-center justify-between gap-3 rounded-md bg-status-error/10 px-3.5 py-2 text-xs text-status-error"
-        >
-          <div className="flex items-center gap-2">
-            <Icon name="alert-triangle" className="size-3.5 shrink-0 text-status-error" />
-            <span>{bannerMessage}</span>
-          </div>
-          <button
-            {...part('button', { variant: 'link', size: 'xs' })}
-            type="button"
-            data-testid="board-error-dismiss"
-            onClick={() => {
-              useSessionStore.getState().clearError();
-            }}
-            className="shrink-0 text-2xs font-medium text-status-error underline hover:opacity-80"
-          >
-            {t('ui.common.dismiss')}
-          </button>
-        </div>
+        <ErrorBanner
+          title={t('board.actionFailed')}
+          messages={[bannerMessage]}
+          onDismiss={() => {
+            useSessionStore.getState().clearError();
+          }}
+          testId="board-error-banner"
+          dismissTestId="board-error-dismiss"
+        />
       ) : null}
 
       {gateNotice !== null && sessionGates.some((g) => g.gate_id === gateNotice.gateId) ? (
@@ -1020,6 +1013,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                   const kindLabel = formatCardKindLabel(card.kind);
                   const isIntegration = card.kind === 'integration';
                   const cardTestRuns = testRunsByCardId.get(card.id) ?? [];
+                  const cardFailure = cardFailures[card.id];
                   const showMenu = card.column === 'Backlog'
                     ? !isChosen
                     : (card.column !== 'Done' && !isIntegration) || cardHasDiff(card);
@@ -1092,6 +1086,10 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         <p data-testid={`board-card-last-move-${card.code}`} className="mt-1.5 text-2xs leading-snug text-muted-foreground">
                           {moveReasonWords(reason)}{move?.comment != null ? ` · ${move.comment}` : ''}
                         </p>
+                      ) : null}
+                      {/* A card whose work failed says why, the whole reason on hover. */}
+                      {cardFailure !== undefined ? (
+                        <FailureReasonLine failure={cardFailure} testId={`board-card-failure-${card.code}`} className="mt-1.5" />
                       ) : null}
 
                       <div className="mt-2 flex flex-wrap gap-1">

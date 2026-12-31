@@ -110,6 +110,7 @@ pub(super) async fn with_stopped_by(
 ) -> Result<Session, DaemonError> {
     let checkpoints = store.db().list_checkpoints(&session.id).await?;
     fill_stopped_by(&mut session, &checkpoints);
+    super::failures::fill_failures(&mut session, &checkpoints);
     Box::pin(fill_card_work(store, &mut session, &checkpoints)).await?;
     Ok(crate::card_git::present_card_git(session))
 }
