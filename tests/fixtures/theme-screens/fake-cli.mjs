@@ -4,6 +4,9 @@
 // picks, per run, what the run does from the plan the seed wrote (THEME_SCREENS_PLAN): finish at
 // once, hold (stream the rule's log, then wait), ask the person one question, or fail; a chat
 // reply answers with its rule's text. `agy usage` prints the plan's quota windows.
+// A rule with `stream` (a file under tests/fixtures, e.g. streams/claude-sub-agents.script.jsonl)
+// plays that CLI output instead: `hold` plays it up to its `{"fake_cli":{"hold_here":true}}`
+// line and then waits, `finish` plays it whole (its own last line is the result).
 // Nothing here calls a real CLI or the network beyond the daemon's own tool address.
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
@@ -53,7 +56,13 @@ if (provider === 'agy' && argv[0] === 'usage') {
   const rule = plan.rules.find((r) => (r.node === undefined || r.node === node) && text.includes(r.match)) ?? { does: 'finish' };
   const log = plan.logs[rule.log ?? 'live_log'];
   const env = {};
-  if (rule.does === 'hold') {
+  const stream = rule.stream === undefined ? null : fs.readFileSync(path.join(HERE, '..', rule.stream), 'utf8').split('\n').filter((l) => l.trim() !== '');
+  if (stream !== null && rule.does === 'hold') {
+    const at = stream.findIndex((l) => l.includes('"hold_here"'));
+    env.FAKE_CLI_STREAM_SCRIPT = [...(at < 0 ? stream : stream.slice(0, at)), JSON.stringify({ fake_cli: { sleep_ms: plan.hold_ms } })].join('\n');
+  } else if (stream !== null) {
+    env.FAKE_CLI_STREAM_SCRIPT = stream.join('\n');
+  } else if (rule.does === 'hold') {
     // The quota line carries times of this run: left out where the terminal shows the raw lines.
     const lines = [
       ...(rule.quota === false ? [] : [JSON.stringify({ type: 'rate_limit_event', rate_limit_info: { status: 'allowed', unifiedWindows: plan.plan_windows } })]),

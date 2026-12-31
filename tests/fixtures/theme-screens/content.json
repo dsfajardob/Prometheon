@@ -1,5 +1,5 @@
 {
-  "about": "What the ten-screen capture shows (KIT-01, docs/plan/LINE-C-THEMES-BUILD.md §F.3, the screen table of docs/plan/themes/reviews/KIT-01.md). seed.mjs makes it through the public API with fake CLIs only, in two steps: the sessions of step 1 (Home, 01, nothing waiting), then those of step 2. Sessions are listed in the order they are made; Home shows the newest first. Times are offsets in minutes from the capture start, so every run shows the same clock. No personal data.",
+  "about": "What the ten-screen capture shows (KIT-01, docs/plan/LINE-C-THEMES-BUILD.md §F.3, the screen table of docs/plan/themes/reviews/KIT-01.md). seed.mjs makes it through the public API with fake CLIs only, in two steps: the sessions of step 1 (Home, 01, nothing waiting), then those of step 2. Sessions are listed in the order they are made; Home shows the newest first. Times are offsets in minutes from the capture start, so every run shows the same clock. No personal data. A third step, only when asked for (seed-step.mjs 3), adds two sessions whose agent starts three sub-agents (streams/claude-sub-agents.script.jsonl): one still running with one sub-agent at work, one done and one failed; and one finished.",
   "projects": [
     {
       "key": "hop",
@@ -319,6 +319,24 @@
         "message": "How far along is the launch page?",
         "reply": "Hero banner is done. Download button and Screenshots strip are being built. Release notes stopped on a failed build, and Footer links waits for the download button."
       }
+    },
+    {
+      "key": "survey",
+      "title": "Level survey",
+      "project": "hop",
+      "flow": "flw_code_it",
+      "brief": "Survey the level files with three sub-agents.",
+      "running_step": "code",
+      "step": 3
+    },
+    {
+      "key": "audit",
+      "title": "Sprite audit",
+      "project": "hop",
+      "flow": "flw_paint_write",
+      "brief": "Audit the sprites with three sub-agents, then write the notes.",
+      "done": true,
+      "step": 3
     }
   ],
   "rules": [
@@ -362,6 +380,17 @@
       "does": "hold",
       "log": "deploy_log",
       "quota": false
+    },
+    {
+      "match": "level files with three sub-agents",
+      "does": "hold",
+      "stream": "streams/claude-sub-agents.script.jsonl"
+    },
+    {
+      "match": "Audit the sprites with three sub-agents",
+      "node": "agent-paint",
+      "does": "finish",
+      "stream": "streams/claude-sub-agents.script.jsonl"
     }
   ],
   "question": {
