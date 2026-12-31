@@ -39,6 +39,7 @@ import { AgentRowFacts, formatAgentRowIds } from './graph/AgentRowFacts';
 import { agentRowFactsOf, canTalkNamesOf, multiAgentSentenceOf, stepOutputLabelOf, triesOf } from './graph/agentSnapshot';
 import type { AgentRowFactsData, MultiAgentSentence } from './graph/agentSnapshot';
 import { STEP_CARD_MIN_HEIGHT, StepCardBack, stepCardBackFromTurn } from './graph/StepCardBack';
+import { stepPersonCue } from './graph/stepPersonCue';
 import type { StepBackTalkLine } from './graph/StepCardBack';
 import { agentRunTotalsOf } from './graph/agentRunTotals';
 import type { AgentRunTotals } from './graph/agentRunTotals';
@@ -314,6 +315,8 @@ export type GraphTurnNodeData = {
   readonly needsYou: boolean;
   /** YOLO decides this turn's gate by itself. */
   readonly autoGate?: boolean | undefined;
+  /** One of this turn's agents works now (its row says so, a work run of the turn runs, or it holds cards). */
+  readonly agentsRunning?: boolean | undefined;
   /** The session paused while this turn ran; it goes on when the session resumes. */
   readonly waitingToResume: boolean;
   /** Agents of this turn waiting for a place to run: how many wait before each, by agent key. */
@@ -868,9 +871,13 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       verdictAgentKeys,
     );
     // The well replaces the agents only while the step waits for the person (an open gate, or the
-    // step itself waiting at a gate YOLO does not decide); a step that has a gate and runs shows
-    // its agents, with the gate as one line under them.
-    const waitsForPerson = data.needsYou || (turn.human_gate && turn.status === 'WaitingForYou' && data.autoGate !== true);
+    // step itself waiting at a gate YOLO does not decide) and nothing in it runs; a step whose agent
+    // still works shows that agent, with the gate as one line under them (FINDINGS #20).
+    const personCue = stepPersonCue({
+      needsYou: data.needsYou, humanGate: turn.human_gate, status: turn.status,
+      autoGate: data.autoGate === true, agentsRunning: data.agentsRunning === true,
+    });
+    const waitsForPerson = personCue === 'waits';
     const renderedChipTargetsInTurn = new Set<string>();
 
     const isSharedAgentAppearance = (exec: TurnAgentExecution): boolean => {
@@ -1244,12 +1251,17 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           </div>
         )}
         {/* A gate the step has but does not wait at yet follows its agents: one line. */}
-        {waitsForPerson ? null : data.autoGate === true ? (
+        {personCue === 'needs-line' ? (
+          <div data-testid={`graph-needs-you-note-${turn.id}`} className="mt-2 flex items-center gap-1.5 text-3xs text-status-warning">
+            <Icon name="user" aria-hidden="true" className="h-3 w-3 shrink-0" />
+            <span className="truncate">{t('palette.needsYou')}</span>
+          </div>
+        ) : personCue === 'auto-gate' ? (
           <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2 flex items-center gap-1.5 text-3xs text-status-warning">
             <Icon name="diamond" aria-hidden="true" className="h-3 w-3 shrink-0 fill-status-warning/25" />
             <span className="truncate">{t('graph.autoGate')}</span>
           </div>
-        ) : turn.human_gate ? (
+        ) : personCue === 'asks-line' ? (
           <div data-testid={`graph-gate-note-${turn.id}`} className="mt-2 flex items-center gap-1.5 text-3xs text-muted-foreground">
             <Icon name="user" aria-hidden="true" className="h-3 w-3 shrink-0" />
             <span className="truncate">{t('graph.asksYou')}</span>
@@ -2154,6 +2166,7 @@ export function buildSessionGraphTopology(params: {
       const names = canTalkNamesOf(session, turn, exec, agents ?? []);
       if (names.length > 0) canTalk[agentKey] = names;
     }
+    const activeCards = computeActiveCards(session, turn);
     nodes.push({
       id: turnNodeId,
       type: 'graph-turn',
@@ -2170,10 +2183,13 @@ export function buildSessionGraphTopology(params: {
         showTalkLines,
         needsYou: needsYouTurnIds.has(turn.id),
         autoGate: isAutoGate(turnGateKind(session, turn), yolo),
+        agentsRunning: turn.agents.some((exec) => exec.status === 'Running')
+          || running.some((r) => r.kind !== 'consult' && r.turnId === turn.id)
+          || activeCards !== undefined,
         waitingToResume: isWaitingToResume(session, turn),
         queueAhead: computeQueueAhead(session, turn, queued),
         offRoundAgentKeys: computeOffRoundAgentKeys(session, turn, choosingCards),
-        activeCards: computeActiveCards(session, turn),
+        activeCards,
         selectedAgentKey: activeAgentKeyForTurn,
         globalSelectedAgentKey,
         globalSelectedAgentName,

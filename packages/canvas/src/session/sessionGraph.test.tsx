@@ -1798,13 +1798,14 @@ describe('a step with a gate follows its agents (UIFIX-TURN, finding #20, 1440x9
     useSessionStore.getState().reset();
   });
 
-  const planning = (status: 'Running' | 'WaitingForYou' | 'Pending'): Session => makeSession({
+  const planning = (status: 'Running' | 'WaitingForYou' | 'Pending', agentStatus?: 'Running'): Session => makeSession({
     id: 'ses_gated_graph', status: 'Running',
     turns: [
       makeTurn({ id: 'trn_spec', session_id: 'ses_gated_graph', order_index: 0, title: '1 Spec', status: 'Done', agents: [makeExec({ agent_id: 'agt_arch', agent_name: 'Architect' })] }),
       makeTurn({
         id: 'trn_plan', session_id: 'ses_gated_graph', order_index: 1, title: '2 Planning', human_gate: true, status,
-        agents: [makeExec({ agent_id: 'agt_pm', agent_name: 'PM', status: status === 'Pending' ? 'Pending' : 'Running' })],
+        // As the daemon does: a step waiting at its gate moves its agents to waiting too.
+        agents: [makeExec({ agent_id: 'agt_pm', agent_name: 'PM', status: agentStatus ?? (status === 'Running' ? 'Running' : status) })],
       }),
     ],
   });
@@ -1833,11 +1834,25 @@ describe('a step with a gate follows its agents (UIFIX-TURN, finding #20, 1440x9
     expect(screen.getByTestId('graph-turn-status-trn_plan').getAttribute('data-shape')).toBe('blocked');
     cleanup();
 
+    // Waiting at its gate while its agent still works: the agent stays, and "Waits for you" is not said.
+    render(graph(planning('WaitingForYou', 'Running')));
+    expect(screen.getByTestId('graph-turn-agent-trn_plan-agt_pm').textContent).toContain('PM');
+    expect(screen.queryByTestId('graph-gate-trn_plan')).toBeNull();
+    expect(screen.getByTestId('graph-gate-note-trn_plan').textContent).toBe('Asks you at this step');
+    cleanup();
+
     // An open gate on a step not yet started: Needs you.
     useSessionStore.setState({ gates: [{ gate_id: 'gate_p', session_id: 'ses_gated_graph', kind: 'pre_turn_wait_for_me', version: 1, prompt: 'Planning waits for you', turn_id: 'trn_plan', card_id: null, opened_at_utc_ms: 1 }] });
-    render(graph(planning('Pending')));
+    const pending = render(graph(planning('Pending')));
     expect(screen.getByTestId('graph-gate-trn_plan').textContent).toContain('Needs you');
     expect(screen.queryByTestId('graph-gate-note-trn_plan')).toBeNull();
+    pending.unmount();
+
+    // The same open gate while the step's agent runs (FINDINGS #20): the agent, then one line.
+    render(graph(planning('Running')));
+    expect(screen.getByTestId('graph-turn-agent-trn_plan-agt_pm').textContent).toContain('PM');
+    expect(screen.queryByTestId('graph-gate-trn_plan')).toBeNull();
+    expect(screen.getByTestId('graph-needs-you-note-trn_plan').textContent).toBe('Needs you');
   });
 });
 
