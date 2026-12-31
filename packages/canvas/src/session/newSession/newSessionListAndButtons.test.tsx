@@ -1,4 +1,4 @@
-import { cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { FlowGraph, FlowId, FlowSummary } from '@prometheon/contracts';
 import { NewSessionModal } from '../NewSessionModal';
@@ -63,5 +63,26 @@ describe('Created flows in the New session dialog (1440x900)', () => {
     const again = renderHook(() => useCreatedFlowGraphs(listed, client));
     expect(again.result.current.map((f) => f.name)).toEqual(['Read flw_one', 'Read flw_two']);
     expect(getFlow).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Escape in the New session dialog (1440x900)', () => {
+  it('closes only the YOLO menu after a switch in it was turned, not the whole form', async () => {
+    const onClose = vi.fn();
+    render(<NewSessionModal isOpen projects={[]} agents={[]} flows={[]} onClose={onClose} onCreated={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('new-session-yolo'));
+    const sw = await screen.findByTestId('new-session-yolo-switch-approve_output');
+    // Escape goes to the newest overlay only while the dialog's listener stays before the menu's:
+    // turning a switch re-renders the form, and that must not hang the dialog's listener anew.
+    const added = vi.spyOn(window, 'addEventListener');
+    fireEvent.click(sw);
+    expect(sw.getAttribute('aria-checked')).toBe('true');
+    expect(added.mock.calls.filter(([type]) => type === 'keydown')).toHaveLength(0);
+    added.mockRestore();
+    fireEvent.keyDown(sw, { key: 'Escape' });
+    await waitFor(() => { expect(screen.queryByTestId('new-session-yolo-switch-approve_output')).toBeNull(); });
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

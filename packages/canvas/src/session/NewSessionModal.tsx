@@ -780,18 +780,22 @@ function NewSessionModalBody(
     seededLaunchRef.current = '';
   };
 
+  // One close handler for the form's life: a new one each render would put the dialog's Escape
+  // listener after an open menu's, so Escape in the YOLO menu after a switch closed the form too.
+  const closeGuardRef = useRef({ submitting, impactOpen, onClose });
+  useEffect(() => {
+    closeGuardRef.current = { submitting, impactOpen, onClose };
+  }, [submitting, impactOpen, onClose]);
+  const handleOpenChange = useCallback((nextOpen: boolean): void => {
+    const guard = closeGuardRef.current;
+    if (!nextOpen && !guard.submitting && !guard.impactOpen) guard.onClose();
+  }, []);
+
   const footerHarnessIds = sessionHarnessIds(agents, flowLaunch ? agentNodes : [], flowLaunch ? [] : turns.flatMap((t) => t.agentNames));
 
   return (
     <>
-      <Dialog
-        open
-        onOpenChange={(nextOpen): void => {
-          if (!nextOpen && !submitting && !impactOpen) {
-            onClose();
-          }
-        }}
-      >
+      <Dialog open onOpenChange={handleOpenChange}>
         <DialogContent
           testId="new-session-modal"
           showCloseButton={false}
