@@ -10,7 +10,8 @@
 //! A step's run keeps its in-step talk lines and hands cross-step peers alongside the graph as
 //! answer-only peers: the checked step runs and its check runs, both its in-step question and
 //! its cross-step question are answered, and a per-card run keeps one owner of two. A peer the
-//! flow tells what to say answers as its node: its consult gets the node's own prompt words.
+//! flow or the session tells what to say answers as its node: its consult gets the node's own
+//! prompt words, never its agent's own task template.
 
 mod support;
 
@@ -247,12 +248,26 @@ async fn a_steps_run_keeps_the_talk_lines_it_can_use() -> TestResult {
     Ok(())
 }
 
-/// Night-20261230 #39: the advisor's flow node tells it what to answer (its own agent's prompt
-/// does not), and the session's change for the node moves it to another model. The writer's
-/// consult of it gets the node's own words, without the brief its work run is handed, and on
-/// the session's model; the writer gets the answer they lead to.
-#[tokio::test]
-async fn a_consulted_peer_answers_as_its_node_in_the_flow() -> TestResult {
+/// The advisor agent's own task template: work to do, which a consult of it is never told.
+const ADVISOR_TASK: &str = "ADVISOR_TASK: implement this card and commit it.";
+/// What the flow or the session tells the advisor node to answer.
+const ADVISOR_RULE: &str = "ADVISOR_RULE: when the writer asks, answer exactly BRIGHT-42.";
+
+/// What came of the writer's consult of the advisor: what the writer heard (`asks.log`), the
+/// consult's record and the prompt its CLI got (`consults.log`).
+struct Advice {
+    asks: String,
+    consult: Value,
+    sent: String,
+}
+
+/// Runs a session where the writer `w1` asks the advisor `adv` (agent prompt [`ADVISOR_TASK`])
+/// along a talk line, with `node_prompt` as the main prompt the advisor's flow node sets and
+/// `session_changes` as the session's change for it.
+async fn consult_the_advisor(
+    node_prompt: Option<&str>,
+    session_changes: Value,
+) -> TestResult<Advice> {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let (d, project) = boot(&root).await?;
@@ -260,13 +275,12 @@ async fn a_consulted_peer_answers_as_its_node_in_the_flow() -> TestResult {
         &d,
         &[
             ("w1", "talk", "ASK_ADV", "Text", None),
-            ("adv", "talk", "ADVISE", "Text", None),
+            ("adv", "talk", ADVISOR_TASK, "Text", None),
         ],
     )
     .await?;
-    let rule = "ADVISOR_RULE: when the writer asks, answer exactly BRIGHT-42.";
-    if let Some(adv) = agents.get_mut(1) {
-        adv["overrides"] = json!({"main_prompt": format!("{rule}\n\n{{{{brief}}}}")});
+    if let (Some(adv), Some(prompt)) = (agents.get_mut(1), node_prompt) {
+        adv["overrides"] = json!({"main_prompt": prompt});
     }
     let flow: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_advice", "name": "advice", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
@@ -281,7 +295,7 @@ async fn a_consulted_peer_answers_as_its_node_in_the_flow() -> TestResult {
     send(&d, Method::POST, "/api/flows", graph).await?;
     let req = json!({"project_id": project["id"], "flow_id": "flw_advice", "title": "a", "brief": "BRIEF-TEXT",
         "yolo_enabled": false, "turns": [], "max_rounds": 1,
-        "node_overrides": [{"node_id": "adv", "changes": {"model": "hermes-fast"}}]});
+        "node_overrides": [{"node_id": "adv", "changes": session_changes}]});
     let sid = send(&d, Method::POST, "/api/sessions", req).await?["id"]
         .as_str()
         .ok_or("no session id")?
@@ -304,13 +318,22 @@ async fn a_consulted_peer_answers_as_its_node_in_the_flow() -> TestResult {
     }
     d.shutdown().await;
     let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
-    assert_eq!(read("asks.log"), "adv answered: BRIGHT-42\n");
     let consult = consult.ok_or("the advisor was never consulted")?;
     assert_eq!(consult["node_id"], "adv");
-    // The record holds what the advisor got: its node's own words, then the question.
-    let main = consult["prompt"]["main_parts"].clone();
+    Ok(Advice {
+        asks: read("asks.log"),
+        consult,
+        sent: read("consults.log"),
+    })
+}
+
+/// Checks that the consult's record holds the advisor node's own words and then the question,
+/// and that its CLI got the words, never the brief or the agent's own task.
+fn assert_told_the_rule(advice: &Advice) {
+    assert_eq!(advice.asks, "adv answered: BRIGHT-42\n");
+    let main = &advice.consult["prompt"]["main_parts"];
     assert_eq!(main[0]["origin"], "MainTemplate", "{main}");
-    assert_eq!(main[0]["content"], rule, "{main}");
+    assert_eq!(main[0]["content"], ADVISOR_RULE, "{main}");
     assert_eq!(main[1]["origin"], "PeerQuestion", "{main}");
     let question = main[1]["content"].as_str().unwrap_or_default();
     assert!(
@@ -318,11 +341,50 @@ async fn a_consulted_peer_answers_as_its_node_in_the_flow() -> TestResult {
         "{question}"
     );
     assert!(!main.to_string().contains("BRIEF-TEXT"), "{main}");
-    let sent = read("consults.log");
+    let sent = &advice.sent;
     assert!(
-        sent.contains(rule) && sent.contains("--model hermes-fast"),
+        sent.contains(ADVISOR_RULE) && !sent.contains(ADVISOR_TASK),
         "{sent}"
     );
+}
+
+/// Night-20261230 #39: the advisor's flow node tells it what to answer (its own agent's prompt
+/// does not), and the session's change for the node moves it to another model. The writer's
+/// consult of it gets the node's own words, without the brief its work run is handed, and on
+/// the session's model; the writer gets the answer they lead to.
+#[tokio::test]
+async fn a_consulted_peer_answers_as_its_node_in_the_flow() -> TestResult {
+    let node_prompt = format!("{ADVISOR_RULE}\n\n{{{{brief}}}}");
+    let advice = consult_the_advisor(Some(&node_prompt), json!({"model": "hermes-fast"})).await?;
+    assert_told_the_rule(&advice);
+    assert!(advice.sent.contains("--model hermes-fast"), "{}", advice.sent);
+    Ok(())
+}
+
+/// A main prompt only the session gives the advisor node is its own words too.
+#[tokio::test]
+async fn a_consult_is_told_the_prompt_the_session_gave_its_node() -> TestResult {
+    let advice = consult_the_advisor(None, json!({"main_prompt": ADVISOR_RULE})).await?;
+    assert_told_the_rule(&advice);
+    Ok(())
+}
+
+/// A node that keeps its agent's own task template (a shipped developer's "Implement this
+/// card…") is consulted without it: that is work, and its system prompt carries its role. The
+/// consult gets the question alone, and its record no template part.
+#[tokio::test]
+async fn a_consult_is_never_told_the_agents_own_task() -> TestResult {
+    let advice = consult_the_advisor(None, json!({"model": "hermes-fast"})).await?;
+    assert_eq!(advice.asks, "adv answered: FIELD-ANSWER\n");
+    let main = &advice.consult["prompt"]["main_parts"];
+    let origins: Vec<&Value> = (main.as_array().into_iter().flatten())
+        .map(|p| &p["origin"])
+        .collect();
+    assert_eq!(origins, [&json!("PeerQuestion")], "{main}");
+    let question = main[0]["content"].as_str().unwrap_or_default();
+    assert!(question.contains("change nothing"), "{question}");
+    assert!(!advice.sent.contains(ADVISOR_TASK), "{}", advice.sent);
+    assert!(advice.sent.contains(QUESTION), "{}", advice.sent);
     Ok(())
 }
 

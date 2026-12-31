@@ -260,6 +260,7 @@ fn apply(
         mcp_servers: Vec::new(),
         sub_agents: None,
         template: None,
+        own_main_prompt: false,
     };
     let mut planned = BTreeMap::from([(NodeId::new("n1"), plan)]);
     apply_session_context(
