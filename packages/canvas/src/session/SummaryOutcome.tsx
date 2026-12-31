@@ -241,7 +241,7 @@ function PullRequestNote(props: { readonly folderId: string; readonly state: Exc
       return (
         <p data-testid={testId} role="status" className="flex min-w-0 items-center gap-1.5 pl-5.5 text-muted-foreground">
           <span className="shrink-0 text-status-success">{t('summary.outcome.pullRequestOpened')}</span>
-          <a href={state.url} target="_blank" rel="noreferrer" className="min-w-0 truncate font-mono text-2xs text-foreground underline-offset-2 hover:underline">{state.url}</a>
+          <a {...part('link')} href={state.url} target="_blank" rel="noreferrer" className="min-w-0 truncate font-mono text-2xs text-foreground underline-offset-2 hover:underline">{state.url}</a>
         </p>
       );
     case 'unavailable':
