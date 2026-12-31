@@ -171,16 +171,20 @@ pub fn auto_decide(mut state: SessionState, ctx: &YoloContext) -> Result<AutoOut
 /// The askings (by the run that asked, oldest first) to hand to the agent that answers for the
 /// person, each once: those with a pending question, none of whose pending questions was handed
 /// to it already (`routed`, also those it left to the person). None unless the session's
-/// `auto_answer_questions` is on.
+/// `auto_answer_questions` is on. A step check's question about its locked spec is the
+/// person's alone (its `invocation_id` starts with `LOCKED_SPEC_ASKING`).
 #[must_use]
 pub fn askings_to_auto_answer(
     pending: &[UserQuestion],
     settings: &FlowSettings,
     routed: &BTreeSet<QuestionId>,
 ) -> Vec<String> {
+    use super::spec_check::LOCKED_SPEC_ASKING;
     let mut askings: Vec<(&str, bool)> = Vec::new();
     let on = settings.auto_answer_questions == Some(true);
-    for q in pending.iter().filter(|q| on && q.answered_by.is_none()) {
+    let open = |q: &&UserQuestion| on && q.answered_by.is_none();
+    let others = |q: &&UserQuestion| !q.invocation_id.starts_with(LOCKED_SPEC_ASKING);
+    for q in pending.iter().filter(open).filter(others) {
         let handed = routed.contains(&q.id);
         match askings.iter_mut().find(|(id, _)| *id == q.invocation_id) {
             Some((_, seen)) => *seen |= handed,

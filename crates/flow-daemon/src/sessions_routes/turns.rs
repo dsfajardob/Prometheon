@@ -11,12 +11,13 @@ use flow_contracts::session_runtime::{
     Actor, GateConflict, GateConflictReason, GateDecision, GateDecisionRecord,
 };
 use flow_contracts::{
-    CardExecutionState, CardId, CreateSessionTurnInput, FieldValidationError, Session,
-    SessionCheckpoint, SessionId, SessionTurn, ToolGrantSet, TurnId, TurnStatus,
-    UpdateSessionTurnRequest, now_utc_ms,
+    CardExecutionState, CardId, CreateSessionTurnInput, FieldValidationError, QuestionAnswerMode,
+    QuestionAnsweredBy, Session, SessionCheckpoint, SessionId, SessionTurn, ToolGrantSet, TurnId,
+    TurnStatus, UpdateSessionTurnRequest, UserQuestion, now_utc_ms,
 };
 use flow_engine::session_engine::spec_check::{
-    CheckContext, CheckEffect, CheckEvent, record_unchecked, step_check,
+    ACCEPT_THE_WORK, CheckContext, CheckEffect, CheckEvent, LOCKED_SPEC_ASKING, UNLOCK_THE_SPEC,
+    documents_locked_for, record_unchecked, step_check,
 };
 use serde::Deserialize;
 
@@ -438,6 +439,8 @@ async fn answer_check_as(
         declared_documents: &[],
         document_hashes: &BTreeMap::new(),
         yolo_enabled: session.yolo_enabled,
+        locked_documents: &[],
+        previous: None,
     };
     let next = step_check(&stored.phase(step), event, &ctx).map_err(|_| waits())?;
     let (decision, pending, text) = match next.effect {
@@ -479,7 +482,8 @@ async fn answer_check_as(
         CheckEffect::NoCheck
         | CheckEffect::RunChecker { .. }
         | CheckEffect::Lock { .. }
-        | CheckEffect::NeedsYou { .. } => return Err(waits()),
+        | CheckEffect::NeedsYou { .. }
+        | CheckEffect::AskLockedSpec { .. } => return Err(waits()),
     };
     let answered = db.check_answers(sid, turn_id).await?.len();
     let record = GateDecisionRecord {
@@ -514,11 +518,104 @@ async fn answer_check_as(
         Ok(true)
     });
     edited.await?;
+    // The question the check asked about a locked spec, answered here, is answered too.
+    let asked = db.list_pending_questions(Some(sid)).await?.into_iter();
+    let asked: Vec<UserQuestion> = (asked.filter(|q| is_locked_spec_question(q, turn_id)))
+        .map(|q| {
+            let (mode, answer) = match &decision {
+                GateDecision::SendBack { note } => (QuestionAnswerMode::FreeText, note.clone()),
+                GateDecision::Approve | GateDecision::Select { .. } | GateDecision::Stop => {
+                    (QuestionAnswerMode::Choice, ACCEPT_THE_WORK.to_owned())
+                }
+            };
+            UserQuestion {
+                answer: Some(answer),
+                answer_mode: Some(mode),
+                answered_by: Some(QuestionAnsweredBy::Human),
+                answered_at_utc_ms: Some(now_utc_ms()),
+                ..q
+            }
+        })
+        .collect();
+    if !asked.is_empty() {
+        let session = db.get_session(sid, None).await?;
+        if let Some(session) = session {
+            crate::questions_db::record_answers(&store, &session, asked).await?;
+        }
+    }
     wake_driver(state, &store, sid).await;
     let saved = db.get_session(sid, None).await?;
     let saved =
         saved.ok_or_else(|| Spec002ApiError::not_found(format!("Session '{sid}' not found")))?;
     Ok((StatusCode::ACCEPTED, Json(saved)))
+}
+
+/// Whether `q` is the question a check of `turn_id` asked about the locked spec its step follows.
+fn is_locked_spec_question(q: &UserQuestion, turn_id: &TurnId) -> bool {
+    &q.turn_id == turn_id && q.invocation_id.starts_with(LOCKED_SPEC_ASKING)
+}
+
+/// Does what the person answered to the question a check asked about the locked spec its step
+/// follows (`CheckEffect::AskLockedSpec`, [`is_locked_spec_question`]): "Unlock the spec" unlocks
+/// for every step the documents locked for that step and revises it with the last check's
+/// findings; their own words revise it with them (the spec stays locked); any other answer
+/// accepts the work, as "go on anyway" does. Any other question is left as it is.
+///
+/// # Errors
+/// The turn no longer waits for its check (someone answered first), or a store failure.
+pub(crate) async fn answer_locked_spec(
+    state: &AppState,
+    sid: &SessionId,
+    q: &UserQuestion,
+) -> Result<(), Spec002ApiError> {
+    if !is_locked_spec_question(q, &q.turn_id) {
+        return Ok(());
+    }
+    let turn_id = &q.turn_id;
+    let picked = |choice: &str| {
+        q.answer_mode == Some(QuestionAnswerMode::Choice) && q.answer.as_deref() == Some(choice)
+    };
+    let revise = if picked(UNLOCK_THE_SPEC) {
+        let (store, session) = find_session_store_for_write(state, sid).await?;
+        let db = store.db();
+        let stored = StoredCheck::read(db, sid, turn_id, session.current_round).await?;
+        let revision = stored.revision().unwrap_or_default();
+        let unlocked = edit_session(db, sid, None, |s| {
+            let steps = (s.launch_snapshot.as_ref()).map_or(&[][..], |l| l.flow.turns.as_slice());
+            let step = s
+                .turns
+                .iter()
+                .find(|t| &t.id == turn_id)
+                .and_then(|t| t.step_id.clone());
+            let locked = s.protected_documents.clone().unwrap_or_default();
+            let paths = step.map_or_else(Vec::new, |id| documents_locked_for(steps, &locked, &id));
+            if paths.is_empty() {
+                return Ok(false);
+            }
+            let kept: Vec<_> = locked
+                .into_iter()
+                .filter(|d| !paths.contains(&d.path))
+                .collect();
+            s.protected_documents = (!kept.is_empty()).then_some(kept);
+            if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
+                let text = format!(
+                    "The spec is unlocked: the step may change {}",
+                    paths.join(", ")
+                );
+                t.activity.push(make_turn_activity_item(text, now_utc_ms()));
+            }
+            Ok(true)
+        });
+        unlocked.await?;
+        let comment = format!("{revision}\nThe spec is unlocked now: you may change it.");
+        Some(comment.trim().to_owned())
+    } else if q.answer_mode == Some(QuestionAnswerMode::FreeText) {
+        q.answer.clone().filter(|w| !w.trim().is_empty())
+    } else {
+        None
+    };
+    let (_, _saved) = answer_check_as(state, sid, turn_id, revise, false).await?;
+    Ok(())
 }
 
 pub(super) async fn delete_session_turn(

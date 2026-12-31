@@ -22,7 +22,9 @@ use flow_contracts::{
     SessionQuestionsResponse, TurnId, UserQuestion, now_utc_ms,
 };
 use flow_engine::{
-    QuestionInputError, session_engine::lifecycle::is_ended, validate_question_answer,
+    QuestionInputError,
+    session_engine::{lifecycle::is_ended, spec_check::LOCKED_SPEC_ASKING},
+    validate_question_answer,
 };
 use serde::Deserialize;
 
@@ -237,10 +239,17 @@ async fn answer_questions(
             err.into()
         }
     })?;
+    // A question a step's check asked about its locked spec is answered by doing what it says;
+    // no agent asked it, so none runs again for it.
+    let (by_check, by_agents): (Vec<&UserQuestion>, Vec<&UserQuestion>) =
+        (answered.iter()).partition(|q| q.invocation_id.starts_with(LOCKED_SPEC_ASKING));
+    for q in by_check {
+        crate::sessions_routes::answer_locked_spec(&state, &sid, q).await?;
+    }
     let remaining = store.db().list_pending_questions(Some(&sid)).await?;
     let pending = remaining.len();
     let mut ready_units: Vec<(TurnId, Option<CardId>, NodeId)> = Vec::new();
-    for q in &answered {
+    for q in by_agents {
         let unit_still_pending = remaining
             .iter()
             .any(|p| p.turn_id == q.turn_id && p.card_id == q.card_id);

@@ -1072,3 +1072,206 @@ async fn a_checker_cancelled_through_the_run_api_waits_for_a_person() -> TestRes
     d.shutdown().await;
     Ok(())
 }
+
+/// How the build step's checker of [`launch_locked_spec`] rejects the work.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rejects {
+    /// The same finding every time.
+    Same,
+    /// Another finding each time.
+    Other,
+}
+
+/// Starts a session whose spec step passes its check (locking `spec.md`) and whose build step,
+/// checked by `n_bcheck` with three revisions allowed, follows that locked spec. The build
+/// checker rejects as `rejects` says until check `pass_at`; the builder logs each prompt to
+/// `build.prompt`.
+async fn launch_locked_spec(
+    dirs: &Dirs,
+    rejects: Rejects,
+    pass_at: Option<u32>,
+) -> TestResult<(RunningDaemon, String)> {
+    let state = dirs.2.path();
+    if let Some(n) = pass_at {
+        std::fs::write(state.join("bpass_at"), n.to_string())?;
+    }
+    let finding = match rejects {
+        Rejects::Same => "printf 'rejected\\nTests are  missing\\n'",
+        Rejects::Other => "printf 'rejected\\ntests are missing in part %s\\n' \"$n\"",
+    };
+    let script = format!(
+        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo approved ;;\n\
+         *CHECK_BUILD*) echo x >> \"$d/bchecks\"; n=$(wc -l < \"$d/bchecks\")\n  \
+         if [ -f \"$d/bpass_at\" ] && [ \"$n\" -ge \"$(cat \"$d/bpass_at\")\" ]; then echo approved; \
+         else {finding}; fi ;;\n\
+         *BUILD*) echo \"$*\" | tr '\\n' ' ' >> \"$d/build.prompt\"; echo >> \"$d/build.prompt\"; \
+         echo x >> app.txt; echo built ;;\n\
+         *WRITE_SPEC*) printf '# Spec\\n' > spec.md; echo written ;;\nesac\n",
+        state.display()
+    );
+    let d = boot_with(dirs, &script).await?;
+    let (any, verdict) = (json!({"kind": "any"}), json!({"kind": "verdict"}));
+    let more = [
+        ("agt_build", "BUILD", &any),
+        ("agt_bcheck", "CHECK_BUILD", &verdict),
+    ];
+    add_agents(&d, dirs, &more).await?;
+    let link = |id: &str, from: &str, port: &str, to: &str| json!({"id": id, "from_node": from, "from_port": port, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
+    let node = |id: &str, agent: &str, kind: &str| json!({"node_id": id, "label": id, "agent_id": agent, "turn_id": "build", "output_kind": kind, "position": {"x": 2, "y": 0}});
+    let [writer, checker] = spec_agents();
+    let flow = json!({
+        "schema_version": 1, "flow_id": "flw_lspec", "name": "lspec", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [spec_step(None), {"id": "build", "order_index": 2, "title": "build", "description": "",
+            "output_kind": "Any", "check_by": "n_bcheck", "max_check_retries": 3}],
+        "agents": [writer, checker, node("n_build", "agt_build", "Any"), node("n_bcheck", "agt_bcheck", "Verdict")],
+        "connections": [link("e1", "start", "out", "n_spec"), link("e2", "n_spec", "text", "n_check"),
+            link("e3", "n_spec", "text", "n_build"), link("e4", "n_build", "text", "n_bcheck")],
+        "inputs": [], "loops": [],
+    });
+    let project = add_flow_and_project(&d, dirs, flow).await?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_lspec", "title": "l", "brief": "Goal",
+        "yolo_enabled": false, "turns": [], "max_rounds": 1});
+    let sid = ok(&d, Method::POST, "/api/sessions", req).await?;
+    let sid = sid["id"].as_str().ok_or("no session id")?;
+    Ok((d, sid.to_owned()))
+}
+
+/// The pending questions of session `sid`.
+async fn pending_questions(
+    d: &RunningDaemon,
+    sid: &str,
+) -> TestResult<Vec<flow_contracts::UserQuestion>> {
+    let uri = format!("/api/sessions/{sid}/questions");
+    let listed: flow_contracts::SessionQuestionsResponse =
+        serde_json::from_value(ok(d, Method::GET, &uri, Value::Null).await?)?;
+    Ok(listed
+        .questions
+        .into_iter()
+        .filter(|q| q.answer.is_none())
+        .collect())
+}
+
+/// Waits until the build step waits for the person, and answers its one question.
+async fn the_locked_spec_question(
+    d: &RunningDaemon,
+    sid: &str,
+) -> TestResult<flow_contracts::UserQuestion> {
+    let waits = |s: &Session| {
+        s.status == SessionStatus::NeedsYou
+            && (s.turns.iter()).any(|t| t.title == "build" && t.status == TurnStatus::WaitingForYou)
+    };
+    wait_for(d, sid, waits).await?;
+    // The question follows the turn's wait.
+    let mut asked = Vec::new();
+    for _ in 0..50 {
+        asked = pending_questions(d, sid).await?;
+        if !asked.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(asked.len(), 1, "one question: {asked:?}");
+    let q = asked.pop().ok_or("no question")?;
+    assert_eq!(q.choices, ["Unlock the spec", "Accept the work"]);
+    assert!(
+        q.rationale.contains("Tests are  missing") || q.rationale.contains("Tests are missing"),
+        "{}",
+        q.rationale
+    );
+    Ok(q)
+}
+
+async fn answer(
+    d: &RunningDaemon,
+    sid: &str,
+    q: &flow_contracts::UserQuestion,
+    choice: &str,
+) -> TestResult {
+    let body = json!({"answers": [{"question_id": q.id, "mode": "choice", "answer": choice}]});
+    ok(
+        d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/questions/answer"),
+        body,
+    )
+    .await?;
+    Ok(())
+}
+
+/// UIFIX wave 6, decision 11: a step that follows a locked spec, rejected twice by its check for
+/// the same reason, stops revising and asks the person once: "Accept the work" lets the work
+/// through with no third check, and the spec stays locked.
+#[tokio::test]
+async fn a_locked_spec_asks_after_the_second_identical_rejection_and_accept_lets_it_through()
+-> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, sid) = launch_locked_spec(&dirs, Rejects::Same, None).await?;
+    let q = the_locked_spec_question(&d, &sid).await?;
+    let state = dirs.2.path();
+    assert_eq!(
+        (count(state, "bchecks"), count(state, "build.prompt")),
+        (2, 2)
+    );
+    answer(&d, &sid, &q, "Accept the work").await?;
+    let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    assert_eq!(
+        (count(state, "bchecks"), count(state, "build.prompt")),
+        (2, 2)
+    );
+    assert!(pending_questions(&d, &sid).await?.is_empty());
+    let locked = s.protected_documents.clone().unwrap_or_default();
+    assert_eq!(
+        locked.iter().map(|l| l.path.as_str()).collect::<Vec<_>>(),
+        ["spec.md"]
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// "Unlock the spec" unlocks it and revises the step with the check's finding; the next check
+/// passes and the session completes.
+#[tokio::test]
+async fn unlocking_the_spec_revises_the_step_with_the_spec_unlocked() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, sid) = launch_locked_spec(&dirs, Rejects::Same, Some(3)).await?;
+    let q = the_locked_spec_question(&d, &sid).await?;
+    answer(&d, &sid, &q, "Unlock the spec").await?;
+    let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    let state = dirs.2.path();
+    assert_eq!(
+        (count(state, "bchecks"), count(state, "build.prompt")),
+        (3, 3)
+    );
+    let prompts = std::fs::read_to_string(state.join("build.prompt"))?;
+    let third = prompts.lines().nth(2).ok_or("no third prompt")?;
+    assert!(
+        third.contains("The spec is unlocked now") && third.contains("missing"),
+        "{third}"
+    );
+    assert!(!third.contains("Locked document"), "{third}");
+    assert!(s.protected_documents.unwrap_or_default().is_empty());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Rejections for different reasons keep revising as before, and no question is asked.
+#[tokio::test]
+async fn different_rejections_of_a_locked_spec_step_keep_revising() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, sid) = launch_locked_spec(&dirs, Rejects::Other, Some(3)).await?;
+    wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    let state = dirs.2.path();
+    assert_eq!(
+        (count(state, "bchecks"), count(state, "build.prompt")),
+        (3, 3)
+    );
+    let uri = format!("/api/sessions/{sid}/questions");
+    let listed: flow_contracts::SessionQuestionsResponse =
+        serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
+    assert!(listed.questions.is_empty(), "{:?}", listed.questions);
+    d.shutdown().await;
+    Ok(())
+}
