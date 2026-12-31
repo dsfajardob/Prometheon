@@ -97,6 +97,9 @@ pub fn classify_failure(signals: &FailureSignals<'_>) -> FailureInfo {
         (None, FailureKind::CliNotFound, _, Some(program)) => {
             format!("The program '{program}' could not be started.")
         }
+        (None, FailureKind::ToolError, _, Some(TOOL_BRIDGE)) => {
+            format!("The app's tool bridge ({TOOL_BRIDGE}) did not start for the agent.")
+        }
         (None, ..) => error.map_or_else(
             || fallback_summary(kind),
             |e| first_line(strip_engine_prefix(e)),
@@ -127,8 +130,13 @@ pub fn classify_failure(signals: &FailureSignals<'_>) -> FailureInfo {
 }
 
 /// The program of the app's tool bridge (`flow_harnesses::tool_transport::HELPER_NAME`): a
-/// `tool_error` that names the app's own MCP server carries it as its hint.
+/// `tool_error` that names the app's own MCP server carries it as its hint, which the daemon
+/// turns into the place it looks for it, the folder of its own program (FINDINGS #18).
 pub const TOOL_BRIDGE: &str = "prometheon-tool";
+
+/// The app's own MCP server (`flow_harnesses::tool_transport::MCP_SERVER_NAME`) as the CLIs
+/// quote it when it does not attach.
+const APP_SERVER_QUOTED: [&str; 3] = ["'prometheon'", "`prometheon`", "\"prometheon\""];
 
 /// Activity lines that say a turn waits, not why it failed.
 const WAITING_PREFIX: &str = "On hold:";
@@ -440,9 +448,9 @@ fn hint_for(kind: FailureKind, hay: &str, error: Option<&str>) -> Option<String>
             path.rsplit(['/', '\\']).next().map(str::to_owned)
         }
         // The app's own tool bridge did not attach: named so the person knows what is missing.
-        FailureKind::ToolError => hay
-            .contains("mcp server 'prometheon'")
-            .then(|| TOOL_BRIDGE.to_owned()),
+        FailureKind::ToolError => (hay.contains("mcp")
+            && APP_SERVER_QUOTED.iter().any(|name| hay.contains(name)))
+        .then(|| TOOL_BRIDGE.to_owned()),
         FailureKind::IntegrationRefused | FailureKind::MergeConflict | FailureKind::GitError => hay
             .split(|c: char| c.is_whitespace() || c == ',' || c == '\'' || c == '"')
             .find(|w| w.starts_with("prometheon/"))
@@ -764,6 +772,24 @@ mod tests {
         );
         assert_eq!(bridge.kind, FailureKind::ToolError);
         assert_eq!(bridge.hint.as_deref(), Some(TOOL_BRIDGE));
+        // #18: what happened in plain words, not the engine's class name.
+        assert_eq!(
+            bridge.summary,
+            "The app's tool bridge (prometheon-tool) did not start for the agent."
+        );
+        // However the CLI quotes the app's server, the bridge is named; another server is not.
+        let codex = classify(
+            "tool_server_unreachable: MCP client for `prometheon` failed to start",
+            &[],
+            None,
+        );
+        assert_eq!(codex.hint.as_deref(), Some(TOOL_BRIDGE));
+        let other = classify(
+            "tool_server_unreachable: MCP server 'figma' failed to attach",
+            &[],
+            None,
+        );
+        assert_eq!((other.kind, other.hint), (FailureKind::ToolError, None));
         assert_eq!(login.summary, "Invalid API key · Please run /login");
         let limit = classify("x", &["Claude AI usage limit reached|1767225600"], None);
         assert_eq!(limit.kind, FailureKind::RateLimit);

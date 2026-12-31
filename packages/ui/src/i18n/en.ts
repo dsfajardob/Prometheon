@@ -6759,7 +6759,7 @@ export const en = {
   'failure.tool_error.title': 'A tool the agent needed failed',
   'failure.tool_error.why': 'A tool server, a plugin or the local model server did not start or did not answer.',
   'failure.tool_error.next': 'Check that the tool or the local server is running, then retry the step.',
-  'failure.tool_error.nextWith': "The app's tool bridge is missing: Prometheon looks for it at {program}. Put prometheon-tool there (reinstall or rebuild the app), then retry the step.",
+  'failure.tool_error.nextWith': "The app's tool bridge must sit in the same folder as the Prometheon daemon's own program; Prometheon looks for {program}. Put prometheon-tool there (reinstall or rebuild the app), then retry the step.",
   'failure.internal.short': 'Something went wrong',
   'failure.internal.title': 'Something went wrong in Prometheon',
   'failure.internal.why': 'The app hit a problem of its own while it ran this step.',
