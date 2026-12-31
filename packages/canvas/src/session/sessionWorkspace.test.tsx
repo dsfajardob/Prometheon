@@ -1312,7 +1312,7 @@ describe('Session-wide pause banner and header controls', () => {
     useProjectStore.getState().focusTrigger(null);
   });
 
-  it('a failed session: its failure banner is the one announcement, with no Needs you and no chip in the header', () => {
+  it('a failed session: its failure banner is the one announcement, with no Needs you and no chip in the header; without a banner the row is counted', () => {
     const failure = { kind: 'cli_exit', summary: 'Error: the build tool crashed', exit_code: 3, retryable: true, at_utc_ms: 1 } as const;
     useSessionStore.getState().setSessions([makeSession({ id: 'ses_fail', status: 'Failed', turns: [makeTurn({ id: 'trn_f', session_id: 'ses_fail', title: 'Build', status: 'Failed', failure })] })]);
     const row = { id: 'att_turn_failed_trn_f', kind: 'FailedTurn', session_id: 'ses_fail', session_title: 'F', project_name: 'P', sentence: "Step 'Build' failed", action_label: 'Try again', waiting_since_utc_ms: 1 } as const;
@@ -1322,6 +1322,12 @@ describe('Session-wide pause banner and header controls', () => {
     expect(screen.queryByTestId('session-needs-you')).toBeNull();
     expect(screen.queryByTestId('session-answer-chip')).toBeNull();
     expect(screen.getByTestId('session-ended').textContent).toBe('Failed');
+    cleanup();
+    // A failed step the daemon recorded no reason for draws no banner: the header still counts its row.
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_fail', status: 'Failed', turns: [makeTurn({ id: 'trn_f', session_id: 'ses_fail', title: 'Build', status: 'Failed' })] })]);
+    render(<Harness initialSessionId="ses_fail" />);
+    expect(screen.queryByTestId('session-failure-banner')).toBeNull();
+    expect(screen.getByTestId('session-needs-you').textContent).toBe('Needs you: 1');
     useAttentionStore.setState({ items: [], notices: [], activity: [], loaded: false });
   });
 

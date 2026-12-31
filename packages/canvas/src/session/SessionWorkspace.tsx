@@ -47,6 +47,7 @@ import type {
   TurnId,
   UndeliveredBranch,
 } from '@prometheon/contracts';
+import { sessionFailure } from '@prometheon/contracts';
 import {
   buildSubRunTree,
   createInsideApiClient,
@@ -299,7 +300,7 @@ function getSessionStatusDotClass(status: SessionStatus): string {
 }
 
 /** What the page announces itself (the questions chip, a banner or a row): the header does not count it again. */
-const ANNOUNCED_ON_PAGE: ReadonlySet<AttentionKind> = new Set<AttentionKind>(['AgentQuestion', 'FailedTurn', 'SessionPaused', 'DeliveryWaiting', 'PictureWanted']);
+const ANNOUNCED_ON_PAGE: ReadonlySet<AttentionKind> = new Set<AttentionKind>(['AgentQuestion', 'SessionPaused', 'DeliveryWaiting', 'PictureWanted']);
 /** How many workspaces show each session now: its open card diff closes once none does. */
 const diffHolders = new Map<SessionId, number>();
 
@@ -652,8 +653,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const doneTurnsCount = session.turns.filter(
     (turn) => turn.status === 'Done',
   ).length;
-  // The rows Home's "Needs you" lists for this session, as the daemon listed them, but those the page announces itself.
-  const waitingItemsCount = useAttentionStore((state) => state.forSession(session.id).filter((row) => row.kind === null || !ANNOUNCED_ON_PAGE.has(row.kind)).length);
+  // The rows Home's "Needs you" lists for this session, as the daemon listed them, but those the page
+  // announces itself (a failed step while its failure banner shows).
+  const failureShown = sessionFailure(session) !== null;
+  const waitingItemsCount = useAttentionStore((state) => state.forSession(session.id).filter((row) => row.kind === null || !(ANNOUNCED_ON_PAGE.has(row.kind) || (failureShown && row.kind === 'FailedTurn'))).length);
   const { t, locale } = useI18n();
   // A failed run the session recorded a failure for says so in the drawer as on the banner.
   const inspectedProblem = useMemo(() => {
