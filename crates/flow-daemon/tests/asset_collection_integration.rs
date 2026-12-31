@@ -434,7 +434,7 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
     let (first, details) = run(&d, launch).await?;
     assert_eq!(details["summary"]["status"], "Succeeded", "{details}");
     let wait = tokio::time::timeout(Duration::from_secs(10), observer).await;
-    let (heard, kept, stored) = wait???;
+    let (heard, _, stored) = wait???;
     assert_eq!(stored, vec![heard], "in the store before it is heard");
 
     // (8) A second run that changes the sound writes its version 2 and nothing else.
@@ -502,6 +502,18 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
     let tries = std::fs::read_to_string(rec.join("stray.calls.out"))?;
     assert_eq!(tries.lines().count(), 1, "no repair try: {tries}");
 
+    // (12) A file handed in is listed in the session's catalog when it is handed in, as the
+    // session lists it, even when the run's end check then fails (an empty file here).
+    let late = [
+        png("art/l.png", "l"),
+        json!(["save-asset", { "name": "late", "files": ["art/l.png"], "way": "code" }]),
+        file("art/empty.txt", json!({ "text": "" })),
+    ];
+    calls(&rec, "late", &late)?;
+    let launch = graph(&ws, flow("late", &maker, None)?, Some(session()));
+    let (late_run, details) = run(&d, launch).await?;
+    assert_eq!(details["summary"]["status"], "Failed", "{details}");
+
     // (7) In a folder without Git only the file handed in is kept, with its line.
     let given = [
         png("art/self.png", "s"),
@@ -558,6 +570,21 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
 
     let db = WorkspaceDb::connect(&WorkspacePaths::of(&ws).store_db).await?;
     let made = rows_of(&db, &first, "make").await?;
+    // The files handed in are told when they are handed in, the others at the end.
+    let filter = EventFilter {
+        session_id: None,
+        run_id: Some(first.clone()),
+    };
+    let told = db.event_store().replay(&filter, 0, u32::MAX).await?;
+    let kept: u32 = (told.iter())
+        .filter_map(|e| {
+            let EventPayload::Session(SessionEvent::AssetsCollected { kept, .. }) = &e.payload
+            else {
+                return None;
+            };
+            Some(*kept)
+        })
+        .sum();
     assert_eq!(kept, u32::try_from(made.len())?);
     for (path, kind) in [
         ("art/pic.png", AssetKind::Image),
@@ -606,6 +633,19 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
         .map(|r| r.relative_path)
         .collect();
     assert_eq!(kept_beside, ["art/sheet.png"]);
+    let handed = rows_of(&db, &late_run, "late").await?;
+    let listed: Vec<_> = (handed.iter())
+        .map(|r| (r.relative_path.as_str(), r.version))
+        .collect();
+    assert_eq!(listed, [("art/late.png", 1)], "one row for two tries of the same bytes");
+    assert!(matches!(handed[0].made_by, AssetMadeBy::Try { .. }));
+    let page = db
+        .list_session_assets(&SessionId::new("ses_collect"), None, 200)
+        .await?;
+    assert!(
+        page.assets.iter().any(|r| r.id == handed[0].id),
+        "the session's catalog lists it"
+    );
     assert!(rows_of(&db, &trial, "trial_agent").await?.is_empty());
 
     let plain_db = WorkspaceDb::connect(&WorkspacePaths::of(&plain).store_db).await?;
