@@ -1716,7 +1716,8 @@ impl InvocationBridge {
                 if self.submit_commits
                     && outcome.exit_code == 0
                     && !matches!(outcome.quota_status, QuotaStatus::Exhausted { .. })
-                    && (!snapshot.tools.shell || !self.cli_commits_own_work(&snapshot.provider))
+                    && (!snapshot.tools.shell
+                        || !self.cli_commits_own_work(&snapshot.provider))
                     && snapshot.output_contract.kind() == OutputKind::Code =>
             {
                 let suffix = format!("submit_{iteration}");

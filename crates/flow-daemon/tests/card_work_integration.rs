@@ -457,13 +457,18 @@ async fn a_card_an_earlier_card_already_did_passes_with_no_commit() -> TestResul
             "{said:?}"
         );
         let d_moves = all.iter().find(|(k, _)| k == "D").map(|(_, m)| m.clone());
-        let left = d_moves.and_then(|m| m.last().cloned()).ok_or("D never moved")?;
+        let left = d_moves
+            .and_then(|m| m.last().cloned())
+            .ok_or("D never moved")?;
         assert_eq!(
             left.3.as_deref(),
             Some("No new commit: QA found the work already done."),
             "{left:?}"
         );
-        assert!(said.iter().all(|t| !t.contains("No new commit on A")), "{said:?}");
+        assert!(
+            said.iter().all(|t| !t.contains("No new commit on A")),
+            "{said:?}"
+        );
         // The person approves every card's review until the implementation step is done.
         let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&b.ws).await? else {
             return Err("the workspace's store is not open".into());
@@ -550,12 +555,20 @@ async fn a_card_with_no_commit_and_no_readable_verdict_is_not_waved_through() ->
                 .any(|t| t.starts_with("Asked for a repair") && t.contains("no commit")),
             "{said:?}"
         );
-        assert!(said.iter().all(|t| !t.starts_with("No new commit")), "{said:?}");
+        assert!(
+            said.iter().all(|t| !t.starts_with("No new commit")),
+            "{said:?}"
+        );
         let all = moves_of(&d, &b.ws, &s).await?;
         let moves = all.iter().find(|(k, _)| k == "U").map(|(_, m)| m.clone());
-        let last = moves.and_then(|m| m.last().cloned()).ok_or("U never moved")?;
+        let last = moves
+            .and_then(|m| m.last().cloned())
+            .ok_or("U never moved")?;
         assert_eq!(last.1, BoardColumn::Blocked, "{last:?}");
-        assert!(last.3.is_some_and(|why| !why.trim().is_empty()), "no reason");
+        assert!(
+            last.3.is_some_and(|why| !why.trim().is_empty()),
+            "no reason"
+        );
         Ok::<(), Box<dyn std::error::Error>>(())
     }
     .await;

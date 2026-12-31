@@ -54,8 +54,7 @@ use super::{
     delivery::{DeliveryFolder, card_repos, own_card_branch},
     git_merge::{
         MergeRefusal, clean_card_checkout, conflict_blocked_sentence, conflict_brief,
-        conflict_by_hand_sentence,
-        record_folder_commits, remove_clean_card_worktree,
+        conflict_by_hand_sentence, record_folder_commits, remove_clean_card_worktree,
     },
     pass::{EDIT_TRIES, edit_session, edit_session_logged},
 };

@@ -909,14 +909,24 @@ async fn an_antigravity_code_agent_that_never_commits_passes_with_its_work_on_th
     completed(&d, &sid).await?;
 
     let args = std::fs::read_to_string(root.join("agy-args.txt"))?;
-    assert_eq!(args.matches("--prompt=").count(), 1, "one run, no repair: {args}");
+    assert_eq!(
+        args.matches("--prompt=").count(),
+        1,
+        "one run, no repair: {args}"
+    );
     assert!(args.contains("the app commits your changes"), "{args}");
     let branch = session_branch_name(&sid);
     let page = git(&game, &["show", &format!("{branch}:page.html")])?;
     assert_eq!(page, "<h1>Notes</h1>");
     let subject = git(&game, &["log", "-1", "--format=%s", &branch])?;
     assert!(subject.contains("the work build handed in"), "{subject}");
-    let (_, s) = send(&d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?;
+    let (_, s) = send(
+        &d,
+        Method::GET,
+        &format!("/api/sessions/{sid}"),
+        Value::Null,
+    )
+    .await?;
     let said = s["turns"].to_string();
     assert!(!said.contains("Asked for a repair"), "{said}");
     assert_eq!(checkout(&game)?[..3], before[..3]);
