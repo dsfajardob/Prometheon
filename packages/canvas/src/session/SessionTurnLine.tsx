@@ -141,16 +141,18 @@ function turnStatusPart(status: SessionTurn['status']): 'idle' | 'running' | 'bl
   }
 }
 
+// The status is the ring (a signal, 3:1 in every theme) and the number stays in the page's own
+// ink on a faint tint of it: no theme promises a readable ink on a solid status fill.
 function getCircleClasses(turn: SessionTurn): string {
   switch (turn.status) {
     case 'Done':
-      return 'bg-status-success text-primary-solid-foreground';
+      return 'border-2 border-status-success bg-status-success/14 text-foreground';
     case 'Running':
-      return 'bg-status-running text-primary-solid-foreground animate-pulse';
+      return 'border-2 border-status-running bg-status-running/14 text-foreground animate-pulse';
     case 'WaitingForYou':
-      return 'bg-status-warning text-primary-solid-foreground';
+      return 'border-2 border-status-warning bg-status-warning/14 text-foreground';
     case 'Failed':
-      return 'bg-status-error text-primary-solid-foreground';
+      return 'border-2 border-status-error bg-status-error/14 text-foreground';
     case 'Pending':
       return 'bg-secondary text-muted-foreground';
     case 'Skipped':
