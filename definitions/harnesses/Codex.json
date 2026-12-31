@@ -20,38 +20,70 @@
   ],
   "commands": [
     {
-      "command": "/status",
-      "label": "Codex Status",
-      "description": "Inspect active Codex model, reasoning effort, and session state"
-    },
-    {
       "command": "/usage",
-      "label": "Usage & Quota",
-      "description": "Show Codex CLI usage and subscription quota status",
+      "label": "Usage",
+      "description": "How much of your Codex plan is used, per window",
       "args": ["app-server", "--stdio"],
       "output_parser": "usage"
     },
     {
-      "command": "/models",
-      "label": "Available Models",
-      "description": "List models reported live by the installed Codex CLI",
+      "command": "/model",
+      "label": "Models",
+      "description": "The models this Codex offers, as it reports them; /model inside the CLI picks one and its reasoning effort",
       "args": ["app-server", "--stdio"],
       "output_parser": "models"
     },
     {
-      "command": "/diff",
-      "label": "Worktree Diff",
-      "description": "Inspect pending git worktree diff produced by Codex"
+      "command": "/doctor",
+      "label": "Health check",
+      "description": "codex doctor: install, config, sign-in, network and MCP checks",
+      "args": ["doctor"]
     },
     {
-      "command": "/approvals",
-      "label": "Approval Policy",
-      "description": "Inspect Codex sandbox execution and approval posture"
+      "command": "/features",
+      "label": "Features",
+      "description": "codex features list: every feature with its stage and whether it is on, the multi-agent ones included",
+      "args": ["features", "list"]
+    },
+    {
+      "command": "/status",
+      "label": "Status",
+      "description": "The session's settings and token use"
+    },
+    {
+      "command": "/permissions",
+      "label": "Permissions",
+      "description": "Choose what Codex may do without asking"
+    },
+    {
+      "command": "/diff",
+      "label": "Diff",
+      "description": "Show the git diff, untracked files included"
     },
     {
       "command": "/compact",
-      "label": "Compact Context",
-      "description": "Summarize active Codex thread history"
+      "label": "Compact",
+      "description": "Summarize the conversation to stay within the context window"
+    },
+    {
+      "command": "/review",
+      "label": "Review",
+      "description": "Review the current changes and find issues"
+    },
+    {
+      "command": "/mcp",
+      "label": "MCP tools",
+      "description": "List the MCP tools Codex can call"
+    },
+    {
+      "command": "/plan",
+      "label": "Plan mode",
+      "description": "Switch to Plan mode"
+    },
+    {
+      "command": "/init",
+      "label": "Init",
+      "description": "Write an AGENTS.md file with instructions for Codex"
     }
   ],
   "models": []
