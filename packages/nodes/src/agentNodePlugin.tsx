@@ -1058,10 +1058,9 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </div>
       ) : null}
 
-      {/* Workers only: a gate decides or waits for the person, a checker returns a verdict; neither has work to split. */}
+      {/* Workers and checkers: a gate decides or waits for the person and has no work to split. */}
       <MultiAgentControl
         node={node}
-        agents={rosterAgents ?? []}
         harnessId={flowNodeHarnessId(node, rosterAgents ?? [])}
         checked={(agentPayload.overrides?.multi_agent ?? node.ui_meta?.override_patch?.multi_agent) === true}
         subAgentsOff={(agentPayload.overrides?.sub_agents ?? node.ui_meta?.override_patch?.sub_agents) === false}

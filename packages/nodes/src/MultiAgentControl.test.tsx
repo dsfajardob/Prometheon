@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import type { AgentOverride, AgentProfile, FlowNode, HarnessOverview, MultiAgentWay } from '@prometheon/contracts';
-import { MultiAgentControl, NodeHarnessesProvider, isMultiAgentWorker } from './MultiAgentControl';
+import type { AgentOverride, FlowNode, HarnessOverview, MultiAgentWay } from '@prometheon/contracts';
+import { MultiAgentControl, NodeHarnessesProvider, multiAgentReaches } from './MultiAgentControl';
 import { agentNodePlugin } from './agentNodePlugin';
 
 function cli(id: string, name: string, way?: MultiAgentWay): HarnessOverview {
@@ -110,31 +110,15 @@ describe('MultiAgentControl (1440x900)', () => {
       rerender(<NodeHarnessesProvider harnesses={SERVED}><Editor node={gate} onChange={onChange} /></NodeHarnessesProvider>);
       expect(screen.queryByTestId('agent-node-multi-agent-n1-switch')).toBeNull();
     }
-    // Nor on a checker: a node that returns a Verdict draws no switch and no sentence.
+    // A checker keeps it (decision 4, checkers too): a node that returns a Verdict draws the switch, on.
     const checker: FlowNode = { ...node, kind: { Agent: { agent_id: null, overrides: { provider: 'ClaudeCode', multi_agent: true }, output_globs: [], required_output: 'Verdict' } } };
     rerender(<NodeHarnessesProvider harnesses={SERVED}><Editor node={checker} onChange={onChange} /></NodeHarnessesProvider>);
-    expect(screen.queryByTestId('agent-node-multi-agent-n1-switch')).toBeNull();
-    expect(screen.queryByTestId('agent-node-multi-agent-n1-sentence')).toBeNull();
+    expect(screen.getByTestId('agent-node-multi-agent-n1-switch').getAttribute('aria-checked')).toBe('true');
   });
 
-  it('is for workers only (decision U3): not a gate, not a node whose declared output is a Verdict', () => {
-    const at = (kind: AgentProfile['output_contract'], over: Partial<FlowNode> = {}, required: 'Verdict' | 'Code' | null = null): boolean => {
-      const agent: AgentProfile = {
-        id: 'agt_q', project_id: 'prj_a', name: 'Q', role: 'QA', avatar_cas_hash: null,
-        runtime: { runtime_kind: 'cli_harness', provider: 'ClaudeCode', model: 'm', system_prompt: '', main_prompt: '', tools: { read: true, edit: true, shell: false, web: false, library_item_ids: [] } },
-        output_contract: kind, budgets: { timeout_secs: 60, max_turns: null, max_consults: null }, created_at_utc_ms: 0, updated_at_utc_ms: 0,
-      };
-      const base = agentNodePlugin.createDefaultNode('n1', { x: 0, y: 0 });
-      const node: FlowNode = { ...base, kind: { Agent: { agent_id: 'agt_q', overrides: null, output_globs: [], required_output: required } }, ...over };
-      return isMultiAgentWorker(node, [agent]);
-    };
-    expect(at({ kind: 'code', check_command: null })).toBe(true);
-    // The agent's own contract counts when the node declares nothing; the node's own kind wins over it.
-    expect(at({ kind: 'verdict' })).toBe(false);
-    expect(at({ kind: 'verdict' }, {}, 'Code')).toBe(true);
-    expect(at({ kind: 'code', check_command: null }, {}, 'Verdict')).toBe(false);
-    // The step's own kind for the node wins over both.
-    expect(at({ kind: 'code', check_command: null }, { ui_meta: { turn_id: 's1', turn_tasks: [{ turn_id: 's1', output_kind: 'Verdict' }] } }, 'Code')).toBe(false);
-    expect(at({ kind: 'code', check_command: null }, { ui_meta: { turn_id: 's1', gate_role: 'LoopRouter' } })).toBe(false);
+  it('reaches workers and checkers, never a gate (the daemon\'s multi_agent_reaches)', () => {
+    expect(multiAgentReaches(null)).toBe(true);
+    expect(multiAgentReaches(undefined)).toBe(true);
+    for (const role of ['AutoDecision', 'LoopRouter', 'HumanReview'] as const) expect(multiAgentReaches(role)).toBe(false);
   });
 });
