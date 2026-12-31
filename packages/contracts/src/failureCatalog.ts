@@ -33,7 +33,8 @@ export const FAILURE_KINDS: readonly FailureKind[] = [
 export interface FailureCatalogEntry {
   readonly short: `failure.${FailureKind}.short`;
   readonly title: `failure.${FailureKind}.title`;
-  readonly why: `failure.${FailureKind}.why`;
+  /** The kind's own; a CLI that stopped on a refused permission says that instead. */
+  readonly why: `failure.${FailureKind}.why` | 'failure.cli_exit.permissionWhy';
   readonly next: `failure.${FailureKind}.next`;
 }
 
@@ -47,7 +48,8 @@ export type FailureNextWith =
         | 'failure.merge_conflict.nextWith'
         | 'failure.git_error.nextWith';
       readonly params: { readonly branch: string };
-    };
+    }
+  | { readonly key: 'failure.cli_exit.permissionWith'; readonly params: { readonly tool: string } };
 
 /** What a screen shows of one failure. */
 export interface FailureDescription {
@@ -113,6 +115,27 @@ function nextWith(info: FailureInfo): FailureNextWith | null {
   }
 }
 
+/** How a CLI names the tool it was refused: "it was not allowed to use read_file, and …" (the
+ * app's own line for a run in the background), or "the \"read_file\" permission" (the CLI's). */
+const REFUSED_PERMISSION: readonly RegExp[] = [
+  /not allowed to use (.+?)(?:,? and |;|\.(?:\s|$)|\n|$)/i,
+  /the ["“'`]([^"”'`\n]{1,80})["”'`] permission/i,
+];
+const TOOL_NAME_MAX_CHARS = 80;
+
+/** The tool (or tools) a CLI stopped on because a run in the background could not ask to allow
+ * it, from the failure's own words; `null` when it names none. Pure. */
+export function refusedPermission(info: FailureInfo): string | null {
+  const said = [info.summary, info.detail ?? '', ...(info.log_tail ?? [])];
+  for (const pattern of REFUSED_PERMISSION) {
+    for (const text of said) {
+      const tool = pattern.exec(text)?.[1]?.trim().replace(/^["“'`]|["”'`]$/g, '') ?? '';
+      if (tool !== '' && tool.length <= TOOL_NAME_MAX_CHARS) return tool;
+    }
+  }
+  return null;
+}
+
 /** What a screen shows of `info`. */
 export function describeFailure(info: FailureInfo): FailureDescription {
   const summary = info.summary.trim();
@@ -120,10 +143,13 @@ export function describeFailure(info: FailureInfo): FailureDescription {
   const runId = info.run_id ?? null;
   const nodeId = info.node_id ?? null;
   const log = runId !== null && nodeId !== null ? { runId, nodeId } : null;
+  const entry = failureCatalogEntry(info.kind);
+  // Retrying as it is meets the same refusal: the next step names the permission to allow.
+  const refused = info.kind === 'cli_exit' ? refusedPermission(info) : null;
   return {
     kind: info.kind,
-    keys: failureCatalogEntry(info.kind),
-    nextWith: nextWith(info),
+    keys: refused === null ? entry : { ...entry, why: 'failure.cli_exit.permissionWhy' },
+    nextWith: refused === null ? nextWith(info) : { key: 'failure.cli_exit.permissionWith', params: { tool: refused } },
     said,
     hasDetails:
       (info.detail ?? '') !== '' ||

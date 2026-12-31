@@ -6691,6 +6691,8 @@ export const en = {
   'failure.cli_exit.title': "The agent's CLI stopped with an error",
   'failure.cli_exit.why': 'The CLI ran but ended before its work was done. Often a tool it used failed, or it got stuck on the task.',
   'failure.cli_exit.next': 'Open the log to see what it said last, then retry the step.',
+  'failure.cli_exit.permissionWhy': 'It needed a permission it did not have. A run in the background cannot ask you for one, so the CLI refused it and stopped before its work was done.',
+  'failure.cli_exit.permissionWith': "Allow {tool} in the CLI's own settings (its list of allowed tools), then retry the step. A retry without that is refused the same way.",
   'failure.cli_not_found.short': 'CLI not found',
   'failure.cli_not_found.title': 'The CLI program could not be started',
   'failure.cli_not_found.why': 'The program is not installed, or the app cannot find it on this computer.',
