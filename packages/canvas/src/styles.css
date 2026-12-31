@@ -258,6 +258,58 @@
     box-shadow: var(--node-shadow-selected);
   }
 
+  /* Flip card (`FlipCard`, UIFIX-CARDSB): two half turns keyed by `data-turned`, only once the
+     card was turned (`data-flip-moved`). The leaving face turns edge-on in 150 ms and stays
+     visible while it does; then the arriving one turns in from the other edge in 170 ms. At rest
+     neither face has a transform and nothing is kept in 3D, so a face is never mirrored or
+     blurred and a theme's own transform on its part is untouched. Reduced motion and reduced
+     effects swap the faces at once: no animation at all, not a short one (the delay would stay). */
+  .prometheon-flip-card[data-turned='true'] > [data-flip-face='front'],
+  .prometheon-flip-card[data-turned='false'] > [data-flip-face='back'] {
+    visibility: hidden;
+  }
+
+  .prometheon-flip-card[data-flip-moved][data-turned='true'] > [data-flip-face='front'],
+  .prometheon-flip-card[data-flip-moved][data-turned='false'] > [data-flip-face='back'] {
+    animation: prometheon-flip-away 150ms var(--ease-exit);
+  }
+
+  .prometheon-flip-card[data-flip-moved][data-turned='true'] > [data-flip-face='back'],
+  .prometheon-flip-card[data-flip-moved][data-turned='false'] > [data-flip-face='front'] {
+    animation: prometheon-flip-arrive 170ms var(--ease-emphasized) 150ms backwards;
+  }
+
+  @keyframes prometheon-flip-away {
+    from {
+      visibility: visible;
+      transform: perspective(900px) rotateY(0deg);
+    }
+    to {
+      visibility: visible;
+      transform: perspective(900px) rotateY(90deg);
+    }
+  }
+
+  @keyframes prometheon-flip-arrive {
+    from {
+      transform: perspective(900px) rotateY(-90deg);
+    }
+    to {
+      transform: perspective(900px) rotateY(0deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .prometheon-flip-card > [data-flip-face] {
+      animation: none !important;
+    }
+  }
+
+  :root[data-motion='reduced'] .prometheon-flip-card > [data-flip-face],
+  [data-effects='reduced'] .prometheon-flip-card > [data-flip-face] {
+    animation: none !important;
+  }
+
   .react-flow {
     background-color: var(--canvas);
   }

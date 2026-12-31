@@ -228,6 +228,10 @@ export const en = {
   'ui.tokens.in': '{count} in',
   'ui.tokens.out': '{count} out',
   'ui.tokens.total': '{count} tok',
+  // UIFIX-CARDSB: a card that turns over (FlipCard)
+  'flip.label': 'Turn {name} over',
+  'flip.over': 'Turn over',
+  'flip.back': 'Turn back',
   // LANGUAGE-03: shell, palette, Home, Glossary
   'glossaryPage.description': 'The words the app uses, each explained in a sentence or two.',
   'glossaryPage.empty': 'No term matches “{query}”.',
@@ -2668,6 +2672,16 @@ export const en = {
   'estimate.size.large': 'Large',
   'estimate.size.medium': 'Medium',
   'estimate.size.small': 'Small',
+  // UIFIX-CARDSB: the back of a step card on the Graph ("what this step did")
+  'graph.back.label': 'What {name} did',
+  'graph.back.did': 'What it did',
+  'graph.back.plan': 'The plan',
+  'graph.back.expected': 'Expected: {output}',
+  'graph.back.outputs': 'Outputs',
+  'graph.back.talk': 'Talk',
+  'graph.back.openTalk': 'Open talk',
+  'graph.back.you': 'You',
+  'graph.back.tries': '{n} tries',
   'graph.agentInTurn': '{agent} in {turn}',
   'graph.fitTitle': 'Fit all turns in view',
   'graph.focusLabel': 'Focus the graph on a turn or round',
