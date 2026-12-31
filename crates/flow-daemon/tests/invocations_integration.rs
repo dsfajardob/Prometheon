@@ -1165,6 +1165,7 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
             mcp_servers: Vec::new(),
             sub_agents: None,
             template: None,
+            own_main_prompt: false,
         },
     );
     let cancel = CancellationToken::new();
