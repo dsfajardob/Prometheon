@@ -45,7 +45,7 @@ import { PlanMeterRing } from './PlanMeterRing';
 import { flowNodeHarnessId } from '@prometheon/contracts';
 import { getDefaultProviderDisplayName, getOutputKindBadgeStyle } from './agentHelpers';
 import { ModelControl } from './ModelControl';
-import { MultiAgentControl, useNodeHarnesses } from './MultiAgentControl';
+import { MultiAgentControl, declaredOutputKind, useNodeHarnesses } from './MultiAgentControl';
 import { NodeFallbackBadge } from './NodeFallbackBadge';
 import {
   NodeCardShell,
@@ -554,7 +554,9 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
     t(globCount === 1 ? 'nodes.agent.globs.one' : 'nodes.agent.globs.other', { count: globCount });
 
   const turnId = node.ui_meta?.turn_id?.trim() ?? '';
-  const outputStyle = getOutputKindBadgeStyle(described.outputKind);
+  // The output it declares (AGENTS.md §6.3), as the Multi-agent rule reads it: its step's kind for
+  // it, else the node's, else its agent's; a checker step says Verdict even over an "Any" agent.
+  const outputStyle = getOutputKindBadgeStyle(declaredOutputKind(node, rosterAgents ?? []) ?? described.outputKind);
   const gateRole = node.ui_meta?.gate_role ?? null;
   // Near zoom names the step, its output and the CLI in words (AGENTS.md §6.3); the step's own
   // title and output name when the flow's steps are known, else its id and the agent's kind.
