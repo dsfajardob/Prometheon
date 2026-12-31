@@ -1735,3 +1735,52 @@ describe('the off-by-default Breaker in a session of the standard team (1440x900
     view.unmount();
   });
 });
+
+describe('a step with a gate follows its agents (UIFIX-TURN, finding #20, 1440x900)', () => {
+  afterEach(() => {
+    cleanup();
+    useSessionStore.getState().reset();
+  });
+
+  const planning = (status: 'Running' | 'WaitingForYou' | 'Pending'): Session => makeSession({
+    id: 'ses_gated_graph', status: 'Running',
+    turns: [
+      makeTurn({ id: 'trn_spec', session_id: 'ses_gated_graph', order_index: 0, title: '1 Spec', status: 'Done', agents: [makeExec({ agent_id: 'agt_arch', agent_name: 'Architect' })] }),
+      makeTurn({
+        id: 'trn_plan', session_id: 'ses_gated_graph', order_index: 1, title: '2 Planning', human_gate: true, status,
+        agents: [makeExec({ agent_id: 'agt_pm', agent_name: 'PM', status: status === 'Pending' ? 'Pending' : 'Running' })],
+      }),
+    ],
+  });
+  const graph = (session: Session): ReactElement => (
+    <SessionGraphView session={session} selectedTurnId="trn_plan" onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />
+  );
+
+  it('draws the running agent with one quiet gate line, and the well only while the step needs the person', () => {
+    const view = render(graph(planning('Running')));
+    expect(screen.getByTestId('graph-turn-agent-trn_plan-agt_pm').textContent).toContain('PM');
+    expect(screen.queryByTestId('graph-gate-trn_plan')).toBeNull();
+    expect(screen.getByTestId('graph-gate-note-trn_plan').textContent).toBe('Asks you at this step');
+    // The step's status is a glyph shape, never a colour alone.
+    expect(screen.getByTestId('graph-turn-status-trn_plan').getAttribute('data-shape')).toBe('running');
+    expect(screen.getByTestId('graph-turn-status-trn_spec').getAttribute('data-shape')).toBe('done');
+    // The agent's name takes the row's ink, so a theme that recolours the row keeps it readable.
+    const row = screen.getByTestId('graph-turn-agent-trn_plan-agt_pm');
+    expect(row.className).toContain('text-card-foreground');
+    expect(within(row).getByText('PM').className).not.toMatch(/\btext-/);
+    view.unmount();
+
+    // Waiting at its gate: the well, without the agents.
+    render(graph(planning('WaitingForYou')));
+    expect(screen.getByTestId('graph-gate-trn_plan').textContent).toContain('Waits for you');
+    expect(screen.queryByTestId('graph-turn-agent-trn_plan-agt_pm')).toBeNull();
+    expect(screen.getByTestId('graph-turn-status-trn_plan').getAttribute('data-shape')).toBe('blocked');
+    cleanup();
+
+    // An open gate on a step not yet started: Needs you.
+    useSessionStore.setState({ gates: [{ gate_id: 'gate_p', session_id: 'ses_gated_graph', kind: 'pre_turn_wait_for_me', version: 1, prompt: 'Planning waits for you', turn_id: 'trn_plan', card_id: null, opened_at_utc_ms: 1 }] });
+    render(graph(planning('Pending')));
+    expect(screen.getByTestId('graph-gate-trn_plan').textContent).toContain('Needs you');
+    expect(screen.queryByTestId('graph-gate-note-trn_plan')).toBeNull();
+  });
+});

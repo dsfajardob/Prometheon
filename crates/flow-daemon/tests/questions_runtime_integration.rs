@@ -2089,19 +2089,25 @@ async fn side_by_side_session(
 }
 
 /// What a writer node does: asks once (after writing `pre-ask-notes.txt` when `pre_ask`),
-/// then, answered, writes `spec.md`. A node named `node_a_reader` only reads.
-fn asking_writer(pre_ask: bool) -> String {
+/// then, answered, writes `spec.md`. A node named `node_a_reader` only reads, or writes
+/// `reader-notes.txt` of its own when `reader_notes`.
+fn asking_writer(pre_ask: bool, reader_notes: bool) -> String {
     let pre = if pre_ask {
         "FAKE_CLI_SLEEP_MS: '5000', FAKE_CLI_PRE_ASK_FILE: 'pre-ask-notes.txt',
       FAKE_CLI_PRE_ASK_CONTENT: 'draft before asking\\n',"
     } else {
         ""
     };
+    let reader = if reader_notes {
+        "FAKE_CLI_DELIVERABLE: 'reader-notes.txt', FAKE_CLI_DELIVERABLE_CONTENT: 'read\\n'"
+    } else {
+        "FAKE_CLI_NO_DELIVERABLE: '1'"
+    };
     format!(
         r"export function decide({{ nodeId, stdin }}) {{
   const answered = stdin.includes('## Answers to your questions');
   if (nodeId === 'node_a_reader') {{
-    return {{ env: {{ FAKE_CLI_NO_DELIVERABLE: '1', FAKE_CLI_RESULT_TEXT: 'Read it.' }} }};
+    return {{ env: {{ {reader}, FAKE_CLI_RESULT_TEXT: 'Read it.' }} }};
   }}
   if (!answered) {{
     return {{ env: {{
@@ -2129,7 +2135,8 @@ async fn an_ask_that_wrote_nothing_leaves_the_session_branch_as_it_was() -> Test
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let nodes = [("node_c_writer", "Writer")];
-    let (d, session, ws_dir) = side_by_side_session(&root, &asking_writer(false), &nodes).await?;
+    let (d, session, ws_dir) =
+        side_by_side_session(&root, &asking_writer(false, false), &nodes).await?;
     let branch = flow_contracts::session_branch_name(&session.id);
     assert_eq!(
         git_read(&ws_dir, &["rev-parse", &branch])?,
@@ -2149,15 +2156,18 @@ async fn an_ask_that_wrote_nothing_leaves_the_session_branch_as_it_was() -> Test
     Ok(())
 }
 
-/// A reader that changes no file runs beside a writer that writes `pre-ask-notes.txt` and
-/// asks; after the answer the writer writes `spec.md`. Both files are on the session branch
-/// (the review's probe: the reader's snapshot from before the ask once removed the first).
+/// A reader that writes `reader-notes.txt` runs beside a writer that writes `pre-ask-notes.txt`
+/// and asks; after the answer the writer writes `spec.md`. All three files are on the session
+/// branch. The answered step runs again whole from the branch the question moved, so no
+/// snapshot here is behind its tip: the fold's guard for one is tested by `git_merge`'s
+/// `a_sibling_snapshot_behind_the_tip_never_drops_the_tips_work`, which fails without it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_reader_beside_an_asking_writer_keeps_the_work_before_the_question() -> TestResult {
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let nodes = [("node_a_reader", "Reader"), ("node_c_writer", "Writer")];
-    let (d, session, ws_dir) = side_by_side_session(&root, &asking_writer(true), &nodes).await?;
+    let (d, session, ws_dir) =
+        side_by_side_session(&root, &asking_writer(true, true), &nodes).await?;
     let branch = flow_contracts::session_branch_name(&session.id);
     let before = git_read(&ws_dir, &["show", &format!("{branch}:pre-ask-notes.txt")])?;
     assert_eq!(before, "draft before asking");
@@ -2175,5 +2185,155 @@ async fn a_reader_beside_an_asking_writer_keeps_the_work_before_the_question() -
         "the work before the question: {kept}"
     );
     assert!(kept.contains("spec.md"), "{kept}");
+    assert!(
+        kept.contains("reader-notes.txt"),
+        "the reader's own work: {kept}"
+    );
+    Ok(())
+}
+
+/// ENGINE2 review, major 2 (probe B): one step, three agents. Upstream writes `draft.md`.
+/// After it, side by side on its work: Writer removes `draft.md` and writes `spec.md`; Reader
+/// changes nothing. The file the Writer removed is not on the session branch, and no merge
+/// commit is made for the Reader, which added nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_removed_by_a_later_agent_stays_removed_on_the_session_branch() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (data_dir, bin_dir, rec_dir, ws_dir) = (
+        root.join("data"),
+        root.join("bin"),
+        root.join("rec"),
+        root.join("ws"),
+    );
+    for d in [&data_dir, &bin_dir, &rec_dir] {
+        std::fs::create_dir_all(d)?;
+    }
+    init_git_repo(&ws_dir)?;
+    let dispatch_js = root.join("dispatch.mjs");
+    std::fs::write(
+        &dispatch_js,
+        r"export function decide({ nodeId, cwd, fs, path }) {
+  if (nodeId === 'node_u') {
+    return { env: { FAKE_CLI_DELIVERABLE: 'draft.md', FAKE_CLI_DELIVERABLE_CONTENT: 'draft\n',
+      FAKE_CLI_RESULT_TEXT: 'Drafted.' } };
+  }
+  if (nodeId === 'node_a_reader') {
+    return { env: { FAKE_CLI_NO_DELIVERABLE: '1', FAKE_CLI_RESULT_TEXT: 'Read it.' } };
+  }
+  const had = fs.existsSync(path.join(cwd, 'draft.md'));
+  fs.rmSync(path.join(cwd, 'draft.md'), { force: true });
+  return { env: { FAKE_CLI_DELIVERABLE: 'spec.md',
+    FAKE_CLI_DELIVERABLE_CONTENT: '# Spec (draft seen: ' + had + ')\n',
+    FAKE_CLI_RESULT_TEXT: 'Spec written.' } };
+}
+",
+    )?;
+    install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
+    let d = boot_daemon(&data_dir, &bin_dir).await?;
+    let text = json!({ "kind": "text", "expected_files": [] });
+    let edge = |id: &str, from: (&str, &str), to: (&str, &str)| {
+        json!({ "id": id, "from_node": from.0, "from_port": from.1, "to_node": to.0,
+            "to_port": to.1, "kind": "Forward", "interaction": "OutputHandoff" })
+    };
+    let mut agents = Vec::new();
+    for (at, (node, label)) in [
+        ("node_u", "Upstream"),
+        ("node_a_reader", "Reader"),
+        ("node_c_writer", "Writer"),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let id = create_worker_agent(&d, label, text.clone()).await?;
+        let y = 200.0 * f64::from(u32::try_from(at)?);
+        agents.push(json!({ "node_id": node, "label": label, "agent_id": id,
+            "turn_id": "stp_spec", "output_kind": "Text", "position": { "x": 200.0, "y": y } }));
+    }
+    let connections = vec![
+        edge("p_u", ("start", "out"), ("node_u", "prompt")),
+        edge("w_u", ("input-workspace", "out"), ("node_u", "workspace")),
+        edge("p_r", ("node_u", "text"), ("node_a_reader", "prompt")),
+        edge(
+            "w_r",
+            ("node_u", "workspace"),
+            ("node_a_reader", "workspace"),
+        ),
+        edge("p_w", ("node_u", "text"), ("node_c_writer", "prompt")),
+        edge(
+            "w_w",
+            ("node_u", "workspace"),
+            ("node_c_writer", "workspace"),
+        ),
+    ];
+    let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1,
+        "flow_id": "flw_probe_removed",
+        "name": "Probe Removed",
+        "description": "",
+        "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "question_policy": "when_unclear",
+        "start_node": { "node_id": "start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+        "end_node": { "node_id": "end", "label": "End", "position": { "x": 600.0, "y": 0.0 } },
+        "turns": [{ "id": "stp_spec", "order_index": 1, "title": "Specification",
+            "description": "", "output_kind": "Text", "output_name": "spec" }],
+        "inputs": [{
+            "node_id": "input-workspace",
+            "label": "Workspace",
+            "media_kind": "Workspace",
+            "value": { "Workspace": { "repo_root": ".", "commit_sha": "HEAD", "hidden_ref": "HEAD",
+                "diff_asset": null } },
+            "turn_id": null,
+            "position": { "x": 0.0, "y": 120.0 }
+        }],
+        "agents": agents,
+        "loops": [],
+        "connections": connections
+    }))?;
+    let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+    let graph = Some(serde_json::to_value(graph)?);
+    let _: Value = send_json(&d, Method::POST, "/api/flows", graph).await?;
+    let project: Value = send_json(
+        &d,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "ProbeProj", "description": "", "root_path": ws_dir })),
+    )
+    .await?;
+    let session: Session = send_json(
+        &d,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project["id"],
+            "flow_id": "flw_probe_removed",
+            "title": "Probe Session",
+            "brief": "Make a small web page.",
+            "yolo_enabled": false,
+            "turns": []
+        })),
+    )
+    .await?;
+    let sid = session.id.as_str().to_owned();
+    let branch = flow_contracts::session_branch_name(&session.id);
+    let (done, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        s.status == SessionStatus::Completed || s.status == SessionStatus::Failed
+    })
+    .await?;
+    assert_eq!(done.status, SessionStatus::Completed, "{:?}", done.turns);
+    let kept = git_read(&ws_dir, &["ls-tree", "--name-only", &branch])?;
+    let spec = git_read(&ws_dir, &["show", &format!("{branch}:spec.md")])?;
+    let log = git_read(&ws_dir, &["log", "--format=%h <- %p | %s", &branch])?;
+    d.shutdown().await;
+    assert!(
+        !kept.contains("draft.md"),
+        "draft.md is back on {branch}: files [{}], spec.md says [{spec}], history:\n{log}",
+        kept.replace('\n', ", ")
+    );
+    assert!(
+        !log.contains("Combine"),
+        "a merge commit for a reader:\n{log}"
+    );
     Ok(())
 }

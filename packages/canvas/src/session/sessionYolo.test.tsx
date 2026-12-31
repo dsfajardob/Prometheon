@@ -284,7 +284,7 @@ describe('YOLO marks across the session views', () => {
   it('marks automated gates as auto diamonds on the session graph and on the flow graph', () => {
     render(<SessionGraphView session={gatedSession({ auto_resolve_gates: ['select_items'] })} agents={[]} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
     expect(screen.queryByTestId('graph-auto-gate-trn_s_plan')).toBeNull();
-    expect(screen.getByTestId('graph-gate-trn_s_plan').textContent).toContain('Waits for you');
+    expect(screen.getByTestId('graph-gate-note-trn_s_plan').textContent).toContain('Asks you at this step');
     expect(screen.getByTestId('graph-auto-gate-trn_s_pick').textContent).toContain('Auto');
     cleanup();
 

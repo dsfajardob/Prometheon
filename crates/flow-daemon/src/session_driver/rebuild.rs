@@ -596,7 +596,7 @@ impl Driver {
             seen: replayed.seen,
             // A block YOLO set holds until a pass of YOLO finds the session can go on.
             blocked: session.blocked_by.clone().filter(|b| !b.is_empty()),
-            harness_of: None,
+            node_clis: None,
             limit_held: false,
             gone: BTreeSet::new(),
             held: Arc::clone(held),

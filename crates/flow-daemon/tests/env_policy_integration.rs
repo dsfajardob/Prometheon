@@ -838,9 +838,10 @@ async fn a_flow_file_step_is_filtered_for_the_cli_that_runs_with_the_names_the_s
         bodies: Vec::new(),
     };
     let id = calls.project(&tmp.path().join("ws")).await?;
-    // A Claude Code agent that names nothing, in a flow file whose step asks for Pi and names
-    // Pi's key. A step does not change its agent's CLI: Claude Code runs, filtered as Claude
-    // Code, and the step's own names reach it.
+    // A Claude Code agent that names nothing, in a flow file whose step moves it to Pi and
+    // names Pi's key and a plain one. The step's CLI runs, filtered as Pi: its sign-in name and
+    // the step's plain name reach it, Claude Code's sign-in name does not, and Pi's own key is
+    // held back from it although the step names it.
     let agent = calls.agent("ClaudeCode", "claude-sonnet-4-6", &[]).await?;
     let mut flow: Value = serde_json::from_str(include_str!(
         "../../../definitions/flows/flw_single_agent.json"
@@ -848,7 +849,7 @@ async fn a_flow_file_step_is_filtered_for_the_cli_that_runs_with_the_names_the_s
     flow["flow_id"] = json!("flw_env06_step");
     flow["is_template"] = json!(false);
     flow["agents"][0]["agent_id"] = json!(agent);
-    flow["agents"][0]["overrides"] = json!({ "provider": "Pi", "env_names": [PI_KEY] });
+    flow["agents"][0]["overrides"] = json!({ "provider": "Pi", "env_names": [PI_KEY, PLAIN_KEY] });
     calls
         .ok(Method::POST, "/api/flows/import", Some(flow))
         .await?;
@@ -859,19 +860,21 @@ async fn a_flow_file_step_is_filtered_for_the_cli_that_runs_with_the_names_the_s
     let audit = calls.flow_run(&id, "flw_env06_step").await?;
     let (pi, claude) = (names_of(&scripts[0].1), names_of(&scripts[1].1));
     assert!(
-        !claude.is_empty() && pi.is_empty(),
-        "another CLI than its agent's ran"
+        !pi.is_empty() && claude.is_empty(),
+        "another CLI than the step's ran"
     );
-    for ran in &claude {
+    for ran in &pi {
         assert!(
-            ran.contains(CLAUDE_LOGIN) && !ran.contains(PI_LOGIN),
+            ran.contains(PI_LOGIN) && !ran.contains(CLAUDE_LOGIN),
             "the sign-in names"
         );
-        assert!(ran.contains(PI_KEY), "the step's own name");
+        assert!(ran.contains(PLAIN_KEY), "the step's own name");
+        assert!(!ran.contains(PI_KEY), "Pi's own key");
     }
-    assert!(audit.passed.iter().any(|n| n == PI_KEY));
+    assert!(audit.passed.iter().any(|n| n == PLAIN_KEY));
     let secret = Some(EnvHeldBackReason::SecretName);
-    assert_eq!(held_for(&audit, PI_LOGIN), secret);
+    assert_eq!(held_for(&audit, CLAUDE_LOGIN), secret);
+    assert_eq!(held_for(&audit, PI_KEY), Some(EnvHeldBackReason::Billing));
     assert!(audit.billing_passed.is_empty());
 
     let bodies = std::mem::take(&mut calls.bodies);

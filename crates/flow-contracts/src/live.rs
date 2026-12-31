@@ -331,6 +331,10 @@ pub struct LiveRunningInvocation {
     /// the same agent runs too. Absent from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<crate::session_runtime::InvocationKind>,
+    /// The CLI it runs on (its `invocation_started`'s `harness_id`): the one the run's layers
+    /// chose, which may differ from its agent's own. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness_id: Option<crate::HarnessId>,
 }
 
 /// One agent at work now, in any session: an entry of `GET /api/watch/active`, the Watch wall.

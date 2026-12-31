@@ -599,8 +599,14 @@ pub(crate) async fn refresh_session_estimate(
 ) {
     let refreshed = async {
         let root = &store.paths().workspace_root;
-        let (clis, bindings) = runs.agent_clis_and_bindings(root).await?;
         let db = store.db();
+        let Some(launched) = db.get_session(sid, None).await? else {
+            return Ok(());
+        };
+        // Each agent on the CLI and model the session's layers give its node, as runs start.
+        let (clis, bindings) = runs
+            .session_agent_clis_and_bindings(root, &launched)
+            .await?;
         for _ in 0..16 {
             let Some(mut session) = db.get_session(sid, None).await? else {
                 return Ok(());

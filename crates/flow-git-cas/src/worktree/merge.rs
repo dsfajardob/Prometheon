@@ -230,9 +230,17 @@ impl GitWorktreeDriver {
         // Nothing staged: no commit is made, so no empty one reaches the user's history on
         // delivery; the ref names the commit the worktree stands at (its node's own commit, a
         // submit checkpoint or where it started). A worktree with no commit yet still gets one.
-        let blank = |out: &[u8]| out.iter().all(u8::is_ascii_whitespace);
-        let staged = !blank(&stat_out) || !blank(&patch_out);
+        // Read from the index itself, not from diff output, which a config such as
+        // `diff.ignoreSubmodules` can leave blank for a staged change.
         let born = run_git_stdout_trimmed(toplevel, ["rev-parse", "--verify", "HEAD"]).await;
+        let staged = match &born {
+            Ok(_) => {
+                let index = run_git_stdout_trimmed(toplevel, ["write-tree"]).await?;
+                let head = run_git_stdout_trimmed(toplevel, ["rev-parse", "HEAD^{tree}"]).await?;
+                index != head
+            }
+            Err(_) => true,
+        };
         if staged || born.is_err() {
             let commit_msg = checkpoint_message(hidden_ref);
             let env = &self.identity_env;

@@ -89,9 +89,12 @@ pub struct CliChoice {
 
 /// Folds `layers`, in the order given, over the agent's own CLI, model and effort (`base`).
 /// A layer that changes the CLI without naming a model resets the model to the new CLI's
-/// default (`None` when its catalogue names none), so a model of the old CLI never goes to the
-/// new one. An effort the resolved model's catalogue entry does not list is dropped
-/// ([`CliChoice::effort_dropped`]). A model that the CLI's catalogue does not list but another
+/// default (`None` when its catalogue names none), and one that names no effort clears the
+/// effort, so neither a model nor an effort of the old CLI goes to the new one. An effort is
+/// dropped only on what the catalogue says ([`CliChoice::effort_dropped`]): the resolved
+/// model's entry lists efforts and not this one, or lists none while another model of the CLI
+/// lists some. A CLI whose catalogue lists efforts for no model (its probe does not report
+/// them) keeps the effort asked for. A model that the CLI's catalogue does not list but another
 /// CLI's does is reported in [`CliChoice::model_of_other_cli`]; a model no catalogue knows is
 /// left alone (catalogues come from the CLIs themselves and may be missing or late).
 #[must_use]
@@ -119,7 +122,7 @@ pub fn resolve_cli_choice(
             && !p.as_str().trim().is_empty()
         {
             let changed = *p != c.provider;
-            c.provider = p.clone();
+            let old = std::mem::replace(&mut c.provider, p.clone());
             c.provider_layer = layer;
             if changed && ov.model.is_none() {
                 c.model = (harnesses.get(&c.provider))
@@ -129,6 +132,20 @@ pub fn resolve_cli_choice(
                     .map(str::to_owned);
                 c.model_layer = layer;
             }
+            if changed && ov.effort.is_none() {
+                if let Some(e) = c.effort.take() {
+                    let name = |id: &HarnessId| {
+                        (harnesses.get(id))
+                            .map_or_else(|| id.to_string(), |d| d.display_name.clone())
+                    };
+                    c.effort_dropped = Some(format!(
+                        "The effort '{e}' was set for {}; {} uses its own default",
+                        name(&old),
+                        name(&c.provider)
+                    ));
+                }
+                c.effort_layer = layer;
+            }
         }
         if let Some(m) = &ov.model {
             c.model = (!m.trim().is_empty()).then(|| m.clone());
@@ -137,6 +154,7 @@ pub fn resolve_cli_choice(
         if let Some(e) = &ov.effort {
             c.effort = (!e.as_str().trim().is_empty()).then(|| e.clone());
             c.effort_layer = layer;
+            c.effort_dropped = None;
         }
     }
     let Some(desc) = harnesses.get(&c.provider) else {
@@ -151,33 +169,51 @@ pub fn resolve_cli_choice(
             .find(|(id, d)| **id != c.provider && known(d, mid))
             .map(|(id, _)| id.clone());
     }
-    let dropped = if !desc.models.is_empty() && desc.models.iter().all(|m| m.efforts.is_empty()) {
-        Some("Harness does not support reasoning effort".to_owned())
-    } else {
-        let mid = c.model.as_deref().map(str::trim).filter(|m| !m.is_empty());
-        match mid.and_then(|mid| desc.models.iter().find(|m| m.id == mid)) {
-            Some(mdef) if mdef.efforts.is_empty() => Some(format!(
-                "Model '{}' does not support reasoning effort",
-                mdef.id
-            )),
-            Some(mdef) => (c.effort.as_ref())
-                .filter(|cur| !mdef.efforts.contains(cur))
-                .map(|cur| format!("Effort '{cur}' is not supported by model '{}'", mdef.id)),
-            None => None,
-        }
-    };
+    let dropped = c
+        .effort
+        .as_ref()
+        .and_then(|cur| unsupported_effort(desc, c.model.as_deref(), cur));
     if let Some(msg) = dropped {
-        if c.effort.take().is_some() {
-            c.effort_layer = c.effort_layer.max(c.model_layer);
-        }
+        c.effort = None;
+        c.effort_layer = c.effort_layer.max(c.model_layer);
         c.effort_dropped = Some(msg);
     }
     c
 }
 
+/// Why `effort` does not go to `model` of the CLI `desc`, from what its catalogue says: the
+/// model's entry lists efforts and not this one, or lists none while another model of the CLI
+/// lists some. `None` when the catalogue does not say (no model, a model it does not list, or
+/// a CLI whose catalogue lists efforts for no model): the effort goes to the CLI as asked.
+#[must_use]
+pub fn unsupported_effort(
+    desc: &HarnessDescriptor,
+    model: Option<&str>,
+    effort: &EffortId,
+) -> Option<String> {
+    let mid = model.map(str::trim).filter(|m| !m.is_empty())?;
+    let mdef = desc.models.iter().find(|m| m.id == mid)?;
+    if mdef.efforts.is_empty() {
+        let others = desc.models.iter().any(|m| !m.efforts.is_empty());
+        return others.then(|| format!("Model '{}' does not support reasoning effort", mdef.id));
+    }
+    (!mdef.efforts.contains(effort))
+        .then(|| format!("Effort '{effort}' is not supported by model '{}'", mdef.id))
+}
+
+impl CliChoice {
+    /// Whether a layer chose the CLI or the model, so the pair is not the agent's own.
+    #[must_use]
+    pub fn layer_chose_cli_or_model(&self) -> bool {
+        self.provider_layer != OverrideLayer::Agent || self.model_layer != OverrideLayer::Agent
+    }
+}
+
 /// Why an agent whose model belongs to another CLI ([`CliChoice::model_of_other_cli`]) does
 /// not run, in the words a person reads: the run is refused rather than the model swapped, so
-/// nothing runs (or is billed) on a model nobody chose.
+/// nothing runs (or is billed) on a model nobody chose. Only where a layer chose the CLI or the
+/// model: the agent's own pair runs as it always did (a CLI may still run a model its list no
+/// longer names that another CLI lists), and the launch check only warns about it.
 #[must_use]
 pub fn model_of_other_cli_reason(
     choice: &CliChoice,
@@ -185,6 +221,9 @@ pub fn model_of_other_cli_reason(
 ) -> Option<String> {
     let owner = choice.model_of_other_cli.as_ref()?;
     let model = choice.model.as_deref()?;
+    if !choice.layer_chose_cli_or_model() {
+        return None;
+    }
     let name = |id: &HarnessId| {
         harnesses
             .get(id)

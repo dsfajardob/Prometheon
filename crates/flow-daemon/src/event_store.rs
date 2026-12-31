@@ -1145,6 +1145,7 @@ impl WorkspaceEventStore {
             agent_id,
             turn_id,
             card_id,
+            harness_id,
             ..
         } = event
         {
@@ -1156,6 +1157,7 @@ impl WorkspaceEventStore {
                 card_id: card_id.clone(),
                 started_at_utc_ms: stored.ts_utc_ms,
                 kind: Some(*kind),
+                harness_id: Some(harness_id.clone()),
             };
             running.insert(invocation_id.clone(), (session.clone(), entry));
         } else if let SessionEvent::InvocationFinished { invocation_id, .. } = event {
