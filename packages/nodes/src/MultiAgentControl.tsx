@@ -57,6 +57,12 @@ export interface MultiAgentControlProps {
   readonly idBase: string;
   readonly testId?: string | undefined;
   readonly className?: string | undefined;
+  /**
+   * For a list of nodes (the New session dialog): one checkbox line like its neighbours, the
+   * sentence in its title and shown only while on (or when off sub-agents say why it cannot
+   * be), and nothing at all for a CLI with no way, so the list does not repeat one sentence.
+   */
+  readonly compact?: boolean | undefined;
 }
 
 /**
@@ -66,12 +72,13 @@ export interface MultiAgentControlProps {
  * the sentence saying why.
  */
 export function MultiAgentControl(props: MultiAgentControlProps): ReactElement | null {
-  const { harnessId, checked, subAgentsOff = false, onCheckedChange, idBase, testId = 'multi-agent', className } = props;
+  const { harnessId, checked, subAgentsOff = false, onCheckedChange, idBase, testId = 'multi-agent', className, compact = false } = props;
   const { t } = useI18n();
   const provided = useNodeHarnesses();
   const availability = multiAgentAvailability(props.harnesses ?? provided, harnessId);
   if (availability.kind === 'unknown') return null;
   if (availability.kind === 'none') {
+    if (compact) return null;
     // A CLI may carry its own sentence (`nodes.multiAgent.none.<harness id>`); the others share one.
     const own = `nodes.multiAgent.none.${availability.harnessId}`;
     return (
@@ -89,6 +96,38 @@ export function MultiAgentControl(props: MultiAgentControlProps): ReactElement |
   const on = checked && !subAgentsOff;
   const switchId = `${idBase}-switch`;
   const descriptionId = `${idBase}-desc`;
+  const addsTitle = t('nodes.multiAgent.addsTitle', { line: way.prompt_line });
+  if (compact) {
+    const showSentence = on || subAgentsOff;
+    return (
+      <div className={joinClassNames('text-xs', className)}>
+        <label
+          title={sentence}
+          className={joinClassNames('flex items-center gap-2 text-foreground', subAgentsOff ? 'cursor-not-allowed opacity-50' : 'cursor-pointer')}
+        >
+          <input
+            {...part('checkbox', { state: { checked: on, disabled: subAgentsOff } })}
+            id={switchId}
+            data-testid={`${testId}-switch`}
+            type="checkbox"
+            role="switch"
+            aria-checked={on}
+            aria-describedby={showSentence ? descriptionId : undefined}
+            checked={on}
+            disabled={subAgentsOff}
+            onChange={(event): void => { onCheckedChange(event.currentTarget.checked); }}
+            className="size-3.5 accent-primary disabled:cursor-not-allowed"
+          />
+          <span>{t('nodes.multiAgent.label')}</span>
+        </label>
+        {showSentence ? (
+          <p id={descriptionId} data-testid={`${testId}-sentence`} title={addsTitle} className="pl-5.5 text-2xs leading-4 text-muted-foreground">
+            {sentence}
+          </p>
+        ) : null}
+      </div>
+    );
+  }
   return (
     <Field disabled={subAgentsOff} className={className}>
       <div className="flex items-center justify-between gap-3">
@@ -110,7 +149,7 @@ export function MultiAgentControl(props: MultiAgentControlProps): ReactElement |
       <p
         id={descriptionId}
         data-testid={`${testId}-sentence`}
-        title={t('nodes.multiAgent.addsTitle', { line: way.prompt_line })}
+        title={addsTitle}
         className="text-2xs leading-4 text-muted-foreground"
       >
         {sentence}

@@ -644,13 +644,19 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
             {cliLine.text}
           </p>
         ) : null}
-        {turnId.length > 0 ? (
-          <p data-testid="agent-node-turn-badge" title={t('nodes.stepPrefix', { step: stepLabel })} className="truncate text-2xs leading-4 text-muted-foreground">
-            {t('nodes.stepPrefix', { step: stepLabel })}
-          </p>
-        ) : null}
-        <p data-testid="agent-node-output-kind" title={t('nodes.agent.produces', { kind: outSpec })} className="truncate text-2xs leading-4 text-muted-foreground">
-          {t('nodes.agent.out', { spec: outSpec })}
+        {/* Step and output share one line, so the card keeps close to the height its step frame expects. */}
+        <p className="flex min-w-0 items-baseline gap-1 text-2xs leading-4 text-muted-foreground">
+          {turnId.length > 0 ? (
+            <>
+              <span data-testid="agent-node-turn-badge" title={t('nodes.stepPrefix', { step: stepLabel })} className="min-w-0 max-w-[60%] truncate">
+                {t('nodes.stepPrefix', { step: stepLabel })}
+              </span>
+              <span aria-hidden="true">·</span>
+            </>
+          ) : null}
+          <span data-testid="agent-node-output-kind" title={t('nodes.agent.produces', { kind: outSpec })} className="min-w-0 flex-1 truncate">
+            {t('nodes.agent.out', { spec: outSpec })}
+          </span>
         </p>
 
         {rosterAgent !== undefined ? (
@@ -1037,20 +1043,23 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </div>
       ) : null}
 
-      <MultiAgentControl
-        harnessId={flowNodeHarnessId(node, rosterAgents ?? [])}
-        checked={(agentPayload.overrides?.multi_agent ?? node.ui_meta?.override_patch?.multi_agent) === true}
-        subAgentsOff={(agentPayload.overrides?.sub_agents ?? node.ui_meta?.override_patch?.sub_agents) === false}
-        idBase={`agent-node-multi-agent-${node.id}`}
-        testId={`agent-node-multi-agent-${node.id}`}
-        onCheckedChange={(next): void => {
-          // Off at the bottom: off clears this layer, unless an older patch on the node says on.
-          const fromPatch = node.ui_meta?.override_patch?.multi_agent === true;
-          emitAgentUpdate({
-            overrides: compactOverridePatch({ ...(agentPayload.overrides ?? {}), multi_agent: next ? true : fromPatch ? false : null }),
-          });
-        }}
-      />
+      {/* A gate decides or waits for the person; it has no work to split. */}
+      {currentGateRole === '' ? (
+        <MultiAgentControl
+          harnessId={flowNodeHarnessId(node, rosterAgents ?? [])}
+          checked={(agentPayload.overrides?.multi_agent ?? node.ui_meta?.override_patch?.multi_agent) === true}
+          subAgentsOff={(agentPayload.overrides?.sub_agents ?? node.ui_meta?.override_patch?.sub_agents) === false}
+          idBase={`agent-node-multi-agent-${node.id}`}
+          testId={`agent-node-multi-agent-${node.id}`}
+          onCheckedChange={(next): void => {
+            // Off at the bottom: off clears this layer, unless an older patch on the node says on.
+            const fromPatch = node.ui_meta?.override_patch?.multi_agent === true;
+            emitAgentUpdate({
+              overrides: compactOverridePatch({ ...(agentPayload.overrides ?? {}), multi_agent: next ? true : fromPatch ? false : null }),
+            });
+          }}
+        />
+      ) : null}
 
       <div className="space-y-1">
         <label htmlFor={`harness-globs-${node.id}`} className={EDITOR_LABEL_CLASS}>

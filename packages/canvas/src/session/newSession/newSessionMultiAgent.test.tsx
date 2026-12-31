@@ -77,13 +77,16 @@ describe('Multi-agent in the New session dialog (1440x900)', () => {
     await screen.findByTestId('new-session-input-in_goal');
     fireEvent.click(screen.getByTestId('new-session-change-toggle'));
 
-    expect(screen.getByTestId('new-session-node-multi-agent-n_dev-sentence').textContent).toBe('Claude Code is asked to split the work between its own sub-agents.');
-    expect(screen.getByTestId('new-session-node-multi-agent-n_pi-none').textContent).toBe('Pi has no sub-agents of its own.');
-    expect(screen.queryByTestId('new-session-node-multi-agent-n_pi-switch')).toBeNull();
-
+    // One checkbox line per node, its sentence in the title until it is on; a CLI with no way adds nothing.
     const sw = screen.getByTestId('new-session-node-multi-agent-n_dev-switch');
+    expect(sw.closest('label')?.getAttribute('title')).toBe('Claude Code is asked to split the work between its own sub-agents.');
+    expect(screen.queryByTestId('new-session-node-multi-agent-n_dev-sentence')).toBeNull();
+    expect(screen.queryByTestId('new-session-node-multi-agent-n_pi-switch')).toBeNull();
+    expect(screen.queryByTestId('new-session-node-multi-agent-n_pi-none')).toBeNull();
+
     fireEvent.click(sw);
     expect(sw.getAttribute('aria-checked')).toBe('true');
+    expect(screen.getByTestId('new-session-node-multi-agent-n_dev-sentence').textContent).toBe('Claude Code is asked to split the work between its own sub-agents.');
     fireEvent.click(screen.getByTestId('new-session-submit'));
     await waitFor(() => { expect(created).toHaveLength(1); });
     expect(created[0]).toMatchObject({ node_overrides: [{ node_id: 'n_dev', changes: { multi_agent: true } }] });
@@ -92,5 +95,9 @@ describe('Multi-agent in the New session dialog (1440x900)', () => {
     fireEvent.click(screen.getByTestId('new-session-submit'));
     await waitFor(() => { expect(created).toHaveLength(2); });
     expect(JSON.stringify(created[1])).not.toContain('multi_agent');
+
+    // A node left out of the session has no switch.
+    fireEvent.click(screen.getByTestId('new-session-node-n_dev'));
+    expect(screen.queryByTestId('new-session-node-multi-agent-n_dev-switch')).toBeNull();
   });
 });

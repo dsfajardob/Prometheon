@@ -267,7 +267,10 @@ export function NewSessionFlowLaunchSection(props: NewSessionFlowLaunchSectionPr
                     </div>
                   );
                 })}
+                {/* Not for a node left out, nor a gate (it decides or waits for the person). */}
+                {isNodeOff(node) || node.ui_meta?.gate_role != null ? null : (
                 <MultiAgentControl
+                  compact
                   className="pl-5"
                   harnessId={sessionOv?.provider ?? flowNodeHarnessId(node, agents)}
                   harnesses={harnesses}
@@ -281,6 +284,7 @@ export function NewSessionFlowLaunchSection(props: NewSessionFlowLaunchSectionPr
                     onUpdateChoices((c) => withSessionMultiAgent(c, node.id, next === fromFlow ? null : next));
                   }}
                 />
+                )}
                 <AssetOutputPathOverride
                   id={`new-session-node-output-path-${node.id}`}
                   className="pl-5"
