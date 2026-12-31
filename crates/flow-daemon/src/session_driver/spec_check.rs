@@ -1338,9 +1338,11 @@ fn locked_spec_question(
         ACCEPT_THE_WORK, LOCKED_SPEC_ASKING, UNLOCK_THE_SPEC,
     };
     let now = now_utc_ms();
+    // A key quoted in the findings is masked here: the question is asked all the same.
     let clip = |text: String| -> String {
         let max = flow_contracts::QUESTION_TEXT_MAX_CHARS as usize;
-        text.chars().take(max).collect()
+        let masked = flow_engine::secret_mask::mask_secrets(&text).into_owned();
+        masked.chars().take(max).collect()
     };
     let prompt_text = format!(
         "The check of step '{}' rejected the work twice for the same reason, and the spec the \

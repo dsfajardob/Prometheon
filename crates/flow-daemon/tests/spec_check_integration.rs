@@ -1215,6 +1215,16 @@ async fn a_locked_spec_asks_after_the_second_identical_rejection_and_accept_lets
         (count(state, "bchecks"), count(state, "build.prompt")),
         (2, 2)
     );
+    // Nobody else decides it: "You decide", the default and "you decide the rest" leave it open.
+    let uri = format!("/api/sessions/{sid}/questions/answer");
+    for mode in ["you_decide", "default"] {
+        let body = json!({"answers": [{"question_id": q.id, "mode": mode}]});
+        let (status, said) = send(&d, Method::POST, &uri, body).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{mode}: {said}");
+    }
+    let (status, said) = send(&d, Method::POST, &uri, json!({"you_decide_rest": true})).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{said}");
+    assert_eq!(pending_questions(&d, &sid).await?.len(), 1);
     answer(&d, &sid, &q, "Accept the work").await?;
     let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
     assert_eq!(

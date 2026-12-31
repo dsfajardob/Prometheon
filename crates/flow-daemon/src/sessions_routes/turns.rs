@@ -16,8 +16,8 @@ use flow_contracts::{
     TurnStatus, UpdateSessionTurnRequest, UserQuestion, now_utc_ms,
 };
 use flow_engine::session_engine::spec_check::{
-    ACCEPT_THE_WORK, CheckContext, CheckEffect, CheckEvent, LOCKED_SPEC_ASKING, UNLOCK_THE_SPEC,
-    documents_locked_for, record_unchecked, step_check,
+    ACCEPT_THE_WORK, CheckContext, CheckEffect, CheckEvent, CheckPhase, LOCKED_SPEC_ASKING,
+    UNLOCK_THE_SPEC, documents_locked_for, record_unchecked, step_check,
 };
 use serde::Deserialize;
 
@@ -414,6 +414,20 @@ async fn answer_check_as(
     revise: Option<String>,
     bare: bool,
 ) -> CheckAnswered {
+    Box::pin(answer_check_with(state, sid, turn_id, revise, bare, false)).await
+}
+
+/// [`answer_check_as`]; with `unlock`, the same write that moves the turn on also lifts the lock
+/// on the documents locked for its step ([`unlock_for_step`]), so a refused answer unlocks
+/// nothing.
+async fn answer_check_with(
+    state: &AppState,
+    sid: &SessionId,
+    turn_id: &TurnId,
+    revise: Option<String>,
+    bare: bool,
+    unlock: bool,
+) -> CheckAnswered {
     let (store, session) = find_session_store_for_write(state, sid).await?;
     let db = store.db();
     let turn = session.turns.iter().find(|t| &t.id == turn_id);
@@ -505,6 +519,9 @@ async fn answer_check_as(
         if go_on {
             *s = record_unchecked(s.clone(), turn_id);
         }
+        if unlock {
+            unlock_for_step(s, turn_id);
+        }
         let now = now_utc_ms();
         if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
             let to = if go_on || retry_check {
@@ -555,11 +572,67 @@ fn is_locked_spec_question(q: &UserQuestion, turn_id: &TurnId) -> bool {
     &q.turn_id == turn_id && q.invocation_id.starts_with(LOCKED_SPEC_ASKING)
 }
 
+/// Lifts the lock on the documents locked for the step of `turn_id` in `s`, for every step,
+/// and says so on the turn.
+fn unlock_for_step(s: &mut Session, turn_id: &TurnId) {
+    let steps = (s.launch_snapshot.as_ref()).map_or(&[][..], |l| l.flow.turns.as_slice());
+    let step = (s.turns.iter().find(|t| &t.id == turn_id)).and_then(|t| t.step_id.clone());
+    let locked = s.protected_documents.clone().unwrap_or_default();
+    let paths = step.map_or_else(Vec::new, |id| documents_locked_for(steps, &locked, &id));
+    if paths.is_empty() {
+        return;
+    }
+    let kept: Vec<_> = (locked.into_iter())
+        .filter(|d| !paths.contains(&d.path))
+        .collect();
+    s.protected_documents = (!kept.is_empty()).then_some(kept);
+    if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
+        let text = format!(
+            "The spec is unlocked: the step may change {}",
+            paths.join(", ")
+        );
+        t.activity.push(make_turn_activity_item(text, now_utc_ms()));
+    }
+}
+
+/// 409 unless the turn `turn_id` waits in Needs you for its step check, as it does while the
+/// question its check asked about a locked spec is open: checked before that question is
+/// answered, so an answer that comes too late changes nothing and the question stays open.
+///
+/// # Errors
+/// The turn no longer waits for its check, or a store failure.
+pub(crate) async fn locked_spec_waits(
+    state: &AppState,
+    sid: &SessionId,
+    turn_id: &TurnId,
+) -> Result<(), Spec002ApiError> {
+    let (store, session) = find_session_store_for_write(state, sid).await?;
+    let turn = session.turns.iter().find(|t| &t.id == turn_id);
+    let steps = (session.launch_snapshot.as_ref()).map_or(&[][..], |l| l.flow.turns.as_slice());
+    let step = turn
+        .filter(|t| t.status == TurnStatus::WaitingForYou)
+        .and_then(|t| steps.iter().find(|s| Some(&s.id) == t.step_id.as_ref()));
+    let stored = match step {
+        Some(_) => Some(StoredCheck::read(store.db(), sid, turn_id, session.current_round).await?),
+        None => None,
+    };
+    let waits = (step.zip(stored.as_ref()))
+        .is_some_and(|(step, stored)| matches!(stored.phase(step), CheckPhase::NeedsYou { .. }));
+    if waits {
+        return Ok(());
+    }
+    Err(Spec002ApiError::conflict(
+        "The step no longer waits for this answer",
+        Vec::new(),
+    ))
+}
+
 /// Does what the person answered to the question a check asked about the locked spec its step
-/// follows (`CheckEffect::AskLockedSpec`, [`is_locked_spec_question`]): "Unlock the spec" unlocks
-/// for every step the documents locked for that step and revises it with the last check's
-/// findings; their own words revise it with them (the spec stays locked); any other answer
-/// accepts the work, as "go on anyway" does. Any other question is left as it is.
+/// follows (`CheckEffect::AskLockedSpec`, [`is_locked_spec_question`]): "Unlock the spec" lifts
+/// the lock on the documents locked for that step (for every step) and revises it with the last
+/// check's findings; their own words revise it with them (the spec stays locked); "Accept the
+/// work" lets it through unchecked, as "go on anyway" does. Any other answer, or question, is
+/// left as it is: the questions route refuses leaving this question to anyone else.
 ///
 /// # Errors
 /// The turn no longer waits for its check (someone answered first), or a store failure.
@@ -575,46 +648,23 @@ pub(crate) async fn answer_locked_spec(
     let picked = |choice: &str| {
         q.answer_mode == Some(QuestionAnswerMode::Choice) && q.answer.as_deref() == Some(choice)
     };
-    let revise = if picked(UNLOCK_THE_SPEC) {
+    let (revise, unlock) = if picked(UNLOCK_THE_SPEC) {
         let (store, session) = find_session_store_for_write(state, sid).await?;
-        let db = store.db();
-        let stored = StoredCheck::read(db, sid, turn_id, session.current_round).await?;
+        let stored = StoredCheck::read(store.db(), sid, turn_id, session.current_round).await?;
         let revision = stored.revision().unwrap_or_default();
-        let unlocked = edit_session(db, sid, None, |s| {
-            let steps = (s.launch_snapshot.as_ref()).map_or(&[][..], |l| l.flow.turns.as_slice());
-            let step = s
-                .turns
-                .iter()
-                .find(|t| &t.id == turn_id)
-                .and_then(|t| t.step_id.clone());
-            let locked = s.protected_documents.clone().unwrap_or_default();
-            let paths = step.map_or_else(Vec::new, |id| documents_locked_for(steps, &locked, &id));
-            if paths.is_empty() {
-                return Ok(false);
-            }
-            let kept: Vec<_> = locked
-                .into_iter()
-                .filter(|d| !paths.contains(&d.path))
-                .collect();
-            s.protected_documents = (!kept.is_empty()).then_some(kept);
-            if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
-                let text = format!(
-                    "The spec is unlocked: the step may change {}",
-                    paths.join(", ")
-                );
-                t.activity.push(make_turn_activity_item(text, now_utc_ms()));
-            }
-            Ok(true)
-        });
-        unlocked.await?;
         let comment = format!("{revision}\nThe spec is unlocked now: you may change it.");
-        Some(comment.trim().to_owned())
-    } else if q.answer_mode == Some(QuestionAnswerMode::FreeText) {
-        q.answer.clone().filter(|w| !w.trim().is_empty())
+        (Some(comment.trim().to_owned()), true)
+    } else if picked(ACCEPT_THE_WORK) {
+        (None, false)
+    } else if let Some(words) = (q.answer.clone())
+        .filter(|w| q.answer_mode == Some(QuestionAnswerMode::FreeText) && !w.trim().is_empty())
+    {
+        (Some(words), false)
     } else {
-        None
+        return Ok(());
     };
-    let (_, _saved) = answer_check_as(state, sid, turn_id, revise, false).await?;
+    let answered = answer_check_with(state, sid, turn_id, revise, false, unlock);
+    let (_, _saved) = Box::pin(answered).await?;
     Ok(())
 }
 

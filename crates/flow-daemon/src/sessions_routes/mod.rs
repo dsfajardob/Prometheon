@@ -52,7 +52,7 @@ pub(crate) use launch::{
     launch_session, load_launch_flow, preflight_session,
 };
 pub(crate) use templates::{collect_session_docs, validate_session_template_config};
-pub(crate) use turns::answer_locked_spec;
+pub(crate) use turns::{answer_locked_spec, locked_spec_waits};
 
 use cards::{
     add_card_dependency, create_session_card, delete_session_card, get_session_routes,
