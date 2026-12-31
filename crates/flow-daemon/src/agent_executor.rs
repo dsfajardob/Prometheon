@@ -1205,6 +1205,12 @@ pub fn apply_session_context_with_media(
         if !ctx.brief.trim().is_empty() {
             vars.insert("brief".to_owned(), ctx.brief.trim().to_owned());
         }
+        // A conversation's turn hears the turn before it, under its own heading.
+        *prompt_template = flow_engine::session_engine::conversation::with_turn_note(
+            &bound,
+            &node.id,
+            prompt_template,
+        );
         if let Some(n) = bound.nodes.iter().find(|n| n.id == node.id) {
             *prompt_template = with_handed_text_slot(&bound, n, prompt_template, vars);
         }

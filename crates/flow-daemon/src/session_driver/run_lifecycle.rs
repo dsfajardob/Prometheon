@@ -1395,6 +1395,11 @@ impl Driver {
         key: UnitKey,
         result: RunResult,
     ) -> Result<(), DaemonError> {
+        // Each speaker of a conversation hands on its latest turn (UIFIX-CONVO).
+        let result = result.map(|mut d| {
+            flow_engine::session_engine::conversation::fold_turns(&mut d.nodes);
+            d
+        });
         self.repairing.remove(&key);
         let branch = UnitBranchSlot::take(&mut self.branches, &key);
         let unit_run_id = self.run_ids.get(&key).cloned();
