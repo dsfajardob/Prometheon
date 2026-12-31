@@ -752,8 +752,9 @@ impl Driver {
         let started = start.await.map_err(|e| DaemonError::from(e).to_string());
         if let Ok((_, kept)) = &started {
             let fresh = !seeded && kept.is_empty();
-            // The unit's first run this round names where its own commits begin, per folder.
-            let round = (self.state.units.get(slot)).map_or(self.state.round, |u| u.round);
+            // The unit's first run this round names where its own commits begin, per folder
+            // (keyed by the session's round now: never an earlier round's start).
+            let round = self.state.round;
             let firsts = self.first_bases.entry((slot.clone(), round)).or_default();
             for b in branch.iter().chain(&others) {
                 (firsts.entry(b.folder_id.clone())).or_insert_with(|| b.base.clone());
