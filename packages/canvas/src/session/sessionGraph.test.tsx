@@ -1858,6 +1858,32 @@ describe('a step with a gate follows its agents (UIFIX-TURN, finding #20, 1440x9
   });
 });
 
+describe('a failed step says its reason once (SWEEP5, 1440x900)', () => {
+  afterEach(() => {
+    cleanup();
+    useSessionStore.getState().reset();
+  });
+
+  it('leaves out the lone agent\'s line when it is the step\'s own reason, and keeps it where it names who failed', () => {
+    const failure = { kind: 'cli_exit', summary: 'The CLI exited with status 1.', retryable: true, at_utc_ms: 5 } as const;
+    const session = makeSession({
+      id: 'ses_failed_once', status: 'Failed',
+      turns: [
+        makeTurn({ id: 'trn_one', session_id: 'ses_failed_once', order_index: 0, title: 'Write', status: 'Failed', failure, agents: [makeExec({ agent_id: 'agt_w', agent_name: 'Writer', status: 'Failed', failure })] }),
+        makeTurn({
+          id: 'trn_two', session_id: 'ses_failed_once', order_index: 1, title: 'Build', status: 'Failed', failure,
+          agents: [makeExec({ agent_id: 'agt_a', agent_name: 'Coder', status: 'Failed', failure }), makeExec({ agent_id: 'agt_b', agent_name: 'Tester', status: 'Done' })],
+        }),
+      ],
+    });
+    render(<SessionGraphView session={session} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    expect(screen.getByTestId('graph-turn-reason-trn_one').textContent).toContain('The CLI exited with status 1.');
+    expect(screen.queryByTestId('graph-agent-reason-trn_one-agt_w')).toBeNull();
+    // Two agents: the row of the one that failed still says why.
+    expect(screen.getByTestId('graph-agent-reason-trn_two-agt_a').textContent).toContain('The CLI exited with status 1.');
+  });
+});
+
 describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-CARDSA, 1440x900)', () => {
   afterEach(() => {
     cleanup();

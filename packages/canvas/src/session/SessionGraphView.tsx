@@ -919,6 +919,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       // In a failed step: the agent whose run failed says why; one that never ran says so.
       const failedAs = agentFailureState(turn, exec);
       const ownFailure = failedAs === 'failed' ? (exec.failure ?? null) : null;
+      // A step's only agent failed for the step's own reason: the card's reason line says it once.
+      const saidByStep = ownFailure !== null && turn.agents.length === 1 && turn.status === 'Failed' && turn.failure != null
+        && turn.failure.kind === ownFailure.kind && turn.failure.summary === ownFailure.summary;
       const facts = data.agentFacts?.[agentKey] ?? plainAgentFacts(exec, failedAs !== 'not_run');
       const inspectButton = agentInvocationId !== undefined && data.onInspectInvocation !== undefined ? (
         <button type="button" {...part('button', { variant: 'secondary', size: 'xs' })} data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} aria-pressed={inspectedInvocationId === agentInvocationId} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} className="inline-flex shrink-0 cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-4xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">{t('graph.inspect')}</button>
@@ -984,7 +987,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             testId={`graph-agent-facts-${turn.id}-${agentKey}`}
           />
           {ownFailure !== null ? (
-            <FailureReasonLine failure={ownFailure} testId={`graph-agent-reason-${turn.id}-${agentKey}`} className="mt-0.5 text-4xs" />
+            saidByStep ? null : <FailureReasonLine failure={ownFailure} testId={`graph-agent-reason-${turn.id}-${agentKey}`} className="mt-0.5 text-4xs" />
           ) : failedAs === 'not_run' ? (
             <span data-testid={`graph-agent-reason-${turn.id}-${agentKey}`} title={t('failure.agent.notRun')} className="mt-0.5 block truncate text-4xs text-current/70">
               {t('failure.agent.notRunLabel')}
