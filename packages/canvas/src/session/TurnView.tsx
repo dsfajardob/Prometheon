@@ -1489,7 +1489,12 @@ export function InvocationKpis(props: { readonly kpis: readonly CustomAgentKpi[]
 export function turnToShow(session: Session, selectedTurnId: TurnId | null, picked: boolean): SessionTurn | null {
   const selected = session.turns.find((t) => t.id === selectedTurnId) ?? null;
   if (picked || selected === null || selected.status !== 'Pending') return selected;
-  return sessionFailure(session)?.turn ?? selected;
+  // The first failed step in step order, the one the session's banner speaks for (also when the
+  // daemon kept no failure record for it).
+  const failed = session.turns
+    .filter((t) => t.status === 'Failed')
+    .toSorted((a, b) => a.round - b.round || a.order_index - b.order_index);
+  return sessionFailure(session)?.turn ?? failed[0] ?? selected;
 }
 
 export function TurnView(props: TurnViewProps): ReactElement {

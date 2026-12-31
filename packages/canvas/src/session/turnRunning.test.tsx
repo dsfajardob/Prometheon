@@ -131,6 +131,8 @@ describe('after a step failed', () => {
     expect(turnToShow(FAILED, 'trn_sum', true)?.id).toBe('trn_sum');
     expect(turnToShow(FAILED, 'trn_plan', false)?.id).toBe('trn_plan');
     expect(turnToShow(session([PLAN, SUM]), 'trn_sum', false)?.id).toBe('trn_sum');
+    // Also when the daemon kept no failure record for the failed step.
+    expect(turnToShow(session([PLAN, { ...BUILD, failure: null }, SUM]), 'trn_sum', false)?.id).toBe('trn_build');
     const onSelectTurn = vi.fn();
     render(<TurnView {...VIEW} session={FAILED} selectedTurnId="trn_sum" onSelectTurn={onSelectTurn} />);
     expect(screen.getByRole('heading', { name: '2 Build' })).toBeTruthy();
