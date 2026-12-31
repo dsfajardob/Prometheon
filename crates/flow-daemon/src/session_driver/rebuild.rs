@@ -906,7 +906,7 @@ impl Driver {
                 card_id: cp.card_id.clone(),
                 attempt: cp.attempt,
             };
-            Box::pin(self.card_failed(&key, ran, saved)).await?;
+            Box::pin(self.card_failed(&key, ran, saved, None)).await?;
         }
         Ok(())
     }

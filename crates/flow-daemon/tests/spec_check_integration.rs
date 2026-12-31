@@ -23,9 +23,9 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    AgentProfile, AssetStore, CliProviderDetector, EventFilter, EventPayload, EventStore,
-    FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState, Session,
-    SessionEvent, SessionStatus, TurnStatus,
+    AgentProfile, AssetStore, BoardColumn, CliProviderDetector, EventFilter, EventPayload,
+    EventStore, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState,
+    Session, SessionEvent, SessionStatus, TurnStatus,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup,
@@ -553,9 +553,9 @@ fn git(dir: &Path, args: &[&str]) -> TestResult {
 
 /// In a Git workspace with documents synced to the repository and a spec: the checker passes
 /// on the `spec.md` the writer committed on the session branch (not in the user's checkout).
-/// The card agent then changes the locked document in the repository: its merge brings
-/// nothing back (the document is put back, the spec keeps its version) and the card is
-/// refused once, then passes.
+/// The card agent then changes the locked document in the repository on its first attempt:
+/// its merge brings nothing back (the document is put back, the spec keeps its version) and
+/// the card is refused once, then leaves it and passes.
 #[tokio::test]
 async fn in_git_the_checker_reads_the_session_branch_and_a_card_cannot_change_a_locked_document()
 -> TestResult {
@@ -568,7 +568,8 @@ async fn in_git_the_checker_reads_the_session_branch_and_a_card_cannot_change_a_
     let script = format!(
         "#!/bin/sh\nd='{}'\ncase \"$*\" in\n\
          *CHECK_SPEC*) echo x >> \"$d/checks\"; if [ -f spec.md ]; then echo approved; else printf 'rejected\\nthere is no spec\\n'; fi ;;\n\
-         *BUILD*) echo build >> \"$d/build.log\"; mkdir -p docs; printf 'changed\\n' > docs/spec.md; echo built ;;\n\
+         *BUILD*) if [ ! -f \"$d/build.log\" ]; then mkdir -p docs; printf 'changed\\n' > docs/spec.md; fi; \
+         echo build >> \"$d/build.log\"; echo built ;;\n\
          *PLAN*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"First\"}}]' ;;\n\
          *WRITE_SPEC*) printf '# Spec\\n' > spec.md; echo written ;;\nesac\n",
         state.display()
@@ -653,19 +654,70 @@ async fn in_git_the_checker_reads_the_session_branch_and_a_card_cannot_change_a_
     Ok(())
 }
 
+/// How the agent of the later step `build` changes the locked document.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edit {
+    /// Appends to it on every attempt.
+    Always,
+    /// Moves it away on the first attempt and appends to it after.
+    RenameFirst,
+    /// Appends to it on the first attempt only: told it is locked, it leaves it after.
+    FirstOnly,
+}
+
 /// A later Code step `build` (per card when `per_card`, after a plan of one card) whose agent
-/// changes the locked `spec.md` at `target` on every attempt, neither declared nor captured by
-/// it (it moves the file away on its first attempt when `rename`), then `other`, which does not
-/// touch it; the document sync on when `sync`. Runs the session in a Git workspace until it
-/// ends and checks: `build` is refused once with the file named, asked again once and then
-/// passes; the session branch holds the locked text at `target`; `other` passes at once.
+/// changes the locked `spec.md` at `target` as `edit` says, neither declared nor captured by
+/// it, then `other`, which does not touch it; the document sync on when `sync`. Runs the
+/// session in a Git workspace until it ends and checks: `build` is refused once with the file
+/// named, asked again once and then passes; the session branch holds the locked text at
+/// `target`; `other` passes at once.
 async fn later_step_changes_the_locked_document(
     per_card: bool,
     sync: bool,
-    rename: bool,
+    edit: Edit,
     target: &str,
 ) -> TestResult {
     let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let state = dirs.2.path();
+    let (d, sid) = launch_later_step(&dirs, per_card, sync, edit, target).await?;
+    let ws = dirs.1.path();
+    let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    let refusals = |title: &str| -> TestResult<Vec<String>> {
+        let turn = s.turns.iter().find(|t| t.title == title).ok_or("no turn")?;
+        let texts = turn.activity.iter().map(|a| a.text.clone());
+        Ok(texts.filter(|t| t.starts_with("Refused once")).collect())
+    };
+    let build = refusals("build")?;
+    assert!(
+        build.len() == 1 && build[0].contains("'spec.md' was locked when step 'spec' passed"),
+        "{build:?}"
+    );
+    assert_eq!(count(state, "build.log"), 2, "refused once, then ran again");
+    assert_eq!(
+        (refusals("other")?.len(), count(state, "other.log")),
+        (0, 1)
+    );
+    let bindings = s.folder_bindings.clone().unwrap_or_default();
+    let branch = (bindings.iter().find_map(|b| b.session_branch.clone())).ok_or("no branch")?;
+    let held = git_show(ws, &format!("{branch}:{target}"))?;
+    assert_eq!(
+        held, "# Spec\n",
+        "the locked text is back on the session branch"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Starts the session of [`later_step_changes_the_locked_document`] in a new Git workspace
+/// (`dirs`) and answers the daemon and the session's id. The fake CLI's `build` agent logs its
+/// prompt to `build.prompt`.
+async fn launch_later_step(
+    dirs: &Dirs,
+    per_card: bool,
+    sync: bool,
+    edit: Edit,
+    target: &str,
+) -> TestResult<(RunningDaemon, String)> {
     let (ws, state) = (dirs.1.path(), dirs.2.path());
     git(ws, &["init", "-q", "-b", "main"])?;
     std::fs::write(ws.join("README.md"), "# Repo\n")?;
@@ -673,29 +725,31 @@ async fn later_step_changes_the_locked_document(
     git(ws, &["commit", "-q", "-m", "init"])?;
     let commit = "git add -A && GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -c user.name=T \
         -c user.email=t@t.invalid -c commit.gpgsign=false commit -q -m work";
-    let edit = if rename {
-        format!(
-            "if [ -f \"$d/build.log\" ]; then echo changed >> {target}; else git mv {target} moved.md; fi"
-        )
-    } else {
-        format!("mkdir -p docs; echo changed >> {target}")
+    let append = format!("mkdir -p docs; echo changed >> {target}");
+    let edit = match edit {
+        Edit::Always => append,
+        Edit::RenameFirst => {
+            format!("if [ -f \"$d/build.log\" ]; then {append}; else git mv {target} moved.md; fi")
+        }
+        Edit::FirstOnly => format!("if [ ! -f \"$d/build.log\" ]; then {append}; fi"),
     };
     let script = format!(
         "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo approved ;;\n\
-         *BUILD*) {edit}; echo x >> \"$d/build.log\"; echo x >> app.txt; {commit}; echo built ;;\n\
+         *BUILD*) echo \"$*\" | tr '\\n' ' ' >> \"$d/build.prompt\"; echo >> \"$d/build.prompt\"; \
+         {edit}; echo x >> \"$d/build.log\"; echo x >> app.txt; {commit}; echo built ;;\n\
          *OTHER*) echo x >> \"$d/other.log\"; echo y >> other.txt; {commit}; echo done ;;\n\
          *PLAN*) printf '%s\\n' '[{{\"code\":\"K-1\",\"title\":\"One\",\"brief\":\"First\"}}]' ;;\n\
          *WRITE_SPEC*) printf '# Spec\\n' > spec.md; echo written ;;\nesac\n",
         state.display()
     );
-    let d = boot_with(&dirs, &script).await?;
+    let d = boot_with(dirs, &script).await?;
     let (code, cards) = (json!({"kind": "code"}), json!({"kind": "any"}));
     let more = [
         ("agt_build", "BUILD", &code),
         ("agt_other", "OTHER", &code),
         ("agt_plan", "PLAN", &cards),
     ];
-    add_agents(&d, &dirs, &more).await?;
+    add_agents(&d, dirs, &more).await?;
     let link = |id: &str, from: &str, to: &str| json!({"id": id, "from_node": from, "from_port": if from == "start" { "out" } else { "text" }, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
     let step = |id: &str, order: u32, kind: &str| json!({"id": id, "order_index": order, "title": id, "description": "", "output_kind": kind});
     let node = |id: &str, agent: &str, step: &str| json!({"node_id": id, "label": id, "agent_id": agent, "turn_id": step, "position": {"x": 2, "y": 0}});
@@ -730,7 +784,7 @@ async fn later_step_changes_the_locked_document(
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
         "turns": turns, "agents": agents, "connections": connections, "inputs": [], "loops": [],
     });
-    let project = add_flow_and_project(&d, &dirs, flow).await?;
+    let project = add_flow_and_project(&d, dirs, flow).await?;
     let pid = project["id"].as_str().ok_or("no project id")?;
     if sync {
         let on = json!({"settings": {"documents_of_record": true}});
@@ -740,29 +794,62 @@ async fn later_step_changes_the_locked_document(
         "yolo_enabled": false, "turns": [], "max_rounds": 1});
     let sid = ok(&d, Method::POST, "/api/sessions", req).await?;
     let sid = sid["id"].as_str().ok_or("no session id")?;
-    let s = wait_for(&d, sid, |s| s.status == SessionStatus::Completed).await?;
-    let refusals = |title: &str| -> TestResult<Vec<String>> {
-        let turn = s.turns.iter().find(|t| t.title == title).ok_or("no turn")?;
-        let texts = turn.activity.iter().map(|a| a.text.clone());
-        Ok(texts.filter(|t| t.starts_with("Refused once")).collect())
-    };
-    let build = refusals("build")?;
+    Ok((d, sid.to_owned()))
+}
+/// A card whose agent changes the locked document again after it was put back stops cycling:
+/// its agent was told the document is locked, and the second change blocks the card with the
+/// conflict in plain words (its move to Blocked says it), with no third attempt, and the
+/// person finds it in Needs you. The locked text stays on the session branch.
+#[tokio::test]
+async fn in_git_a_card_that_changes_a_locked_document_again_waits_for_the_person() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, sid) = launch_later_step(&dirs, true, false, Edit::Always, "spec.md").await?;
+    let blocked = |s: &Session| (s.cards.iter()).any(|c| c.column == BoardColumn::Blocked);
+    let s = wait_for(&d, &sid, blocked).await?;
+    let state = dirs.2.path();
+    let prompts = std::fs::read_to_string(state.join("build.prompt"))?;
     assert!(
-        build.len() == 1 && build[0].contains("'spec.md' was locked when step 'spec' passed"),
-        "{build:?}"
+        prompts.contains("Locked document: `spec.md`."),
+        "the card's agent is told the document is locked: {prompts}"
     );
-    assert_eq!(count(state, "build.log"), 2, "refused once, then ran again");
+    assert_eq!(count(state, "build.log"), 2, "refused once, then blocked");
+    let card = s.cards.iter().find(|c| c.code == "K-1").ok_or("no card")?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(s.id.clone()),
+        run_id: None,
+    };
+    let stored = (store.db().event_store())
+        .replay(&filter, 0, u32::MAX)
+        .await?;
+    let why = stored.iter().rev().find_map(|e| {
+        let EventPayload::Session(SessionEvent::CardMoved {
+            card_id,
+            to,
+            comment,
+            ..
+        }) = &e.payload
+        else {
+            return None;
+        };
+        (card_id == &card.id && *to == BoardColumn::Blocked).then(|| comment.clone())
+    });
     assert_eq!(
-        (refusals("other")?.len(), count(state, "other.log")),
-        (0, 1)
+        why.flatten().as_deref(),
+        Some(
+            "Card K-1 changed the locked 'spec.md' again after it was put back: its work and that \
+             document disagree. Decide which is right, then retry the card: change the card so \
+             its work follows that document, or revise it in the step that locked it."
+        )
     );
-    let bindings = s.folder_bindings.clone().unwrap_or_default();
-    let branch = (bindings.iter().find_map(|b| b.session_branch.clone())).ok_or("no branch")?;
-    let held = git_show(ws, &format!("{branch}:{target}"))?;
-    assert_eq!(
-        held, "# Spec\n",
-        "the locked text is back on the session branch"
-    );
+    let items = ok(&d, Method::GET, "/api/attention", Value::Null).await?;
+    let waiting = (items["items"].as_array().into_iter().flatten())
+        .any(|i| i["card_code"] == "K-1" && i["kind"] == "BlockedCard");
+    assert!(waiting, "the blocked card is in Needs you: {items}");
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(count(state, "build.log"), 2, "no attempt after the block");
     d.shutdown().await;
     Ok(())
 }
@@ -772,21 +859,22 @@ async fn later_step_changes_the_locked_document(
 #[tokio::test]
 async fn in_git_a_later_step_that_changes_a_locked_document_it_does_not_declare_is_refused()
 -> TestResult {
-    later_step_changes_the_locked_document(false, false, true, "spec.md").await
+    later_step_changes_the_locked_document(false, false, Edit::RenameFirst, "spec.md").await
 }
 
-/// Sync off, a card's unit: put back on its card branch, so its merge brings the locked text.
+/// Sync off, a card's unit that changes the document on its first attempt only: put back on its
+/// card branch, so its merge brings the locked text.
 #[tokio::test]
 async fn in_git_a_card_that_changes_a_locked_document_is_refused_and_merges_the_locked_text()
 -> TestResult {
-    later_step_changes_the_locked_document(true, false, false, "spec.md").await
+    later_step_changes_the_locked_document(true, false, Edit::FirstOnly, "spec.md").await
 }
 
 /// Sync on, a whole step that changes the locked document where the sync keeps it (under the
 /// documents path) is refused and the document put back there.
 #[tokio::test]
 async fn with_the_sync_on_a_later_step_that_changes_a_locked_document_is_refused() -> TestResult {
-    later_step_changes_the_locked_document(false, true, false, "docs/spec.md").await
+    later_step_changes_the_locked_document(false, true, Edit::Always, "docs/spec.md").await
 }
 
 /// A fake CLI whose writer logs its prompts and whose checker runs `checker` (shell).
