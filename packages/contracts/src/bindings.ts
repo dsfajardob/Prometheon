@@ -5822,6 +5822,14 @@ export type HarnessStreamEvent =
 ({ type: "text"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Incremental text delta streamed by the agent. */
 ({ type: "text_delta"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
+/**
+ *  One message of the agent ended: the text since the previous `MessageEnded` (or since the
+ *  start) was one message. A class sends it when its CLI's final answer joins every message
+ *  of the run (Antigravity's `result.response` joins its `agent_response` steps), so the
+ *  runner hands in only the last message that had words; the earlier ones stay in the run's
+ *  log and live text. A class that never sends it is read as before.
+ */
+({ type: "message_ended" }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never; text?: never } | 
 /**  The agent's reasoning, when the harness streams it. */
 ({ type: "reasoning"; text: string }) & { billing?: never; call_id?: never; conversation_id?: never; json?: never; kind?: never; line?: never; message?: never; model?: never; name?: never; ok?: never; path?: never; raw?: never; reset_unix_ms?: never; sample?: never; session_id?: never; source?: never; status?: never; summary?: never } | 
 /**  Incremental reasoning delta streamed by the agent. */

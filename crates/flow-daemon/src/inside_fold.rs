@@ -231,6 +231,7 @@ impl InsideTracker {
                 HarnessStreamEvent::ToolCall { .. }
                 | HarnessStreamEvent::ToolResult { .. }
                 | HarnessStreamEvent::Asset { .. }
+                | HarnessStreamEvent::MessageEnded
                 | HarnessStreamEvent::LogLine { .. }
                 | HarnessStreamEvent::Usage { .. }
                 | HarnessStreamEvent::Quota { .. }

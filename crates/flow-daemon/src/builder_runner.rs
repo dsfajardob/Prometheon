@@ -365,6 +365,7 @@ async fn fold_line(
             | HarnessStreamEvent::SessionStarted { .. }
             | HarnessStreamEvent::Reasoning { .. }
             | HarnessStreamEvent::ReasoningDelta { .. }
+            | HarnessStreamEvent::MessageEnded
             | HarnessStreamEvent::ToolCall { .. }
             | HarnessStreamEvent::LogLine { .. }
             | HarnessStreamEvent::Asset { .. }

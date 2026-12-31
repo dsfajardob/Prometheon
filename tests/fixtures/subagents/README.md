@@ -18,6 +18,7 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
 | `opencode-session-export-*.json` | opencode 2.6.5 | `opencode session export <id>` of the run's session and of its two child sessions |
 | `agy-first.stdout.jsonl` | agy 1.6.1 | `agy --output-format stream-json --dangerously-skip-permissions --prompt=<prompt>` |
 | `agy-first-json.stdout.json` | agy 1.6.1 | a second run with `--output-format json` (what the class asked for before INSIDE-04), the other flags the same |
+| `agy-messages.stdout.jsonl` | agy 1.6.7 | recorded 2026-12-31 by the behaviour run `multi-agent-agy` of night-20261230 through the class's own command line (`agy --output-format stream-json --prompt=<git note, brief and the Multi-agent line>`); the brief asked for two independent files, and agy handed each to a sub-agent and wrote three progress messages before its answer |
 | `pi-first.stdout.jsonl` | pi 1.8.0 | `pi --print --mode json --no-session --no-skills --no-prompt-templates --no-context-files` with the prompt on stdin |
 
 ## What was changed after recording
@@ -39,6 +40,10 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
   messages, tool definitions and world state are left out; the keys `base_instructions`,
   `instructions`, `git`, the account ids and the workspace roots are removed; a text over 600
   characters reads `[removed: N characters]`.
+- `agy-messages.stdout.jsonl`: the run's folder reads `/scratch/agy-messages` and the home folder
+  `/Users/user`. Where the folder's path ran across several `text_delta` pieces of a step, those
+  pieces are one piece (one line) here, so the file has 38 lines where agy printed 58; every
+  piece still joins into the `result.response`, byte for byte.
 - Nothing else: line order, the other keys and the other values are as printed. Stderr was empty
   where no file is here.
 
@@ -80,6 +85,10 @@ run `sleep 10 && echo slept`; answer in one line). `claude` and `codex` were als
   sub-agent's tokens, so whether the total leaves them out is not shown and `Antigravity.json`
   declares no accounting mode. The class asks for `stream-json` for an agent run; `json` (a
   second run, `agy-first-json.stdout.json`) is one object with the same keys as the stream's last `result` line (`conversation_id`, `duration_seconds`, `num_turns`, `response`, `status`, `usage`) and shows no step and no sub-agent.
+  `agy-messages.stdout.jsonl` (1.6.7): each `agent_response` step is one message, its
+  `text_delta` pieces the text and its `DONE` the end (with a last piece `\n`); `result.response`
+  is every piece of every message joined, progress notes too ("Waiting for both to finish…"), so
+  the class marks each message's end and the runner hands in the last message only.
 - **Pi.** It has no sub-agent tool and says so; it ran the three commands itself with `bash`.
 
 ## What it shows: `claude-limits.stdout.jsonl` (2026-12-21)

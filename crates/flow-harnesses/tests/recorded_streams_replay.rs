@@ -20,11 +20,13 @@ use std::{
 };
 
 use flow_contracts::{
-    CliHarnessBackend, HarnessAdapter, HarnessRegistry, HarnessRequest, HarnessStreamEvent,
-    LogStream, NodeId, QuotaStatus, RawLogChunk, RunId, StreamSource,
+    CliHarnessBackend, HarnessAdapter, HarnessOutcome, HarnessRegistry, HarnessRequest,
+    HarnessStreamEvent, LogStream, NodeId, QuotaStatus, RawLogChunk, RunId, StreamSource,
 };
 use flow_engine::flow_portability::collect_secret_pattern_hits;
-use flow_harnesses::{DefaultHarnessRegistry, HeadlessHarnessAdapter, preview_invocation};
+use flow_harnesses::{
+    AntigravityHarness, DefaultHarnessRegistry, HeadlessHarnessAdapter, preview_invocation,
+};
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::mpsc;
@@ -122,26 +124,29 @@ fn parse_failures(case: &Case) -> Vec<String> {
         .collect()
 }
 
-/// Runs `case` through the adapter on the fake CLI replaying it, with the class's own command
-/// line, and names what the outcome or the logged streams got wrong.
-async fn replay_failures(case: &Case) -> TestResult<Vec<String>> {
+/// Runs the recording at `prefix` through the adapter on the fake CLI replaying it, with
+/// `harness`'s own command line: the outcome and the stdout and stderr the run logged.
+async fn replay(
+    harness: &Arc<dyn CliHarnessBackend>,
+    prefix: &Path,
+    exit_code: i64,
+) -> TestResult<(HarnessOutcome, String, String)> {
     let tmp = TempDir::new()?;
     let fake = fixtures().join("fake-cli-provider.mjs").canonicalize()?;
-    let mut line = case.harness.build_invocation(&preview_invocation(
+    let mut line = harness.build_invocation(&preview_invocation(
         None,
         None,
         String::new(),
         "Replay it.".to_owned(),
     ));
-    let exit_code = case.expect["exit_code"].as_i64().unwrap_or_default();
     let mut args = vec![
         fake.display().to_string(),
         "--provider".to_owned(),
-        case.harness.binary_name().to_owned(),
+        harness.binary_name().to_owned(),
     ];
     args.extend([
         "--replay".to_owned(),
-        case.prefix.display().to_string(),
+        prefix.display().to_string(),
         format!("--exit-code={exit_code}"),
     ]);
     args.append(&mut line.args);
@@ -152,7 +157,7 @@ async fn replay_failures(case: &Case) -> TestResult<Vec<String>> {
         run_id: RunId::from("run-replay"),
         node_id: NodeId::from("replay-node"),
         iteration: 1,
-        harness_id: Some(case.harness.harness_id()),
+        harness_id: Some(harness.harness_id()),
         command_line: line,
         output_globs: Vec::new(),
         workdir,
@@ -181,6 +186,14 @@ async fn replay_failures(case: &Case) -> TestResult<Vec<String>> {
     // A bound against a hang only; nothing here is timed.
     let outcome = tokio::time::timeout(Duration::from_secs(120), run).await??;
     let (stdout, stderr) = logged.await?;
+    Ok((outcome, stdout, stderr))
+}
+
+/// Runs `case` through the adapter on the fake CLI replaying it, with the class's own command
+/// line, and names what the outcome or the logged streams got wrong.
+async fn replay_failures(case: &Case) -> TestResult<Vec<String>> {
+    let exit_code = case.expect["exit_code"].as_i64().unwrap_or_default();
+    let (outcome, stdout, stderr) = replay(&case.harness, &case.prefix, exit_code).await?;
     let label = case.label();
     let mut failures = Vec::new();
     let mut check = |what: &str, got: String, want: String| {
@@ -288,5 +301,34 @@ async fn known_gaps_still_fail_against_the_spec() -> TestResult {
         failures.extend(replay_failures(&case).await?);
     }
     assert!(failures.is_empty(), "{failures:#?}");
+    Ok(())
+}
+
+/// Bug 45 end to end: an Antigravity run of several messages hands in its last one only, while
+/// its log keeps every line as agy printed it, the progress notes too.
+#[tokio::test]
+async fn an_antigravity_run_of_several_messages_hands_in_its_last_one() -> TestResult {
+    let recorded = std::fs::read_to_string(fixtures().join("subagents/agy-messages.stdout.jsonl"))?;
+    let tmp = TempDir::new()?;
+    let prefix = tmp.path().join("messages");
+    std::fs::write(tmp.path().join("messages.stdout"), &recorded)?;
+    let harness: Arc<dyn CliHarnessBackend> = Arc::new(AntigravityHarness);
+    let (outcome, stdout, _) = replay(&harness, &prefix, 0).await?;
+    assert_eq!(outcome.exit_code, 0);
+    let answer = outcome.stdout_text.as_str();
+    assert!(
+        answer.starts_with("Both files have been created"),
+        "{answer}"
+    );
+    assert!(
+        answer.ends_with("(file:///scratch/agy-messages/colors.json)\n"),
+        "{answer}"
+    );
+    assert!(!answer.contains("Waiting for both to finish"), "{answer}");
+    assert_eq!(stdout, recorded);
+    let response = (outcome.stdout_json.as_ref()).and_then(|v| v["response"].as_str());
+    assert!(
+        response.is_some_and(|r| r.contains("Waiting for both to finish") && r.ends_with(answer))
+    );
     Ok(())
 }
