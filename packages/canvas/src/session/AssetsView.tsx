@@ -112,10 +112,11 @@ function AssetPathTitle(props: { readonly path: string; readonly testId: string 
   const { head, middle, name } = assetPathParts(props.path);
   return (
     <span data-testid={props.testId} title={props.path} className="flex min-w-0 font-mono font-medium text-card-foreground">
-      {head.length > 0 ? <span className="max-w-[45%] shrink-0 truncate">{`${head}/`}</span> : null}
-      {/* Cut from its start: the folder nearest the file stays readable. */}
-      {middle.length > 0 ? <span dir="rtl" className="min-w-0 truncate">{middle}</span> : null}
-      <span data-testid={`${props.testId}-name`} className="min-w-0 shrink-[0.01] truncate">{`${middle.length > 0 ? '/' : ''}${name}`}</span>
+      {/* The folders give way before the name: the ones between first, down to "…", cut from their start so the folder nearest the file stays readable. */}
+      {/* Its weight leaves the first folder whole (below a layout unit) until the ones between are down to "…". */}
+      {head.length > 0 ? <span className="min-w-0 truncate">{`${head}/`}</span> : null}
+      {middle.length > 0 ? <span dir="rtl" className="min-w-[1ch] shrink-[100000] truncate">{middle}</span> : null}
+      <span data-testid={`${props.testId}-name`} className="max-w-full shrink-0 truncate">{`${middle.length > 0 ? '/' : ''}${name}`}</span>
     </span>
   );
 }

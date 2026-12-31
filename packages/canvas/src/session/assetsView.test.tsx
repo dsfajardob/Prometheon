@@ -350,6 +350,9 @@ describe('Assets tab cards keep file names, pixel art and working files readable
     expect(title.textContent).toBe('assets/agt_studio_sprite_maker/robot_walk_sheet.png');
     expect(within(sheet).getByTestId('collected-asset-title-asc_sheet-name').textContent).toBe('/robot_walk_sheet.png');
     expect(within(title).getByText('agt_studio_sprite_maker').getAttribute('dir')).toBe('rtl');
+    // Seen in the app: the name must not give way before the folders do.
+    expect(within(sheet).getByTestId('collected-asset-title-asc_sheet-name').className).toContain('shrink-0');
+    expect(within(title).getByText('agt_studio_sprite_maker').className).toContain('min-w-[1ch]');
 
     // A 128 × 32 sheet shows every frame with hard pixels; a 1024 px logo stays smooth, also whole.
     const thumb = within(sheet).getByTestId('collected-asset-thumb-asc_sheet');
