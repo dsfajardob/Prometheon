@@ -2105,13 +2105,30 @@ impl RunManager {
         // planned on the graph as it runs (its workspace Inputs rewritten above).
         let (checkpoint, kept) = match (from, runtime.keying.as_ref()) {
             (PickUp::Cut(checkpoint), _) => (Some(checkpoint), Vec::new()),
-            (PickUp::AfterFailure, Some(keying)) => {
-                keying.plan_after_failure(&bound.flow).await.map_or_else(
+            (PickUp::AfterFailure(earlier), keying) => {
+                let planned = match keying {
+                    Some(keying) => keying.plan_after_failure(&bound.flow).await,
+                    None => None,
+                };
+                let (mut checkpoint, kept) = planned.map_or_else(
                     || (None, Vec::new()),
                     |(checkpoint, kept)| (Some(checkpoint), kept),
-                )
+                );
+                // A node taken from its records does not run, so it carries no earlier files.
+                let carried = (earlier.into_iter())
+                    .filter(|(node, _)| {
+                        checkpoint
+                            .as_ref()
+                            .is_none_or(|c| !c.completed.contains_key(node))
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                if !carried.is_empty() {
+                    let cp = checkpoint.get_or_insert_with(RunCheckpoint::default);
+                    cp.continuations.extend(carried);
+                }
+                (checkpoint, kept)
             }
-            (PickUp::Start, _) | (PickUp::AfterFailure, None) => (None, Vec::new()),
+            (PickUp::Start, _) => (None, Vec::new()),
         };
 
         Ok((coordinator, checkpoint, kept))

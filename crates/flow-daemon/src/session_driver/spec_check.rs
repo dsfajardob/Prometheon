@@ -22,9 +22,9 @@ use flow_engine::session_engine::{
     gates::{EngineGate, GateStep, declared_gates, gate_step},
     slice_compiler::{ExternalTalk, compile_turn_slice},
     spec_check::{
-        CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, documents_locked_for,
-        findings_comment, locked_conflict_sentence, locked_documents_brief, protectable_documents,
-        refused_protected_edits, resume_phase, step_check,
+        CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, LOCKED_SPEC_ASKED,
+        documents_locked_for, findings_comment, locked_conflict_sentence, locked_documents_brief,
+        protectable_documents, refused_protected_edits, resume_phase, step_check,
     },
     state::{EngineEvent, UnitKey, UnitPhase},
 };
@@ -189,12 +189,25 @@ impl Driver {
         let docs = docs.map_err(DaemonError::Internal)?;
         let hashes = doc_hashes(&docs);
         let grants = self.checker_grants(step.check_by.as_ref());
+        // A step that follows a locked spec compares each rejection with the one before it.
+        let steps: Vec<FlowTurnDef> = self.state.turns.iter().map(|t| t.step.clone()).collect();
+        let locked_docs = session.protected_documents.as_deref().unwrap_or_default();
+        let locked_documents = documents_locked_for(&steps, locked_docs, &step.id);
+        let previous = if locked_documents.is_empty() {
+            None
+        } else {
+            let (db, round) = (self.store.db(), self.state.round);
+            let stored = StoredCheck::read(db, &self.sid, turn_id, round).await?;
+            stored.attempts.last().cloned()
+        };
         let ctx = CheckContext {
             step: &step,
             checker_grants: &grants,
             declared_documents: &declared,
             document_hashes: &hashes,
             yolo_enabled: session.yolo_enabled,
+            locked_documents: &locked_documents,
+            previous: previous.as_ref(),
         };
         let mut next = step_check(&phase, event, &ctx)
             .map_err(|e| DaemonError::Internal(format!("the step check refused {e:?}")))?;
@@ -299,6 +312,26 @@ impl Driver {
                 };
                 self.event(event, None).await
             }
+            CheckEffect::AskLockedSpec { sentence, findings } => {
+                self.say(turn_id, &sentence, Some(TurnStatus::WaitingForYou))
+                    .await?;
+                let event = SessionEvent::TurnHeld {
+                    turn_id: Some(turn_id.clone()),
+                    reason: Some(sentence.clone()),
+                };
+                self.event(event, None).await?;
+                let checker = step
+                    .check_by
+                    .clone()
+                    .unwrap_or_else(|| NodeId::from("checker"));
+                let asker = self
+                    .agent_of(&checker)
+                    .unwrap_or_else(|| AgentId::new("checker"));
+                let question = locked_spec_question(&session, turn_id, &step, checker, &findings);
+                crate::questions_db::record_asking(&self.store, &session, &asker, vec![question])
+                    .await?;
+                Ok(())
+            }
         }
     }
 
@@ -396,6 +429,7 @@ impl Driver {
             session_flow: None,
             folder_bases,
             art_direction: None,
+            earlier_tries: BTreeSet::new(),
         };
         let launch = RunLaunch::Graph {
             flow: Box::new(slice.graph),
@@ -1290,6 +1324,64 @@ pub(super) fn hash_of(bytes: &[u8]) -> Blake3Hash {
     Blake3Hash::new(blake3::hash(bytes).to_hex().to_string())
 }
 
+/// The question a check asks the person when it rejected the work of `step` (of `turn_id`)
+/// twice for the same reason while the step follows a locked spec: unlock it or accept the work,
+/// with the findings as its reason ([`CheckEffect::AskLockedSpec`]). From the checker `checker`.
+fn locked_spec_question(
+    session: &Session,
+    turn_id: &TurnId,
+    step: &FlowTurnDef,
+    checker: NodeId,
+    findings: &str,
+) -> flow_contracts::UserQuestion {
+    use flow_engine::session_engine::spec_check::{
+        ACCEPT_THE_WORK, LOCKED_SPEC_ASKING, UNLOCK_THE_SPEC,
+    };
+    let now = now_utc_ms();
+    // A key quoted in the findings is masked here: the question is asked all the same.
+    let clip = |text: String| -> String {
+        let max = flow_contracts::QUESTION_TEXT_MAX_CHARS as usize;
+        let masked = flow_engine::secret_mask::mask_secrets(&text).into_owned();
+        masked.chars().take(max).collect()
+    };
+    let prompt_text = format!(
+        "The check of step '{}' rejected the work twice for the same reason, and the spec the \
+         step follows is locked. What should happen?",
+        step.title
+    );
+    let rationale = clip(format!(
+        "Both times it found: {findings}. Unlock the spec lets the step change it and try again; \
+         Accept the work goes on without a passing check."
+    ));
+    let asking = format!("{LOCKED_SPEC_ASKING}{turn_id}:{now}");
+    let dedup_key =
+        flow_engine::question_rules::question_dedup_key(turn_id.as_str(), &checker, &asking);
+    flow_contracts::UserQuestion {
+        id: flow_contracts::QuestionId(flow_contracts::generate_prefixed_ulid(
+            flow_contracts::QUESTION_ID_PREFIX,
+        )),
+        session_id: session.id.clone(),
+        turn_id: turn_id.clone(),
+        card_id: None,
+        node_id: checker,
+        invocation_id: asking,
+        round_number: 1,
+        dedup_key,
+        prompt_text: clip(prompt_text),
+        rationale,
+        choices: vec![UNLOCK_THE_SPEC.to_owned(), ACCEPT_THE_WORK.to_owned()],
+        default_answer: ACCEPT_THE_WORK.to_owned(),
+        asked_at_utc_ms: now,
+        answer: None,
+        answer_mode: None,
+        answered_by: None,
+        answer_reason: None,
+        attribution: None,
+        answered_at_utc_ms: None,
+        ask_more: None,
+    }
+}
+
 /// What the store holds of a turn's step check in the current round: its checks (the
 /// `SpecChecked` events since the round started) and the person's answers to its escalations,
 /// each with its time.
@@ -1298,6 +1390,9 @@ pub(crate) struct StoredCheck {
     pub answers: Vec<GateDecisionRecord>,
     /// When a check of this round last could not run (its `TurnHeld`).
     pub not_run_at: Option<i64>,
+    /// When a check of this round last asked the person about its step's locked spec (its
+    /// `TurnHeld`, [`LOCKED_SPEC_ASKED`]).
+    pub locked_asked_at: Option<i64>,
 }
 
 impl StoredCheck {
@@ -1312,6 +1407,7 @@ impl StoredCheck {
             run_id: None,
         };
         let (mut attempts, mut since, mut now, mut not_run_at) = (Vec::new(), 0, 0, None);
+        let mut locked_asked_at = None;
         for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
             let EventPayload::Session(event) = stored.payload else {
                 continue;
@@ -1320,6 +1416,7 @@ impl StoredCheck {
                 now = started;
                 if started == round {
                     (attempts, since, not_run_at) = (Vec::new(), stored.ts_utc_ms, None);
+                    locked_asked_at = None;
                 }
             } else if let SessionEvent::SpecChecked {
                 turn_id: of,
@@ -1339,6 +1436,15 @@ impl StoredCheck {
                 && reason.starts_with(CHECK_NOT_RUN)
             {
                 not_run_at = Some(stored.ts_utc_ms);
+            } else if let SessionEvent::TurnHeld {
+                turn_id: Some(of),
+                reason: Some(reason),
+            } = &event
+                && of == turn_id
+                && now == round
+                && reason.starts_with(LOCKED_SPEC_ASKED)
+            {
+                locked_asked_at = Some(stored.ts_utc_ms);
             }
         }
         let answers = db.check_answers(sid, turn_id).await?.into_iter();
@@ -1347,6 +1453,7 @@ impl StoredCheck {
             attempts,
             answers,
             not_run_at,
+            locked_asked_at,
         })
     }
 
@@ -1365,7 +1472,20 @@ impl StoredCheck {
         let revised = (self.answers.iter().rev())
             .find(|a| matches!(a.decision, GateDecision::SendBack { .. }))
             .map(|a| a.decided_at_utc_ms);
-        resume_phase(step, &self.attempts, unchecked, revised, self.not_run_at)
+        let phase = resume_phase(step, &self.attempts, unchecked, revised, self.not_run_at);
+        // A check that asked about its locked spec waits for the person until they answer;
+        // a revise then starts the step's checks again.
+        let last = self.attempts.last().filter(|l| !l.passed);
+        let asked =
+            (self.locked_asked_at).filter(|at| last.is_some_and(|l| *at >= l.checked_at_utc_ms));
+        match (asked, last) {
+            (Some(_), Some(_)) if unchecked => CheckPhase::Unchecked,
+            (Some(at), Some(_)) if revised.is_some_and(|r| r > at) => CheckPhase::START,
+            (Some(_), Some(last)) => CheckPhase::NeedsYou {
+                attempt: last.attempt,
+            },
+            (None, _) | (_, None) => phase,
+        }
     }
 
     /// What the writers revise after a failed check: the comment of a "revise" given after

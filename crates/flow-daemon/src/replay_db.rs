@@ -323,6 +323,7 @@ mod tests {
             session_flow: None,
             folder_bases: Default::default(),
             art_direction: None,
+            earlier_tries: std::collections::BTreeSet::new(),
         }
     }
 

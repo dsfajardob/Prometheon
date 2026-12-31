@@ -310,6 +310,7 @@ async fn the_asset_tools_reach_an_asset_worker_and_nobody_else() -> TestResult {
         session_flow: None,
         folder_bases: Default::default(),
         art_direction: None,
+        earlier_tries: Default::default(),
     };
     let launch = RunLaunch::Graph {
         flow: Box::new(flow),

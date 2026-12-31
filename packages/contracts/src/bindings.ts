@@ -4287,6 +4287,8 @@ export type FailureInfo = {
 	node_id?: NodeId | null,
 	/**  The agent whose run failed, by name, when one did. */
 	agent_name?: string | null,
+	/**  `Some(true)`: the files its failed try wrote are kept, and Try again continues from them. */
+	keeps_files?: boolean | null,
 	/**  When it failed. */
 	at_utc_ms: number,
 };

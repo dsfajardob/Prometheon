@@ -756,6 +756,7 @@ async fn switches_json_reflects_layers_safety_legacy_files_and_plugin_isolation(
         session_flow: None,
         folder_bases: Default::default(),
         art_direction: None,
+        earlier_tries: Default::default(),
         node_overrides: BTreeMap::from([(
             NodeId::from("sess_node"),
             flow_contracts::AgentOverride {
