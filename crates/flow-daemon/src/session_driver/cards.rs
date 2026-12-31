@@ -40,9 +40,7 @@ use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     session_estimates,
-    sessions_db::{
-        apply_turn_status_transition, finished_by_user, make_turn_activity_item, next_card_code,
-    },
+    sessions_db::{apply_turn_status_transition, make_turn_activity_item, next_card_code},
     sessions_routes::{
         CardDraftsApply, apply_card_drafts, card_refused, card_routing,
         load_probed_project_folders, locked_code, update_session_card_once,
@@ -1048,11 +1046,19 @@ impl Driver {
                 card.updated_at_utc_ms = now;
                 also(s);
                 // Out of Human review: a turn its review gate alone held waits no more (no
-                // "requires human review" while no gate is open). A paused session's waits.
+                // "requires human review" while no gate is open). A paused session's waits, and
+                // so does an ended one's: nothing will run it.
                 if from == BoardColumn::HumanReview && to != BoardColumn::HumanReview {
-                    let driving = s.pause_reason.is_none()
-                        && s.status != SessionStatus::Pausing
-                        && !finished_by_user(s);
+                    let ended = matches!(
+                        s.status,
+                        SessionStatus::Completed
+                            | SessionStatus::Stopped
+                            | SessionStatus::StoppedAtLimit
+                            | SessionStatus::Cancelled
+                            | SessionStatus::Failed
+                    );
+                    let driving =
+                        s.pause_reason.is_none() && s.status != SessionStatus::Pausing && !ended;
                     let back = if driving {
                         TurnStatus::Running
                     } else {
