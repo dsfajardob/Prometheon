@@ -619,6 +619,7 @@ pub(crate) async fn persist_global_agent_config_file_first(
                 | DaemonError::NotFound(_)
                 | DaemonError::BadRequest(_)
                 | DaemonError::Database(_)
+                | DaemonError::ReadOnlyStore
                 | DaemonError::Contract(_)
                 | DaemonError::Engine(_)
                 | DaemonError::Locked(_)

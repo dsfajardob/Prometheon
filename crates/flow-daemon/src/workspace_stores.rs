@@ -323,6 +323,11 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
             Some(classify_io_reason(io_err))
         }
         DaemonError::Unprocessable(msg) | DaemonError::NewerStore(msg) => Some(msg.clone()),
+        DaemonError::ReadOnlyStore => Some(
+            "its saved data opens only for reading (check that you can write to the folder and \
+             its .prometheon folder)"
+                .to_owned(),
+        ),
         DaemonError::Validation(_)
         | DaemonError::FieldValidation(_)
         | DaemonError::NotFound(_)
@@ -844,7 +849,10 @@ impl WorkspaceStores {
     }
 
     /// Scans all known workspaces in `daemon_db`, opening outdated stores for writing when
-    /// `for_write` is `true`, and returns the first match or all unavailable workspaces.
+    /// `for_write` is `true`, and returns the first match or all unavailable workspaces. With
+    /// `for_write`, the store a match carries can always be written: a match found in a
+    /// read-only store (how every store opens after a start, through a read) is looked up again
+    /// in the store opened for writing, so only the workspace that holds it takes its lock.
     pub(crate) async fn search<T, F, Fut>(
         &self,
         daemon_db: &DaemonDb,
@@ -872,6 +880,14 @@ impl WorkspaceStores {
                     });
                     match (newer, for_write) {
                         (Some(newer), true) => unavailable.push(newer),
+                        (None, true) if !store.is_writable() => {
+                            let upgraded = self.probe_writable(entry, store, &mut probe);
+                            match Box::pin(upgraded).await? {
+                                Ok(Some(found)) => return Ok(WorkspaceSearch::Found(found)),
+                                Ok(None) => {}
+                                Err(reason) => unavailable.push(reason),
+                            }
+                        }
                         (newer, _) => match (probe(entry, store).await, newer) {
                             (Ok(Some(found)), _) => return Ok(WorkspaceSearch::Found(found)),
                             (Ok(None), _) => {}
@@ -892,6 +908,29 @@ impl WorkspaceStores {
         } else {
             WorkspaceSearch::Unavailable(unavailable)
         })
+    }
+
+    /// A write search's probe of `entry`, whose `store` is read-only: a match is looked up again
+    /// in the store opened for writing (taking its folder lock), so the match carries a store a
+    /// write can go through. `Err` names why the workspace could not be opened for writing.
+    async fn probe_writable<T, F, Fut>(
+        &self,
+        entry: WorkspaceListEntry,
+        store: Arc<WorkspaceStore>,
+        probe: &mut F,
+    ) -> Result<Result<Option<T>, WorkspaceUnavailable>, Spec002ApiError>
+    where
+        F: FnMut(WorkspaceListEntry, Arc<WorkspaceStore>) -> Fut,
+        Fut: Future<Output = Result<Option<T>, Spec002ApiError>>,
+    {
+        let root = entry.root_path.clone();
+        if probe(entry.clone(), store).await?.is_none() {
+            return Ok(Ok(None));
+        }
+        match self.open(&root).await {
+            Ok(writable) => probe(entry, writable).await.map(Ok),
+            Err(err) => Ok(Err(WorkspaceUnavailable::from_error(&root, &err))),
+        }
     }
 
     fn build_store(
