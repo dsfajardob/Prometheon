@@ -15,7 +15,7 @@ use flow_engine::{
     TurnRoundFlowEngine,
     attention::check_failed,
     session_engine::{
-        card_loop::{LoopOutcome, card_loop, left_line_move, loop_outcome},
+        card_loop::{LoopOutcome, card_loop, left_line_move, loop_outcome, step_writers},
         cards::{
             CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for, in_work,
         },
@@ -54,6 +54,7 @@ use super::{
     delivery::{DeliveryFolder, card_repos, own_card_branch},
     git_merge::{
         MergeRefusal, clean_card_checkout, conflict_blocked_sentence, conflict_brief,
+        conflict_by_hand_sentence,
         record_folder_commits, remove_clean_card_worktree,
     },
     pass::{EDIT_TRIES, edit_session, edit_session_logged},
@@ -90,7 +91,15 @@ impl Driver {
                 .and_then(|c| c.conflict_retry_used)
                 == Some(true);
             let is_conflict = !refusal.conflicts.is_empty();
-            let may_retry = refusal.agents && !retry_used;
+            // A conflict is its builder's to fix only when its CLI can run git: Antigravity's
+            // cannot, so the card waits for the person, told so.
+            let no_git = match self.card_rerun_slots(card_id).first() {
+                Some((_, (turn_id, _))) if is_conflict => {
+                    Box::pin(self.writer_without_git(&turn_id.clone())).await
+                }
+                Some(_) | None => None,
+            };
+            let may_retry = refusal.agents && !retry_used && no_git.is_none();
             if may_retry
                 && Box::pin(self.send_card_back(card_id, &refusal, &merges, &reviewed)).await?
             {
@@ -103,7 +112,10 @@ impl Driver {
                     self.event(event, None).await?;
                 }
             } else {
-                let comment = is_conflict.then(|| conflict_blocked_sentence(&refusal.conflicts));
+                let comment = match &no_git {
+                    Some(cli) => Some(conflict_by_hand_sentence(cli, &refusal.conflicts)),
+                    None => is_conflict.then(|| conflict_blocked_sentence(&refusal.conflicts)),
+                };
                 Box::pin(self.block_card(card_id, refusal.why, comment, merges, &reviewed)).await?;
             }
             return Ok(false);
@@ -608,20 +620,10 @@ impl Driver {
         Ok(())
     }
 
-    /// Sends an approved card whose work its agent must fix back to work: in one store write
-    /// moves it to In progress (`sent_back_to_fix`) with the rework reason as its comment,
-    /// marks `conflict_retry_used`, reopens its per-card turns, and commits the merge events.
-    /// Spends the round's card-gate approval in engine state (so a new card gate opens once its
-    /// steps pass again, while the stored gate decision stays closed) and gives the rework
-    /// reason to its builder through `feedback` (or `merge_repairs` without a card gate).
-    /// `false` when it has no per-card unit to rerun.
-    pub(super) async fn send_card_back(
-        &mut self,
-        card_id: &CardId,
-        refusal: &MergeRefusal,
-        merges: &[SessionEvent],
-        reviewed: &[(String, String)],
-    ) -> Result<bool, DaemonError> {
+    /// The per-card units of this round that ran `card_id` and succeeded (an integration
+    /// card's integration unit among them), by their step's order: the ones a send back to
+    /// work runs again, the first of them told why.
+    fn card_rerun_slots(&self, card_id: &CardId) -> Vec<(u32, UnitSlot)> {
         let round = self.state.round;
         let mut slots: Vec<(u32, UnitSlot)> = (self.state.units.iter())
             .filter(|((t, c), u)| {
@@ -638,6 +640,40 @@ impl Driver {
             })
             .collect();
         slots.sort();
+        slots
+    }
+
+    /// The name of a CLI one of the writers of `turn_id`'s step runs on that cannot run git
+    /// (`CliHarnessBackend::commits_own_work`), as the session's layers set it: such a writer
+    /// can never bring another branch in. `None` when every writer can, or when it cannot be
+    /// read.
+    pub(super) async fn writer_without_git(&mut self, turn_id: &TurnId) -> Option<String> {
+        let step = self.state.turn(turn_id).map(|t| t.step.id.clone())?;
+        let writers = step_writers(&self.graph, &step);
+        let clis = Box::pin(self.node_clis()).await.ok()?;
+        let registry = self.runs.harnesses();
+        (writers.iter().filter_map(|n| clis.get(n))).find_map(|(_, harness, _)| {
+            let backend = registry.get(harness).filter(|b| !b.commits_own_work())?;
+            Some(backend.display_name().to_owned())
+        })
+    }
+
+    /// Sends an approved card whose work its agent must fix back to work: in one store write
+    /// moves it to In progress (`sent_back_to_fix`) with the rework reason as its comment,
+    /// marks `conflict_retry_used`, reopens its per-card turns, and commits the merge events.
+    /// Spends the round's card-gate approval in engine state (so a new card gate opens once its
+    /// steps pass again, while the stored gate decision stays closed) and gives the rework
+    /// reason to its builder through `feedback` (or `merge_repairs` without a card gate).
+    /// `false` when it has no per-card unit to rerun.
+    pub(super) async fn send_card_back(
+        &mut self,
+        card_id: &CardId,
+        refusal: &MergeRefusal,
+        merges: &[SessionEvent],
+        reviewed: &[(String, String)],
+    ) -> Result<bool, DaemonError> {
+        let round = self.state.round;
+        let slots = self.card_rerun_slots(card_id);
         let Some((_, first)) = slots.first().cloned() else {
             return Ok(false);
         };

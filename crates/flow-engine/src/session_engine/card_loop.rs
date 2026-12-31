@@ -190,15 +190,43 @@ pub fn loop_outcome(card_loop: &CardLoop, nodes: &[NodeExecutionSnapshot]) -> Lo
         .checkers
         .iter()
         .any(|id| verdict(id) == Some(false));
-    let all_approved = card_loop
-        .checkers
-        .iter()
-        .all(|id| verdict(id) == Some(true));
-    if all_approved || (met && !any_rejected) {
+    if every_checker_approved(card_loop, nodes) || (met && !any_rejected) {
         LoopOutcome::Approved { rounds }
     } else {
         LoopOutcome::NotPassed { rounds, reason }
     }
+}
+
+/// Whether every checker of the loop gave a last answer that reads as an approval
+/// ([`answer_approval`] of its text, else its result): an explicit verdict of each, not a data
+/// condition met while one of them said nothing readable. `false` for a loop with no checker.
+#[must_use]
+pub fn every_checker_approved(card_loop: &CardLoop, nodes: &[NodeExecutionSnapshot]) -> bool {
+    let (text, result) = (
+        PortId::from(ports::HARNESS_OUT_TEXT),
+        PortId::from(ports::HARNESS_OUT_RESULT),
+    );
+    let approved = |id: &NodeId| {
+        let snapshot = nodes.iter().find(|n| &n.node_id == id);
+        snapshot.and_then(|n| answer_approval(n.outputs.get(&text), n.outputs.get(&result)))
+            == Some(true)
+    };
+    !card_loop.checkers.is_empty() && card_loop.checkers.iter().all(approved)
+}
+
+/// The members of step `step_id` that write its work: its loop's writers, or, in a step with no
+/// loop, every agent member without a gate role.
+#[must_use]
+pub fn step_writers(graph: &FlowGraph, step_id: &StepId) -> Vec<NodeId> {
+    if let Some(found) = card_loop(graph, step_id) {
+        return found.writers;
+    }
+    (graph.nodes.iter())
+        .filter(|n| in_step(n, step_id))
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+        .filter(|n| n.ui_meta.as_ref().is_none_or(|m| m.gate_role.is_none()))
+        .map(|n| n.id.clone())
+        .collect()
 }
 
 /// The move of a card that left its per-card line: `passed_checks` when the checks of its
@@ -502,6 +530,10 @@ mod tests {
             }
             let nodes = [looped, snapshot("check", rounds, outputs)];
             assert_eq!(loop_outcome(&l, &nodes), outcome, "{text:?} / {result:?}");
+            // Only a verdict the checker wrote counts as its approval: a condition met while
+            // its answer reads as none ("All checks ran.") passes the loop and is no approval.
+            let explicit = text.starts_with("approved") || text == "**Approved**";
+            assert_eq!(every_checker_approved(&l, &nodes), explicit, "{text:?}");
         }
         let no_snapshot = LoopOutcome::NotPassed {
             rounds: 0,

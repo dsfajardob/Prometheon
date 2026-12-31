@@ -977,6 +977,29 @@ pub(super) fn conflict_blocked_sentence(conflicts: &[(String, Vec<String>)]) -> 
     }
 }
 
+/// One sentence for a merge conflict whose builder runs `cli`, a CLI that cannot run git: its
+/// agent was not asked to fix it (it could not bring the branch in), and what the person can do.
+pub(super) fn conflict_by_hand_sentence(cli: &str, conflicts: &[(String, Vec<String>)]) -> String {
+    let mut files: Vec<&str> = Vec::new();
+    for file in conflicts.iter().flat_map(|(_, list)| list) {
+        if !files.contains(&file.as_str()) {
+            files.push(file);
+        }
+    }
+    let branches: Vec<&str> = conflicts.iter().map(|(b, _)| b.as_str()).collect();
+    let within = if files.is_empty() {
+        String::new()
+    } else {
+        format!(" in {}", files.join(", "))
+    };
+    format!(
+        "{cli} cannot merge branches, so its agent was not asked to fix this. Bring {} into the \
+         card's branch and resolve the conflicts{within} by hand, then try the merge again; or \
+         return the card to the Backlog.",
+        branches.join(" and ")
+    )
+}
+
 /// Why a card was not merged.
 pub(super) enum Refusal {
     /// Lines that conflict with the session branch: its agent's to fix once, then the user's.

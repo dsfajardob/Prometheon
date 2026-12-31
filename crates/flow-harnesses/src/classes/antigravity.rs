@@ -84,6 +84,12 @@ impl_cli_harness_backend! {
             }
         }
 
+        /// agy's terminal sandbox cannot run git in a run's worktree (`AGY_GIT_NOTE`), so the
+        /// app commits the work of its code agents when they hand it in.
+        fn commits_own_work(&self) -> bool {
+            false
+        }
+
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["--output-format".to_owned(), "stream-json".to_owned()];
             push_optional_flags(&mut args, invocation, Some("--effort"), None);
@@ -186,9 +192,12 @@ impl_cli_harness_backend! {
 /// the background cannot ask, so the refusal ended the run with no answer. Allow rules for both
 /// work, but only through `--settings`, whose `permissions` key replaces the user's own allow,
 /// ask and deny rules for the session (agy 1.6.7, `AGY-PROBE.md` of night-20261230), and no
-/// other settings key adds rules or sandbox folders. So the brief says it instead.
+/// other settings key adds rules or sandbox folders. So the brief says it instead, and the app
+/// keeps that promise: a code agent's work is committed when it hands it in
+/// (`commits_own_work`), so an instruction below that asks it to commit is already met.
 const AGY_GIT_NOTE: &str = "This folder's Git history is managed by the app: do not run git or \
-                            open `.git`; just edit the files, and the app records your changes.";
+                            open `.git`, even where the instructions below ask you to commit; \
+                            just edit the files, and the app commits your changes when you finish.";
 
 /// The tools agy refused (`denied_actions`, by `action`, first seen first), as a result lists
 /// them when a headless run needed a permission it could not ask for.

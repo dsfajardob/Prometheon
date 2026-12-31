@@ -1355,6 +1355,11 @@ impl InvocationBridge {
 }
 
 impl InvocationBridge {
+    /// Whether an agent of the CLI `harness` commits its own work (an unknown CLI is taken to).
+    fn cli_commits_own_work(&self, harness: &HarnessId) -> bool {
+        (self.runner.harnesses.get(harness)).is_none_or(|backend| backend.commits_own_work())
+    }
+
     fn ensure_harness_matches(
         &self,
         req: &HarnessRequest,
@@ -1703,13 +1708,15 @@ impl InvocationBridge {
                         .unwrap_or_else(|| "The CLI did not run.".to_owned()),
                 ))
             }
-            // A code agent that cannot run a shell has its work committed on submit, through the
-            // worktree driver's checkpoint, in its run worktree and in each other folder's.
+            // A code agent that cannot run a shell, or whose CLI does not commit its own work
+            // (Antigravity, told to leave Git to the app), has its work committed on submit,
+            // through the worktree driver's checkpoint, in its run worktree and in each other
+            // folder's: its edits are then the node's work, never leftovers.
             (None, Some(outcome))
                 if self.submit_commits
                     && outcome.exit_code == 0
                     && !matches!(outcome.quota_status, QuotaStatus::Exhausted { .. })
-                    && !snapshot.tools.shell
+                    && (!snapshot.tools.shell || !self.cli_commits_own_work(&snapshot.provider))
                     && snapshot.output_contract.kind() == OutputKind::Code =>
             {
                 let suffix = format!("submit_{iteration}");

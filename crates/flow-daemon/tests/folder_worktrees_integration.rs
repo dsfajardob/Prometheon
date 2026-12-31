@@ -43,7 +43,8 @@ use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
-/// Detects Hermes and Claude Code at the given scripts, fake CLIs.
+/// Detects Hermes and Claude Code at the given scripts, and Antigravity at `agy` beside the
+/// first: fake CLIs.
 struct FakeClis(PathBuf, PathBuf);
 
 #[async_trait::async_trait]
@@ -58,7 +59,12 @@ impl CliProviderDetector for FakeClis {
             checked_versions: None,
             checked_version_notice: None,
         };
-        vec![found("Hermes", &self.0), found("ClaudeCode", &self.1)]
+        let agy = self.0.with_file_name("agy");
+        vec![
+            found("Hermes", &self.0),
+            found("ClaudeCode", &self.1),
+            found("Antigravity", &agy),
+        ]
     }
 }
 
@@ -73,6 +79,17 @@ if [ -n "$site" ] && [ ! -f 'ROOT/asked' ]; then
   export FAKE_CLI_ASK_USER_JSON='{"questions":[{"question":"Which engine?","why":"It decides the schema.","choices":["A","B"],"default_answer":"A"}]}'
 fi
 printf '%s' "$input" | node 'FIXTURE' --provider claude "$@"
+"#;
+
+/// The fake Antigravity: as agy, which is told to leave Git to the app (its sandbox cannot run
+/// git in a run's worktree), it keeps its arguments, writes `page.html` where it runs, commits
+/// nothing and ends with agy's `result` line. Its probes (`usage`, `models`) print nothing.
+const AGY: &str = r#"#!/bin/sh
+case "$1" in usage|models|--version) exit 0 ;; esac
+printf '%s\n' "$*" >> 'ROOT/agy-args.txt'
+echo '<h1>Notes</h1>' > page.html
+printf '%s\n' '{"event":"init","conversation_id":"ses_fake_agy"}'
+printf '%s\n' '{"event":"result","result":{"conversation_id":"ses_fake_agy","status":"SUCCESS","response":"The page is in page.html.","num_turns":1,"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15}}}'
 "#;
 
 /// The fake CLI: it keeps its arguments, waits (at most a minute) while `ROOT/hold` is there,
@@ -271,7 +288,8 @@ async fn setup(root: &Path, links: &[(&str, &str)]) -> TestResult<(RunningDaemon
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let fixture = std::fs::canonicalize(fixture.join("fake-cli-provider.mjs"))?;
     let shim = CLAUDE.replace("FIXTURE", &fixture.display().to_string());
-    for (path, text) in [(&cli, SCRIPT), (&claude, &shim)] {
+    let agy = root.join("agy");
+    for (path, text) in [(&cli, SCRIPT), (&claude, &shim), (&agy, AGY)] {
         std::fs::write(path, text.replace("ROOT", &root.display().to_string()))?;
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
     }
@@ -859,6 +877,49 @@ async fn a_code_agent_without_a_shell_has_its_work_in_every_folder_committed_on_
     assert_eq!(checkout(&site)?, site_before);
     assert_eq!(checkout(&game)?[..3], game_before[..3]);
     assert!(!site.join("launch.md").exists() && !game.join("game.txt").exists());
+    d.shutdown().await;
+    Ok(())
+}
+
+/// A Code step whose agent runs on Antigravity, with a shell, edits a file and never commits
+/// (its prompt tells it the app keeps the Git history, bug 41): the app commits the work when
+/// the agent hands it in, so the step passes its check at once, with no repair, and the work is
+/// on the session branch in the app's commit that names the node.
+#[tokio::test]
+async fn an_antigravity_code_agent_that_never_commits_passes_with_its_work_on_the_branch()
+-> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let game = root.join("game");
+    repo(&game)?;
+    let before = checkout(&game)?;
+    let (d, project) = setup(&root, &[]).await?;
+    let code = flow_contracts::OutputContract::Code {
+        check_command: None,
+    };
+    let coder = agent_with(&d, "coder", Some(("Antigravity", "")), (true, code)).await?;
+    let step = json!([{"id": "work", "order_index": 1, "title": "work", "description": "", "output_kind": "Code"}]);
+    let node = json!([{"node_id": "build", "label": "build", "agent_id": coder, "turn_id": "work", "output_kind": "Code", "position": {"x": 1, "y": 0}}]);
+    save_flow(
+        &d,
+        flow("flw_agy", step, node, json!([]), &[("start", "build")]),
+    )
+    .await?;
+    let sid = start_session(&d, &project, "flw_agy").await?;
+    completed(&d, &sid).await?;
+
+    let args = std::fs::read_to_string(root.join("agy-args.txt"))?;
+    assert_eq!(args.matches("--prompt=").count(), 1, "one run, no repair: {args}");
+    assert!(args.contains("the app commits your changes"), "{args}");
+    let branch = session_branch_name(&sid);
+    let page = git(&game, &["show", &format!("{branch}:page.html")])?;
+    assert_eq!(page, "<h1>Notes</h1>");
+    let subject = git(&game, &["log", "-1", "--format=%s", &branch])?;
+    assert!(subject.contains("the work build handed in"), "{subject}");
+    let (_, s) = send(&d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?;
+    let said = s["turns"].to_string();
+    assert!(!said.contains("Asked for a repair"), "{said}");
+    assert_eq!(checkout(&game)?[..3], before[..3]);
     d.shutdown().await;
     Ok(())
 }
