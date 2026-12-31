@@ -377,7 +377,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       'Rolled Back',
     );
     expect(screen.getByTestId('node-iteration-harness_1').textContent).toBe(
-      'iter 3',
+      'Round 3',
     );
     expect(screen.getByTestId('node-tokens-harness_1').textContent).toBe(
       '1,500 tok',
@@ -1057,7 +1057,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(visible('agent-node-turn-badge').textContent).toBe('Step: 1 Architecture');
     expect(visible('agent-node-output-kind').textContent).toBe('Out: architecture_spec · Text');
     // The run row is plain words while the run is on; the kind and tokens left the header for the lines.
-    expect(visible('node-telemetry-arch').textContent).toBe('Running·iter 2·1,500 tok');
+    expect(visible('node-telemetry-arch').textContent).toBe('Running·Round 2·1,500 tok');
     expect(screen.getByTestId('node-card-arch').textContent).not.toContain('→ Text');
     expect(screen.getByTestId('node-card-arch').textContent).not.toContain('1.5k');
 

@@ -104,9 +104,11 @@ describe('MultiAgentControl (1440x900)', () => {
     const off: FlowNode = { ...node, kind: { Agent: { agent_id: null, overrides: { provider: 'ClaudeCode', sub_agents: false }, output_globs: [], required_output: null } } };
     rerender(<NodeHarnessesProvider harnesses={SERVED}><Editor node={off} onChange={onChange} /></NodeHarnessesProvider>);
     expect(screen.getByTestId('agent-node-multi-agent-n1-switch')).toHaveProperty('disabled', true);
-    // A gate has no work to split: no switch.
-    const gate: FlowNode = { ...node, ui_meta: { ...node.ui_meta, gate_role: 'AutoDecision' } };
-    rerender(<NodeHarnessesProvider harnesses={SERVED}><Editor node={gate} onChange={onChange} /></NodeHarnessesProvider>);
-    expect(screen.queryByTestId('agent-node-multi-agent-n1-switch')).toBeNull();
+    // A gate has no work to split, and the run adds no line there: no switch on any gate role.
+    for (const role of ['AutoDecision', 'LoopRouter', 'HumanReview'] as const) {
+      const gate: FlowNode = { ...node, ui_meta: { ...node.ui_meta, gate_role: role } };
+      rerender(<NodeHarnessesProvider harnesses={SERVED}><Editor node={gate} onChange={onChange} /></NodeHarnessesProvider>);
+      expect(screen.queryByTestId('agent-node-multi-agent-n1-switch')).toBeNull();
+    }
   });
 });

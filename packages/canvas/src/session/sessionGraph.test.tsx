@@ -1944,7 +1944,7 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
 
     act(() => { useAgentRosterStore.setState({ harnesses: [claudeCode(false)] }); });
     fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_pm'));
-    expect(screen.getByTestId('graph-agent-multi-agent').textContent).toBe('Multi-agent · on · Claude Code has no sub-agents of its own, so nothing is added.');
+    expect(screen.getByTestId('graph-agent-multi-agent').textContent).toBe('Multi-agent · on · Claude Code cannot be asked to use several agents yet.');
     view.unmount();
   });
 
