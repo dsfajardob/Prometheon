@@ -2,10 +2,11 @@ import type { ReactElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { UserQuestion } from '@prometheon/contracts';
-import { Spec002ApiError, createFakeQuestionApiClient, useConnectionStore, useNavigationStore, useQuestionStore, useSessionStore } from '@prometheon/domain';
+import { Spec002ApiError, createFakeQuestionApiClient, useAttentionStore, useConnectionStore, useNavigationStore, useQuestionStore, useSessionStore } from '@prometheon/domain';
 import type { AttentionRow, QuestionApiClient } from '@prometheon/domain';
 import { useListHotkeys } from '@prometheon/ui';
 import { NeedsYouAnswerRow, answerScopeOf } from './NeedsYouAnswerRow';
+import { NeedsYouSection } from './NeedsYouSection';
 
 const SESSION = 'ses_1';
 const q = (id: string, extra: Partial<UserQuestion> = {}): UserQuestion => ({
@@ -67,6 +68,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useQuestionStore.setState({ sessions: {} });
+  useAttentionStore.getState().reset();
 });
 
 describe('answering on Home', () => {
@@ -180,5 +182,48 @@ describe('answering on Home', () => {
     renderRow(spied([q('qst_1', { answered_by: 'human', answer_mode: 'choice', answer: 'Ember' })]));
     fireEvent.keyDown(toggle(), { key: 'Enter' });
     await screen.findByText('Already answered.');
+  });
+});
+
+describe('Needs you on Home', () => {
+  function renderSection(items: readonly AttentionRow[], client: QuestionApiClient) {
+    useAttentionStore.setState({ items, notices: [], activity: [], loaded: true });
+    const onOpenSession = vi.fn();
+    render(<NeedsYouSection sessions={[]} projects={[]} onOpenSession={onOpenSession} onOpenProject={vi.fn()} questionClient={client} />);
+    return { onOpenSession };
+  }
+
+  it('answers a question row where it is: its button opens the form, no session opens', async () => {
+    const client = spied([q('qst_1')]);
+    const { onOpenSession } = renderSection([ITEM], client);
+    expect(screen.queryByTestId(`attention-open-session-${ITEM.id}`)).toBeNull();
+    fireEvent.click(toggle());
+    fireEvent.click(await waitFor(() => radio('qst_1', 'Sage')));
+    fireEvent.click(screen.getByTestId('answer-send'));
+    await screen.findByText('Sent.');
+    expect(client.answerQuestions).toHaveBeenCalledTimes(1);
+    expect(onOpenSession).not.toHaveBeenCalled();
+    expect(useNavigationStore.getState().activePage).toBe('home');
+  });
+
+  it('opens the session at its turn for the questions past the three it shows, a card question on the Board with its panel', async () => {
+    const card = { ...ITEM, id: 'att_question_crd_1', card_id: 'crd_1', card_code: 'K-1' };
+    const ids = ['qst_1', 'qst_2', 'qst_3', 'qst_4'];
+    const { onOpenSession } = renderSection([card], spied(ids.map((id) => q(id, { card_id: 'crd_1' }))));
+    fireEvent.click(screen.getByTestId(`attention-answer-${card.id}`));
+    fireEvent.click(await screen.findByRole('button', { name: 'Open the session for the other question' }));
+    expect(onOpenSession).toHaveBeenCalledWith(SESSION, 'board');
+    expect(useSessionStore.getState().cardDiff).toEqual({ sessionId: SESSION, cardId: 'crd_1', expanded: false });
+  });
+
+  it('Look on a blocked card lands on that card: the Board with its panel open (R11)', () => {
+    const blocked: AttentionRow = {
+      id: 'att_card_blocked_crd_4', kind: 'BlockedCard', session_id: SESSION, session_title: 'Site launch', project_name: 'Demo',
+      card_id: 'crd_4', card_code: 'K-4', sentence: 'Card K-4 is blocked', action_label: 'Look', waiting_since_utc_ms: 1,
+    };
+    const { onOpenSession } = renderSection([blocked], spied([]));
+    fireEvent.click(screen.getByTestId(`attention-open-session-${blocked.id}`));
+    expect(onOpenSession).toHaveBeenCalledWith(SESSION, 'board');
+    expect(useSessionStore.getState().cardDiff).toEqual({ sessionId: SESSION, cardId: 'crd_4', expanded: false });
   });
 });
