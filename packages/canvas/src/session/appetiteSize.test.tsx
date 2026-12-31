@@ -69,7 +69,7 @@ describe('New Session appetite (1440x900)', () => {
     expect(screen.getByTestId('new-session-appetite-medium').textContent).toBe('Medium1 h 30 min');
     expect(screen.getByTestId('new-session-appetite-small').textContent).toBe('Small20 min');
     // The label sits above its control, like every other field of the dialog.
-    const label = screen.getByText('Appetite', { selector: 'span' });
+    const label = screen.getByText('Size', { selector: 'span' });
     expect(label.className.split(/\s+/)).toContain('block');
     expect(label.nextElementSibling).toBe(screen.getByTestId('new-session-appetite'));
     expect(screen.getByTestId('new-session-estimate')).toBeTruthy();

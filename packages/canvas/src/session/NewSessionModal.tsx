@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import {
   activePluginSwitches,
@@ -55,7 +55,6 @@ import {
   Button,
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
   FIELD_CLASS,
@@ -96,6 +95,7 @@ import {
   buildCustomBlankTurnDraft,
   defaultBranchMap,
   defaultCheckedFolderIds,
+  deriveSessionTitle,
   enrichTemplateDocument,
   isUsableTargetBranch,
   isWritableGitFolder,
@@ -104,6 +104,8 @@ import {
   seedYoloEnabled,
 } from './newSession/newSessionHelpers';
 import type { CheckOutcome, EditableTurnDraft } from './newSession/newSessionHelpers';
+import { clearNewSessionDraft, peekNewSessionDraft } from './newSession/newSessionDraft';
+import { readNewSessionMemory, rememberMoreOptionsOpen, rememberSessionStart, rememberedFlowFor } from './newSession/newSessionMemory';
 
 export {
   GIVEN_RECHECK_DELAY_MS,
@@ -179,13 +181,21 @@ function NewSessionModalBody(
   const userPickedTemplateRef = useRef<boolean>(false);
   const userToggledYoloRef = useRef<boolean>(false);
 
-  const initialMatchedProject =
-    defaultProjectId !== undefined && defaultProjectId !== null
-      ? projects.find((p) => p.id === defaultProjectId && p.available !== false)
-      : undefined;
+  // What this browser remembers: More options, the last project and each project's last flow.
+  const [memory] = useState(readNewSessionMemory);
+  // The project: the one given, else the last used, else the only one there is.
+  const initialMatchedProject = ((): Project | undefined => {
+    const usable = projects.filter((p) => p.available !== false);
+    if (defaultProjectId !== undefined && defaultProjectId !== null) return usable.find((p) => p.id === defaultProjectId);
+    return usable.find((p) => p.id === memory.lastProjectId) ?? (usable.length === 1 ? usable[0] : undefined);
+  })();
 
   const [projectId, setProjectId] = useState<string>(
     initialMatchedProject !== undefined ? initialMatchedProject.id : '',
+  );
+  // The flow last used in that project, while it still exists; the person can pick another.
+  const [rememberedFlowId] = useState<FlowId | null>(() =>
+    rememberedFlowFor(memory, initialMatchedProject?.id ?? '', new Set(resolvedFlows.map((f) => f.id))),
   );
   const templateContextRef = useRef<{
     readonly agents: readonly AgentProfile[];
@@ -200,7 +210,10 @@ function NewSessionModalBody(
   const userYolo = useAppSettingsStore((s) => s.settings.default_yolo ?? null);
   const initialMatchedSpec = defaultSpecId != null ? (propSpecs ?? storeSpecs).find((s) => s.id === defaultSpecId && s.status !== 'Archived') : undefined;
   const [title, setTitle] = useState<string>(initialMatchedSpec?.title ?? '');
-  const [brief, setBrief] = useState<string>('');
+  // A brief typed on Home arrives with the form; it is cleared once the form shows it.
+  const [arrivedBrief] = useState<string | null>(peekNewSessionDraft);
+  useEffect((): void => { clearNewSessionDraft(); }, []);
+  const [brief, setBrief] = useState<string>(arrivedBrief ?? '');
   const [briefSourceMode, setBriefSourceMode] = useState<'brief' | 'spec'>(defaultSpecId != null ? 'spec' : 'brief');
   const [selectedSpecId, setSelectedSpecId] = useState<string>(defaultSpecId ?? '');
   const [selectedSpecVersion, setSelectedSpecVersion] = useState<number | null>(defaultSpecVersion ?? initialMatchedSpec?.current_version ?? null);
@@ -210,7 +223,7 @@ function NewSessionModalBody(
     firstTemplate !== undefined ? firstTemplate.template_id : CUSTOM_PRESET_ID,
   );
   const [selectedFlowId, setSelectedFlowId] = useState<FlowId | null>(
-    firstTemplate !== undefined ? (firstTemplate.config.flow_id ?? null) : null,
+    rememberedFlowId ?? (firstTemplate !== undefined ? (firstTemplate.config.flow_id ?? null) : null),
   );
   const [yoloEnabled, setYoloEnabled] = useState<boolean>(
     () => seedYoloEnabled(initialMatchedProject?.settings?.yolo_defaults, firstTemplate?.config.yolo_default ?? false),
@@ -235,7 +248,16 @@ function NewSessionModalBody(
   const [branchErrorByFolderId, setBranchErrorByFolderId] = useState<Readonly<Record<string, string>>>({});
   const seededProjectIdRef = useRef<string>(initialMatchedProject?.id ?? '');
   const seededFolderCountRef = useRef<number>(initialMatchedProject?.linked_folders.length ?? 0);
-  const [flowLaunch, setFlowLaunch] = useState<boolean>(false);
+  const [flowLaunch, setFlowLaunch] = useState<boolean>(rememberedFlowId !== null);
+  // Set with `flowLaunch`, so templates that load late leave a chosen flow alone.
+  const flowLaunchRef = useRef<boolean>(rememberedFlowId !== null);
+  const userPickedFlowRef = useRef<boolean>(false);
+  // Whether the flow shown was chosen by memory rather than by the person.
+  const autoFlowRef = useRef<boolean>(rememberedFlowId !== null);
+  // More options: the remembered state; a refusal inside opens it until it is closed for that refusal.
+  const [moreOpen, setMoreOpen] = useState<boolean>(memory.moreOptionsOpen);
+  const [closedOnRefusal, setClosedOnRefusal] = useState<string>('');
+  const moreId = useId();
   const [choices, setChoices] = useState<CreateSessionRequest>(EMPTY_CHOICES);
   const [attachments, setAttachments] = useState<readonly SessionAttachment[]>([]);
   const [preflight, setPreflight] = useState<SessionPreflightResponse | null>(null);
@@ -267,12 +289,12 @@ function NewSessionModalBody(
         const first = fetched[0];
         if (first !== undefined) {
           setSelectedTemplateId(first.template_id);
-          setSelectedFlowId(first.config.flow_id ?? null);
+          if (!flowLaunchRef.current) setSelectedFlowId(first.config.flow_id ?? null);
           if (!userToggledYoloRef.current) setYoloEnabled(seedYoloEnabled(projectYolo, first.config.yolo_default));
           setTurns(mapTemplateConfigToTurnDrafts(first.config, latestAgents, fallbackAgents));
         } else {
           setSelectedTemplateId(CUSTOM_PRESET_ID);
-          setSelectedFlowId(null);
+          if (!flowLaunchRef.current) setSelectedFlowId(null);
           if (!userToggledYoloRef.current) setYoloEnabled(seedYoloEnabled(projectYolo, false));
           setTurns([buildCustomBlankTurnDraft()]);
         }
@@ -485,6 +507,17 @@ function NewSessionModalBody(
   const templateFromPlugin = selectedTemplateDoc !== null ? sessionTemplatePluginName(selectedTemplateDoc, installedPlugins) : null;
   const flowFromPlugin = flowLaunch && selectedFlow?.source_plugin_id != null ? pluginDisplayName(selectedFlow.source_plugin_id, installedPlugins) : null;
   const flowSteps = selectedFlow?.ui_meta?.turns ?? [];
+  // The title the session gets when none is typed: the brief's first line, else the spec's, the flow's or the template's name.
+  const autoTitle = deriveSessionTitle({
+    typed: '',
+    brief: briefSourceMode === 'brief' ? brief : '',
+    specTitle: briefSourceMode === 'spec' ? selectedSpec?.title : undefined,
+    flowOrTemplateName: flowLaunch ? selectedFlow?.name : selectedTemplateDoc?.config.name ?? (selectedTemplateId === CUSTOM_PRESET_ID ? tr('newSession.custom') : undefined),
+    fallback: tr('newSession.title'),
+  });
+  const sessionTitle = title.trim().length > 0 ? title.trim() : autoTitle;
+
+  const knownFlowIds = useMemo<ReadonlySet<string>>(() => new Set(resolvedFlows.map((f) => f.id)), [resolvedFlows]);
   const sizesTheFlow = flowSteps.some((s) => s.output_kind === 'Cards' || s.step_mode === 'per_card_loop');
   const preRun = usePreRunEstimate(estimateClient, sizesTheFlow ? estimateFlowId ?? null : null, chosenProject?.id ?? null);
   const agentNodes = (selectedFlow?.nodes ?? []).filter((n) => 'Agent' in n.kind);
@@ -508,7 +541,7 @@ function NewSessionModalBody(
     selectedTemplateDoc?.config.delivery_policy ?? choices.delivery_policy ?? 'AfterEachCard';
 
   const buildRequest = (project: Project): CreateSessionRequest => {
-    const trimmedTitle = title.trim();
+    const trimmedTitle = sessionTitle;
     const turnInputs: CreateSessionTurnInput[] = flowLaunch ? [] : turns
       .filter((t) => t.title.trim().length > 0)
       .map((t) => ({
@@ -663,7 +696,23 @@ function NewSessionModalBody(
   };
   const repeatRefused = launchReq !== null && !flowSteps.some((s) => s.step_mode === 'per_card_loop') &&
     repeatProblems(launchRepeat(launchReq, selectedFlow?.ui_meta?.repeat ?? null), false).length > 0;
-  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || title.trim().length === 0 || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0) || repeatRefused || (launchReq !== null && preflightRefusal !== null);
+  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0) || repeatRefused || (launchReq !== null && preflightRefusal !== null);
+
+  // A refusal that sits inside More options opens it until it is closed for that refusal, so nothing that stops the start is hidden.
+  const refusalInside = [
+    folderScopeError,
+    launchReq !== null && preflight?.report.can_launch === false ? `checks:${preflight.report.checks.filter((c) => c.status === 'Fail').map((c) => c.id).join(',')}` : null,
+    launchReq !== null && missingIdentity.length > 0 ? 'identity' : null,
+    launchReq !== null ? preflightRefusal : null,
+    repeatRefused || launchFields.some((f) => isRepeatField(f.field)) ? 'repeat' : null,
+  ].filter((r): r is string => r !== null && r.length > 0).join('|');
+  const moreShown = moreOpen || (refusalInside.length > 0 && refusalInside !== closedOnRefusal);
+  const toggleMore = (): void => {
+    const next = !moreShown;
+    setMoreOpen(next);
+    rememberMoreOptionsOpen(next);
+    if (!next) setClosedOnRefusal(refusalInside);
+  };
 
   const launch = async (req: CreateSessionRequest): Promise<void> => {
     setSubmitting(true);
@@ -672,6 +721,7 @@ function NewSessionModalBody(
     setLaunchFields([]);
     try {
       const created = await useSessionStore.getState().createSession(req, spec003Client);
+      if (req.project_id != null) rememberSessionStart(req.project_id, flowLaunch ? req.flow_id ?? null : null);
       onCreated(created);
       onClose();
     } catch (err: unknown) {
@@ -723,13 +773,10 @@ function NewSessionModalBody(
           showCloseButton={false}
           className="max-h-[90vh] max-w-3xl"
         >
-          <DialogHeader className="flex-row items-start justify-between gap-4 pr-5">
-            <div>
-              <DialogTitle className="text-popover-foreground">
-                {tr('newSession.title')}
-              </DialogTitle>
-              <DialogDescription className="mt-0.5">{tr('newSession.subtitle')}</DialogDescription>
-            </div>
+          <DialogHeader className="flex-row items-center justify-between gap-4 pr-5">
+            <DialogTitle className="text-popover-foreground">
+              {tr('newSession.title')}
+            </DialogTitle>
             <Button variant="ghost" size="icon-sm" onClick={onClose} disabled={submitting} ariaLabel={tr('newSession.close')}>
               <Icon name="x" className="size-4" />
             </Button>
@@ -738,19 +785,27 @@ function NewSessionModalBody(
           <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
             <div className="min-h-0 flex-1 space-y-6 overflow-y-auto px-5 py-5">
               <div className="space-y-3">
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <label className="block">
                     <span className={LABEL_CLASS}>{tr('newSession.project')}</span>
                     <select
                       {...part('field')}
                       data-testid="new-session-project"
                       value={projectId}
+                      autoFocus={arrivedBrief !== null && initialMatchedProject === undefined}
                       onChange={(e) => {
                         const nextId = e.target.value;
                         setProjectId(nextId);
                         setSelectedSpecId('');
                         setSelectedSpecVersion(null);
                         resetLaunch();
+                        // Until the person picks a flow, it follows the project: its last flow, else none.
+                        const remembered = userPickedFlowRef.current ? null : rememberedFlowFor(memory, nextId, knownFlowIds);
+                        if (remembered !== null || autoFlowRef.current) {
+                          autoFlowRef.current = remembered !== null;
+                          flowLaunchRef.current = remembered !== null;
+                          setFlowLaunch(remembered !== null);
+                          setSelectedFlowId(remembered ?? selectedTemplateDoc?.config.flow_id ?? null);
+                        }
                         const matched = projects.find((p) => p.id === nextId && p.available !== false);
                         if (matched !== undefined && seededProjectIdRef.current !== matched.id) {
                           seededProjectIdRef.current = matched.id;
@@ -776,21 +831,6 @@ function NewSessionModalBody(
                     </select>
                   </label>
 
-                  <label className="block sm:col-span-2">
-                  <span className={LABEL_CLASS}>{tr('newSession.sessionTitle')}</span>
-                  <input
-                    {...part('field')}
-                    type="text"
-                    required
-                    data-testid="new-session-title"
-                    value={title}
-                    onChange={(e) => { setTitle(e.target.value); }}
-                    placeholder={tr('newSession.titlePlaceholder')}
-                    className={`${FIELD_CLASS} mt-1 w-full`}
-                  />
-                </label>
-              </div>
-
               <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className={LABEL_CLASS}>{`${tr('newSession.spec')} / `}<TermHint term="brief" /></span>
@@ -800,7 +840,24 @@ function NewSessionModalBody(
                   </div>
                 </div>
                 {briefSourceMode === 'brief' ? (
-                  <textarea {...part('field')} rows={2} aria-label={`${tr('newSession.spec')} / ${tr('glossary.brief.label')}`} data-testid="new-session-brief" value={brief} onChange={(e) => setBrief(e.target.value)} placeholder={tr('newSession.briefPlaceholder')} className={`${FIELD_CLASS} h-auto w-full py-2`} />
+                  <textarea
+                    {...part('field')}
+                    rows={3}
+                    aria-label={`${tr('newSession.spec')} / ${tr('glossary.brief.label')}`}
+                    data-testid="new-session-brief"
+                    value={brief}
+                    autoFocus={arrivedBrief === null}
+                    onChange={(e) => setBrief(e.target.value)}
+                    onKeyDown={(e): void => {
+                      // Cmd/Ctrl+Enter starts from the brief; a plain Enter is a new line.
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+                        e.preventDefault();
+                        e.currentTarget.form?.requestSubmit();
+                      }
+                    }}
+                    placeholder={tr('newSession.briefPlaceholder')}
+                    className={`${FIELD_CLASS} h-auto w-full py-2`}
+                  />
                 ) : (
                   <div {...part('panel')} className="space-y-2 rounded-md border border-border bg-card p-3">
                     {availableSpecs.length === 0 ? (
@@ -824,6 +881,70 @@ function NewSessionModalBody(
                 )}
               </div>
 
+              <label className="block">
+                <span className={LABEL_CLASS}>{tr('glossary.flow.label')}</span>
+                <select
+                  {...part('field')}
+                  data-testid="new-session-flow-select"
+                  value={flowLaunch && selectedFlowId !== null ? selectedFlowId : ''}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    userPickedTemplateRef.current = true;
+                    userPickedFlowRef.current = true;
+                    autoFlowRef.current = false;
+                    flowLaunchRef.current = nextId.length > 0;
+                    setFlowLaunch(nextId.length > 0);
+                    setSelectedFlowId(nextId.length > 0 ? nextId : (selectedTemplateDoc?.config.flow_id ?? null));
+                    resetLaunch();
+                  }}
+                  className={`${FIELD_CLASS} mt-1 w-full`}
+                >
+                  <option value="">{tr('newSession.turnsFromTemplate')}</option>
+                  {resolvedFlows.map((f) => (
+                    <option key={f.id} value={f.id}>{f.name}</option>
+                  ))}
+                </select>
+                {flowFromPlugin !== null ? (
+                  <span data-testid="new-session-flow-source" className="mt-1 block text-2xs text-muted-foreground">{tr('newSession.fromPlugin', { name: flowFromPlugin })}</span>
+                ) : null}
+              </label>
+            </div>
+
+            <div>
+            <button
+              {...part('row')}
+              type="button"
+              aria-expanded={moreShown}
+              aria-controls={moreId}
+              data-testid="new-session-more-options"
+              onClick={toggleMore}
+              className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs transition-colors hover:bg-accent"
+            >
+              <span className="shrink-0 font-medium text-foreground">{tr('newSession.moreOptions')}</span>
+              {refusalInside.length > 0 && !moreShown ? (
+                <span data-testid="new-session-more-refusal" className="min-w-0 flex-1 truncate text-status-error">{tr('newSession.moreOptionsNeedChange')}</span>
+              ) : (
+                <span data-testid="new-session-more-summary" className="min-w-0 flex-1 truncate text-muted-foreground">
+                  {[tr('newSession.titledAs', { title: sessionTitle }), flowLaunch ? null : selectedTemplateDoc?.config.name].filter((x) => x != null && x !== sessionTitle).join(' · ')}
+                </span>
+              )}
+              <Icon name="chevron-down" className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${moreShown ? 'rotate-180' : ''}`} aria-hidden="true" />
+            </button>
+
+            <div id={moreId} hidden={!moreShown} data-testid="new-session-more" className="mt-4 space-y-6">
+            <div className="space-y-3">
+              <label className="block">
+                <span className={LABEL_CLASS}>{tr('newSession.sessionTitle')}</span>
+                <input
+                  {...part('field')}
+                  type="text"
+                  data-testid="new-session-title"
+                  value={title}
+                  onChange={(e) => { setTitle(e.target.value); }}
+                  placeholder={autoTitle}
+                  className={`${FIELD_CLASS} mt-1 w-full`}
+                />
+              </label>
               {flowLaunch ? (
                 <div className="flex flex-wrap items-center gap-1.5">
                   <label className="inline-flex cursor-pointer items-center gap-1 text-2xs text-muted-foreground transition-colors hover:text-foreground">
@@ -857,31 +978,6 @@ function NewSessionModalBody(
                   ))}
                 </div>
               ) : null}
-
-              <label className="block">
-                <span className={LABEL_CLASS}>{tr('glossary.flow.label')}</span>
-                <select
-                  {...part('field')}
-                  data-testid="new-session-flow-select"
-                  value={flowLaunch && selectedFlowId !== null ? selectedFlowId : ''}
-                  onChange={(e) => {
-                    const nextId = e.target.value;
-                    userPickedTemplateRef.current = true;
-                    setFlowLaunch(nextId.length > 0);
-                    setSelectedFlowId(nextId.length > 0 ? nextId : (selectedTemplateDoc?.config.flow_id ?? null));
-                    resetLaunch();
-                  }}
-                  className={`${FIELD_CLASS} mt-1 w-full`}
-                >
-                  <option value="">{tr('newSession.turnsFromTemplate')}</option>
-                  {resolvedFlows.map((f) => (
-                    <option key={f.id} value={f.id}>{f.name}</option>
-                  ))}
-                </select>
-                {flowFromPlugin !== null ? (
-                  <span data-testid="new-session-flow-source" className="mt-1 block text-2xs text-muted-foreground">{tr('newSession.fromPlugin', { name: flowFromPlugin })}</span>
-                ) : null}
-              </label>
               {sizesTheFlow ? <AppetiteChoiceField value={appetite} onChange={setAppetite} preRun={preRun} /> : null}
               {preRun !== null && flowSteps.some((s) => s.step_mode === 'per_card_loop') ? <PreRunEstimate answer={preRun} /> : null}
             </div>
@@ -978,6 +1074,9 @@ function NewSessionModalBody(
               />
             ) : null}
 
+            </div>
+            </div>
+
             {launchError !== null ? (
               <Alert variant="destructive" testId="new-session-launch-error">
                 <AlertDescription>
@@ -1043,7 +1142,7 @@ function NewSessionModalBody(
               <Button variant="ghost" onClick={onClose} disabled={submitting}>
                 {tr('ui.common.cancel')}
               </Button>
-              <Button type="submit" variant="primary" testId="new-session-submit" disabled={cannotStart}>
+              <Button type="submit" variant="primary" testId="new-session-submit" disabled={cannotStart} autoFocus={arrivedBrief !== null && initialMatchedProject !== undefined}>
                 {tr('newSession.start')}
               </Button>
             </div>
