@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fixedPosition } from '../floating';
-import { ActionMenu, Dialog, DialogContent, DialogTitle, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger } from '../ShadcnOverlays';
+import { ActionMenu, Dialog, bottomClearance, DialogContent, DialogTitle, DropdownMenuItem, Popover, PopoverContent, PopoverTrigger } from '../ShadcnOverlays';
 
 // A stand-in for layout: the trigger sits where the session header puts it, and a `fixed` box is
 // drawn where its own style says, so a placement that counts an offset twice shows up as a number.
@@ -116,5 +116,14 @@ describe('Escape and outside clicks belong to the newest overlay', () => {
     expect(screen.queryByTestId('dialog')).toBeNull();
     fireEvent.mouseDown(document.body);
     expect(screen.queryByTestId('popover')).toBeNull();
+  });
+});
+
+describe('boxes fixed to a bottom corner clear the dock', () => {
+  it('lifts above the dock and the command line in every corner, and stays put without them', () => {
+    expect(bottomClearance('dock', 'palette')).toBe('calc(var(--dock-clearance) + 1rem)');
+    expect(bottomClearance('dock', 'line')).toBe('calc(var(--dock-clearance) + var(--command-line-height) + 1rem)');
+    expect(bottomClearance('topbar', 'line')).toBe('calc(var(--command-line-height) + 1rem)');
+    expect(bottomClearance('sidebar', 'palette')).toBeUndefined();
   });
 });

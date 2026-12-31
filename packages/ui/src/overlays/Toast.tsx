@@ -167,6 +167,24 @@ function toastCornerClass(corner: ThemeSlotValues['toast.corner']): string {
   }
 }
 
+/**
+ * Pure. The `bottom` of a box fixed to a bottom corner of the window, clear of the dock and the
+ * command line below it (in any corner: on a narrow window the dock reaches the corners too).
+ */
+export function bottomClearance(
+  navModel: ThemeSlotValues['nav.model'],
+  commandModel: ThemeSlotValues['command.model'],
+): string | undefined {
+  const below = [navModel === 'dock' ? 'var(--dock-clearance)' : null, commandModel === 'line' ? 'var(--command-line-height)' : null]
+    .filter((gap): gap is string => gap !== null);
+  return below.length === 0 ? undefined : `calc(${below.join(' + ')} + 1rem)`;
+}
+
+/** `bottomClearance` for the theme worn now. */
+export function useBottomClearance(): string | undefined {
+  return bottomClearance(useThemeSlot('nav.model'), useThemeSlot('command.model'));
+}
+
 export function Toaster(): ReactElement | null {
   const entries = useSyncExternalStore(
     subscribeToasts,
@@ -186,19 +204,8 @@ export function Toaster(): ReactElement | null {
     corner === 'bottom-center' ||
     corner === 'bottom-left' ||
     corner === 'bottom-right';
-  const hasDockBelow = corner === 'bottom-center' && navModel === 'dock';
-  const hasLineBelow = isBottomCorner && commandModel === 'line';
-  const dockOffsetStyle =
-    hasDockBelow && hasLineBelow
-      ? {
-          bottom:
-            'calc(var(--dock-clearance) + var(--command-line-height) + 1rem)',
-        }
-      : hasDockBelow
-        ? { bottom: 'calc(var(--dock-clearance) + 1rem)' }
-        : hasLineBelow
-          ? { bottom: 'calc(var(--command-line-height) + 1rem)' }
-          : undefined;
+  const bottom = isBottomCorner ? bottomClearance(navModel, commandModel) : undefined;
+  const dockOffsetStyle = bottom !== undefined ? { bottom } : undefined;
 
   return (
     <div

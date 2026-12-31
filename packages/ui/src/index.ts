@@ -214,9 +214,11 @@ export {
   TooltipContent,
   TooltipProvider,
   TooltipTrigger,
+  bottomClearance,
   clearToasts,
   dismissToast,
   toast,
+  useBottomClearance,
 } from './ShadcnOverlays';
 export type {
   ActionMenuProps,

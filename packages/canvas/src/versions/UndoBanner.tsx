@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { ConcurrencyConflictPayload } from '@prometheon/contracts';
 import { extractConcurrencyConflict } from '@prometheon/domain';
-import { Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Button, Icon, getLocale, part, translate, useBottomClearance, useI18n } from '@prometheon/ui';
 import { ConcurrencyConflictDialog } from './ConcurrencyConflictDialog';
 
 export interface UndoBannerProps {
@@ -41,6 +41,7 @@ export function VersionRecoveryOverlay<TPayload>(p: VersionRecoveryOverlayProps<
   const [conflictError, setConflictError] = useState<string | null>(null);
   const [undoBusy, setUndoBusy] = useState<boolean>(false);
   const { t } = useI18n();
+  const bottom = useBottomClearance();
   const runConflict = async (kind: 'keep_mine' | 'take_theirs', fn: (s: ConflictState<TPayload>) => Promise<void>): Promise<void> => {
     if (p.conflictState === null) return;
     const snap = p.conflictState;
@@ -60,7 +61,7 @@ export function VersionRecoveryOverlay<TPayload>(p: VersionRecoveryOverlayProps<
         onCancel={(): void => { p.onUpdateConflict(null); setConflictError(null); }}
       />
       {p.undoState !== null ? (
-        <div className="pointer-events-none fixed right-4 bottom-4 z-40">
+        <div className="pointer-events-none fixed right-4 bottom-4 z-40" style={{ bottom }}>
           <UndoBanner
             message={t(p.undoState.kind === 'save' ? 'undoBanner.saved' : 'undoBanner.deleted', { name: p.undoState.name })} busy={undoBusy} onDismiss={p.onClearUndo}
             onUndo={async (): Promise<void> => { if (p.undoState === null) return; setUndoBusy(true); try { await p.onUndo(p.undoState); p.onClearUndo(); } catch (err: unknown) { p.onUndoError(err); } finally { setUndoBusy(false); } }}
