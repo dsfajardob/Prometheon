@@ -202,9 +202,10 @@ describe('comments on a step\'s change, its send back and its delivery', () => {
   });
 
   it('the delivery bar counts a step\'s change that a delivery brought (FINDINGS #2)', async () => {
-    folders = [{ folder_id: 'fld_app', delivered: [], undelivered: [], delivered_change_sets: ['chs_1'], unverified_by_integration: false }];
+    // The bar shows while work waits; what a delivery already brought is counted on its line.
+    folders = [{ folder_id: 'fld_app', delivered: [], undelivered: [], delivered_change_sets: ['chs_1'], undelivered_change_sets: ['chs_2'], waiting: { wait: 'you' }, unverified_by_integration: false }];
     render(<DeliveryStatusBar session={SESSION} folders={[FOLDER]} />);
-    expect((await screen.findByTestId('delivery-folder-fld_app')).textContent).toBe('App1 delivered');
+    expect((await screen.findByTestId('delivery-folder-fld_app')).textContent).toBe('App1 delivered· 1 waiting: waits for you to deliver');
   });
 
   it('a step\'s change held by a conflict offers Try again, which delivers as for cards', async () => {

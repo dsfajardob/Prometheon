@@ -40,9 +40,10 @@ export interface DeliveryStatusBarProps {
 }
 
 /**
- * One calm line per delivered folder of the session: delivered and waiting Done cards with the
- * reason, opening on click to the files in the way and Try again or Bring target into session.
- * Read on open and again on the session's delivery events; never polled.
+ * While a delivery waits, is held or failed: one calm line per delivered folder of the session,
+ * delivered and waiting Done cards with the reason, opening on click to the files in the way and
+ * Try again or Bring target into session. Read on open and again on the session's delivery events;
+ * never polled.
  */
 export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement | null {
   const { session, folders, client } = props;
@@ -59,7 +60,10 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
   }, [session.id, client, deliverable]);
 
   const statuses = delivery?.folders ?? [];
-  if (delivery === undefined || (statuses.length === 0 && delivery.error === null && delivery.notice === null)) return null;
+  // Drawn only while work waits or is held, a read or an action failed, or an action has news: what
+  // was delivered stays in the header's Delivery menu.
+  const waits = statuses.some((s) => s.undelivered.length + (s.undelivered_change_sets?.length ?? 0) > 0 || (s.unverified_by_integration && session.delivery_policy === 'AfterEachCard'));
+  if (delivery === undefined || (!waits && delivery.error === null && delivery.notice === null)) return null;
   const busy = delivery.busy;
   const labelOf = (id: string): string => folders.find((f) => f.id === id)?.label ?? id;
   const codesOf = (ids: readonly string[]): string =>

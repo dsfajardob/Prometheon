@@ -227,3 +227,127 @@ fn crashed_owner_lock_is_released_by_the_os() -> TestResult {
     );
     Ok(())
 }
+
+/// The daemon binary serving `data` from `cwd` with no CLIs on its `PATH`, and its address.
+fn spawn_daemon(
+    data: &Path,
+    cwd: &Path,
+    home: &Path,
+) -> Result<(KillOnDrop, String), Box<dyn std::error::Error>> {
+    use std::io::{BufRead, BufReader};
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_flow-daemon"));
+    cmd.env_clear()
+        .env("HOME", home)
+        .env("PATH", "/usr/bin:/bin")
+        .env("RUST_LOG", "off")
+        .env("FLOW_DISABLE_OS_OPEN", "1")
+        .current_dir(cwd)
+        .args(["--port", "0", "--data-dir"])
+        .arg(data)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    if let Some(git) = support::test_git_config() {
+        cmd.env("GIT_CONFIG_GLOBAL", git)
+            .env("GIT_CONFIG_NOSYSTEM", "1");
+    }
+    let mut child = KillOnDrop(cmd.spawn()?);
+    let stdout = child.0.stdout.take().ok_or("no stdout")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let line = BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|l| l.split("running at ").nth(1).map(str::to_owned));
+        let _ = tx.send(line);
+    });
+    let origin = rx
+        .recv_timeout(Duration::from_secs(90))?
+        .ok_or("the daemon printed no address")?;
+    Ok((child, origin))
+}
+
+/// One HTTP/1.1 request to the daemon at `origin`, sent as the app's own page: its status and
+/// JSON body.
+fn http(
+    origin: &str,
+    method: &str,
+    path: &str,
+    body: Option<&serde_json::Value>,
+) -> Result<(u16, serde_json::Value), Box<dyn std::error::Error>> {
+    use std::io::{Read, Write};
+    let host = origin.trim_start_matches("http://");
+    let mut stream = std::net::TcpStream::connect(host)?;
+    stream.set_read_timeout(Some(Duration::from_secs(60)))?;
+    let body = body.map_or_default(serde_json::Value::to_string);
+    write!(
+        stream,
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw)?;
+    let (head, text) = raw.split_once("\r\n\r\n").ok_or("no HTTP head")?;
+    let status = head.split(' ').nth(1).ok_or("no status")?.parse()?;
+    let json = if text.trim().is_empty() {
+        serde_json::Value::Null
+    } else {
+        serde_json::from_str(text)?
+    };
+    Ok((status, json))
+}
+
+/// A daemon killed outright (SIGKILL: no shutdown, the folder lock and the store's WAL left
+/// behind) and started again on the same data and workspace folders edits a folder. The new
+/// daemon first reads the workspace (as the screens do), which opens its store read-only; the
+/// edit must still reach a writable store rather than answer "attempt to write a readonly
+/// database".
+#[cfg(unix)]
+#[test]
+fn a_folder_edit_after_a_killed_daemon_restarts_on_the_same_folders_is_saved() -> TestResult {
+    use serde_json::json;
+    let tmp = TempDir::new()?;
+    let (data, ws, home) = (
+        tmp.path().join("data"),
+        tmp.path().join("ws"),
+        tmp.path().join("home"),
+    );
+    std::fs::create_dir_all(&ws)?;
+    std::fs::create_dir_all(&home)?;
+    let edit = |label: &str| json!({"path": ws, "label": label, "is_primary_output": true, "access": "ReadWrite", "description": ""});
+
+    let (mut first, origin) = spawn_daemon(&data, tmp.path(), &home)?;
+    let made = json!({"name": "P", "description": "", "root_path": ws});
+    let (status, project) = http(&origin, "POST", "/api/projects", Some(&made))?;
+    assert!(status == 201 || status == 200, "{status} {project}");
+    let id = project["id"].as_str().ok_or("no project id")?.to_owned();
+    let folders = format!("/api/projects/{id}/folders");
+    let (_, listed) = http(&origin, "GET", &folders, None)?;
+    let folder = format!(
+        "/api/folders/{}",
+        listed[0]["id"].as_str().ok_or("no folder")?
+    );
+    let (status, saved) = http(&origin, "PUT", &folder, Some(&edit("Before")))?;
+    assert_eq!(status, 200, "{saved}");
+    first.0.kill()?; // SIGKILL: nothing is closed or released by the daemon itself
+    first.0.wait()?;
+    let store = ws.join(".prometheon");
+    assert!(
+        store.join("store.db-wal").exists() && store.join(".writer.lock").exists(),
+        "the killed daemon leaves its WAL and lock file behind"
+    );
+
+    let (_second, origin) = spawn_daemon(&data, tmp.path(), &home)?;
+    let (status, _) = http(&origin, "GET", &folders, None)?;
+    assert_eq!(status, 200);
+    let (status, saved) = http(&origin, "PUT", &folder, Some(&edit("After")))?;
+    assert_eq!(
+        (status, saved["label"].as_str()),
+        (200, Some("After")),
+        "{saved}"
+    );
+    let (_, listed) = http(&origin, "GET", &folders, None)?;
+    assert_eq!(listed[0]["label"], "After");
+    Ok(())
+}

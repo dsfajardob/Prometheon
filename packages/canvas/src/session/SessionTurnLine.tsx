@@ -342,6 +342,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
     // A failed step says why in a few words; the whole reason shows on hover and on focus.
     const failure: FailureInfo | null = turn.status === 'Failed' ? (turn.failure ?? null) : null;
     const described = failure === null ? null : describeFailure(failure);
+    const facts = getTurnSubtitle(turn, session, entry);
 
     const node = (
       <button
@@ -382,13 +383,21 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
             {say(described.keys.short)}
           </span>
         ) : (
-          <span data-testid={`turn-line-facts-${turn.id}`} className="mt-0.5 line-clamp-2 text-3xs leading-tight tabular-nums text-muted-foreground">
-            {getTurnSubtitle(turn, session, entry)}
-          </span>
+          // The figures (time, tokens, cards) show on hover and focus; a screen reader hears them with the name.
+          <span data-testid={`turn-line-facts-${turn.id}`} className="sr-only">{facts}</span>
         )}
       </button>
     );
-    if (described === null) return node;
+    if (described === null) {
+      return (
+        <Tooltip key={turn.id}>
+          <TooltipTrigger>{node}</TooltipTrigger>
+          <TooltipContent side="bottom" className="max-w-xs">
+            <span data-testid={`turn-line-facts-tip-${turn.id}`} className="tabular-nums">{facts}</span>
+          </TooltipContent>
+        </Tooltip>
+      );
+    }
     return (
       <Tooltip key={turn.id}>
         <TooltipTrigger>{node}</TooltipTrigger>
@@ -487,7 +496,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
         </Badge>
       ) : null}
       {waitingTurn !== undefined ? (
-        <Button variant="primary" size="sm" testId="turn-line-gate-action" className="ml-2 shrink-0" onClick={() => { (onOpenGate ?? onSelectTurn)(waitingTurn.id); }}>
+        <Button variant="secondary" size="sm" testId="turn-line-gate-action" className="ml-2 shrink-0" onClick={() => { (onOpenGate ?? onSelectTurn)(waitingTurn.id); }}>
           {gateActionLabel(turnGateKind(session, waitingTurn))}
         </Button>
       ) : null}

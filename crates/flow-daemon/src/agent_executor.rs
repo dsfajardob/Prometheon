@@ -31,8 +31,9 @@ use flow_engine::{
     is_ask_user_enabled,
     overrides::RunAgentChanges,
     prompt_composer::node_output_contract,
-    question_instructions, resolve_agent,
+    question_instructions, question_instructions_others_ask, resolve_agent,
     session_engine::slice_compiler::AnswerOnlyPeer,
+    step_asks_the_person,
 };
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -616,24 +617,32 @@ pub fn grant_question_asking(
         let step = node
             .and_then(|n| n.ui_meta.as_ref()?.turn_id.as_ref())
             .and_then(|id| steps.iter().find(|s| &s.id == id));
-        let (policy, work_offered, consult_offered) = match (node, step) {
+        let (policy, step_asks, work_offered, consult_offered) = match (node, step) {
             (Some(node), Some(step)) => (
                 effective_question_policy(flow_policy, step.question_policy),
+                step_asks_the_person(authored_flow, step),
                 is_ask_user_enabled(authored_flow, step, node, InvocationKind::Work),
                 is_ask_user_enabled(authored_flow, step, node, InvocationKind::Consult),
             ),
-            _ => (effective_question_policy(flow_policy, None), false, false),
+            _ => (
+                effective_question_policy(flow_policy, None),
+                false,
+                false,
+                false,
+            ),
         };
         if work_offered && !plan.grants.tools.contains(&AgentToolName::AskUser) {
             plan.grants.tools.push(AgentToolName::AskUser);
         }
-        out.insert(
-            node_id.clone(),
-            (
-                question_instructions(policy, work_offered),
-                question_instructions(policy, consult_offered),
-            ),
-        );
+        // A run that may not ask in a step whose other agents do hands open points on.
+        let part = |offered: bool| {
+            if !offered && step_asks {
+                question_instructions_others_ask()
+            } else {
+                question_instructions(policy, offered)
+            }
+        };
+        out.insert(node_id.clone(), (part(work_offered), part(consult_offered)));
     }
     out
 }

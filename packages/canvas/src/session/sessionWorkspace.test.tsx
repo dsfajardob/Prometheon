@@ -1,4 +1,4 @@
-import { useContext, useState } from 'react';
+import { StrictMode, useContext, useState } from 'react';
 import type { ComponentType, ReactElement } from 'react';
 import {
   act,
@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
-import { Spec002ApiError, createEventStreamClient, describeSessionStand, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useConnectionStore, useDisclaimerStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
+import { Spec002ApiError, createEventStreamClient, describeSessionStand, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useAttentionStore, useConnectionStore, useDisclaimerStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, EventWebSocketLike, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
@@ -1271,6 +1271,10 @@ describe('Session-wide pause banner and header controls', () => {
     useSessionStore.getState().setSessions([waiting]);
     render(<Harness initialSessionId="ses_pause" />);
 
+    // Pause is a quiet control: the header holds no filled button, the one filled action is where the next step is taken.
+    expect(screen.getByTestId('session-pause-resume-toggle').getAttribute('data-variant')).toBe('ghost');
+    expect(document.querySelector('[data-testid="session-workspace"] header [data-variant="primary"]')).toBeNull();
+    expect(screen.queryByTestId('session-ended')).toBeNull();
     fireEvent.click(screen.getByTestId('session-pause-resume-toggle'));
     expect((await screen.findByTestId('session-control-error')).textContent).toBe('Only a running session pauses; this one is Paused');
     fireEvent.click(screen.getByTestId('session-controls-trigger'));
@@ -1308,15 +1312,39 @@ describe('Session-wide pause banner and header controls', () => {
     useProjectStore.getState().focusTrigger(null);
   });
 
+  it('a failed session: its failure banner is the one announcement, with no Needs you and no chip in the header; without a banner the row is counted', () => {
+    const failure = { kind: 'cli_exit', summary: 'Error: the build tool crashed', exit_code: 3, retryable: true, at_utc_ms: 1 } as const;
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_fail', status: 'Failed', turns: [makeTurn({ id: 'trn_f', session_id: 'ses_fail', title: 'Build', status: 'Failed', failure })] })]);
+    const row = { id: 'att_turn_failed_trn_f', kind: 'FailedTurn', session_id: 'ses_fail', session_title: 'F', project_name: 'P', sentence: "Step 'Build' failed", action_label: 'Try again', waiting_since_utc_ms: 1 } as const;
+    useAttentionStore.setState({ items: [row], notices: [], activity: [], loaded: true });
+    render(<Harness initialSessionId="ses_fail" />);
+    expect(screen.getByTestId('session-failure-banner')).toBeTruthy();
+    expect(screen.queryByTestId('session-needs-you')).toBeNull();
+    expect(screen.queryByTestId('session-answer-chip')).toBeNull();
+    expect(screen.getByTestId('session-ended').textContent).toBe('Failed');
+    cleanup();
+    // A failed step the daemon recorded no reason for draws no banner: the header still counts its row.
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_fail', status: 'Failed', turns: [makeTurn({ id: 'trn_f', session_id: 'ses_fail', title: 'Build', status: 'Failed' })] })]);
+    render(<Harness initialSessionId="ses_fail" />);
+    expect(screen.queryByTestId('session-failure-banner')).toBeNull();
+    expect(screen.getByTestId('session-needs-you').textContent).toBe('Needs you: 1');
+    useAttentionStore.setState({ items: [], notices: [], activity: [], loaded: false });
+  });
+
   it('shows no banner for a Paused session that nothing paused (between turns)', () => {
     useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status: 'Paused', pause_reason: null, turns })]);
     render(<Harness initialSessionId="ses_pause" />);
     expect(screen.queryByTestId('session-pause-banner')).toBeNull();
   });
 
-  it.each(['Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled'] as const)('offers no Pause, Finish or Cancel on a %s session', (status) => {
-    useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status, turns })]);
+  it.each([
+    ['Completed', 'Finished'], ['Failed', 'Failed'], ['Stopped', 'Stopped'], ['StoppedAtLimit', 'Stopped'], ['Cancelled', 'Stopped'],
+  ] as const)('offers no Pause, Finish or Cancel on a %s session, and its header says %s with no time left', (status, word) => {
+    const estimate = { duration_secs: { min: 600, max: 1_500 }, tokens: { min: 1, max: 2 }, usd: { min: 1, max: 2 }, cards: {}, unestimated_card_ids: [], computed_at_utc_ms: 0 };
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status, turns, current_estimate: estimate })]);
     render(<Harness initialSessionId="ses_pause" />);
+    expect(screen.getByTestId('session-ended').textContent).toBe(word);
+    expect(screen.getByTestId('session-header-status-strip').textContent).not.toContain('left');
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
     // The menu stays for Rename, Archive and Delete; Finish and Cancel leave it.
     fireEvent.click(screen.getByTestId('session-controls-trigger'));
@@ -1451,7 +1479,20 @@ describe('Session delivery status bar', () => {
     expect(line.textContent).toContain('1 waiting: waits for your review');
     status = folder(null, ['crd_a']);
     onEvent?.({ seq: 3, stream: 'session', type: 'change_set_recorded' });
-    await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
+    // Read again: nothing waits any more, so the row goes and the header's Delivery menu says what was delivered.
+    await waitFor(() => { expect(screen.queryByTestId('delivery-status-bar')).toBeNull(); });
+    expect(screen.getByTestId('session-delivery-trigger').textContent).toContain('Delivered');
+  });
+
+  it('draws no delivery row for a session with nothing waiting, and one while a delivery waits', async () => {
+    let status = folder(null, ['crd_a']);
+    stubDaemon({ 'GET /delivery-status': () => json(status) });
+    render(<Harness initialSessionId="ses_dlv" />);
+    await waitFor(() => { expect(useSessionStore.getState().deliveries['ses_dlv']?.folders).toHaveLength(1); });
+    expect(screen.queryByTestId('delivery-status-bar')).toBeNull();
+    status = folder({ wait: 'due' });
+    onEvent?.({ seq: 4, stream: 'session', type: 'card_merged' });
+    expect((await screen.findByTestId('delivery-folder-fld_starter_primary')).textContent).toContain('1 waiting: due now');
   });
 
   it('reads the status one at a time, so an older answer never replaces a newer one', async () => {
@@ -1468,11 +1509,12 @@ describe('Session delivery status bar', () => {
     status = folder(null, ['crd_a']);
     onEvent?.({ seq: 1, stream: 'session', type: 'card_merged' });
     onEvent?.({ seq: 2, stream: 'session', type: 'delivery_finished' });
-    // Every read waiting is answered newest first, until the bar settles.
+    // Every read waiting is answered newest first, until the status settles on the newest answer.
     await waitFor(() => {
       for (const answer of pending.splice(0).reverse()) answer();
-      expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered');
+      expect(useSessionStore.getState().deliveries['ses_dlv']?.folders?.[0]?.delivered).toEqual(['crd_a']);
     });
+    expect(screen.queryByTestId('delivery-status-bar')).toBeNull();
   });
 
   it.each([
@@ -2095,6 +2137,21 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     expect(useSessionStore.getState().cardDiff).toBeNull();
     view.rerender(<Harness initialSessionId="ses_diff" initialTab="board" />);
     expect(screen.queryByTestId('card-diff-drawer')).toBeNull();
+  });
+
+  it('under StrictMode keeps the card panel "Look" opened just before the session, and closes it once the session is left', async () => {
+    // StrictMode reads the diff twice.
+    stubDaemon({ 'GET diff': [() => json(diffOf('head1')), () => json(diffOf('head1'))] });
+    useSessionStore.getState().setSessions([sessionWith(['fld_api'])]);
+    // Home's "Look" on a blocked card opens its panel, then the session (the dev server runs under StrictMode).
+    useSessionStore.getState().openCardDiff('ses_diff', 'crd_a');
+    const view = render(<StrictMode><Harness initialSessionId="ses_diff" initialTab="board" /></StrictMode>);
+    expect(await screen.findByLabelText('Viewed src/a.ts')).toBeTruthy();
+    await act(async () => { await Promise.resolve(); });
+    expect(useSessionStore.getState().cardDiff).toEqual({ sessionId: 'ses_diff', cardId: 'crd_a', expanded: false });
+    expect(screen.getByTestId('card-diff-drawer')).toBeTruthy();
+    view.unmount();
+    await waitFor(() => { expect(useSessionStore.getState().cardDiff).toBeNull(); });
   });
 });
 
