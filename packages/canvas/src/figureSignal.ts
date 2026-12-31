@@ -76,9 +76,10 @@ export function figuresToDraw<T extends { readonly figure: Figure }>(block: read
 }
 
 /**
- * The columns of a table to draw: a column none of whose cells says anything (every cell unknown or
- * zero, such as "Cached: not reported" or "Limit hits: 0" on every row) is left out.
+ * The columns of a table to draw: a column every cell of which is unknown (such as "Input: not
+ * reported" or "Billed: not priced" on every row) is left out. A row is a block, so a column of
+ * zeros stays beside its row's other figures.
  */
 export function columnsToDraw<C, R>(columns: readonly C[], rows: readonly R[], cellOf: (column: C, row: R) => Figure): readonly C[] {
-  return columns.filter((column) => rows.some((row) => hasSignal(cellOf(column, row))));
+  return columns.filter((column) => rows.some((row) => figureSignal(cellOf(column, row)) !== 'unknown'));
 }

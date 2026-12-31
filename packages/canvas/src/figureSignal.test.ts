@@ -27,9 +27,9 @@ describe('quiet numbers: what a figure says', () => {
     expect(keys(figuresToDraw([tile('a', countFigure(0)), tile('b', UNKNOWN_FIGURE)], true))).toEqual(['a']);
   });
 
-  it('leaves out a table column none of whose cells says anything', () => {
+  it('leaves out a table column every cell of which is unknown, and keeps a column of zeros', () => {
     const rows = [{ input: null, output: 3, limits: 0 }, { input: null, output: 0, limits: 0 }] as const;
     const columns = ['input', 'output', 'limits'] as const;
-    expect(columnsToDraw(columns, rows, (column, row) => countFigure(row[column]))).toEqual(['output']);
+    expect(columnsToDraw(columns, rows, (column, row) => countFigure(row[column]))).toEqual(['output', 'limits']);
   });
 });

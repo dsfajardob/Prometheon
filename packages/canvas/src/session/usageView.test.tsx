@@ -38,10 +38,11 @@ describe('Session usage from the SQL report (USAGE-04)', () => {
     // Nobody reported input: the total is unknown, so no Tokens tile (never 0, never "not reported").
     expect(screen.queryByTestId('usage-total-tokens')).toBeNull();
     expect(screen.getByTestId('usage-incomplete-warning').textContent).toContain('Developer');
-    // Input (nobody reported it), Cached and Limit hits (0 on every row) and money (not priced) say nothing: left out.
-    expect(within(agents).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Name', 'Runs', 'Output', 'Time', 'Valid outputs']);
+    // Input (nobody reported it) and money (not priced) are unknown on every row: left out. The zeros
+    // of Cached and Limit hits stay beside the row's other figures.
+    expect(within(agents).getAllByRole('columnheader').map((h) => h.textContent)).toEqual(['Name', 'Runs', 'Output', 'Cached', 'Time', 'Valid outputs', 'Limit hits']);
     const row = within(agents).getByText('Developer').closest('tr');
-    expect([...(row?.querySelectorAll('td') ?? [])].map((c) => c.textContent)).toEqual(['Developer', '2', '300', '4 s', '1 of 2']);
+    expect([...(row?.querySelectorAll('td') ?? [])].map((c) => c.textContent)).toEqual(['Developer', '2', '300', '0', '4 s', '1 of 2', '0']);
     const texts: [string, string][] = [
       ['usage-by-cli', 'claude'], ['usage-by-turn', 'Build'], ['usage-by-round', 'Round 2'], ['usage-top-cards', 'C-1 Pay'],
       ['usage-consults', 'agt_qa'], ['usage-columns', 'In progress'], ['usage-gate-waits', 'Waiting'],
