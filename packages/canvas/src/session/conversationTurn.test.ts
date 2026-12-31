@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { FlowConfigFile, Session } from '@prometheon/contracts';
 import type { RunningInvocation } from '@prometheon/domain';
-import { turnRoundFlowEngine } from '@prometheon/domain';
+import { originNodeId, runningInvocationOf, turnRoundFlowEngine } from '@prometheon/domain';
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { conversationTurnNow } from './conversationTurn';
 
@@ -32,6 +32,18 @@ describe('conversationTurnNow', () => {
     expect(conversationTurnNow(session(3), turn, runs('writer'))).toEqual({ now: 1, total: 3 });
     expect(conversationTurnNow(session(3), turn, runs('critic'))).toEqual({ now: 2, total: 3 });
     expect(conversationTurnNow(session(3), turn, runs('writer__turn3'))).toEqual({ now: 3, total: 3 });
+  });
+
+  it('takes the speakers of Conversation edges too, and shows a later turn on its agent', () => {
+    const edged = session(3);
+    const snapshot = edged.launch_snapshot;
+    if (snapshot == null) throw new Error('no launch snapshot');
+    const talk = { id: 'talk_edge', from_node: 'critic', from_port: 'text', to_node: 'writer', to_port: 'feedback', kind: 'Forward', interaction: 'Conversation' } as const;
+    const withEdge: Session = { ...edged, launch_snapshot: { ...snapshot, flow: { ...snapshot.flow, talk_lines: [], connections: [talk] } } };
+    expect(conversationTurnNow(withEdge, turn, runs('critic'))).toEqual({ now: 1, total: 3 });
+    expect(originNodeId('writer__turn3')).toBe('writer');
+    expect(originNodeId('writer__turn1')).toBe('writer__turn1');
+    expect(runningInvocationOf(runs('writer__turn3'), { turnId: turn.id, refs: new Set(['writer']) })).toBe('inv');
   });
 
   it('says nothing for a step that does not talk for turns, or when none of its turns runs', () => {

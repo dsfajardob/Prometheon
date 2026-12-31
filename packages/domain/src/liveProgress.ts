@@ -73,6 +73,19 @@ function kindOf(value: unknown): InvocationKind | null {
   return value === 'work' || value === 'consult' ? value : null;
 }
 
+const TURN_COPY = /^(.+)__turn(\d+)$/;
+
+/**
+ * The graph node a run's node stands for: a conversation's later turn runs on a copy named
+ * `<node>__turn<t>` (t of 2 or more), which is its speaker's node; any other node is itself. The
+ * engine's `session_engine::conversation::origin_of`.
+ */
+export function originNodeId(nodeId: string): string {
+  const copy = TURN_COPY.exec(nodeId);
+  const speaker = copy?.[1];
+  return speaker !== undefined && Number(copy?.[2]) > 1 ? speaker : nodeId;
+}
+
 /** What a view asks for: one agent in one turn (a turn row), one card, or one graph node by any of its names within its turn. */
 export type RunningInvocationMatch =
   | { readonly turnId: TurnId; readonly agentId: AgentId | null | undefined }
@@ -85,7 +98,7 @@ export function runningInvocationOf(running: readonly RunningInvocation[], match
     if ('cardId' in match) return r.cardId === match.cardId;
     if ('refs' in match) {
       return (r.turnId === null || r.turnId === match.turnId)
-        && ((r.nodeId !== null && match.refs.has(r.nodeId)) || (r.agentId !== null && match.refs.has(r.agentId)));
+        && ((r.nodeId !== null && match.refs.has(originNodeId(r.nodeId))) || (r.agentId !== null && match.refs.has(r.agentId)));
     }
     return match.agentId != null && r.turnId === match.turnId && r.agentId === match.agentId;
   };

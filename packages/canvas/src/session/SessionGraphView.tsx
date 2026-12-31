@@ -26,7 +26,7 @@ import type {
   YoloConfig,
 } from '@prometheon/contracts';
 import { agentFailureState, latestAssetVersions } from '@prometheon/contracts';
-import { createAssetCatalogApiClient, formatReported, isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, shownCount, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
+import { createAssetCatalogApiClient, formatReported, isAutoGate, isWaitingToResume, originNodeId, runningInvocationOf, sessionYoloSwitches, shownCount, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import type { AssetCatalogApiClient, DurableEventFrame, EventStreamClient, ExpandedPipeline, QueuedNode, RunningInvocation } from '@prometheon/domain';
 import { loadHandoverDrawer } from '@prometheon/inspectors';
 import { turnGateKind, useLiveYolo } from './SessionTurnLine';
@@ -3052,7 +3052,7 @@ function NestedNodeDrawer(props: { readonly open: NestedOpenNode; readonly onIns
     if (list === undefined) return undefined;
     let live = true;
     list(open.sessionId).then((records) => {
-      if (live) setRun(records.filter((r) => r.node_id === open.node.id).toSorted((a, b) => a.started_at_utc_ms - b.started_at_utc_ms).at(-1) ?? null);
+      if (live) setRun(records.filter((r) => originNodeId(r.node_id) === open.node.id).toSorted((a, b) => a.started_at_utc_ms - b.started_at_utc_ms).at(-1) ?? null);
     }, () => undefined);
     return (): void => { live = false; };
   }, [list, open.sessionId, open.node.id]);
