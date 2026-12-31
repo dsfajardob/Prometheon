@@ -518,6 +518,15 @@ function NewSessionModalBody(
   const sessionTitle = title.trim().length > 0 ? title.trim() : autoTitle;
 
   const knownFlowIds = useMemo<ReadonlySet<string>>(() => new Set(resolvedFlows.map((f) => f.id)), [resolvedFlows]);
+  // The person's own flows first, then the templates, as on the Flows page.
+  const flowGroups = useMemo(() => {
+    const created = resolvedFlows.filter((f) => f.ui_meta?.is_template !== true);
+    const shipped = resolvedFlows.filter((f) => f.ui_meta?.is_template === true);
+    return [
+      { key: 'flows.created' as const, flows: created },
+      { key: 'flows.templates' as const, flows: shipped },
+    ].filter((group) => group.flows.length > 0);
+  }, [resolvedFlows]);
   const sizesTheFlow = flowSteps.some((s) => s.output_kind === 'Cards' || s.step_mode === 'per_card_loop');
   const preRun = usePreRunEstimate(estimateClient, sizesTheFlow ? estimateFlowId ?? null : null, chosenProject?.id ?? null);
   const agentNodes = (selectedFlow?.nodes ?? []).filter((n) => 'Agent' in n.kind);
@@ -900,8 +909,12 @@ function NewSessionModalBody(
                   className={`${FIELD_CLASS} mt-1 w-full`}
                 >
                   <option value="">{tr('newSession.turnsFromTemplate')}</option>
-                  {resolvedFlows.map((f) => (
-                    <option key={f.id} value={f.id}>{f.name}</option>
+                  {flowGroups.map((group) => (
+                    <optgroup key={group.key} label={tr(group.key)}>
+                      {group.flows.map((f) => (
+                        <option key={f.id} value={f.id}>{f.name}</option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
                 {flowFromPlugin !== null ? (
