@@ -364,6 +364,7 @@ mod tests {
     fn sample_descriptors() -> Vec<HarnessDescriptor> {
         vec![
             HarnessDescriptor {
+                multi_agent: None,
                 harness_id: HarnessId::new("ClaudeCode"),
                 harness_class: "ClaudeCodeHarness".to_owned(),
                 display_name: "Claude Code".to_owned(),
@@ -386,6 +387,7 @@ mod tests {
                 polling_tools: Vec::new(),
             },
             HarnessDescriptor {
+                multi_agent: None,
                 harness_id: HarnessId::new("Codex"),
                 harness_class: "CodexHarness".to_owned(),
                 display_name: "Codex".to_owned(),

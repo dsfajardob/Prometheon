@@ -555,6 +555,7 @@ mod tests {
         map.insert(
             HarnessId::from("ClaudeCode"),
             HarnessDescriptor {
+                multi_agent: None,
                 harness_id: HarnessId::from("ClaudeCode"),
                 harness_class: "ClaudeCodeHarness".to_owned(),
                 display_name: "Claude Code".to_owned(),
@@ -604,6 +605,7 @@ mod tests {
         map.insert(
             HarnessId::from("OpenCode"),
             HarnessDescriptor {
+                multi_agent: None,
                 harness_id: HarnessId::from("OpenCode"),
                 harness_class: "OpenCodeHarness".to_owned(),
                 display_name: "OpenCode".to_owned(),

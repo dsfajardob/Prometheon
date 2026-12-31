@@ -102,6 +102,24 @@ pub struct HarnessDescriptor {
     /// loop guard. From the definition file.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub polling_tools: Vec<String>,
+    /// How this CLI is asked to split one task between several agents of its own, from its
+    /// class (`CliHarnessBackend::multi_agent_way`). `None`: the CLI has no way, and an agent
+    /// on it shows no Multi-agent switch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_agent: Option<MultiAgentWay>,
+}
+
+/// How a CLI is asked to use several agents of its own for one task (the node's Multi-agent
+/// switch). The daemon adds `prompt_line` as the last part of a work run's prompt, so the
+/// recorded prompt holds it; the class's command line does not change.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct MultiAgentWay {
+    /// The sentence added to the task, in the words this CLI's docs use to ask for
+    /// sub-agents. Sent to the CLI, so it is not translated.
+    pub prompt_line: String,
+    /// The CLI's own docs say this way spends the plan much faster than one agent.
+    #[serde(default)]
+    pub quota_heavy: bool,
 }
 
 /// How an invocation relates to earlier conversations of the same harness.

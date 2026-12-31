@@ -67,6 +67,7 @@ pub fn merge_agent_override(base: &AgentOverride, patch: &AgentOverride) -> Agen
         main_prompt: pick!(main_prompt),
         tools: pick!(tools),
         sub_agents: patch.sub_agents.or(base.sub_agents),
+        multi_agent: patch.multi_agent.or(base.multi_agent),
         items_added: pick!(items_added),
         items_removed: pick!(items_removed),
         budgets: pick!(budgets),
@@ -125,6 +126,7 @@ pub fn is_empty_override(ov: &AgentOverride) -> bool {
         main_prompt,
         tools,
         sub_agents,
+        multi_agent,
         items_added,
         items_removed,
         budgets,
@@ -146,6 +148,7 @@ pub fn is_empty_override(ov: &AgentOverride) -> bool {
         && main_prompt.is_none()
         && tools.is_none()
         && sub_agents.is_none()
+        && multi_agent.is_none()
         && items_added.is_none()
         && items_removed.is_none()
         && budgets.is_none()

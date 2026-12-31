@@ -1070,6 +1070,7 @@ mod tests {
                 _ => return None,
             };
             Some(HarnessDescriptor {
+                multi_agent: None,
                 harness_id: id.clone(),
                 harness_class: "Cli".to_owned(),
                 display_name: format!("{id} CLI"),
@@ -1106,6 +1107,7 @@ mod tests {
                 (
                     HarnessId::new(id),
                     HarnessDescriptor {
+                        multi_agent: None,
                         harness_id: HarnessId::new(id),
                         harness_class: "Cli".to_owned(),
                         display_name: id.to_owned(),

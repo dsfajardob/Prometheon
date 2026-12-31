@@ -50,6 +50,7 @@ import type {
   InvocationPreview,
   InvocationPreviewRequest,
   LoginState,
+  MultiAgentWay,
   NodeId,
   PluginListEntry,
   ReportFact,
@@ -403,6 +404,25 @@ function parseHarnessDescriptor(
             `${field}.checked_versions`,
           ),
         }
+      : {}),
+    ...(rec['multi_agent'] !== undefined
+      ? {
+          multi_agent:
+            rec['multi_agent'] === null
+              ? null
+              : parseMultiAgentWay(rec['multi_agent'], `${field}.multi_agent`),
+        }
+      : {}),
+  };
+}
+
+/** How a CLI is asked to use several agents of its own (the node's Multi-agent switch). */
+function parseMultiAgentWay(value: unknown, field: string): MultiAgentWay {
+  const rec = expectRecord(value, field);
+  return {
+    prompt_line: expectString(rec['prompt_line'], `${field}.prompt_line`),
+    ...(rec['quota_heavy'] !== undefined
+      ? { quota_heavy: expectBoolean(rec['quota_heavy'], `${field}.quota_heavy`) }
       : {}),
   };
 }
