@@ -1044,23 +1044,23 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </div>
       ) : null}
 
-      {/* A gate decides or waits for the person; it has no work to split. */}
-      {currentGateRole === '' ? (
-        <MultiAgentControl
-          harnessId={flowNodeHarnessId(node, rosterAgents ?? [])}
-          checked={(agentPayload.overrides?.multi_agent ?? node.ui_meta?.override_patch?.multi_agent) === true}
-          subAgentsOff={(agentPayload.overrides?.sub_agents ?? node.ui_meta?.override_patch?.sub_agents) === false}
-          idBase={`agent-node-multi-agent-${node.id}`}
-          testId={`agent-node-multi-agent-${node.id}`}
-          onCheckedChange={(next): void => {
-            // Off at the bottom: off clears this layer, unless an older patch on the node says on.
-            const fromPatch = node.ui_meta?.override_patch?.multi_agent === true;
-            emitAgentUpdate({
-              overrides: compactOverridePatch({ ...(agentPayload.overrides ?? {}), multi_agent: next ? true : fromPatch ? false : null }),
-            });
-          }}
-        />
-      ) : null}
+      {/* Workers only: a gate decides or waits for the person, a checker returns a verdict; neither has work to split. */}
+      <MultiAgentControl
+        node={node}
+        agents={rosterAgents ?? []}
+        harnessId={flowNodeHarnessId(node, rosterAgents ?? [])}
+        checked={(agentPayload.overrides?.multi_agent ?? node.ui_meta?.override_patch?.multi_agent) === true}
+        subAgentsOff={(agentPayload.overrides?.sub_agents ?? node.ui_meta?.override_patch?.sub_agents) === false}
+        idBase={`agent-node-multi-agent-${node.id}`}
+        testId={`agent-node-multi-agent-${node.id}`}
+        onCheckedChange={(next): void => {
+          // Off at the bottom: off clears this layer, unless an older patch on the node says on.
+          const fromPatch = node.ui_meta?.override_patch?.multi_agent === true;
+          emitAgentUpdate({
+            overrides: compactOverridePatch({ ...(agentPayload.overrides ?? {}), multi_agent: next ? true : fromPatch ? false : null }),
+          });
+        }}
+      />
 
       <div className="space-y-1">
         <label htmlFor={`harness-globs-${node.id}`} className={EDITOR_LABEL_CLASS}>

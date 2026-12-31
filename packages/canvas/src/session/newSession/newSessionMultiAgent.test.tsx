@@ -101,11 +101,12 @@ describe('Multi-agent in the New session dialog (1440x900)', () => {
     expect(screen.queryByTestId('new-session-node-multi-agent-n_dev-switch')).toBeNull();
   });
 
-  it('offers no switch on a gate (the run adds no line there); a checker agent keeps it', async () => {
+  it('offers no switch on a gate or a checker (workers only: the run adds no line there)', async () => {
     const gates: FlowGraph = {
       ...FLOW,
       nodes: [
-        { id: 'n_check', label: 'QA', position: { x: 0, y: 0 }, kind: { Agent: { agent_id: 'agt_dev', output_globs: [] } }, inputs: [], outputs: [], ui_meta: { turn_id: 's0' } },
+        { id: 'n_work', label: 'Dev', position: { x: 0, y: 0 }, kind: { Agent: { agent_id: 'agt_dev', output_globs: [], required_output: 'Code' } }, inputs: [], outputs: [], ui_meta: { turn_id: 's0' } },
+        { id: 'n_check', label: 'QA', position: { x: 0, y: 0 }, kind: { Agent: { agent_id: 'agt_dev', output_globs: [], required_output: 'Verdict' } }, inputs: [], outputs: [], ui_meta: { turn_id: 's0' } },
         ...(['AutoDecision', 'LoopRouter', 'HumanReview'] as const).map((role) => ({
           id: `n_${role}`, label: role, position: { x: 0, y: 0 }, kind: { Agent: { agent_id: 'agt_dev', output_globs: [] } },
           inputs: [], outputs: [], ui_meta: { turn_id: 's0', gate_role: role },
@@ -120,7 +121,8 @@ describe('Multi-agent in the New session dialog (1440x900)', () => {
     fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_ma' } });
     await screen.findByTestId('new-session-input-in_goal');
     fireEvent.click(screen.getByTestId('new-session-change-toggle'));
-    expect(screen.getByTestId('new-session-node-multi-agent-n_check-switch')).toBeTruthy();
+    expect(screen.getByTestId('new-session-node-multi-agent-n_work-switch')).toBeTruthy();
+    expect(screen.queryByTestId('new-session-node-multi-agent-n_check-switch')).toBeNull();
     for (const role of ['AutoDecision', 'LoopRouter', 'HumanReview']) {
       expect(screen.queryByTestId(`new-session-node-multi-agent-n_${role}-switch`)).toBeNull();
     }
