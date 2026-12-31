@@ -31,6 +31,27 @@ export interface DeleteImpactDialogProps {
   readonly onConfirm: (branches: readonly UndeliveredBranch[]) => Promise<void>;
 }
 
+/**
+ * A refused delete in plain words: what stops it, what to do, an action that does it and the
+ * daemon's own words, kept behind "Details". Thrown by `onConfirm`; any other error shows its
+ * message as it is.
+ */
+export class DeleteRefusal extends Error {
+  readonly next: string | null;
+  readonly action: { readonly label: string; readonly run: () => void } | null;
+  readonly raw: string | null;
+
+  constructor(message: string, next: string | null, action: DeleteRefusal['action'], raw: string | null) {
+    super(message);
+    this.name = 'DeleteRefusal';
+    this.next = next;
+    this.action = action;
+    this.raw = raw;
+  }
+}
+
+type Failure = { readonly message: string; readonly refusal: DeleteRefusal | null };
+
 const COUNT_WORDS: readonly (readonly [keyof DeleteImpactCounts, MessageKey, MessageKey])[] = [
   ['sessions', 'deleteImpact.count.session.one', 'deleteImpact.count.session.other'],
   ['runs', 'deleteImpact.count.run.one', 'deleteImpact.count.run.other'],
@@ -77,7 +98,8 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [ticked, setTicked] = useState<ReadonlySet<string>>(() => new Set());
   const [busy, setBusy] = useState<boolean>(false);
-  const [failure, setFailure] = useState<string | null>(null);
+  const [failure, setFailure] = useState<Failure | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
   const { locale, t } = useI18n();
 
   useEffect(() => {
@@ -106,16 +128,22 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
     if (busy) return;
     setTicked(new Set());
     setFailure(null);
+    setDetailsOpen(false);
     onCancel();
   };
   const confirm = (): void => {
     setBusy(true);
     setFailure(null);
+    setDetailsOpen(false);
     onConfirm(branches.filter((b) => ticked.has(branchKey(b)))).then(
       () => { setBusy(false); setTicked(new Set()); },
-      (err: unknown) => { setBusy(false); setFailure(err instanceof Error ? err.message : String(err)); },
+      (err: unknown) => {
+        setBusy(false);
+        setFailure({ message: err instanceof Error ? err.message : String(err), refusal: err instanceof DeleteRefusal ? err : null });
+      },
     );
   };
+  const refusal = failure?.refusal ?? null;
 
   return (
     <AlertDialog open={target !== null} onOpenChange={(open): void => { if (!open) close(); }}>
@@ -191,7 +219,30 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
               {t(usedBy.length === 1 ? 'deleteImpact.usedBy.one' : 'deleteImpact.usedBy.other', { flows: usedBy.join(', ') })}
             </p>
           ) : null}
-          {failure !== null ? <p role="alert" data-testid="delete-impact-failure" className="text-xs text-status-error">{failure}</p> : null}
+          {failure !== null && refusal === null ? <p role="alert" data-testid="delete-impact-failure" className="text-xs text-status-error">{failure.message}</p> : null}
+          {refusal !== null ? (
+            <div role="alert" data-testid="delete-impact-refusal" className="space-y-1.5 text-xs">
+              <p data-testid="delete-impact-failure" className="text-status-error">{refusal.message}</p>
+              {refusal.next !== null ? (
+                <p data-testid="delete-impact-refusal-next" className="text-foreground"><span className="font-medium">{t('failure.nextLabel')}: </span>{refusal.next}</p>
+              ) : null}
+              {refusal.action !== null || refusal.raw !== null ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  {refusal.action !== null ? (
+                    <Button variant="secondary" size="xs" testId="delete-impact-refusal-action" onClick={(): void => { const run = refusal.action?.run; close(); run?.(); }}>{refusal.action.label}</Button>
+                  ) : null}
+                  {refusal.raw !== null ? (
+                    <Button variant="ghost" size="xs" ariaPressed={detailsOpen} testId="delete-impact-refusal-details-toggle" onClick={(): void => { setDetailsOpen((was) => !was); }}>
+                      {t(detailsOpen ? 'failure.hideDetails' : 'failure.details')}
+                    </Button>
+                  ) : null}
+                </div>
+              ) : null}
+              {detailsOpen && refusal.raw !== null ? (
+                <pre {...part('well')} data-testid="delete-impact-refusal-details" className="whitespace-pre-wrap break-words rounded-md bg-muted/50 p-2.5 font-mono text-2xs text-muted-foreground">{refusal.raw}</pre>
+              ) : null}
+            </div>
+          ) : null}
           </div>
           <AlertDialogFooter>
             <Button variant="secondary" size="sm" testId="delete-impact-cancel" disabled={busy} onClick={close}>{t('ui.common.cancel')}</Button>

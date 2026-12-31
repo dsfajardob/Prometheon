@@ -15,7 +15,7 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { ASSET_KINDS, isPassiveRasterImageMime, latestAssetVersions, readAssetKind, soleAgentWay } from '@prometheon/contracts';
-import { Badge, Icon, NativeSelect, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, NativeSelect, SectionHeading, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
   createArtDirectionApiClient,
@@ -31,7 +31,7 @@ import { AssetComparisonStrip } from './AssetComparisonStrip';
 import { AssetDetailModal } from './AssetDetailModal';
 import { CardDetailContext } from './cardDetailContext';
 import { useSessionTree } from './SessionTreeBreadcrumb';
-import { assetFacts, formatAssetKindLabel, formatAssetSource, formatAssetWay, formatByteSize } from './sessionFormatters';
+import { assetFacts, assetPathParts, formatAssetKindLabel, formatAssetSource, formatAssetTypeWord, formatAssetWay, formatByteSize, isSmallPicture } from './sessionFormatters';
 
 type AssetGroupMode = 'flow' | 'turn' | 'card' | 'way' | 'agent';
 
@@ -101,6 +101,33 @@ function groupItems<T>(items: readonly T[], keyOf: ((item: T) => string) | null)
     else known.push(item);
   }
   return Array.from(map, ([label, list]) => ({ label, items: list }));
+}
+
+/**
+ * A kept file's path on one line that never hides its name. Room permitting, the whole path; then
+ * the folders between are cut from their start ("assets/…sprite_maker/walk.png"); when even the
+ * first folder does not fit beside the name it leaves the line ("…sprite_maker/walk.png"). The
+ * whole path is on the title and is what a screen reader reads.
+ */
+function AssetPathTitle(props: { readonly path: string; readonly testId: string }): ReactElement {
+  const { head, middle, name } = assetPathParts(props.path);
+  return (
+    <span data-testid={props.testId} title={props.path} className="flex min-w-0 font-mono font-medium text-card-foreground">
+      <span className="sr-only">{props.path}</span>
+      {/*
+        Laid out from the right and wrapped onto a hidden second line: the name is placed first, the
+        folders between keep at least "…" and three letters and grow into the room left, and the first folder is the
+        one that wraps away when it does not fit.
+      */}
+      <span aria-hidden="true" data-testid={`${props.testId}-line`} className="flex h-[1lh] min-w-0 flex-row-reverse flex-wrap content-start justify-end overflow-hidden">
+        <span data-testid={`${props.testId}-name`} className="max-w-full shrink-0 truncate">{name}</span>
+        {/* Never cut below "…" and three letters (a shorter one stays whole): past that the first folder leaves instead. */}
+        {/* Right to left so it is cut from its start; the folders inside read left to right, their slash last. */}
+        {middle.length > 0 ? <span dir="rtl" className={cn('max-w-max shrink grow basis-0 truncate', middle.length > 4 ? 'min-w-[4ch]' : 'min-w-max')}><bdi dir="ltr">{`${middle}/`}</bdi></span> : null}
+        {head.length > 0 ? <span className="shrink-0">{`${head}/`}</span> : null}
+      </span>
+    </span>
+  );
 }
 
 const GROUP_MODES: readonly AssetGroupMode[] = ['flow', 'turn', 'card', 'way', 'agent'];
@@ -442,11 +469,15 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
               {showCollectedHeadings ? <SectionHeading title={bucket.label} count={bucket.items.length} /> : null}
               <div data-testid="assets-tile-wall" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                 {bucket.items.map((record) => {
-                  const thumbSrc = isPassiveRasterImageMime(record.file.mime)
+                  const isPicture = isPassiveRasterImageMime(record.file.mime);
+                  const thumbSrc = isPicture
                     ? catalogClient.assetContentUrl(session.id, record.id)
                     : record.preview_file != null && isPassiveRasterImageMime(record.preview_file.mime)
                       ? blobUrl(record.preview_file.hash)
                       : null;
+                  // Pixel art keeps its hard pixels; the whole picture shows, never a crop of it.
+                  const pixelated = isPicture && isSmallPicture(record.measures);
+                  const typeWord = formatAssetTypeWord(record.file.kind, record.file.filename);
                   return (
                     <button
                       {...part('card')}
@@ -458,11 +489,15 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                     >
                       <div className="relative flex aspect-16/10 w-full items-center justify-center overflow-hidden bg-muted/60">
                         {thumbSrc !== null ? (
-                          <img src={thumbSrc} alt={record.relative_path} loading="lazy" data-testid={`collected-asset-thumb-${record.id}`} className="h-full w-full object-cover" />
+                          <img
+                            src={thumbSrc} alt={record.relative_path} loading="lazy" data-testid={`collected-asset-thumb-${record.id}`}
+                            data-pixelated={pixelated ? 'true' : undefined}
+                            className={`h-full w-full object-contain${pixelated ? ' [image-rendering:pixelated]' : ''}`}
+                          />
                         ) : (
-                          <span className="flex flex-col items-center gap-1 text-muted-foreground">
+                          <span className="flex flex-col items-center gap-1 text-muted-foreground" title={record.file.mime}>
                             {renderKindIcon(record.file.kind)}
-                            <span className="font-mono text-3xs">{record.file.mime}</span>
+                            <span data-testid={`collected-asset-type-${record.id}`} className="text-2xs">{typeWord}</span>
                           </span>
                         )}
                         <div className="absolute right-2 top-2 flex items-center gap-1">
@@ -470,11 +505,11 @@ export function AssetsView(props: AssetsViewProps): ReactElement {
                           {referenceHashes.has(record.file.hash) ? (
                             <span {...part('badge', { tone: 'accent' })} data-testid={`collected-asset-reference-${record.id}`} className="inline-flex items-center rounded-sm border border-status-accent/40 bg-popover px-2 py-0.5 text-2xs font-medium leading-4 whitespace-nowrap text-status-accent shadow-sm">{tr('assets.reference')}</span>
                           ) : null}
-                          <Badge tone="neutral">{formatAssetKindLabel(record.file.kind)}</Badge>
+                          <Badge tone="neutral">{typeWord}</Badge>
                         </div>
                       </div>
                       <div className="flex flex-1 flex-col gap-1 p-3">
-                        <span className="truncate font-mono font-medium text-card-foreground" title={record.relative_path}>{record.relative_path}</span>
+                        <AssetPathTitle path={record.relative_path} testId={`collected-asset-title-${record.id}`} />
                         {(record.description ?? '').length > 0 ? (
                           <span className="line-clamp-2 text-muted-foreground">{record.description}</span>
                         ) : null}

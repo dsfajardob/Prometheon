@@ -1,6 +1,6 @@
 import type { InvocationRecord, Session, TurnId } from '@prometheon/contracts';
 import type { RunningInvocation } from '@prometheon/domain';
-import type { InvocationContextView } from '@prometheon/inspectors';
+import type { InvocationContextView, InvocationTryView } from '@prometheon/inspectors';
 
 /** What the session knows about an inspected invocation: the step it ran in and its agent's words. */
 export interface InspectedInvocationFacts {
@@ -28,6 +28,12 @@ export function inspectedInvocationFacts(
   const turn = turnId === null ? undefined : session.turns.find((t) => t.id === turnId);
   const exec = turn?.agents.find((a) => a.agent_id != null && a.agent_id === agentId)
     ?? session.turns.flatMap((t) => t.agents).find((a) => a.agent_id != null && a.agent_id === agentId);
+  const tries = agentTries(session, invocationId, records, running);
+  // The step's figures for the agent count every one of its runs there: shown as the tries' total
+  // only when the tries are all of them (no other card, round or node of that agent in the step).
+  const allRuns = turnId === null ? [] : records.filter((r) => r.turn_id === turnId && r.agent_id === agentId && r.kind !== 'consult');
+  const triesAreAll = tries.length >= 2 && allRuns.length === tries.length && !tries.some((item) => item.outcome === 'running');
+  const inTurn = turn?.agents.find((a) => a.agent_id != null && a.agent_id === agentId);
   return {
     turnId,
     turnInSession: turn !== undefined,
@@ -36,6 +42,51 @@ export function inspectedInvocationFacts(
       role: exec?.agent_role ?? null,
       modelLabel: exec?.model_label ?? null,
       agentName: exec?.agent_name ?? null,
+      tries,
+      stepTotals: triesAreAll && inTurn !== undefined && inTurn.duration_ms > 0
+        ? { durationMs: inTurn.duration_ms, tokens: inTurn.tokens.input_tokens + inTurn.tokens.output_tokens }
+        : null,
     },
   };
+}
+
+/**
+ * The runs of the same work as the inspected one, oldest first: the same agent and node in the same
+ * step, for the same card and round, across the runs that resumed it (after an answer, a retry). A
+ * run still going comes last. Consultations are other work. Pure.
+ */
+export function agentTries(
+  session: Pick<Session, 'id'>,
+  invocationId: string,
+  records: readonly InvocationRecord[],
+  running: readonly RunningInvocation[],
+): readonly InvocationTryView[] {
+  const record = records.find((r) => r.id === invocationId);
+  const live = record === undefined ? running.find((r) => r.invocationId === invocationId) : undefined;
+  const turnId = record?.turn_id ?? live?.turnId ?? null;
+  const agentId = record?.agent_id ?? live?.agentId ?? null;
+  const nodeId = record?.node_id ?? live?.nodeId ?? null;
+  const cardId = record?.card_id ?? live?.cardId ?? null;
+  if (turnId === null || agentId === null || record?.kind === 'consult' || live?.kind === 'consult') return [];
+  const same = (r: { readonly turn: TurnId | null; readonly agent: string | null; readonly node: string | null; readonly card: string | null }): boolean =>
+    r.turn === turnId && r.agent === agentId && (nodeId === null || r.node === nodeId) && r.card === cardId;
+  const ended = records
+    .filter((r) => r.kind !== 'consult' && (r.session_id == null || r.session_id === session.id)
+      && (record === undefined || r.iteration === record.iteration)
+      && same({ turn: r.turn_id ?? null, agent: r.agent_id, node: r.node_id, card: r.card_id ?? null }))
+    .toSorted((a, b) => a.started_at_utc_ms - b.started_at_utc_ms)
+    .map((r): InvocationTryView => {
+      const tokens = r.input_tokens + r.output_tokens;
+      return {
+        invocationId: r.id,
+        outcome: r.succeeded ? 'succeeded' : r.error_class === 'cancelled' ? 'stopped' : 'failed',
+        durationMs: r.duration_ms,
+        tokens: tokens > 0 ? tokens : null,
+      };
+    });
+  const going = running
+    .filter((r) => r.kind !== 'consult' && !records.some((x) => x.id === r.invocationId)
+      && same({ turn: r.turnId, agent: r.agentId, node: r.nodeId, card: r.cardId }))
+    .map((r): InvocationTryView => ({ invocationId: r.invocationId, outcome: 'running', durationMs: null, tokens: null }));
+  return [...ended, ...going];
 }

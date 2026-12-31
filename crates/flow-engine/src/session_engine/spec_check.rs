@@ -472,6 +472,26 @@ pub fn refused_protected_edits(
     editing_step: &StepId,
     document_hashes: &BTreeMap<String, Blake3Hash>,
 ) -> Vec<OutputFinding> {
+    locked_for(steps, locked, editing_step)
+        .into_iter()
+        .filter(|snap| document_hashes.get(&snap.path) != Some(&snap.content_hash))
+        .map(|snap| {
+            let message = format!(
+                "'{}' was locked when step '{}' passed its check; the change is refused and undone.",
+                snap.path, snap.step_id.0
+            );
+            finding(message, Some(snap.path.clone()))
+        })
+        .collect()
+}
+
+/// The latest snapshot of each locked document that `step` may not change: locked by another
+/// step whose rule forbids edits (`forbid_protected_doc_edits`), by path.
+fn locked_for<'a>(
+    steps: &[FlowTurnDef],
+    locked: &'a [ProtectedDocumentSnapshot],
+    step: &StepId,
+) -> Vec<&'a ProtectedDocumentSnapshot> {
     let forbids = |id: &StepId| {
         steps
             .iter()
@@ -486,21 +506,68 @@ pub fn refused_protected_edits(
             latest.insert(&snap.path, snap);
         }
     }
-    latest
-        .into_values()
-        .filter(|snap| {
-            document_hashes.get(&snap.path) != Some(&snap.content_hash)
-                && &snap.step_id != editing_step
-                && forbids(&snap.step_id)
-        })
-        .map(|snap| {
-            let message = format!(
-                "'{}' was locked when step '{}' passed its check; the change is refused and undone.",
-                snap.path, snap.step_id.0
-            );
-            finding(message, Some(snap.path.clone()))
-        })
+    (latest.into_values())
+        .filter(|snap| &snap.step_id != step && forbids(&snap.step_id))
         .collect()
+}
+
+/// The paths of the documents `step` may not change, as [`refused_protected_edits`] refuses
+/// them, by path.
+#[must_use]
+pub fn documents_locked_for(
+    steps: &[FlowTurnDef],
+    locked: &[ProtectedDocumentSnapshot],
+    step: &StepId,
+) -> Vec<String> {
+    (locked_for(steps, locked, step).into_iter())
+        .map(|snap| snap.path.clone())
+        .collect()
+}
+
+/// What the agents of a step are told about the documents locked for it (their paths in the
+/// agents' folder), so that neither its builder nor its checker spends a round on changing
+/// one; None when no document is locked for it.
+#[must_use]
+pub fn locked_documents_brief(paths: &[String]) -> Option<String> {
+    let names: Vec<String> = paths.iter().map(|p| format!("`{p}`")).collect();
+    match names.as_slice() {
+        [] => None,
+        [one] => Some(format!(
+            "Locked document: {one}. An earlier step's check locked it, so this step cannot \
+             change it: a change is undone. Do the work and check it against the document as it \
+             stands. When the work cannot follow it, say so in your answer, naming the part, \
+             instead of changing it or asking for a change to it."
+        )),
+        [..] => Some(format!(
+            "Locked documents: {}. An earlier step's check locked them, so this step cannot \
+             change them: a change is undone. Do the work and check it against them as they \
+             stand. When the work cannot follow one of them, say so in your answer, naming the \
+             document and the part, instead of changing it or asking for a change to it.",
+            names.join(", ")
+        )),
+    }
+}
+
+/// Why a card waits for the person after it changed locked documents (`paths`) again once they
+/// were put back: its work and the documents disagree, and only the person can say which is
+/// right.
+#[must_use]
+pub fn locked_conflict_sentence(card_code: &str, paths: &[String]) -> String {
+    let quoted: Vec<String> = paths.iter().map(|p| format!("'{p}'")).collect();
+    let (docs, that, them) = match quoted.as_slice() {
+        [] => ("documents".to_owned(), "those documents", "them"),
+        [one] => (one.clone(), "that document", "it"),
+        [first @ .., last] => (
+            format!("{} and {last}", first.join(", ")),
+            "those documents",
+            "them",
+        ),
+    };
+    format!(
+        "Card {card_code} changed the locked {docs} again after it was put back: its work and \
+         {that} disagree. Decide which is right, then retry the card: change the card so its \
+         work follows {that}, or revise {them} in the step that locked {them}."
+    )
 }
 
 /// Records that the turn's output went on without a passing check.
@@ -803,6 +870,33 @@ mod tests {
                 1
             );
         }
+        // Its agents are told what is locked for them; the locking step itself is not.
+        assert_eq!(documents_locked_for(&steps, &locked, &build), [DOC]);
+        assert!(documents_locked_for(&steps, &locked, &StepId::from("spec")).is_empty());
+        let told = locked_documents_brief(&[DOC.to_owned()]).ok_or("no brief")?;
+        assert!(
+            told.starts_with(&format!("Locked document: `{DOC}`.")),
+            "{told}"
+        );
+        assert!(told.contains("instead of changing it or asking for a change to it"));
+        let two = locked_documents_brief(&[DOC.to_owned(), "notes.md".to_owned()]);
+        assert!(
+            two.is_some_and(|t| t.starts_with(&format!("Locked documents: `{DOC}`, `notes.md`.")))
+        );
+        assert!(locked_documents_brief(&[]).is_none());
+        assert_eq!(
+            locked_conflict_sentence("C1", &[DOC.to_owned()]),
+            format!(
+                "Card C1 changed the locked '{DOC}' again after it was put back: its work and \
+                 that document disagree. Decide which is right, then retry the card: change the \
+                 card so its work follows that document, or revise it in the step that locked it."
+            )
+        );
+        let both = locked_conflict_sentence("C1", &["a.md".to_owned(), "b.md".to_owned()]);
+        assert!(
+            both.contains("the locked 'a.md' and 'b.md' again"),
+            "{both}"
+        );
         Ok(())
     }
 

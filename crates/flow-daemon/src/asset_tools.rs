@@ -443,6 +443,7 @@ async fn fill(
         preview_file: None,
     };
     let made = db.finish_asset_try(&opened.id, taken).await.map_err(fail)?;
+    crate::asset_collector::list_handed_in(store, &ctx.working_dir, &made).await;
     Ok(AgentToolResult::AssetSaved {
         path,
         asset,
@@ -696,9 +697,9 @@ pub(crate) async fn put_handed_in_pictures(
                 source_path: None,
                 preview_file: None,
             };
-            db.finish_asset_try(&request.try_id, taken)
-                .await
-                .map_err(fail)?;
+            let made = db.finish_asset_try(&request.try_id, taken).await;
+            let made = made.map_err(fail)?;
+            crate::asset_collector::list_handed_in(store, dir, &made).await;
         }
     }
     Ok(())
@@ -929,6 +930,7 @@ async fn save(
         .finish_asset_try(&id, taken)
         .await
         .map_err(fail)?;
+    crate::asset_collector::list_handed_in(store, &ctx.working_dir, &made).await;
     // The candidates leave the folder: only the taken one is part of the work, at its place.
     for (file, _) in &files {
         let still = checked(&ctx.working_dir, &file.rel).await;

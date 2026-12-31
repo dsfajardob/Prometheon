@@ -68,6 +68,7 @@ import {
   formatTurnOutputExpectation,
   formatTurnStatusLabel,
 } from './sessionFormatters';
+import { turnToShow } from './turnToShow';
 
 const NO_FOLDERS: readonly LinkedFolder[] = [];
 
@@ -1482,21 +1483,8 @@ export function InvocationKpis(props: { readonly kpis: readonly CustomAgentKpi[]
   );
 }
 
-/**
- * The turn the Turn view shows: the shared selection, except that after a step failed, while the
- * person has picked none, it is the failed step (its agents and why) rather than the step the
- * session would run next. `picked`: the person chose a turn of this session. Pure.
- */
-export function turnToShow(session: Session, selectedTurnId: TurnId | null, picked: boolean): SessionTurn | null {
-  const selected = session.turns.find((t) => t.id === selectedTurnId) ?? null;
-  if (picked || selected === null || selected.status !== 'Pending') return selected;
-  // The first failed step in step order, the one the session's banner speaks for (also when the
-  // daemon kept no failure record for it).
-  const failed = session.turns
-    .filter((t) => t.status === 'Failed')
-    .toSorted((a, b) => a.round - b.round || a.order_index - b.order_index);
-  return sessionFailure(session)?.turn ?? failed[0] ?? selected;
-}
+/** Kept here for the Turn view's callers; the session's own first pick uses the same rule. */
+export { turnToShow };
 
 export function TurnView(props: TurnViewProps): ReactElement {
   const { session, agents, selectedTurnId, onSelectTurn, onOpenView, visibleViewIds, invocations: invocationsProp, loadRunInvocations, onInspectInvocation: onInspectInvocationProp } = props;

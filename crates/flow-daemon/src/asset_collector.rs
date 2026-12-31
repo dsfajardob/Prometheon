@@ -13,15 +13,15 @@ use std::{
 
 use flow_contracts::{
     ASSET_FILE_LIMIT_MAX_BYTES, ASSET_TEXT_SCAN_MAX_BYTES, AssetFileProblem, AssetHandle,
-    AssetKind, AssetMadeBy, AssetMeasures, AssetOutputEvidence, AssetStore, AssetTaken, AssetTryId,
-    COLLECTED_FILES_PER_RUN_MAX, ContractError, ContractResult, FoundAssetFile, NodeId, RunId,
-    SCENE_ENTRY_FILE, SceneFile, SceneManifest,
+    AssetKind, AssetMadeBy, AssetMeasures, AssetOutputEvidence, AssetStore, AssetTaken, AssetTry,
+    AssetTryId, COLLECTED_FILES_PER_RUN_MAX, ContractError, ContractResult, FoundAssetFile,
+    LinkedFolder, NodeId, RunId, SCENE_ENTRY_FILE, SceneFile, SceneManifest,
     session_runtime::{InvocationKind, InvocationPlan},
 };
 use flow_engine::{
     asset_collection::{
         CollectionScope, SeenEntry, SeenPath, classify_collected_file, judge_asset_files,
-        scene_file_mime,
+        scene_file_mime, set_strays_aside,
     },
     asset_measures::read_measures,
     asset_paths::{folder_file_limit, output_paths_of},
@@ -63,6 +63,9 @@ pub struct AssetLook {
     pub scope: AssetScope,
     pub evidence: AssetOutputEvidence,
     pub descriptions: BTreeMap<String, String>,
+    /// The plain files it left outside its output path beside what it made there: a warning
+    /// each, never a failure (`set_strays_aside`).
+    pub strays: Vec<AssetFileProblem>,
 }
 
 /// The scope of an asset worker's work invocation, its output path already filled in by the
@@ -71,17 +74,99 @@ pub async fn scope_of(store: &WorkspaceStore, plan: &InvocationPlan) -> Option<A
     let worker = (plan.agent_snapshot.asset_worker.as_ref())
         .filter(|_| plan.kind == InvocationKind::Work)?;
     let dir = &plan.invocation.working_dir;
-    let folders = store.db().list_linked_folders().await.unwrap_or_default();
-    let root = &store.paths().workspace_root;
-    let folder = (folders.iter().find(|f| &f.path == dir))
-        .or_else(|| folders.iter().find(|f| &f.path == root));
+    let folder = folder_of(store, dir).await;
     Some(AssetScope {
         output_paths: output_paths_of(&worker.output_path, &worker.ways),
         hold_to_output_paths: true,
-        file_limit_bytes: folder_file_limit(folder.and_then(|f| f.asset_rules.as_ref())),
-        folder_id: folder.map(|f| f.id.clone()),
+        file_limit_bytes: folder_file_limit(folder.as_ref().and_then(|f| f.asset_rules.as_ref())),
+        folder_id: folder.map(|f| f.id),
         start_commit: start_commit(dir).await,
     })
+}
+
+/// The project's linked folder a node working in `dir` works in: `dir` itself, else the
+/// workspace folder (a run's worktree is none of them); None when it is none of them.
+async fn folder_of(store: &WorkspaceStore, dir: &Path) -> Option<LinkedFolder> {
+    let folders = store.db().list_linked_folders().await.unwrap_or_default();
+    let root = &store.paths().workspace_root;
+    let at = |path: &Path| folders.iter().position(|f| f.path == path);
+    let found = at(dir).or_else(|| at(root))?;
+    folders.into_iter().nth(found)
+}
+
+/// Lists the file a try took in the catalog the moment it is handed in, inside a turn of a
+/// session: what the session lists (its artifact row), the catalog lists, whatever the end
+/// check of the run then says. The end of a run that passed writes no second row for the same
+/// bytes. A trial run lists nothing; a failure is only logged, since the try is already ended.
+pub(crate) async fn list_handed_in(store: &WorkspaceStore, dir: &Path, made: &AssetTry) {
+    let (Some(session_id), Some(turn_id), Some(taken)) =
+        (&made.session_id, &made.turn_id, &made.taken)
+    else {
+        return;
+    };
+    let db = store.db();
+    let index = usize::try_from(taken.taken_index).unwrap_or(usize::MAX);
+    let Some(file) = taken.candidates.get(index) else {
+        return;
+    };
+    if is_trial(db, &made.run_id).await {
+        return;
+    }
+    let measures = match store.asset_store().open_read(&file.hash).await {
+        Ok(read) => (ends(read, file.size_bytes).await.ok())
+            .and_then(|(head, tail)| read_measures(&file.mime, &head, &tail, file.size_bytes)),
+        Err(_) => None,
+    };
+    let filename = (Path::new(&taken.relative_path).file_name()).map_or_else(
+        || file.filename.clone(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let run = CollectedNodeRun {
+        session_id: Some(session_id.clone()),
+        turn_id: Some(turn_id.clone()),
+        card_id: made.card_id.clone(),
+        run_id: made.run_id.clone(),
+        node_id: made.node_id.clone(),
+        iteration: node_iteration(db, &made.run_id, &made.node_id).await,
+        invocation_id: Some(made.invocation_id.clone()),
+        agent_id: Some(made.agent_id.clone()),
+        folder_id: folder_of(store, dir).await.map(|f| f.id),
+    };
+    let listed = CollectedFile {
+        relative_path: taken.relative_path.clone(),
+        file: AssetHandle {
+            filename,
+            ..file.clone()
+        },
+        measures,
+        scene: None,
+        description: taken.description.clone(),
+        made_by: AssetMadeBy::Try {
+            try_id: made.id.clone(),
+        },
+        in_lfs: false,
+    };
+    if let Err(err) = db.keep_collected_assets(&run, vec![listed]).await {
+        let path = &taken.relative_path;
+        tracing::warn!(try_id = %made.id, %path, error = %err, "handed-in file not listed");
+    }
+}
+
+/// The latest iteration the store has for a node of a run; 1 when it has none.
+async fn node_iteration(db: &WorkspaceDb, run_id: &RunId, node_id: &NodeId) -> u32 {
+    let found: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(iteration) FROM node_runs WHERE run_id = ?1 AND node_id = ?2",
+    )
+    .bind(run_id.as_str())
+    .bind(node_id.as_str())
+    .fetch_one(db.pool())
+    .await
+    .ok()
+    .flatten();
+    found
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(1)
+        .max(1)
 }
 
 /// `HEAD` of `dir` when `dir` is the top of a Git checkout (a run's worktree); None otherwise,
@@ -99,7 +184,9 @@ async fn start_commit(dir: &Path) -> Option<String> {
 /// Looks at what the worker changed since its start (from Git) and at what it handed in, at
 /// most one file more than a run may hand over: each through `checked`, without following a
 /// link, its first bytes read once. Files above the limit ask whether Git LFS tracks them as
-/// the start commit says, and a text file that holds what looks like a key is refused.
+/// the start commit says, and a text file that holds what looks like a key is refused. Beside
+/// at least one accepted file, the plain files left outside the output path are answered apart
+/// as strays.
 ///
 /// # Errors
 /// When Git cannot say what changed in the checkout.
@@ -107,7 +194,7 @@ pub async fn look(
     dir: &Path,
     scope: &AssetScope,
     handed_in: &[String],
-) -> ContractResult<AssetOutputEvidence> {
+) -> ContractResult<(AssetOutputEvidence, Vec<AssetFileProblem>)> {
     let changed = match &scope.start_commit {
         Some(start) => GitWorktreeDriver::changed_files_since(dir, start).await?,
         None => Vec::new(),
@@ -158,7 +245,8 @@ pub async fn look(
         }
     }
     evidence.files = accepted;
-    Ok(evidence)
+    let strays = set_strays_aside(&mut evidence, &seen);
+    Ok((evidence, strays))
 }
 
 /// What is at `path`, never through a link; for a plain file its size and first bytes.

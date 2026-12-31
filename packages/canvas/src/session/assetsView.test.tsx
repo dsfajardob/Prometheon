@@ -335,6 +335,53 @@ describe('AssetsView responsive tile wall, ?tree=true, grouping & 11-kind filter
   });
 });
 
+describe('Assets tab cards keep file names, pixel art and working files readable (FINDINGS #25, 1440x900)', () => {
+  it('shows the file name past a long folder, draws small pictures whole and crisp, and names a working file by its type', async () => {
+    const SHEET = record('asc_sheet', 'Image', 'image/png', {
+      relative_path: 'assets/agt_studio_sprite_maker/robot_walk_sheet.png', measures: { width_px: 128, height_px: 32 },
+    });
+    const WORKING = record('asc_ase', 'Binary', 'application/octet-stream', { relative_path: 'assets/agt_studio_sprite_maker/robot_walk.aseprite' });
+    const { container } = renderView(fakeClient([[SHEET, WORKING, LOGO_V3]]));
+    const sheet = await screen.findByTestId('collected-asset-asc_sheet');
+
+    // The title: first folder, the folders between (cut from their start when narrow), the name whole.
+    const title = within(sheet).getByTestId('collected-asset-title-asc_sheet');
+    expect(title.getAttribute('title')).toBe('assets/agt_studio_sprite_maker/robot_walk_sheet.png');
+    expect(within(title).getByText('assets/agt_studio_sprite_maker/robot_walk_sheet.png').className).toBe('sr-only');
+    // Drawn first folder, folders between, name, from the right: the first folder is what wraps away.
+    const line = within(sheet).getByTestId('collected-asset-title-asc_sheet-line');
+    expect(line.getAttribute('aria-hidden')).toBe('true');
+    expect(line.className).toContain('flex-row-reverse');
+    expect(Array.from(line.children).map((el) => el.textContent).reverse().join('')).toBe('assets/agt_studio_sprite_maker/robot_walk_sheet.png');
+    expect(within(sheet).getByTestId('collected-asset-title-asc_sheet-name').textContent).toBe('robot_walk_sheet.png');
+    const between = within(title).getByText('agt_studio_sprite_maker/');
+    expect(between.getAttribute('dir')).toBe('ltr');
+    expect(between.parentElement?.getAttribute('dir')).toBe('rtl');
+    // Seen in the app: the name must not give way before the folders do.
+    expect(within(sheet).getByTestId('collected-asset-title-asc_sheet-name').className).toContain('shrink-0');
+    expect(between.parentElement?.className).toContain('min-w-[4ch]');
+
+    // A 128 × 32 sheet shows every frame with hard pixels; a 1024 px logo stays smooth, also whole.
+    const thumb = within(sheet).getByTestId('collected-asset-thumb-asc_sheet');
+    expect(thumb.className).toContain('object-contain');
+    expect(thumb.className).not.toContain('object-cover');
+    expect(thumb.getAttribute('data-pixelated')).toBe('true');
+    expect(thumb.className).toContain('[image-rendering:pixelated]');
+    const logo = screen.getByTestId('collected-asset-thumb-asc_logo3');
+    expect(logo.getAttribute('data-pixelated')).toBeNull();
+    expect(logo.className).toContain('object-contain');
+
+    // The working file: its name and a plain type word, never a nameless "Binary" with a MIME type.
+    const working = screen.getByTestId('collected-asset-asc_ase');
+    expect(within(working).getByTestId('collected-asset-title-asc_ase-name').textContent).toBe('robot_walk.aseprite');
+    expect(within(working).getByTestId('collected-asset-type-asc_ase').textContent).toBe('Aseprite file');
+    expect(within(working).getByTestId('collected-asset-facts-asc_ase').textContent).toBe('Aseprite file · 12.0 KB');
+    expect(working.textContent).not.toContain('Binary');
+    expect(working.textContent).not.toContain('application/octet-stream');
+    assertCleanDesign(container);
+  });
+});
+
 describe('AssetsView browser-check fixes (epic 015, 1440x900)', () => {
   const artifact = (id: string, relative_path: string, type: ArtifactRecord['type'], mime: string): ArtifactRecord => ({
     id, session_id: SESSION, turn_id: 'trn_art', producer: 'artist', iteration: 0, name: relative_path.split('/').pop() ?? id,
