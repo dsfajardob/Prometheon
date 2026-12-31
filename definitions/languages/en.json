@@ -5650,6 +5650,8 @@
   "subagents.timeBar": "When it ran, within its run",
   "subagents.toolCalls.one": "{n} tool call",
   "subagents.toolCalls.other": "{n} tool calls",
+  "subagents.workingWith.one": "Working with 1 helper",
+  "subagents.workingWith.other": "Working with {n} helpers",
   "subflowInspector.asked": "What the flow is asked",
   "subflowInspector.askedHint": "Names in braces, like {input}, are read from this flow when the step starts.",
   "subflowInspector.chooseFlow": "Choose a flow",

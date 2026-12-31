@@ -2840,6 +2840,8 @@ export const en = {
   'subagents.timeBar': 'When it ran, within its run',
   // UIFIX-NODES: a run asked for several agents (the line its prompt carried), and each CLI's limits
   'subagents.askedNone.running': 'Asked to use several agents; none started yet.',
+  'subagents.workingWith.one': 'Working with 1 helper',
+  'subagents.workingWith.other': 'Working with {n} helpers',
   'subagents.askedNone.ended': 'Asked to use several agents; it started none.',
   'subagents.limit.Antigravity': 'Antigravity says when a sub-agent starts, never when it ends or what it did.',
   'subagents.limit.OpenCode': 'OpenCode’s sub-agents are read from its own records once the run ends.',
