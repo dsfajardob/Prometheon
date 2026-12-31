@@ -64,7 +64,7 @@ export interface BuildTalkOptions {
   readonly live?: TalkLive | undefined;
   /** The session's runs going on now: a consult run of the asked agent is its answer on the way. */
   readonly running?: readonly RunningInvocation[] | undefined;
-  /** The step's runs: each agent that ran says its closing words once per piece of work and round. */
+  /** The step's runs: each agent says its closing words when a run of it ends (`closingRuns`). */
   readonly runs?: TalkRuns | undefined;
   /** `false` leaves the runs' closing words and hand-offs out (the talk before them). Default `true`. */
   readonly closingWords?: boolean | undefined;
