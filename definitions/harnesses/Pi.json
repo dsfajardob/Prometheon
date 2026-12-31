@@ -63,42 +63,58 @@
   "commands": [
     {
       "command": "/login",
-      "label": "Auth & Billing Status",
-      "description": "Check whether Pi is signed in to a provider and how it bills",
+      "label": "Sign-in & billing",
+      "description": "Whether Pi is signed in to a provider and how it bills; it runs here once its arguments name --provider or --model",
       "args": ["auth", "check", "--json", "--no-refresh"],
       "output_parser": "auth"
     },
     {
       "command": "/models",
       "label": "Models",
-      "description": "List the models Pi can use, as provider/id",
+      "description": "The models Pi can use, as provider/id",
       "args": ["--list-models"],
       "output_parser": "models"
     },
     {
-      "command": "/status",
-      "label": "Pi Session Status",
-      "description": "Inspect active Pi minimal-agent session, model, and billing mode"
-    },
-    {
-      "command": "/usage",
-      "label": "Usage & Tokens",
-      "description": "Show Pi token usage and billing status"
+      "command": "/list",
+      "label": "Installed packages",
+      "description": "pi list: the extension packages Pi loads from its settings",
+      "args": ["list"]
     },
     {
       "command": "/model",
-      "label": "Select Model",
-      "description": "Inspect or switch the active Pi model and thinking level"
+      "label": "Model",
+      "description": "Pick the model for this session"
+    },
+    {
+      "command": "/thinking",
+      "label": "Thinking",
+      "description": "Set the thinking level"
     },
     {
       "command": "/session",
-      "label": "Session Info",
-      "description": "Show active Pi session metadata and checkpoint status"
+      "label": "Session",
+      "description": "The current session's details and figures"
     },
     {
       "command": "/tree",
-      "label": "Session Tree",
-      "description": "Inspect Pi conversation branching tree"
+      "label": "Session tree",
+      "description": "Move around the session's branches"
+    },
+    {
+      "command": "/fork",
+      "label": "Fork",
+      "description": "Start a new session from an earlier message"
+    },
+    {
+      "command": "/compact",
+      "label": "Compact",
+      "description": "Summarize the conversation to free context"
+    },
+    {
+      "command": "/mcp",
+      "label": "MCP servers",
+      "description": "Sign in, reconnect, turn on or off the MCP servers"
     }
   ],
   "models": []
