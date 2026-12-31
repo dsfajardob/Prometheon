@@ -29,7 +29,7 @@
     {
       "command": "/model",
       "label": "Models",
-      "description": "The models this Codex offers, as it reports them; /model inside the CLI picks one and its reasoning effort",
+      "description": "The models this Codex offers, as it reports them; /model inside the CLI picks one",
       "args": ["app-server", "--stdio"],
       "output_parser": "models"
     },
@@ -42,7 +42,7 @@
     {
       "command": "/features",
       "label": "Features",
-      "description": "codex features list: every feature with its stage and whether it is on, the multi-agent ones included",
+      "description": "codex features list: each feature, its stage and whether it is on",
       "args": ["features", "list"]
     },
     {

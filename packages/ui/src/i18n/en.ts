@@ -490,7 +490,7 @@ export const en = {
   'harnessScreen.severalAgents': 'Several agents at once',
   'harnessScreen.severalAgents.antigravity': 'Antigravity is asked to use its sub-agents. Its /swarm needs one recorded run first. A session sees each sub-agent start, not when it ends or what it did.',
   'harnessScreen.severalAgents.claudeCode': 'Claude Code starts sub-agents when the task asks in words, for example "look at these three modules in parallel, one sub-agent each". A session shows each one with its steps and answer; their tokens are part of the run\'s total.',
-  'harnessScreen.severalAgents.codex': 'Codex starts sub-agents when the task asks in words, for example "spawn one agent per point, wait for all of them, and sum up each". A session shows each one with its own tokens.',
+  'harnessScreen.severalAgents.codex': 'Codex starts sub-agents when the task asks in words, for example "spawn one agent per point and sum up each". A session shows each one with its own tokens.',
   'harnessScreen.severalAgents.openCode': 'OpenCode runs its sub-agents, such as explore and general, in the background when the task names one, for example "use the explore sub-agent to map the tests". A session reads each one after the run ends.',
   'harnessScreen.severalAgents.pi': 'Pi has no sub-agents of its own.',
   'harnessScreen.severalAgents.quotaHeavy': 'This uses quota faster.',
