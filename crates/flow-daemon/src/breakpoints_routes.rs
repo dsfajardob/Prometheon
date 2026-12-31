@@ -1270,6 +1270,7 @@ mod tests {
                 run_id: None,
                 output_validation: Vec::new(),
                 error: None,
+                failure: None,
                 verdict_approved: None,
                 ended_by,
                 round: Some(1),

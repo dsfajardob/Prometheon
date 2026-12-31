@@ -1,12 +1,13 @@
 //! What a session read shows of its failures, on the copy a route answers with: pure, from the
 //! session as stored and its checkpoints (no file, no Git, nothing written).
 //!
-//! A turn shows a failure only while it is `Failed`. The one recorded when its step failed is
-//! shown unless a later attempt of the turn failed without recording one (that attempt's own
-//! error then speaks); a failed turn with none recorded (it failed before failures were kept)
-//! gets one from its latest failed attempt's error, else from its last activity line. An agent
-//! shows its failure only while it is `Failed`. Each card whose latest attempt failed gets that
-//! attempt's error, sorted into its kind, in `Session::card_failures`.
+//! A turn shows a failure only while it is `Failed`: its latest failed attempt's own record
+//! when that attempt kept one, else the one recorded on the turn unless a later attempt failed
+//! without recording one (that attempt's own error then speaks); a failed turn with none
+//! recorded (it failed before failures were kept) gets one from its latest failed attempt's
+//! error, else from its last activity line. An agent shows its failure only while it is
+//! `Failed`. Each card whose latest attempt failed gets that attempt's record in
+//! `Session::card_failures`, or its error sorted into its kind when it kept none.
 
 use std::collections::BTreeMap;
 
@@ -41,6 +42,10 @@ fn fill_turn_failures(turns: &mut [SessionTurn], checkpoints: &[SessionCheckpoin
         let latest = (checkpoints.iter())
             .filter(|cp| cp.turn_id == turn.id && cp.state == CardExecutionState::Failed)
             .max_by_key(|cp| cp.updated_at_utc_ms);
+        if let Some(own) = latest.and_then(|cp| cp.failure.clone()) {
+            turn.failure = Some(own);
+            continue;
+        }
         let recorded_holds = turn
             .failure
             .as_ref()
@@ -51,8 +56,11 @@ fn fill_turn_failures(turns: &mut [SessionTurn], checkpoints: &[SessionCheckpoin
     }
 }
 
-/// Each card whose latest attempt failed, with that attempt's error sorted into its kind.
-fn card_failures(checkpoints: &[SessionCheckpoint]) -> Option<BTreeMap<CardId, FailureInfo>> {
+/// Each card whose latest attempt failed, with that attempt's record (else its error sorted
+/// into its kind).
+pub(crate) fn card_failures(
+    checkpoints: &[SessionCheckpoint],
+) -> Option<BTreeMap<CardId, FailureInfo>> {
     let mut cards: BTreeMap<CardId, &SessionCheckpoint> = BTreeMap::new();
     for cp in checkpoints {
         if let Some(card) = &cp.card_id {
@@ -62,6 +70,9 @@ fn card_failures(checkpoints: &[SessionCheckpoint]) -> Option<BTreeMap<CardId, F
     let failed: BTreeMap<CardId, FailureInfo> = (cards.into_iter())
         .filter(|(_, cp)| cp.state == CardExecutionState::Failed)
         .filter_map(|(card, cp)| {
+            if let Some(own) = &cp.failure {
+                return Some((card, own.clone()));
+            }
             let error = cp.error.as_deref().filter(|e| !e.trim().is_empty())?;
             let mut info = from_text(error, cp.updated_at_utc_ms);
             info.run_id.clone_from(&cp.run_id);
@@ -129,6 +140,7 @@ mod tests {
             run_id: None,
             output_validation: Vec::new(),
             error: Some(error.to_owned()),
+            failure: None,
             verdict_approved: None,
             ended_by: None,
             round: None,
@@ -204,5 +216,28 @@ mod tests {
         fill_turn_failures(&mut turns, &[older]);
         let kind = turns[0].failure.as_ref().map(|f| f.kind);
         assert_eq!(kind, Some(FailureKind::CliExit));
+    }
+
+    #[test]
+    fn the_latest_failed_attempt_speaks_with_its_own_record() {
+        let mut turns = vec![turn(0)];
+        let id = turns[0].id.clone();
+        turns[0].status = TurnStatus::Failed;
+        turns[0].failure = Some(from_text("harness node a exited with status 1", 10));
+        let mut own = checkpoint(&id, None, "harness node a exited with status 1", 20);
+        own.failure = Some(from_text("Invalid API key · Please run /login", 20));
+        let mut card = checkpoint(
+            &id,
+            Some("crd_1"),
+            "harness node a exited with status 1",
+            20,
+        );
+        card.failure.clone_from(&own.failure);
+        fill_turn_failures(&mut turns, std::slice::from_ref(&own));
+        let kind = turns[0].failure.as_ref().map(|f| f.kind);
+        assert_eq!(kind, Some(FailureKind::CliAuth));
+        let cards = card_failures(&[card]).unwrap_or_default();
+        let kind = cards.get(&CardId::new("crd_1")).map(|f| f.kind);
+        assert_eq!(kind, Some(FailureKind::CliAuth));
     }
 }

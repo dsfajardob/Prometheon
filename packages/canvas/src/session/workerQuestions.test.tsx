@@ -188,9 +188,12 @@ describe('worker questions on the session screen', () => {
     const markup = 'Pick <b>one</b> of <a href="https://example.test">these</a>';
     harness([q('qst_1', { prompt_text: markup, rationale: '<i>because</i>', choices: ['<b>A</b>', 'B'], default_answer: 'B' })], 'turn');
     await screen.findByTestId('answer-question-qst_1');
-    expect(screen.getByText(markup)).toBeTruthy();
+    // The question shows in the answer panel and, as the agent's line, in the step's Talk.
+    expect(within(panel()).getByText(markup)).toBeTruthy();
+    expect(within(screen.getByTestId('conversation-threads-panel')).getByText(markup)).toBeTruthy();
     expect(within(panel()).queryByRole('link')).toBeNull();
     expect(panel().querySelector('b, i, a')).toBeNull();
+    expect(screen.getByTestId('conversation-threads-panel').querySelector('b, i, a')).toBeNull();
   });
 
   it('counts the waiting questions in one header chip that jumps to the first, a turn one then a card one', async () => {

@@ -227,12 +227,13 @@ async fn prepare_attempt_invocation(
 }
 
 /// Maps the executed harness outcome, timeout, loop guard, turn cap, and ask-user state into
-/// either the submitted output or a typed [`Failure`].
+/// either the submitted output or a typed [`Failure`]. `silence` is the CLI's name and the
+/// silent minutes after which the guard stops it, for the words of a silence stop.
 async fn classify_attempt_outcome(
     store: &WorkspaceStore,
     req: &InvocationRequest,
     executed: ContractResult<HarnessOutcome>,
-    timed_out: bool,
+    (timed_out, silence): (bool, (&str, Option<u32>)),
     submitted: Option<SubmitOutputPayload>,
     trace: &mut Trace,
     cancel: &CancellationToken,
@@ -257,11 +258,21 @@ async fn classify_attempt_outcome(
         let msg = format!("Ran past its {}s time budget.", budgets.timeout_secs);
         Err((Class::Timeout, msg))
     } else if let Some(stuck) = &trace.stuck {
-        let msg = match stuck.reason {
-            StuckReason::RepeatedCalls => "It repeated the same tool calls without progress.",
-            StuckReason::Silence => "It stayed silent for too long.",
+        let msg = match (stuck.reason, silence) {
+            (StuckReason::RepeatedCalls, _) => {
+                "It repeated the same tool calls without progress.".to_owned()
+            }
+            (StuckReason::Silence, (cli, Some(1))) => {
+                format!("{cli} printed nothing for 1 minute, so it was stopped.")
+            }
+            (StuckReason::Silence, (cli, Some(n))) => {
+                format!("{cli} printed nothing for {n} minutes, so it was stopped.")
+            }
+            (StuckReason::Silence, (cli, None)) => {
+                format!("{cli} printed nothing for too long, so it was stopped.")
+            }
         };
-        Err((Class::Stuck, msg.to_owned()))
+        Err((Class::Stuck, msg))
     } else if trace.turns_exceeded {
         let cap = budgets.max_turns.map_or(0, NonZeroU32::get);
         Err((Class::Timeout, format!("Used more than its {cap} turns.")))
@@ -597,6 +608,7 @@ impl InvocationRunner {
             billing_variable: !env_audit.billing_passed.is_empty(),
         });
         let watch = self.watch(store, plan, backend.as_ref(), clock).await;
+        let stops_after = (watch.guard_settings.as_ref()).map(|s| s.stall_stop_minutes.get());
         let cancel = req.cancel.child_token();
         let (log_tx, log_rx) = mpsc::channel(256);
         let model = invocation
@@ -649,7 +661,9 @@ impl InvocationRunner {
         if let Some(scope) = scope {
             trace.coordinator_changes = scope.changes_made();
         }
-        classify_attempt_outcome(store, req, executed, timed_out, submitted, trace, &cancel).await
+        let silence = (backend.display_name(), stops_after);
+        let ended = (timed_out, silence);
+        classify_attempt_outcome(store, req, executed, ended, submitted, trace, &cancel).await
     }
 
     /// Issues a coordinator ticket for an already-planned coordinator run whose session has

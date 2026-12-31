@@ -1,13 +1,10 @@
 import type { ReactElement, ReactNode } from 'react';
-import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ConversationsApiClient, ConversationsListing } from '@prometheon/domain';
 import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
-import { ConversationThreadsPanel, ConversationsClientContext, buildConversationLabeler } from './ConversationThreadsPanel';
+import { ConversationsClientContext } from './ConversationThreadsPanel';
 import { SessionGraphView } from './SessionGraphView';
-
-const FORBIDDEN_TOKEN_RE =
-  /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)-|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
 
 const SESSION_ID = 'ses_talk';
 const TURN_ID = 'trn_build';
@@ -53,36 +50,8 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+// The talk itself (threads, groups, counters, limits) is drawn by Talk: talk/talkTranscript.test.tsx.
 describe('Consultation threads (1440x900)', () => {
-  it('groups Q&A threads with labels, used/max counters and limit badges in DESIGN.md tokens', async () => {
-    const client = fakeClient();
-    const { container } = render(
-      <Viewport client={client}>
-        <ConversationThreadsPanel sessionId={SESSION_ID} turnId={TURN_ID} labelFor={buildConversationLabeler(agents)} live={false} />
-      </Viewport>,
-    );
-    const panel = await screen.findByTestId('conversation-threads-panel');
-    expect(client.listConversations).toHaveBeenCalledWith({ sessionId: SESSION_ID, turnId: TURN_ID, cardId: undefined });
-
-    const rows: readonly [string, string, string, boolean, readonly string[]][] = [
-      ['talk_open', 'Developer and Architect', '2/4', false, ['Developer asked Architect', 'Architect answered Developer']],
-      ['talk_full', 'Developer and Tester', '2/2', true, ['Developer asked Tester', 'Tester answered Developer']],
-    ];
-    for (const [id, title, counter, atLimit, lines] of rows) {
-      const group = within(panel).getByTestId(`conversation-group-${id}`);
-      expect(group.textContent).toContain(title);
-      const count = within(group).getByTestId(`conversation-counter-${id}`);
-      expect(count.textContent).toBe(counter);
-      expect(count.className).toContain('tabular-nums');
-      expect(within(group).queryByText('Limit reached') !== null).toBe(atLimit);
-      const text = group.textContent ?? '';
-      expect(lines.every((line) => text.includes(line))).toBe(true);
-      expect(text.indexOf(lines[0] ?? '')).toBeLessThan(text.indexOf(lines[1] ?? ''));
-    }
-    expect(within(panel).getByTestId('conversation-thread-conv_a').children).toHaveLength(2);
-    expect(FORBIDDEN_TOKEN_RE.test(container.innerHTML)).toBe(false);
-  });
-
   it('shows live used/max counters on the talk-line chips of the selected turn', async () => {
     const client = fakeClient();
     render(

@@ -617,6 +617,7 @@ impl Driver {
             run_id: None,
             output_validation: Vec::new(),
             error: None,
+            failure: None,
             verdict_approved: None,
             ended_by: None,
             round: Some(round),
@@ -2252,6 +2253,8 @@ impl Driver {
             run_id: self.run_ids.get(key).cloned(),
             output_validation: self.records.get(key).cloned().unwrap_or_default(),
             error,
+            // Written by `record_step_failure` once it knows why the attempt failed.
+            failure: None,
             verdict_approved: self.state.verdicts.get(key).copied(),
             ended_by,
             round: (self
@@ -2659,6 +2662,7 @@ mod kept_attempts_tests {
             ))),
             output_validation: Vec::new(),
             error: None,
+            failure: None,
             verdict_approved: None,
             ended_by: None,
             round: Some(attempt),
