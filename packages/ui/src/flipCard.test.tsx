@@ -13,7 +13,7 @@ afterEach(() => {
 
 interface HarnessProps {
   readonly initial?: boolean;
-  readonly back?: () => ReactElement;
+  readonly renderBack?: () => ReactElement;
   readonly onParentClick?: () => void;
   readonly onParentKey?: (key: string) => void;
 }
@@ -33,7 +33,7 @@ function Harness(props: HarnessProps): ReactElement {
           faceClassName="rounded-xl border p-3"
           faceAttributes={{ 'data-part': 'node-card', 'data-selected': 'false' }}
           front={<button type="button">Front action</button>}
-          back={props.back ?? backAction}
+          renderBack={props.renderBack ?? backAction}
         />
       </div>
     </div>
@@ -46,7 +46,7 @@ const turnButton = (): HTMLElement => screen.getByTestId('flip-card-turn');
 describe('FlipCard', () => {
   it('builds no back until it is turned, then hides the front from focus, pointers and readers', () => {
     const back = vi.fn((): ReactElement => <p>What it did</p>);
-    render(<Harness back={back} />);
+    render(<Harness renderBack={back} />);
     expect(back).not.toHaveBeenCalled();
     expect(screen.queryByTestId('flip-card-back')).toBeNull();
     expect(turnButton().getAttribute('aria-pressed')).toBe('false');

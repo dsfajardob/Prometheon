@@ -16,7 +16,7 @@ export interface FlipCardProps {
    * The other face. Called only while the card is turned (and while it turns away), so a card
    * never turned builds, reads and polls nothing for it.
    */
-  readonly back: () => ReactNode;
+  readonly renderBack: () => ReactNode;
   readonly turned: boolean;
   readonly onTurnedChange: (turned: boolean) => void;
   /** What the card is ("Plan"), in the turn button's name: "Turn Plan over". */
@@ -46,7 +46,7 @@ const BACK_UNMOUNT_MS = 400;
  * Esc on a turned card turns it back. Controlled: the parent keeps which cards are turned.
  */
 export function FlipCard(props: FlipCardProps): ReactElement {
-  const { front, back, turned, onTurnedChange, label, faceClassName, faceAttributes, className, testId = 'flip-card' } = props;
+  const { front, renderBack, turned, onTurnedChange, label, faceClassName, faceAttributes, className, testId = 'flip-card' } = props;
   const { t } = useI18n();
   const buttonRef = useRef<HTMLButtonElement>(null);
   // Turned since this card was drawn: only then do the faces animate (a card drawn turned does not).
@@ -94,7 +94,7 @@ export function FlipCard(props: FlipCardProps): ReactElement {
       {backMounted ? (
         <div data-flip-face="back" data-testid={`${testId}-back`} aria-hidden={turned ? undefined : true} inert={!turned} className="absolute inset-0">
           <div {...faceAttributes} className={cn(faceClassName, 'nowheel nodrag h-full overflow-y-auto overscroll-contain')}>
-            {back()}
+            {renderBack()}
             {gutter}
           </div>
         </div>
