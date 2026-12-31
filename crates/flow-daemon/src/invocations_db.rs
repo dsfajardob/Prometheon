@@ -2,12 +2,12 @@
 //! per invocation with its trace, immutable agent snapshot, >64 KB CAS blob offload refs, and its
 //! tokens per model in `invocation_usage`.
 
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 use flow_contracts::{
     AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, CardId, ComposedPromptBundle,
-    ComposedPromptPart, EnvAuditSummary, HarnessId, NodeId, PromptPartRecord, PromptSection,
-    ReportedTokens, SessionId, TokenUsage, TurnId,
+    ComposedPromptPart, EnvAuditSummary, HarnessId, NodeId, PromptPartOrigin, PromptPartRecord,
+    PromptSection, ReportedTokens, SessionId, TokenUsage, TurnId,
     session_runtime::{InvocationPlan, InvocationResult},
 };
 use flow_engine::{
@@ -72,6 +72,29 @@ pub(crate) async fn offload_opt(
     ))
 }
 
+/// The prompt's parts as the CLI got them: the words its class puts in front of every prompt
+/// (Antigravity's Git note, [`sent_before_prompt`]) as the first system part, sourced to the CLI,
+/// then the plan's own. The class adds those words to the command line itself, so the record
+/// and the bytes sent stay one. Any other CLI's prompt is the plan's, untouched.
+///
+/// [`sent_before_prompt`]: flow_harnesses::classes::antigravity::sent_before_prompt
+pub(crate) fn prompt_as_sent<'a>(
+    prompt: &'a ComposedPromptBundle,
+    provider: &HarnessId,
+) -> Cow<'a, ComposedPromptBundle> {
+    let Some(note) = flow_harnesses::classes::antigravity::sent_before_prompt(provider) else {
+        return Cow::Borrowed(prompt);
+    };
+    let mut sent = prompt.clone();
+    let part = ComposedPromptPart {
+        origin: PromptPartOrigin::RuntimeFooter,
+        source: Some(provider.as_str().to_owned()),
+        content: note.to_owned(),
+    };
+    sent.system_parts.insert(0, part);
+    Cow::Owned(sent)
+}
+
 async fn prepare_prompt(
     db: &WorkspaceDb,
     assets: Option<&Path>,
@@ -85,12 +108,12 @@ async fn prepare_prompt(
     ),
     DaemonError,
 > {
-    let has_main = plan.prompt.main_parts.iter().any(|p| !p.content.is_empty());
-    let joined = plan
-        .prompt
+    let prompt = prompt_as_sent(&plan.prompt, &plan.agent_snapshot.provider);
+    let has_main = prompt.main_parts.iter().any(|p| !p.content.is_empty());
+    let joined = prompt
         .system_parts
         .iter()
-        .chain(&plan.prompt.main_parts)
+        .chain(&prompt.main_parts)
         .map(|p| p.content.as_str())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
@@ -118,17 +141,11 @@ async fn prepare_prompt(
     )
     .await?;
     let (mut sys, mut main, mut records) = (Vec::new(), Vec::new(), Vec::new());
-    let parts = plan
-        .prompt
+    let parts = prompt
         .system_parts
         .iter()
         .map(|p| (PromptSection::System, p))
-        .chain(
-            plan.prompt
-                .main_parts
-                .iter()
-                .map(|p| (PromptSection::Main, p)),
-        );
+        .chain(prompt.main_parts.iter().map(|p| (PromptSection::Main, p)));
     for (idx, (section, part)) in parts.enumerate() {
         let name = format!("{}.prompt-part-{idx}.txt", plan.invocation_id);
         let (preview, hash, oversized) = offload_opt(
@@ -166,8 +183,7 @@ async fn prepare_prompt(
     let bundle = ComposedPromptBundle {
         system_parts: sys,
         main_parts: main,
-        warnings: plan
-            .prompt
+        warnings: prompt
             .warnings
             .iter()
             .map(|w| mask_secrets(w).into_owned())
@@ -384,5 +400,73 @@ impl WorkspaceDb {
         crate::usage_db::insert_record(&mut tx, plan, result).await?;
         tx.commit().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flow_contracts::{CliHarnessBackend, ComposedPromptBundle, ComposedPromptPart};
+    use flow_harnesses::classes::{AntigravityHarness, ClaudeCodeHarness};
+
+    use super::*;
+
+    /// m3: an Antigravity run's record starts with the Git note its class puts in front of every
+    /// prompt, so the parts, joined, are the `--prompt=` value it got byte for byte; any other
+    /// CLI's parts are the plan's own.
+    #[test]
+    fn an_antigravity_prompt_is_recorded_with_the_note_the_cli_was_sent() {
+        let part = |origin, content: &str| ComposedPromptPart {
+            origin,
+            source: None,
+            content: content.to_owned(),
+        };
+        let plan = ComposedPromptBundle {
+            system_parts: vec![part(PromptPartOrigin::AgentSystem, "sys")],
+            main_parts: vec![part(PromptPartOrigin::MainTemplate, "-dash")],
+            warnings: Vec::new(),
+        };
+        let agy = AntigravityHarness.harness_id();
+        let sent = prompt_as_sent(&plan, &agy);
+        let first = sent.system_parts.first();
+        let first = first.map(|p| (p.origin, p.source.as_deref()));
+        assert_eq!(
+            first,
+            Some((PromptPartOrigin::RuntimeFooter, Some("Antigravity")))
+        );
+        assert_eq!(sent.system_parts.len(), 2);
+        assert_eq!(sent.main_parts, plan.main_parts);
+        let joined: Vec<&str> = (sent.system_parts.iter().chain(&sent.main_parts))
+            .map(|p| p.content.as_str())
+            .collect();
+        let invocation = flow_contracts::AgentInvocation {
+            model: None,
+            effort: None,
+            system_prompt: "sys".to_owned(),
+            prompt: "-dash".to_owned(),
+            conversation: flow_contracts::ConversationMode::Fresh,
+            permissions: flow_contracts::ToolPermissions {
+                read: true,
+                edit: true,
+                shell: false,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+            working_dir: std::path::PathBuf::from("."),
+            extra_dirs: Vec::new(),
+            read_only_dirs: None,
+            mcp_servers: Vec::new(),
+            scratch_dir: std::path::PathBuf::from("scratch"),
+            resume_session_id: None,
+            fork_session: None,
+            stdin_prompt: None,
+            workspace_root: None,
+            sub_agents: None,
+        };
+        let cmd = AntigravityHarness.build_invocation(&invocation);
+        let want = format!("--prompt={}", joined.join("\n\n"));
+        assert_eq!(cmd.args.last(), Some(&want));
+        let claude = prompt_as_sent(&plan, &ClaudeCodeHarness.harness_id());
+        assert!(matches!(claude, Cow::Borrowed(_)));
+        assert_eq!(*claude, plan);
     }
 }
