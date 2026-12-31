@@ -1,6 +1,7 @@
 import type { ReactElement } from 'react';
-import { getPluginSwitchValue } from '@prometheon/contracts';
+import { flowNodeHarnessId, getPluginSwitchValue } from '@prometheon/contracts';
 import type {
+  AgentOverride,
   AgentProfile,
   CardsBy,
   CreateSessionRequest,
@@ -8,14 +9,15 @@ import type {
   FlowId,
   FlowNode,
   FlowTemplateListEntry,
+  NodeId,
   OverrideLayer,
   PluginSwitchOption,
   Project,
   SessionPreflightResponse,
 } from '@prometheon/contracts';
-import { isFlowNodeDisabled } from '@prometheon/domain';
+import { isFlowNodeDisabled, useAgentRosterStore } from '@prometheon/domain';
 import type { GitIdentityBlocker, Spec002ApiClient } from '@prometheon/domain';
-import { formatOverrideLayerLabel } from '@prometheon/nodes';
+import { MultiAgentControl, formatOverrideLayerLabel } from '@prometheon/nodes';
 import {
   Alert,
   AlertDescription,
@@ -65,6 +67,16 @@ export interface NewSessionFlowLaunchSectionProps {
   readonly onClearLaunchFields: () => void;
 }
 
+/** Sets the node's Multi-agent switch on the session layer; `null` leaves it to the flow. */
+function withSessionMultiAgent(c: CreateSessionRequest, nodeId: NodeId, value: boolean | null): CreateSessionRequest {
+  const others = (c.node_overrides ?? []).filter((o) => o.node_id !== nodeId);
+  const changes: AgentOverride = { ...c.node_overrides?.find((o) => o.node_id === nodeId)?.changes };
+  if (value === null) delete changes.multi_agent;
+  else changes.multi_agent = value;
+  const kept = Object.values(changes).some((entry) => entry !== undefined && entry !== null);
+  return { ...c, node_overrides: kept ? [...others, { node_id: nodeId, changes }] : others };
+}
+
 export function NewSessionFlowLaunchSection(props: NewSessionFlowLaunchSectionProps): ReactElement {
   const {
     selectedFlowId,
@@ -95,6 +107,7 @@ export function NewSessionFlowLaunchSection(props: NewSessionFlowLaunchSectionPr
     onClearLaunchFields,
   } = props;
   const { t: tr } = useI18n();
+  const harnesses = useAgentRosterStore((s) => s.harnesses);
 
   return (
     <section className="space-y-3" data-testid="new-session-flow-launch">
@@ -254,6 +267,24 @@ export function NewSessionFlowLaunchSection(props: NewSessionFlowLaunchSectionPr
                     </div>
                   );
                 })}
+                {/* Not for a node left out, nor a gate (it decides or waits for the person). */}
+                {isNodeOff(node) || node.ui_meta?.gate_role != null ? null : (
+                <MultiAgentControl
+                  compact
+                  className="pl-5"
+                  harnessId={sessionOv?.provider ?? flowNodeHarnessId(node, agents)}
+                  harnesses={harnesses}
+                  checked={(sessionOv?.multi_agent ?? flowOv?.multi_agent) === true}
+                  subAgentsOff={(sessionOv?.sub_agents ?? flowOv?.sub_agents) === false}
+                  idBase={`new-session-node-multi-agent-${node.id}`}
+                  testId={`new-session-node-multi-agent-${node.id}`}
+                  onCheckedChange={(next): void => {
+                    // Same as the flow's value: the session layer leaves it to the flow.
+                    const fromFlow = flowOv?.multi_agent === true;
+                    onUpdateChoices((c) => withSessionMultiAgent(c, node.id, next === fromFlow ? null : next));
+                  }}
+                />
+                )}
                 <AssetOutputPathOverride
                   id={`new-session-node-output-path-${node.id}`}
                   className="pl-5"

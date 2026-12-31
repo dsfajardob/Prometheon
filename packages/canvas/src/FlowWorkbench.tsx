@@ -88,7 +88,7 @@ import type {
   WebSocketConnectionState,
   WorkerApiClient,
 } from '@prometheon/domain';
-import { LimitHoldsProvider } from '@prometheon/nodes';
+import { LimitHoldsProvider, NodeHarnessesProvider } from '@prometheon/nodes';
 import {
   AgentAvatarUrlsContext, ErrorBoundary, GlossaryNavigationProvider, I18nProvider, LiveAnnouncer, MAIN_CONTENT_ID, SkipToContentLink, ThemeProvider, Toaster,
   TooltipProvider, glossaryTerms, translate, useAnnounceTransition, useI18n, useThemeSlot,
@@ -262,6 +262,12 @@ function PlanWindowsProvider(props: { readonly children: ReactNode }): ReactElem
       {props.children}
     </PlanWindowsContext.Provider>
   );
+}
+
+/** The served CLIs for flow nodes (their names and Multi-agent ways), read in a leaf so the root stays still. */
+function ConnectedNodeHarnessesProvider(props: { readonly children: ReactNode }): ReactElement {
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  return <NodeHarnessesProvider harnesses={harnesses}>{props.children}</NodeHarnessesProvider>;
 }
 
 /** Isolates limit-hold telemetry updates so telemetry changes never re-render the root workbench. */
@@ -1877,6 +1883,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
         <GlossaryNavigationProvider onOpenTerm={openGlossaryTerm}>
         <ConnectedLimitHoldsProvider loadInvocation={invocationsClient?.getInvocation ?? null}>
         <PlanWindowsProvider>
+        <ConnectedNodeHarnessesProvider>
         <DashboardClientContext.Provider value={consumptionClient}>
         <ShellLayout
           testId="flow-workbench"
@@ -2077,6 +2084,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
           }
         />
         </DashboardClientContext.Provider>
+        </ConnectedNodeHarnessesProvider>
         </PlanWindowsProvider>
         </ConnectedLimitHoldsProvider>
         </GlossaryNavigationProvider>

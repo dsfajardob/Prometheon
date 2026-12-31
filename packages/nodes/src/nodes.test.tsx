@@ -7,19 +7,22 @@ import {
 import type {
   AgentProfile,
   FlowGateRole,
+  HarnessOverview,
   FlowNode,
   FlowTurnDef,
   NodeRuntimeState,
   OutputContract,
 } from '@prometheon/contracts';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { ReactFlowProvider } from '@xyflow/react';
+import { ReactFlowProvider, useStoreApi } from '@xyflow/react';
+import { useLayoutEffect } from 'react';
 import { GitFork } from 'lucide-react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   FlowStepsProvider,
   LoopPackageContainer,
   NodeCardShell,
+  NodeHarnessesProvider,
   STARTER_NODE_PLUGINS,
   TurnGroupContainer,
   agentNodePlugin,
@@ -56,6 +59,13 @@ function makeRosterAgent(
     budgets: { timeout_secs: 300, max_turns: null, max_consults: null },
     created_at_utc_ms: 0, updated_at_utc_ms: 0,
   };
+}
+
+/** Sets the React Flow viewport's zoom, so a card reads its zoom tier as on the canvas. */
+function ZoomAt(props: { readonly zoom: number }): null {
+  const store = useStoreApi();
+  useLayoutEffect(() => { store.setState({ transform: [0, 0, props.zoom] }); }, [store, props.zoom]);
+  return null;
 }
 
 function renderInReactFlow(element: ReactElement): ReturnType<typeof render> {
@@ -498,7 +508,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     );
     expect(screen.getByTestId('node-card-agent_roster').textContent).toContain('Branch A Worker');
     expect(screen.getByTestId('agent-node-subtitle-agent_roster').textContent).toBe('Original Name · Original Role');
-    expect(screen.getByTestId('agent-node-output-kind').textContent).toBe('Output: Code');
+    expect(screen.getByTestId('agent-node-output-kind').textContent).toBe('Out: Code');
 
     rerender(
       <ReactFlowProvider>
@@ -508,7 +518,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('node-card-agent_roster').textContent).toContain('Branch A Worker');
     expect(screen.getByTestId('agent-node-subtitle-agent_roster').textContent).toBe('Renamed Architect · Principal Systems');
     expect(screen.getByTestId('node-card-agent_roster').textContent).not.toContain('Original Name');
-    expect(screen.getByTestId('agent-node-output-kind').textContent).toBe('Output: Verdict');
+    expect(screen.getByTestId('agent-node-output-kind').textContent).toBe('Out: Verdict');
 
     const extraCases: readonly { id: string; label: string; kind: FlowNode['kind']; expectedTitle: string; expectedSubtitle: string; forbidden?: string }[] = [
       { id: 'agent_empty_label', label: '', kind: liveNode.kind, expectedTitle: 'Renamed Architect', expectedSubtitle: 'Principal Systems' },
@@ -934,28 +944,28 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }> = [
       {
         contract: { kind: 'code', check_command: null },
-        expectedLabel: 'Output: Code',
+        expectedLabel: 'Out: Code',
         turnId: 'turn-1',
       },
       {
         contract: { kind: 'asset', accepted_mimes: ['image/png'] },
-        expectedLabel: 'Output: Asset',
+        expectedLabel: 'Out: Asset',
         turnId: 'turn-2',
       },
-      { contract: { kind: 'any' }, expectedLabel: 'Output: Any', turnId: null },
+      { contract: { kind: 'any' }, expectedLabel: 'Out: Any', turnId: null },
       {
         contract: { kind: 'cards', placeholder_note: null },
-        expectedLabel: 'Output: Cards',
+        expectedLabel: 'Out: Cards',
         turnId: 'turn-pm',
       },
       {
         contract: { kind: 'verdict' },
-        expectedLabel: 'Output: Verdict',
+        expectedLabel: 'Out: Verdict',
         turnId: 'turn-qa',
       },
       {
         contract: { kind: 'text', expected_files: [] },
-        expectedLabel: 'Output: Text',
+        expectedLabel: 'Out: Text',
         turnId: 'turn-spec',
       },
     ];
@@ -1002,6 +1012,62 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       }
       unmount();
     }
+  });
+
+  it('R24 (c): at near zoom an agent node says its CLI, step and output in words; middle zoom stays short', () => {
+    const CLAUDE: HarnessOverview = {
+      descriptor: { harness_id: 'ClaudeCode', harness_class: 'ClaudeCodeHarness', display_name: 'Claude Code', binary_name: 'claude', capabilities: {}, commands: [], models: [] },
+      detection: { harness_id: 'ClaudeCode', installed: true, login: 'unknown' },
+    };
+    const STEPS: readonly FlowTurnDef[] = [
+      { id: 'turn_1_design', order_index: 1, title: '1 Architecture', description: '', output_name: 'architecture_spec', output_kind: 'Text' },
+    ];
+    const agent: AgentProfile = { ...makeRosterAgent('agt_arch', 'Architect', 'Principal', { kind: 'text', expected_files: [] }) };
+    const base = agentNodePlugin.createDefaultNode('arch', { x: 0, y: 0 });
+    const node: FlowNode = {
+      ...base,
+      kind: { Agent: { agent_id: 'agt_arch', overrides: { effort: 'High' }, output_globs: [] } },
+      ui_meta: { turn_id: 'turn_1_design' },
+    };
+    const running: NodeRuntimeState = {
+      nodeId: 'arch', status: 'Running', iteration: 2, tokenUsage: { input_tokens: 1000, output_tokens: 500 },
+      quotaStatus: 'Healthy', breakReason: null, outputs: {}, logAsset: null, error: null,
+    };
+    const Card = agentNodePlugin.CardComponent;
+    const view = (zoom: number): ReactElement => (
+      <ReactFlowProvider>
+        <ZoomAt zoom={zoom} />
+        <NodeHarnessesProvider harnesses={[CLAUDE]}>
+          <FlowStepsProvider steps={STEPS}>
+            <Card node={node} selected={false} runtime={running} rosterAgents={[agent]} />
+          </FlowStepsProvider>
+        </NodeHarnessesProvider>
+      </ReactFlowProvider>
+    );
+    const { rerender } = render(view(1));
+    const visible = (testId: string): HTMLElement => {
+      const el = screen.getByTestId(testId);
+      expect(el.closest('.sr-only'), testId).toBeNull();
+      return el;
+    };
+    const cliLine = visible('agent-node-cli-arch');
+    expect(cliLine.textContent).toBe('Claude Code · claude-sonnet-4-6 · High');
+    expect(cliLine.getAttribute('data-node-override')).toBe('true');
+    expect(cliLine.className).toContain('font-mono');
+    expect(visible('agent-node-turn-badge').textContent).toBe('Step: 1 Architecture');
+    expect(visible('agent-node-output-kind').textContent).toBe('Out: architecture_spec · Text');
+    // The run row is plain words while the run is on; the kind and tokens left the header for the lines.
+    expect(visible('node-telemetry-arch').textContent).toBe('Running·iter 2·1,500 tok');
+    expect(screen.getByTestId('node-card-arch').textContent).not.toContain('→ Text');
+    expect(screen.getByTestId('node-card-arch').textContent).not.toContain('1.5k');
+
+    rerender(view(0.7));
+    expect(screen.getByTestId('node-card-arch').getAttribute('data-zoom-tier')).toBe('middle');
+    expect(screen.queryByTestId('agent-node-cli-arch')).toBeNull();
+    expect(screen.queryByTestId('agent-node-turn-badge')).toBeNull();
+    expect(screen.queryByTestId('node-telemetry-arch')).toBeNull();
+    expect(screen.getByTestId('node-card-arch').textContent).toContain('→ Text');
+    expect(screen.getByTestId('node-card-arch').textContent).toContain('1.5k');
   });
 
   it('Agent ConfigEditor updates Step ID without a legacy OutputKind select', () => {
