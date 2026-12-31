@@ -191,6 +191,11 @@ describe('the page scaffolding carries its parts', () => {
     expect(facets(screen.getByTestId('stat-value'))).toEqual({ part: 'stat-value', tone: 'neutral' });
     expect(facets(screen.getByTestId('stat-last'))).toEqual({ part: 'stat', tone: 'danger', state: 'last' });
     expect(facets(screen.getByTestId('stat-last-value'))).toEqual({ part: 'stat-value', tone: 'danger' });
+    // A fixed line height would cut a theme's display size for the value (up to 96px) at the
+    // truncation box: the value keeps its font's own line height.
+    const valueClasses = screen.getByTestId('stat-value').className.split(' ');
+    expect(valueClasses).toContain('leading-[normal]');
+    expect(valueClasses.some((c) => /^leading-\d/.test(c))).toBe(false);
   });
 });
 

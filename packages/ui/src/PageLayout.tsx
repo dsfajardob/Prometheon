@@ -244,8 +244,10 @@ export function StatTile(props: StatTileProps): ReactElement {
       <span
         {...part('stat-value', { tone })}
         {...(valueTestId !== undefined ? { 'data-testid': valueTestId } : {})}
+        // The font's own line height (and a little room for overshoot), so a theme's display size
+        // for `stat-value` (up to the contract's 96px) is never cut by the truncation box.
         className={cn(
-          'truncate text-2xl leading-8 font-semibold tracking-tight tabular-nums',
+          'truncate py-0.5 text-2xl leading-[normal] font-semibold tracking-tight tabular-nums',
           getStatToneClass(tone),
         )}
       >
