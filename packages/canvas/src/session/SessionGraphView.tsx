@@ -242,6 +242,8 @@ export interface AgentConsultInfo {
   readonly activeTargets: readonly string[]; readonly invocationId?: string | undefined;
   /** The sub-agents its last finished run's record counts. */
   readonly subAgentCount?: number | undefined;
+  /** How many of them failed, from the same record. */
+  readonly subAgentsFailed?: number | undefined;
 }
 
 export interface SessionGraphViewProps {
@@ -902,8 +904,8 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}
             </span>
-            {insideInvocationId !== undefined ? <InsideNodeMark key={insideInvocationId} sessionId={turn.session_id} invocationId={insideInvocationId} nodeLabel={t('graph.agentInTurn', { agent: exec.agent_name, turn: turn.title })} testId={`graph-inside-${turn.id}-${agentKey}`} recordedCount={liveInvocationId === undefined ? consultInfo?.subAgentCount : null} /> : null}
           </div>
+          {insideInvocationId !== undefined ? <InsideNodeMark key={insideInvocationId} sessionId={turn.session_id} invocationId={insideInvocationId} nodeLabel={t('graph.agentInTurn', { agent: exec.agent_name, turn: turn.title })} testId={`graph-inside-${turn.id}-${agentKey}`} recorded={liveInvocationId === undefined ? { count: consultInfo?.subAgentCount, failed: consultInfo?.subAgentsFailed } : null} running={liveInvocationId !== undefined} /> : null}
           {offRound ? (
             <span {...part('pill', { tone: 'neutral' })} data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-4xs text-muted-foreground">{t('graph.noCardThisRound')}</span>
           ) : null}
@@ -1717,7 +1719,7 @@ export function buildSessionGraphTopology(params: {
   const aliasesByTurn = buildTurnAgentAliases(session, conversations);
   const matchesByAlias = buildMatchesByAlias(session, aliasesByTurn);
   const conversationById = new Map<string, ConversationRecord>(conversations.map((c) => [c.id, c]));
-  const consultInfoByTurn = new Map<TurnId, Record<string, { asked: number; answered: number; active: boolean; activeTargets: string[]; invocationId?: string; subAgentCount?: number }>>();
+  const consultInfoByTurn = new Map<TurnId, Record<string, { asked: number; answered: number; active: boolean; activeTargets: string[]; invocationId?: string; subAgentCount?: number; subAgentsFailed?: number }>>();
   const ensureInfo = (turnId: TurnId, agentKey: string) => {
     const perTurn = consultInfoByTurn.get(turnId) ?? {};
     const entry = perTurn[agentKey] ?? { asked: 0, answered: 0, active: false, activeTargets: [] };
@@ -1807,9 +1809,10 @@ export function buildSessionGraphTopology(params: {
       if (activeConsultInvId !== undefined) invId = activeConsultInvId;
       if (invId === undefined) continue;
       const info = ensureInfo(turn.id, agentKey);
-      const counted = invocationsById.get(invId)?.sub_agent_count;
+      const counted = invocationsById.get(invId)?.sub_agent_count, failed = invocationsById.get(invId)?.sub_agents_failed;
       info.invocationId = invId;
       if (counted != null) info.subAgentCount = counted;
+      if (failed != null) info.subAgentsFailed = failed;
     }
   }
 
