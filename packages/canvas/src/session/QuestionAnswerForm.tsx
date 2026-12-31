@@ -1,9 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import type { KeyboardEvent, ReactElement } from 'react';
+import type { KeyboardEvent, ReactElement, RefObject } from 'react';
 import type { AnswerQuestionsRequest, CardId, QuestionAnswerInput, SessionId, TurnId, UserQuestion } from '@prometheon/contracts';
 import { isQuestionPending, selectCardQuestions, selectTurnQuestions, singleKeyShortcutsEnabled, useQuestionStore } from '@prometheon/domain';
 import type { QuestionApiClient, QuestionRefusal, QuestionStoreState } from '@prometheon/domain';
-import { Annotation, AttachmentPasteZone, Button, Icon, Protected, Textarea, getLocale, part, translate, useAttachmentHost, useI18n, useListHotkeys, useThemeSlot, withAttachmentLinks } from '@prometheon/ui';
+import { Annotation, AttachmentPasteZone, Button, Icon, Textarea, getLocale, part, translate, useAttachmentHost, useI18n, useListHotkeys, useThemeSlot, withAttachmentLinks } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import {
@@ -108,7 +108,7 @@ interface LayoutSwitchProps extends QuestionViewProps {
   readonly hidden: number;
 }
 
-/** Must render inside `<Protected level="guarded">` so `useThemeSlot` honours `THEME_GUARDED_SLOTS`. */
+/** Renders inside the caller's `<Protected level="guarded">` so `useThemeSlot` honours `THEME_GUARDED_SLOTS`. */
 function QuestionLayoutSwitch(props: LayoutSwitchProps): ReactElement {
   const slotLayout = useThemeSlot('question.layout');
   // The theme's spotlight stays in the session; Home's row is always the compact form.
@@ -273,7 +273,7 @@ function QuestionLayoutSwitch(props: LayoutSwitchProps): ReactElement {
   );
 }
 
-export interface QuestionAnswerFormProps {
+export interface QuestionAnswerFormOptions {
   readonly sessionId: SessionId;
   readonly scope: AnswerScope;
   readonly client: QuestionApiClient;
@@ -284,17 +284,29 @@ export interface QuestionAnswerFormProps {
   /** Home's form; absent in the session. */
   readonly compact?: CompactAnswerOptions | undefined;
   readonly onOutcome?: ((outcome: AnswerOutcome) => void) | undefined;
-  readonly testId?: string | undefined;
+}
+
+/** What the caller's `<section>` takes: the form's own handlers and names, and what goes inside it. */
+export interface QuestionAnswerForm {
+  readonly sectionProps: {
+    readonly ref: RefObject<HTMLElement | null>;
+    readonly onKeyDown: (event: KeyboardEvent<HTMLElement>) => void;
+    readonly 'aria-labelledby'?: string;
+    readonly 'aria-label'?: string;
+  };
+  readonly body: ReactElement;
 }
 
 /**
  * The pending questions of a turn or of a card, each with its reason, and the person's answers
  * to them: the session's panel and Home's row draw the same form. It reads the questions from
- * the question store; whoever mounts it keeps the session watched there.
+ * the question store; whoever mounts it keeps the session watched there. The caller draws the
+ * frame, a `<section>` inside `<Protected level="guarded">` (a decision surface, which the theme
+ * contract names by the file that draws it); null while the form has nothing to show.
  */
-export function QuestionAnswerForm(props: QuestionAnswerFormProps): ReactElement | null {
-  const { sessionId, scope, client, focusQuestionId = null, onFocusTaken, onOutcome, testId = 'answer-panel' } = props;
-  const compact = props.compact ?? null;
+export function useQuestionAnswerForm(options: QuestionAnswerFormOptions): QuestionAnswerForm | null {
+  const { sessionId, scope, client, focusQuestionId = null, onFocusTaken, onOutcome } = options;
+  const compact = options.compact ?? null;
   useI18n();
   const pictureHost = useAttachmentHost();
   const cardId = scope.kind === 'card' ? scope.cardId : null;
@@ -400,38 +412,33 @@ export function QuestionAnswerForm(props: QuestionAnswerFormProps): ReactElement
     compact.onClose();
   };
 
-  return (
-    <Protected level="guarded">
-      <section
-        ref={rootRef}
-        {...(compact === null ? { 'aria-labelledby': `${baseId}-heading` } : { 'aria-label': compact.label })}
-        data-testid={testId}
-        onKeyDown={onKeyDown}
-        className={compact === null
-          ? 'space-y-3 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2.5 text-xs'
-          : 'space-y-3 text-xs'}
-      >
-        <QuestionLayoutSwitch
-          baseId={baseId}
-          headingRef={headingRef}
-          pending={shown}
-          drafts={drafts}
-          busy={busy}
-          askMore={askMore}
-          cardId={cardId}
-          answerCount={answers.length}
-          waitsForAll={waitsForAll}
-          refusal={own}
-          refusedId={refusedId}
-          footRefusal={footRefusal}
-          pictureHost={pictureHost}
-          onDraftChange={setDraft}
-          onAskMoreChange={setAskMore}
-          onSend={send}
-          compact={compact}
-          hidden={pending.length - shown.length}
-        />
-      </section>
-    </Protected>
-  );
+  return {
+    sectionProps: {
+      ref: rootRef,
+      onKeyDown,
+      ...(compact === null ? { 'aria-labelledby': `${baseId}-heading` } : { 'aria-label': compact.label }),
+    },
+    body: (
+      <QuestionLayoutSwitch
+        baseId={baseId}
+        headingRef={headingRef}
+        pending={shown}
+        drafts={drafts}
+        busy={busy}
+        askMore={askMore}
+        cardId={cardId}
+        answerCount={answers.length}
+        waitsForAll={waitsForAll}
+        refusal={own}
+        refusedId={refusedId}
+        footRefusal={footRefusal}
+        pictureHost={pictureHost}
+        onDraftChange={setDraft}
+        onAskMoreChange={setAskMore}
+        onSend={send}
+        compact={compact}
+        hidden={pending.length - shown.length}
+      />
+    ),
+  };
 }

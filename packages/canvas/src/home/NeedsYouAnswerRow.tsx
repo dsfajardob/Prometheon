@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react';
 import { createQuestionApiClient, selectQuestionSession, useQuestionStore, useSessionStore } from '@prometheon/domain';
 import type { AttentionRow, EventStreamClient, QuestionApiClient } from '@prometheon/domain';
-import { Button, useI18n } from '@prometheon/ui';
+import { Button, Protected, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
-import { QuestionAnswerForm } from '../session/QuestionAnswerForm';
-import type { AnswerOutcome, AnswerScope } from '../session/QuestionAnswerForm';
+import { useQuestionAnswerForm } from '../session/QuestionAnswerForm';
+import type { AnswerOutcome, AnswerScope, CompactAnswerOptions } from '../session/QuestionAnswerForm';
 
 /** At most this many questions are answered on Home; the others in their session. */
 export const HOME_ANSWER_LIMIT = 3;
@@ -32,6 +32,29 @@ const ENDING_KEYS: Readonly<Record<Ending, MessageKey>> = {
   already: 'home.needsYou.answer.already',
   ended: 'home.needsYou.answer.ended',
 };
+
+interface CompactFormProps {
+  readonly sessionId: AttentionRow['session_id'];
+  readonly scope: AnswerScope;
+  readonly client: QuestionApiClient;
+  readonly compact: CompactAnswerOptions;
+  readonly onOutcome: (outcome: AnswerOutcome) => void;
+  readonly testId: string;
+}
+
+/** The row's form: the same decision surface as the session's, guarded the same way (D-099). */
+function CompactForm(props: CompactFormProps): ReactElement | null {
+  const { testId, ...options } = props;
+  const form = useQuestionAnswerForm(options);
+  if (form === null) return null;
+  return (
+    <Protected level="guarded">
+      <section {...form.sectionProps} data-testid={testId} className="space-y-3 text-xs">
+        {form.body}
+      </section>
+    </Protected>
+  );
+}
 
 interface OpenAnswerProps {
   readonly item: AttentionRow;
@@ -83,7 +106,7 @@ function OpenAnswer(props: OpenAnswerProps): ReactElement {
       ) : !loaded ? (
         <p role="status" className="text-xs text-muted-foreground">{t('home.needsYou.answer.loading')}</p>
       ) : (
-        <QuestionAnswerForm
+        <CompactForm
           sessionId={sessionId}
           scope={scope}
           client={client}

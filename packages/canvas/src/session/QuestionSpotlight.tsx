@@ -99,7 +99,7 @@ const SPOTLIGHT_CONTROL_CLASS =
 
 /**
  * Spotlight presentation of pending human-decision questions (`question.layout: spotlight`).
- * Renders inside `QuestionAnswerForm`'s guarded `<section data-testid="answer-panel">` so it keeps
+ * Renders inside the guarded `<section>` that `useQuestionAnswerForm`'s caller draws, so it keeps
  * the exact same handlers, test ids, accessibility roles, and `<Protected level="guarded">` scope.
  * The digits `1`-`9` are taken by that section for the question marked `data-question-id` that
  * holds the focus; the window keys below are for a theme that numbers the list (`list.hotkeys`).
