@@ -20,8 +20,6 @@ const FRAME_WIDTH = 380;
 /** The frame's tallest; less where the window has less room on the side it opens to. */
 const FRAME_MAX_HEIGHT = 420;
 const FRAME_STYLE: CSSProperties = { width: FRAME_WIDTH, top: 8, left: 8, maxHeight: FRAME_MAX_HEIGHT };
-/** Room under the badge below which the frame opens above it. */
-const FRAME_ROOM_BELOW = 280;
 /** Space kept between the frame and the badge, and between the frame and the window's edge. */
 const FRAME_GAP = 6, FRAME_EDGE = 8;
 
@@ -29,14 +27,15 @@ const FRAME_GAP = 6, FRAME_EDGE = 8;
 const keepInside = (event: SyntheticEvent): void => { event.stopPropagation(); };
 
 /**
- * Puts the frame under the badge and inside the window, above it when the room below is short;
- * it is never taller than the room on that side (it scrolls inside instead).
+ * Puts the frame under the badge and inside the window, above it when what it holds does not fit
+ * below and there is more room above; it is never taller than the room on that side (it scrolls
+ * inside instead).
  */
 function placeFrame(frame: HTMLElement | null, anchor: HTMLElement | null): void {
   if (frame === null || anchor === null) return;
   const rect = anchor.getBoundingClientRect();
   const roomBelow = window.innerHeight - rect.bottom - FRAME_GAP - FRAME_EDGE, roomAbove = rect.top - FRAME_GAP - FRAME_EDGE;
-  const below = roomBelow + FRAME_GAP + FRAME_EDGE >= FRAME_ROOM_BELOW || roomBelow >= roomAbove;
+  const below = roomBelow >= Math.min(FRAME_MAX_HEIGHT, frame.scrollHeight) || roomBelow >= roomAbove;
   frame.style.left = `${String(Math.max(FRAME_EDGE, Math.min(rect.left, window.innerWidth - FRAME_WIDTH - FRAME_EDGE)))}px`;
   frame.style.top = below ? `${String(rect.bottom + FRAME_GAP)}px` : '';
   frame.style.bottom = below ? '' : `${String(window.innerHeight - rect.top + FRAME_GAP)}px`;
@@ -61,9 +60,15 @@ function InsideNodeFrame(props: InsideNodeFrameProps): ReactElement {
   const frame = useRef<HTMLDivElement>(null);
   const flow = useStoreApi();
   // It follows the badge when the canvas pans or zooms, without a render of its own.
+  // And again when what it holds grows or shrinks (the lanes arrive, one opens).
   useLayoutEffect(() => {
-    placeFrame(frame.current, anchor.current);
-    return flow.subscribe((state, prev) => { if (state.transform !== prev.transform) placeFrame(frame.current, anchor.current); });
+    const place = (): void => { placeFrame(frame.current, anchor.current); };
+    place();
+    const content = frame.current?.firstElementChild ?? null;
+    const resized = typeof ResizeObserver === 'undefined' || content === null ? null : new ResizeObserver(place);
+    if (resized !== null && content !== null) resized.observe(content);
+    const unsubscribe = flow.subscribe((state, prev) => { if (state.transform !== prev.transform) place(); });
+    return (): void => { unsubscribe(); resized?.disconnect(); };
   }, [anchor, flow]);
   useEffect(() => { frame.current?.focus(); }, []);
   useEffect(() => {
