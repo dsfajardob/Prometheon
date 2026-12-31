@@ -141,6 +141,9 @@ struct Writer<'s> {
     carries_mark: bool,
     /// A layer drawn on `::before` already (a decoration's, or a picture at an opacity).
     before_taken: bool,
+    /// An earlier block of the part draws a background image (a gradient, a picture, a
+    /// pattern), which a solid background here must clear or it shows through.
+    image_below: bool,
 }
 
 impl Writer<'_> {
@@ -176,8 +179,10 @@ pub(super) fn part_rules(cx: &mut Cx<'_>) -> C<PartRules> {
         let entry = object(entry, "part style")?;
         let blocks = blocks(cx, part, spec, entry)?;
         let carries_mark = blocks.iter().any(|b| b.map.contains_key("mark"));
+        let mut image_below = false;
         for block in &blocks {
-            let mut w = block_rules(cx, part, spec, block, carries_mark)?;
+            let mut w = block_rules(cx, part, spec, block, carries_mark, image_below)?;
+            image_below |= block.map.get("background").is_some_and(Value::is_object);
             skipped.append(&mut w.skipped);
             pictures.append(&mut w.pictures);
             if w.isolate {
@@ -203,6 +208,7 @@ fn block_rules<'s>(
     spec: &'s PartSpec,
     block: &'s Block<'s>,
     carries_mark: bool,
+    image_below: bool,
 ) -> C<Writer<'s>> {
     let facet = match block.facet {
         Some((dimension, value)) => {
@@ -246,6 +252,7 @@ fn block_rules<'s>(
             .map
             .get("decoration")
             .is_some_and(|d| d.get("before").is_some()),
+        image_below,
     };
     for (key, v) in block.map {
         let path = format!("{}/{key}", block.path);
@@ -400,7 +407,14 @@ fn under_layer(w: &Writer<'_>, layer: &str) -> Rule {
 
 fn background(cx: &Cx<'_>, w: &mut Writer<'_>, v: &Value, path: &str) -> C<()> {
     match v {
-        Value::String(_) => w.rule.set("background-color", color_css(cx, v)?),
+        Value::String(_) => {
+            w.rule.set("background-color", color_css(cx, v)?);
+            // A solid fill means the box is that color: a gradient or picture an earlier block
+            // (the base, a variant) set stays on under `background-color` unless cleared.
+            if w.image_below {
+                w.rule.set("background-image", "none");
+            }
+        }
         Value::Object(map) if map.contains_key("image") => {
             let opacity = map.get("opacity").and_then(Value::as_f64).unwrap_or(1.0);
             if opacity >= 1.0 {
