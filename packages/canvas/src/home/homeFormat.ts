@@ -2,6 +2,7 @@ import type { Project, Session, SessionStatus, SessionTurn, TurnStatus } from '@
 import type { Last30DaysDayBucket } from '@prometheon/domain';
 import { formatNumber } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
+import { formatSessionStatusDotClass } from '../session/sessionFormatters';
 import { isTopSession } from './SessionsInside';
 
 /** A token count as one short figure: "1.2M", "3.4k", or the whole number under a thousand. */
@@ -12,30 +13,9 @@ export function formatCompactTokens(tokens: number, locale: Locale): string {
   return formatNumber(tokens, locale);
 }
 
-/** The color of a session's status light; it pulses only while the session runs. */
+/** The color of a session's status light, the one rule every list uses; it pulses only while the session runs. */
 export function getSessionStatusLightClass(status: SessionStatus): string {
-  switch (status) {
-    case 'NeedsYou':
-    case 'BlockedNeedsYou':
-      return 'bg-status-warning';
-    case 'Running':
-      return 'bg-status-success animate-pulse';
-    case 'Failed':
-      return 'bg-status-error';
-    case 'Paused':
-    case 'Pausing':
-    case 'BetweenRounds':
-      return 'bg-status-idle';
-    case 'Completed':
-      return 'bg-status-success';
-    case 'Stopped':
-    case 'Cancelled':
-      return 'bg-status-idle';
-    case 'StoppedAtLimit':
-      return 'bg-status-warning';
-    default:
-      return status satisfies never;
-  }
+  return `${formatSessionStatusDotClass(status)}${status === 'Running' ? ' animate-pulse' : ''}`;
 }
 
 /** Whether a turn is the one its session is on: the active turn, or one that runs or waits for you. */
