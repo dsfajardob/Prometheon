@@ -39,6 +39,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+/// What a test waits for in the session and its open gates.
+type Until<'a> = Box<dyn FnMut(&Session, &[OpenGate]) -> bool + 'a>;
 
 const WAIT: Duration = Duration::from_secs(90);
 /// The fake's texts (see its header).
@@ -1924,7 +1926,7 @@ async fn approving_one_card_while_another_is_built_leaves_nothing_waiting() -> T
             let items = all["items"].as_array().cloned().unwrap_or_default();
             Ok(items.into_iter().filter(|i| i["session_id"] == sid.as_str()).collect())
         };
-        let until = async |what: &str, mut done: Box<dyn FnMut(&Session, &[OpenGate]) -> bool + '_>| {
+        let until = async |what: &str, mut done: Until<'_>| {
             let start = Instant::now();
             loop {
                 let (s, g) = read().await?;

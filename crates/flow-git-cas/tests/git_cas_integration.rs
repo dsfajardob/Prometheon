@@ -475,7 +475,9 @@ async fn checkpoint_and_rollback_restores_exact_iteration_state() -> TestResult 
     let message = run_git_test(&wt, &["log", "-1", "--format=%B", &snap1.commit_sha]).await?;
     assert_eq!(
         message.trim(),
-        format!("Checkpoint: the work coder left uncommitted\n\nPrometheon-Checkpoint: {iter1_ref}")
+        format!(
+            "Checkpoint: the work coder left uncommitted\n\nPrometheon-Checkpoint: {iter1_ref}"
+        )
     );
     assert_eq!(flow_git_cas::checkpoint_ref(&message), Some(iter1_ref));
 

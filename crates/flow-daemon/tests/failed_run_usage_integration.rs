@@ -170,7 +170,7 @@ async fn a_failed_agent_counts_the_tokens_its_cli_reported() -> TestResult {
         let s = failed.ok_or_else(|| format!("the step never failed: {last}"))?;
         let turn = s.turns.first().ok_or("no turn")?;
         let agent = turn.agents.first().ok_or("no agent")?;
-        let reported = agent.reported_tokens.clone().ok_or("nothing reported")?;
+        let reported = agent.reported_tokens.ok_or("nothing reported")?;
         // Its first try and its repair try, 1,200 in and 340 out each.
         assert_eq!(reported.input_tokens, Some(2400), "{reported:?}");
         let pair = |t: &flow_contracts::TokenUsage| (t.input_tokens, t.output_tokens);

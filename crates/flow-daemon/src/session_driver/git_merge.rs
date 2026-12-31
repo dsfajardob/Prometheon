@@ -2064,7 +2064,8 @@ mod merge_tests {
 
     /// A flow step's head (the child's delivered commit, its tree unlike its parent's) is the
     /// step's work, never changes left uncommitted, in the workspace's folder (`commit_sha`) and
-    /// in another folder (its `folder_heads`); the same commit as an agent's checkpoint is.
+    /// in another folder (its `folder_heads`); the same commit as an agent's round checkpoint
+    /// (its message names the round's hidden ref) is.
     #[tokio::test]
     async fn a_flow_steps_head_is_delivered_work_not_leftovers() -> Res {
         let tmp = tempfile::TempDir::new()?;
@@ -2084,7 +2085,8 @@ mod merge_tests {
         let base = git(&repo, &["rev-parse", "HEAD"])?;
         std::fs::write(repo.join("hop.js"), "// hop\n")?;
         git(&repo, &["add", "-A"])?;
-        git(&repo, &["commit", "-q", "-m", "Hop"])?;
+        let checkpoint = flow_git_cas::checkpoint_message("refs/flows/r/game/iter_1");
+        git(&repo, &["commit", "-q", "-m", &checkpoint])?;
         let head = git(&repo, &["rev-parse", "HEAD"])?;
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
         for extra in [false, true] {
