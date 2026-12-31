@@ -732,8 +732,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   };
 
   const flowSteps = (session.launch_snapshot?.flow.subflow_nodes ?? []).filter((step) => turn.step_id != null && step.turn_id === turn.step_id && step.enabled !== false);
-  const turnIndex = session.turns.findIndex((item) => item.id === turn.id);
-  const progressAnchor = turnProgressAnchor(turnIndex, session.turns.length);
+  // How far the session got, beside a step that is under way; a finished or waiting-to-start step
+  // says nothing (its own status says it).
+  const progressAnchor = turn.status === 'Running' || turn.status === 'WaitingForYou'
+    ? turnProgressAnchor(session.turns.filter((item) => item.status === 'Done' || item.status === 'Skipped').length, session.turns.length)
+    : null;
 
   const hasStateAction =
     turn.status === 'Pending' ||
