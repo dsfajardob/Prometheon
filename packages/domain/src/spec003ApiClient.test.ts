@@ -38,6 +38,13 @@ describe('spec003ApiClient session estimates', () => {
     expect(() => parseSession({ ...makeSession({ id: 'ses_bad' }), appetite: 'huge' })).toThrow(/AppetiteChoice/);
   });
 
+  it('keeps when a session was archived or deleted, which Show archived and the session menu read', () => {
+    const parsed = parseSession({ ...makeSession({ id: 'ses_arch' }), archived_at_utc_ms: 7, deleted_at_utc_ms: null });
+    expect(parsed.archived_at_utc_ms).toBe(7);
+    expect(parsed.deleted_at_utc_ms).toBeNull();
+    expect('archived_at_utc_ms' in parseSession(makeSession({ id: 'ses_none' }))).toBe(false);
+  });
+
   it('reads the minutes of each appetite from both estimate answers, and leaves them out when absent', async () => {
     const policy = { small_minutes: 20, medium_minutes: 90, large_minutes: 300, overflow_ratio: 1.5 };
     const answers = [{ sizes: [], appetite_policy: policy }, { estimate: { duration_secs: { min: 0, max: 0 }, cards: {}, computed_at_utc_ms: 1 }, actuals: {}, appetite_policy: policy }, { sizes: [] }];

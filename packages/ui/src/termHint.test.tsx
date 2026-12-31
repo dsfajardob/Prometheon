@@ -4,6 +4,7 @@ import { GLOSSARY_TERMS } from './glossary';
 import type { GlossaryTermId } from './glossary';
 import { GlossaryNavigationProvider, TermHint } from './TermHint';
 import { placeFloating } from './floating';
+import { DrawerShell } from './DrawerShell';
 import { Tooltip, TooltipContent, TooltipTrigger } from './ShadcnOverlays';
 
 afterEach(() => {
@@ -61,6 +62,18 @@ describe('TermHint', () => {
     fireEvent.keyDown(label, { key: 'Escape' });
     expect(outer).not.toHaveBeenCalled();
     expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('closes a hovered hint with Escape and leaves the drawer it sits in open', () => {
+    const closeDrawer = vi.fn();
+    render(<DrawerShell title="Details" onClose={closeDrawer}><TermHint term="gate" /></DrawerShell>);
+    fireEvent.mouseEnter(screen.getByTestId('term-hint-gate'));
+    expect(screen.getByRole('tooltip')).not.toBeNull();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    expect(closeDrawer).not.toHaveBeenCalled();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(closeDrawer).toHaveBeenCalledTimes(1);
   });
 
   it('opens the matching Glossary entry from "Learn more"', () => {

@@ -99,6 +99,8 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
   // A project's records stay in its folder: only its place in the app goes.
   const removed = preview === null || target?.kind === 'project' ? [] : countLines(preview.removed, locale);
   const usedBy = preview?.used_by_flows ?? [];
+  // A project only leaves the app (its files and records stay): it is removed, not deleted.
+  const isProject = target?.kind === 'project';
 
   const close = (): void => {
     if (busy) return;
@@ -122,9 +124,11 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
         <Protected level="guarded" as="div">
         <AlertDialogContent testId="delete-impact-dialog">
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('deleteImpact.title', { name: target.name })}</AlertDialogTitle>
+            <AlertDialogTitle>{t(isProject ? 'deleteImpact.titleProject' : 'deleteImpact.title', { name: target.name })}</AlertDialogTitle>
             <AlertDialogDescription>{describe(target, t)}</AlertDialogDescription>
           </AlertDialogHeader>
+          {/* The body keeps the header's gutter: nothing in it touches the dialog's edge. */}
+          <div data-testid="delete-impact-body" className="flex min-h-0 flex-col gap-3 overflow-y-auto px-5 py-4 text-mid empty:hidden">
           {target.unsavedEdits === true && target.permanent !== true ? (
             <p data-testid="delete-impact-unsaved" className="text-xs text-status-warning">{t('deleteImpact.unsaved')}</p>
           ) : null}
@@ -132,7 +136,7 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
           {client !== null && current === null ? <p className="text-xs text-muted-foreground">{t('deleteImpact.checking')}</p> : null}
           {current?.error != null ? <p role="alert" className="text-xs text-status-error">{t('deleteImpact.readFailed', { error: current.error })}</p> : null}
           {preview !== null ? (
-            <div className="space-y-3 text-mid">
+            <div className="space-y-3">
               <section data-testid="delete-impact-removed" className="space-y-1">
                 <h3 className={HEADING}>{t('deleteImpact.removed')}</h3>
                 <ul className="space-y-0.5 tabular-nums text-foreground">
@@ -187,12 +191,13 @@ export function DeleteImpactDialog(props: DeleteImpactDialogProps): ReactElement
               {t(usedBy.length === 1 ? 'deleteImpact.usedBy.one' : 'deleteImpact.usedBy.other', { flows: usedBy.join(', ') })}
             </p>
           ) : null}
-          {failure !== null ? <p role="alert" className="text-xs text-status-error">{failure}</p> : null}
+          {failure !== null ? <p role="alert" data-testid="delete-impact-failure" className="text-xs text-status-error">{failure}</p> : null}
+          </div>
           <AlertDialogFooter>
             <Button variant="secondary" size="sm" testId="delete-impact-cancel" disabled={busy} onClick={close}>{t('ui.common.cancel')}</Button>
             {usedBy.length > 0 ? null : (
               <Button variant="destructive" size="sm" testId="delete-impact-confirm" disabled={busy} onClick={confirm}>
-                {busy ? t('deleteImpact.deleting') : t('retention.delete')}
+                {busy ? t(isProject ? 'home.projects.removing' : 'deleteImpact.deleting') : t(isProject ? 'home.projects.remove' : 'retention.delete')}
               </Button>
             )}
           </AlertDialogFooter>

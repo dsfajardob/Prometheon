@@ -48,6 +48,8 @@ export interface NavigationStoreState {
   readonly settingsSectionId: string | null;
   /** The Glossary term to show and focus; kept in the store only, never in the address. */
   readonly glossaryTermId: string | null;
+  /** Counts presses on the nav item of the page already open: a page with screens inside it goes back to its first. */
+  readonly pageReselectSeq: number;
   /** The sidebar as drawn: the person's choice, or folded to its rail while the window is narrow. */
   readonly sidebarCollapsed: boolean;
   /** The person's own choice, the one saved; a narrow window never writes it. */
@@ -60,6 +62,8 @@ export interface NavigationStoreState {
   readonly archivedShownIn: readonly ArchivedList[];
   readonly beforeLeaveGuard: ((proceed: () => void) => boolean) | null;
   readonly setActivePage: (page: AppPage) => void;
+  /** The open page's nav item pressed again (see `pageReselectSeq`). */
+  readonly reselectPage: () => void;
   readonly setBeforeLeaveGuard: (
     guard: ((proceed: () => void) => boolean) | null,
   ) => void;
@@ -209,8 +213,13 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     activeTurnId: readTurnQuery(),
     settingsSectionId: null,
     glossaryTermId: null,
+    pageReselectSeq: 0,
     ...sidebarFields(readSidebarPrefs(getLocalStorage())),
     beforeLeaveGuard: null,
+
+    reselectPage(): void {
+      set({ pageReselectSeq: get().pageReselectSeq + 1 });
+    },
 
     setBeforeLeaveGuard(guard: ((proceed: () => void) => boolean) | null): void {
       set({ beforeLeaveGuard: guard });

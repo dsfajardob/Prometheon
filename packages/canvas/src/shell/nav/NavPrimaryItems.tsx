@@ -9,7 +9,7 @@ import {
 } from '@prometheon/domain';
 import { part, useI18n } from '@prometheon/ui';
 import { preloadForAppPage } from '../../lazyRoutes';
-import { getNavPageMeta, navItemClassName, resolveNavLabelPlacement } from './navPageMeta';
+import { getNavPageMeta, goToNavPage, navItemClassName, resolveNavLabelPlacement } from './navPageMeta';
 import type { NavLabelPlacement, NavSectionProps } from './navPageMeta';
 
 // Isolated subscriber so 30 Hz run telemetry never re-renders the sidebar navigation shell.
@@ -73,15 +73,7 @@ export function NavPrimaryItems(props: NavPrimaryItemsProps): ReactElement {
             {...(!showLabel ? { 'aria-label': label } : {})}
             onPointerEnter={(): void => { preloadForAppPage(page); }}
             onFocus={(): void => { preloadForAppPage(page); }}
-            onClick={(): void => {
-              useNavigationStore.getState().setActivePage(page);
-              if (
-                page === 'home' &&
-                useNavigationStore.getState().activePage === 'home'
-              ) {
-                onOpenProject(null);
-              }
-            }}
+            onClick={(): void => { goToNavPage(page, onOpenProject); }}
             className={navItemClassName(props, isActive)}
             {...(isActive ? { 'aria-current': 'page' as const } : {})}
           >
@@ -97,17 +89,17 @@ export function NavPrimaryItems(props: NavPrimaryItemsProps): ReactElement {
                   className="absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-status-warning ring-2 ring-sidebar"
                 />
               ) : placement === 'under' ? (
-                <span
+                <span {...part('badge', { tone: 'warning' })}
                   data-testid="nav-home-attention-count"
                   aria-label={t('shell.sidebar.needYou', { count: attentionCount })}
-                  className="absolute top-1 right-1 rounded-full bg-status-warning/16 px-1 py-0.5 text-4xs leading-none font-medium tabular-nums text-status-warning"
+                  className="absolute top-1 right-1 rounded-full bg-status-warning/16 px-1 py-0.5 text-4xs leading-none font-medium tabular-nums text-foreground ring-1 ring-inset ring-status-warning/60"
                 >
                   {String(attentionCount)}
                 </span>
               ) : (
-                <span
+                <span {...part('badge', { tone: 'warning' })}
                   data-testid="nav-home-attention-count"
-                  className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-status-warning"
+                  className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-foreground ring-1 ring-inset ring-status-warning/60"
                 >
                   {String(attentionCount)}
                 </span>

@@ -323,7 +323,7 @@ function SharedFieldControls(props: SharedFieldControlsProps): ReactElement {
             onChange={(e): void => { setEnvDraft(e.currentTarget.value); if (envError !== null) setEnvError(null); }}
             onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); addEnvName(); } }}
           />
-          <Button variant="secondary" size="sm" testId={`override-env-add-${targetKey}`} onClick={addEnvName}><span>{t('agentDialogs.env.add')}</span></Button>
+          <Button variant="secondary" size="sm" disabled={envDraft.trim().length === 0} testId={`override-env-add-${targetKey}`} onClick={addEnvName}><span>{t('agentDialogs.env.add')}</span></Button>
         </div>
         {envError !== null ? <p className="text-2xs text-destructive">{envError}</p> : null}
         {envNames.length > 0 ? (

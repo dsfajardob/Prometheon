@@ -85,7 +85,7 @@ export type {
   TooltipProviderProps,
 } from './overlays/Tooltip';
 
-export { Toaster, clearToasts, dismissToast, toast } from './overlays/Toast';
+export { Toaster, bottomClearance, clearToasts, dismissToast, toast, useBottomClearance } from './overlays/Toast';
 export type {
   ToastAction,
   ToastApi,

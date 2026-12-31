@@ -1993,6 +1993,9 @@ export function parseSession(
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
     ...(rec['round_team'] !== undefined ? { round_team: rec['round_team'] === null ? null : parseRoundTeam(rec['round_team'], `${field}.round_team`) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
+    // Kept, or Show archived lists nothing and an archived session's menu still offers Archive.
+    ...(rec['archived_at_utc_ms'] !== undefined ? { archived_at_utc_ms: expectNullableNumber(rec['archived_at_utc_ms'], `${field}.archived_at_utc_ms`) } : {}),
+    ...(rec['deleted_at_utc_ms'] !== undefined ? { deleted_at_utc_ms: expectNullableNumber(rec['deleted_at_utc_ms'], `${field}.deleted_at_utc_ms`) } : {}),
     ...(rec['launch_snapshot'] !== undefined && rec['launch_snapshot'] !== null ? parseLaunchSnapshot(rec['launch_snapshot'], `${field}.launch_snapshot`) : {}),
     ...(rec['active_nodes'] != null ? { active_nodes: expectArray(rec['active_nodes'], `${field}.active_nodes`).map((n, i) => parseActiveNodeState(n, `${field}.active_nodes[${String(i)}]`)) } : {}),
     // Why each failed card failed, filled on the read.

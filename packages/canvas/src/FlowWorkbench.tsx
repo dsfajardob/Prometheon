@@ -894,7 +894,9 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [createAgentRequestSeq, setCreateAgentRequestSeq] = useState<number>(0);
   useEffect(() => {
     return useNavigationStore.subscribe((state, prevState) => {
-      if (prevState.activePage === 'flows' && state.activePage !== 'flows') {
+      // Left, or its nav item pressed again from inside a flow: Flows opens on its list.
+      const flowsReselected = state.activePage === 'flows' && state.pageReselectSeq !== prevState.pageReselectSeq;
+      if ((prevState.activePage === 'flows' && state.activePage !== 'flows') || flowsReselected) {
         setFlowsSubView('directory');
         setFlowsStartWith(null);
       }

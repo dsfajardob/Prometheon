@@ -5,7 +5,7 @@ import {
   describeIdentitySource, differingFolders, folderIdentityState, formatGitIdentity, identityState, useSessionStore,
 } from '@prometheon/domain';
 import type { GitDeliveryApiClient, GitIdentityBlocker } from '@prometheon/domain';
-import { Badge, Button, Icon, Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent, part, useI18n } from '@prometheon/ui';
+import { Badge, Button, Icon, Popover, PopoverContent, PopoverTrigger, Tooltip, TooltipContent, copyText, part, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 
 /** Commands shown as selectable text with a Copy button; the app never runs them. */
@@ -16,7 +16,7 @@ export function CopyCommands(props: { readonly commands: readonly string[]; read
       {props.commands.map((cmd) => (
         <li key={cmd} className="flex items-center gap-1.5">
           <code {...part('code')} className="min-w-0 flex-1 select-all truncate rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground" title={cmd}>{cmd}</code>
-          <Button variant="ghost" size="xs" ariaLabel={t('settings.storage.copyLabel', { label: cmd })} onClick={(): void => { void navigator.clipboard?.writeText(cmd).catch((): void => undefined); }}>{t('settings.storage.copy')}</Button>
+          <Button variant="ghost" size="xs" ariaLabel={t('settings.storage.copyLabel', { label: cmd })} onClick={(): void => { void copyText(cmd); }}>{t('settings.storage.copy')}</Button>
         </li>
       ))}
     </ul>

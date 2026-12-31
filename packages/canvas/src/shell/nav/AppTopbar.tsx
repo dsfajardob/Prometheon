@@ -18,7 +18,7 @@ import { NavAgentLibrary, NavFlows, NavShowArchived } from './NavFlows';
 import { NavFooterActions } from './NavFooterActions';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { NavProjects, useOpenProject, useProjectTriggers } from './NavProjects';
-import { getNavPageMeta } from './navPageMeta';
+import { getNavPageMeta, goToNavPage } from './navPageMeta';
 import { moveRovingFocus } from './rovingFocus';
 import { usePluginPageDialog } from './usePluginPageDialog';
 import { useStopEverything } from './useStopEverything';
@@ -139,10 +139,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
         key: `page:${page}`, kind: 'page', label: t(meta.label), testId: meta.testId,
         icon: meta.icon, isActive: activePage === page, attentionCount: page === 'home' ? attentionCount : 0,
         isWatch: page === 'watch',
-        onSelect: (): void => {
-          useNavigationStore.getState().setActivePage(page);
-          if (page === 'home' && useNavigationStore.getState().activePage === 'home') openProject(null);
-        },
+        onSelect: (): void => { goToNavPage(page, openProject); },
       };
     }),
     ...pluginPages.pages.map(({ entry, surface }): TopbarPlace => ({
@@ -238,7 +235,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
       {place.icon}
       <span className="min-w-0 flex-1 truncate">{place.label}</span>
       {place.attentionCount > 0 ? (
-        <span data-testid="nav-home-attention-count" className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-status-warning">
+        <span {...part('badge', { tone: 'warning' })} data-testid="nav-home-attention-count" className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-foreground ring-1 ring-inset ring-status-warning/60">
           {String(place.attentionCount)}
         </span>
       ) : null}
@@ -296,7 +293,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
               {place.icon}
               <span>{place.label}</span>
               {place.attentionCount > 0 ? (
-                <span data-testid="nav-home-attention-count" className="rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-status-warning">
+                <span {...part('badge', { tone: 'warning' })} data-testid="nav-home-attention-count" className="rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-foreground ring-1 ring-inset ring-status-warning/60">
                   {String(place.attentionCount)}
                 </span>
               ) : null}

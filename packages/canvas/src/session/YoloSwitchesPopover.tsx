@@ -53,7 +53,7 @@ export function YoloSwitchesPopover(props: YoloSwitchesPopoverProps): ReactEleme
         <Icon name="zap" className="size-3.5" />
         {tr(flowDefaults ? 'yolo.onFlowDefaults' : enabled ? 'yolo.on' : 'yolo.off')}
       </PopoverTrigger>
-      <PopoverContent align={openUp ? 'start' : 'end'} testId={`${testId}-popover`} className={openUp ? 'top-auto! bottom-full! mt-0! mb-1.5 w-[20rem] p-3' : 'w-[20rem] p-3'}>
+      <PopoverContent side={openUp ? 'above' : 'below'} align={openUp ? 'start' : 'end'} testId={`${testId}-popover`} className="w-[20rem] p-3">
         <div className="flex flex-col gap-2.5">
           <p className="text-xs text-muted-foreground">
             <span className="font-medium text-popover-foreground"><TermHint term="yolo" side="start" /></span>{' · '}{tr('yolo.intro')}

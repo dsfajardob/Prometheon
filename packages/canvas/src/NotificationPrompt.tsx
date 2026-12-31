@@ -10,7 +10,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AppSettingsState, NotificationPort } from '@prometheon/domain';
-import { Button, Protected, part, useI18n } from '@prometheon/ui';
+import { Button, Protected, part, useBottomClearance, useI18n } from '@prometheon/ui';
 
 /** How long a session must have run, seen from this page, before the question is asked. */
 export const NOTIFICATION_PROMPT_DELAY_MS = 60_000;
@@ -65,6 +65,8 @@ export function NotificationPrompt(props: NotificationPromptProps): ReactElement
   }, [running, due]);
 
   const { t } = useI18n();
+  // Above the dock: at the window's corner it would sit on the dock's Quick create button.
+  const bottom = useBottomClearance();
   const shown = due && !answered && !enabled && notifier.permission() === 'default' && !askedBefore();
   const answer = (): void => { rememberAnswer(); setAnswered(true); };
   const notNow = answer;
@@ -83,7 +85,7 @@ export function NotificationPrompt(props: NotificationPromptProps): ReactElement
   return (
     // Always mounted, so a screen reader announces the question politely when it appears.
     <Protected level="guarded">
-    <div role="status" className="pointer-events-none fixed right-4 bottom-4 z-40" data-testid="notification-prompt-region">
+    <div role="status" className="pointer-events-none fixed right-4 bottom-4 z-40" style={{ bottom }} data-testid="notification-prompt-region">
       {shown ? (
         <div
           {...part('popover', { state: 'open' })}

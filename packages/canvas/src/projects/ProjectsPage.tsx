@@ -70,6 +70,7 @@ import { resolveApiBaseUrl } from '../origin';
 import { formatSessionStand } from '../session/sessionFormatters';
 import { FolderUnavailableNote } from '../workspace/FolderUnavailableNote';
 import { ProjectWorkspaceView } from '../workspace/ProjectWorkspaceView';
+import { ProjectRemoveDialog } from '../workspace/ProjectRemoveDialog';
 import { getPrimaryFolder, sortProjectsByRecency } from '../workspace/shared';
 
 export interface ProjectsPageProps {
@@ -166,6 +167,7 @@ export function ProjectsPage(props: ProjectsPageProps): ReactElement {
   const [savingProject, setSavingProject] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [deletingProjectId, setDeletingProjectId] = useState<ProjectId | null>(null);
+  const [removingProject, setRemovingProject] = useState<Project | null>(null);
 
   const activeProject = useMemo(
     () => (activeProjectId === null ? null : (projects.find((p) => p.id === activeProjectId) ?? null)),
@@ -595,7 +597,7 @@ export function ProjectsPage(props: ProjectsPageProps): ReactElement {
                           disabled={isDeleting}
                           testId={`projects-directory-menu-remove-${project.id}`}
                           onSelect={(): void => {
-                            void handleDeleteProject(project.id);
+                            setRemovingProject(project);
                           }}
                         >
                           <span>
@@ -677,6 +679,13 @@ export function ProjectsPage(props: ProjectsPageProps): ReactElement {
               })}
             </div>
           )}
+          <ProjectRemoveDialog
+            project={removingProject}
+            onClose={(): void => { setRemovingProject(null); }}
+            onRemove={(branches): Promise<boolean> =>
+              removingProject === null ? Promise.resolve(false) : handleDeleteProject(removingProject.id, branches)}
+            onRestored={(): Promise<unknown> => useProjectStore.getState().loadProjects(spec002Client)}
+          />
         </PageContainer>
       </div>
     </div>

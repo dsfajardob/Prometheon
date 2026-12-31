@@ -167,10 +167,11 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
         </div>
         {filtersOpen ? (
           <div className="flex flex-wrap gap-3" aria-label={t('dashboard.filters')}>
+            {/* The "Not reported" part of a recut has no key to filter by: it would read as "Any". */}
             {FILTERS.map((f) => (
               <NativeSelect key={f.field} id={`dashboard-filter-${f.cut}`} label={t(f.label)} value={params[f.field] ?? ''}
                 disabled={options === null}
-                options={[{ value: '', label: t(f.any) }, ...(options?.[f.cut] ?? []).map((r) => ({ value: r.key, label: r.label }))]}
+                options={[{ value: '', label: t(f.any) }, ...(options?.[f.cut] ?? []).filter((r) => r.key !== '').map((r) => ({ value: r.key, label: r.label }))]}
                 onChange={(v) => { set({ [f.field]: v || null }); }} />
             ))}
           </div>
