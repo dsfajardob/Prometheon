@@ -634,8 +634,11 @@ async fn code_adviser_stops_yolo_and_unreadable_last_adviser_or_failed_read_spen
         );
 
         let pool = store.db().pool();
-        let saved: Vec<(String, String, String)> =
-            sqlx::query_as("SELECT run_id, node_id, outputs_json FROM node_runs")
+        // Each node has a row per iteration (0 is the pending one, `{}`). The rows are put back
+        // by iteration: put back by node, the latest row holds `{}` for a moment, and the YOLO
+        // pass the first PATCH woke can read that as an adviser with no verdict (a rejection).
+        let saved: Vec<(String, String, i64, String)> =
+            sqlx::query_as("SELECT run_id, node_id, iteration, outputs_json FROM node_runs")
                 .fetch_all(pool)
                 .await?;
         sqlx::query("UPDATE node_runs SET outputs_json = '{bad'")
@@ -662,13 +665,15 @@ async fn code_adviser_stops_yolo_and_unreadable_last_adviser_or_failed_read_spen
             card(&held, k)
                 .is_ok_and(|c| c.sent_back_count == 0 && c.column == BoardColumn::HumanReview)
         }));
-        for (rid, nid, out) in saved {
+        for (rid, nid, iteration, out) in saved {
             sqlx::query(
-                "UPDATE node_runs SET outputs_json = ?1 WHERE run_id = ?2 AND node_id = ?3",
+                "UPDATE node_runs SET outputs_json = ?1
+                 WHERE run_id = ?2 AND node_id = ?3 AND iteration = ?4",
             )
             .bind(out)
             .bind(rid)
             .bind(nid)
+            .bind(iteration)
             .execute(pool)
             .await?;
         }
