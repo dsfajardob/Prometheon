@@ -128,6 +128,26 @@ describe('@prometheon/inspectors CodeNodeInspector (1440x900 baseline)', () => {
     );
   });
 
+  it('keeps the environment Add button off until a name is typed, so it never does nothing', () => {
+    const onUpdateNode = vi.fn<(updated: FlowNode) => void>();
+    render(
+      <CodeNodeInspector node={makeCodeNode()} runtime={undefined} logs={[]} apiBaseUrl="http://127.0.0.1:4310" onClose={vi.fn()} onUpdateNode={onUpdateNode} />,
+    );
+    const add = screen.getByTestId<HTMLButtonElement>('code-node-env-add-button');
+    const input = screen.getByTestId('code-node-env-name-input');
+    expect(add.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: '   ' } });
+    expect(add.disabled).toBe(true);
+    fireEvent.change(input, { target: { value: 'MY_FLAG' } });
+    expect(add.disabled).toBe(false);
+    fireEvent.click(add);
+    expect(onUpdateNode).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: { Code: expect.objectContaining({ env_names: ['CI', 'MY_FLAG'] }) } }),
+    );
+    // The field empties after the add, and the button goes quiet again.
+    expect(add.disabled).toBe(true);
+  });
+
   it('shows unreviewed lock banner and approves code on "I have read this code, enable"', async () => {
     const onMarkCodeNodeReviewed = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
     const onUpdateNode = vi.fn<(updated: FlowNode) => void>();

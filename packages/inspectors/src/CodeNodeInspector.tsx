@@ -358,7 +358,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
                 onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); handleAddEnvName(); } }}
                 placeholder={t('codeInspector.env.placeholder')} className={cn(FIELD_CLASS, 'flex-1 font-mono')}
               />
-              <Button variant="secondary" size="sm" testId="code-node-env-add-button" onClick={handleAddEnvName}><Icon name="plus" className="h-3 w-3" aria-hidden="true" />{t('codeInspector.env.add')}</Button>
+              <Button variant="secondary" size="sm" disabled={envDraft.trim().length === 0} testId="code-node-env-add-button" onClick={handleAddEnvName}><Icon name="plus" className="h-3 w-3" aria-hidden="true" />{t('codeInspector.env.add')}</Button>
             </div>
             {envError !== null ? <p role="alert" data-testid="code-node-env-error" className="text-2xs text-status-error">{envError}</p> : null}
             {envNames.length === 0 ? <p className="text-2xs text-muted-foreground">{t('codeInspector.env.none')}</p> : (

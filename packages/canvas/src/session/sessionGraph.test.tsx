@@ -439,6 +439,31 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     );
   });
 
+  it('offers agent chips only to choose between a step\'s agents: a lone agent is named, never a chip that does nothing', () => {
+    const lone = makeSession({
+      id: 'ses_lone', turns: [makeTurn({ id: 'trn_doc', session_id: 'ses_lone', title: 'Docs', status: 'Done', agents: [makeExec({ agent_id: 'agt_doc', agent_name: 'Doc Writer', status: 'Done' })] })],
+    });
+    render(<GraphHarness session={lone} />);
+    const strip = screen.getByTestId('graph-inspector-strip');
+    expect(within(strip).queryByTestId('graph-inspector-agent-chip-agt_doc')).toBeNull();
+    expect(within(strip).queryAllByRole('button', { name: 'Doc Writer' })).toHaveLength(0);
+    expect(screen.getByTestId('graph-agent-detail-panel').textContent).toContain('Doc Writer');
+    cleanup();
+
+    const pair = makeSession({
+      id: 'ses_pair', turns: [makeTurn({ id: 'trn_pair', session_id: 'ses_pair', title: 'Build', status: 'Done', agents: [
+        makeExec({ agent_id: 'agt_doc', agent_name: 'Doc Writer', status: 'Done', model_label: 'model-doc' }),
+        makeExec({ agent_id: 'agt_dev', agent_name: 'Developer', status: 'Done', model_label: 'model-dev' }),
+      ] })],
+    });
+    render(<GraphHarness session={pair} />);
+    expect(screen.getByRole('group', { name: 'Agents' })).toBeDefined();
+    expect(screen.getByTestId('graph-inspector-agent-chip-agt_doc').getAttribute('aria-pressed')).toBe('true');
+    fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_dev'));
+    expect(screen.getByTestId('graph-inspector-agent-chip-agt_dev').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('graph-agent-detail-panel').textContent).toContain('model-dev');
+  });
+
   it('supports Round & Turn filter pills, heat overlay, talk-line toggle, Tidy reset, Follow/Fit controls, and Graph/List switch', () => {
     const session = makeStarterCalcSession();
     render(<GraphHarness session={session} />);

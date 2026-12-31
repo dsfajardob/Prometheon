@@ -490,6 +490,32 @@ export function formatAssetKindLabel(kind: AssetKind): string {
   return tr(ASSET_KIND_KEYS[kind]);
 }
 
+/**
+ * What a kept file is, in one plain word: its kind, or for a file the app cannot read (Binary)
+ * the type its name says ("Aseprite file", "PSD file"; "File" without an extension).
+ */
+export function formatAssetTypeWord(kind: AssetKind, filename: string): string {
+  if (kind !== 'Binary') return formatAssetKindLabel(kind);
+  const dot = filename.lastIndexOf('.');
+  const ext = dot > 0 ? filename.slice(dot + 1) : '';
+  if (ext.length === 0 || !/^[a-z0-9]+$/i.test(ext)) return tr('assets.kind.file');
+  const type = ext.length <= 4 ? ext.toUpperCase() : `${ext.charAt(0).toUpperCase()}${ext.slice(1).toLowerCase()}`;
+  return tr('assets.kind.fileOfType', { type });
+}
+
+/** A kept file's path cut for a one-line title: its first folder, the folders between and its name. */
+export function assetPathParts(path: string): { readonly head: string; readonly middle: string; readonly name: string } {
+  const parts = path.split(/[\\/]/).filter((p) => p.length > 0);
+  const name = parts.pop() ?? path;
+  return { head: parts[0] ?? '', middle: parts.slice(1).join('/'), name };
+}
+
+/** Small pictures (pixel art, icons) are drawn with hard pixels; larger ones are smoothed. */
+export function isSmallPicture(measures: AssetMeasures | null | undefined): boolean {
+  const { width_px: width, height_px: height } = measures ?? {};
+  return typeof width === 'number' && typeof height === 'number' && width > 0 && height > 0 && Math.max(width, height) <= 256;
+}
+
 /** What the app read from a kept file: "1024 × 512", "0:12", "12 files"; null when nothing is known. */
 export function formatAssetMeasures(measures: AssetMeasures | null | undefined): string | null {
   const parts: string[] = [];
@@ -824,7 +850,7 @@ export function formatSummaryAgentUsage(a: SummaryAgentUsage): string {
 /** Kind, size, measures and, when there are earlier ones, the version: one line in `tabular-nums`. */
 export function assetFacts(record: AssetCatalogRecord): string {
   const parts = [
-    formatAssetKindLabel(record.file.kind),
+    formatAssetTypeWord(record.file.kind, record.file.filename),
     formatByteSize(record.file.size_bytes),
     formatAssetMeasures(record.measures),
     record.version > 1 ? tr('assetDetail.version', { n: record.version }) : null,
