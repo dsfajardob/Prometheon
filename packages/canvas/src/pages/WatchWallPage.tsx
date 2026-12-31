@@ -8,13 +8,15 @@ import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { LimitRing } from '@prometheon/nodes';
 import { Button, DrawerLayer, Icon, IdenticonAvatar, PageContainer, PageHeader, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, UseI18nResult } from '@prometheon/ui';
-import { formatLastAction, formatLiveElapsed, formatLiveStateLabel } from '../session/sessionFormatters';
+import { agentStateWord } from '../home/runningLine';
+import { formatLastAction, formatLiveElapsed } from '../session/sessionFormatters';
 import { SubagentBadge } from '../session/subagents/SubagentBadge';
 import { useLiveClock } from '../session/useLiveClock';
 
 const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
 
 type LiveActivityView = NonNullable<InvocationInspectorDrawerProps['live']>;
+type Translate = UseI18nResult['t'];
 
 /** The dot of a state: stuck is an error, waiting for the person a warning; only work pulses. */
 function stateDot(state: LiveWorkerState | null | undefined): string {
@@ -28,9 +30,9 @@ function stateDot(state: LiveWorkerState | null | undefined): string {
 }
 
 /** What the inspector shows of an agent at work, from the wall's own live picture of it. */
-export function wallLiveView(agent: WatchActiveInvocation, live: WatchLive | undefined, now: number): LiveActivityView {
+export function wallLiveView(agent: WatchActiveInvocation, live: WatchLive | undefined, now: number, t: Translate): LiveActivityView {
   return {
-    stateLabel: agent.state == null ? null : formatLiveStateLabel(agent.state),
+    stateLabel: agentStateWord(agent, now, t),
     state: agent.state ?? null,
     elapsedLabel: formatLiveElapsed(Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms)),
     tokens: live?.tokens ?? null,
@@ -44,8 +46,6 @@ export function wallLiveView(agent: WatchActiveInvocation, live: WatchLive | und
     cardCode: agent.active_card_code ?? null,
   };
 }
-
-type Translate = UseI18nResult['t'];
 
 const LIMIT_WORDS: Readonly<Record<LiveLimitKind, MessageKey>> = {
   time: 'watch.limit.time', turns: 'watch.limit.turns', questions: 'watch.limit.questions', plan_window: 'watch.limit.plan_window',
@@ -141,7 +141,7 @@ function WallTile(props: {
       </div>
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span aria-hidden="true" data-testid={`wall-dot-${id}`} className={`size-2 shrink-0 rounded-full ${stateDot(agent.state)}`} />
-        <span className="truncate">{agent.state == null ? t('watch.working') : formatLiveStateLabel(agent.state)}</span>
+        <span data-testid={`wall-state-${id}`} className="truncate">{agentStateWord(agent, now, t)}</span>
         {counts !== null ? <SubagentBadge counts={counts} name={agent.agent_name} testId={`wall-subagents-${id}`} bare className="shrink-0" /> : null}
         <span className="ml-auto tabular-nums">{formatLiveElapsed(elapsed)}</span>
       </div>
@@ -330,7 +330,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
                     <IdenticonAvatar seed={agent.running.agent_id} name={agent.agent_name} size={16} />
                     <span className="truncate font-medium">{agent.agent_name}</span>
                     <span className="truncate text-muted-foreground">{agent.session_title}</span>
-                    <span className="ml-auto truncate text-muted-foreground">{agent.state == null ? t('watch.working') : formatLiveStateLabel(agent.state)}</span>
+                    <span className="ml-auto truncate text-muted-foreground">{agentStateWord(agent, now, t)}</span>
                     <span className="tabular-nums text-muted-foreground">{formatLiveElapsed(Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms))}</span>
                   </button>
                 </li>
@@ -350,7 +350,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
               onInspectInvocation={setInspected}
               // While the agent works its record is not written yet: the inspector shows the
               // wall's live picture of it. Once it ended, it reads the record.
-              live={inspectedAgent === undefined ? undefined : wallLiveView(inspectedAgent, inspectedLive, now)}
+              live={inspectedAgent === undefined ? undefined : wallLiveView(inspectedAgent, inspectedLive, now, t)}
               onClose={(): void => { setInspected(null); }}
             />
           </Suspense>

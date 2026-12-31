@@ -126,6 +126,7 @@ import { createShellPluginRegistry } from './shellRegistry';
 import type { GlobalCommandPaletteProps, PaletteEntry } from './search/GlobalCommandPalette';
 import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
 import { openNextNeedsYou, useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/appShortcuts';
+import { useThisSessionCommands } from './search/sessionCommands';
 import { daemonAgentAvatarUrls } from './agentAvatarUrls';
 import type { NewSessionModalProps } from './session/NewSessionModal';
 import type { SessionWorkspaceProps } from './session/SessionWorkspace';
@@ -608,8 +609,10 @@ function ConnectedSessionWorkspace(
 }
 
 interface ConnectedGlobalCommandPaletteProps
-  extends Omit<GlobalCommandPaletteProps, 'needsYou' | 'entries'> {
+  extends Omit<GlobalCommandPaletteProps, 'needsYou' | 'entries' | 'thisSession'> {
   readonly flowTemplates: readonly FlowGraph[];
+  readonly createdFlows: readonly FlowGraph[];
+  readonly registry: PluginRegistry;
   readonly onUseFlowTemplate: (template: FlowGraph) => void;
 }
 
@@ -626,7 +629,8 @@ function ConnectedGlobalCommandPalette(
 function MountedGlobalCommandPalette(
   props: ConnectedGlobalCommandPaletteProps,
 ): ReactElement {
-  const { flowTemplates, onUseFlowTemplate, onGoTo, ...paletteProps } = props;
+  const { flowTemplates, createdFlows, registry, onUseFlowTemplate, onGoTo, ...paletteProps } = props;
+  const thisSession = useThisSessionCommands({ open: paletteProps.open, registry, flowTemplates, createdFlows, mergeFlows: mergeKnownFlows });
   const needsYou = useAttentionStore((state) => state.items);
   const rosterHarnesses = useAgentRosterStore((state) => state.harnesses);
   const { locale } = useI18n();
@@ -673,6 +677,7 @@ function MountedGlobalCommandPalette(
         needsYou={needsYou}
         onGoTo={onGoTo}
         entries={paletteEntries}
+        thisSession={thisSession}
       />
     </Suspense>
   );
@@ -2027,6 +2032,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             search={paletteSearch}
             settingsSections={settingsSections}
             flowTemplates={flowTemplates}
+            createdFlows={createdFlows}
+            registry={resolvedRegistry}
             onUseFlowTemplate={handleUseFlowTemplate}
             onGoTo={setActivePage}
             onStartSession={effectiveOpenNewSessionModal}

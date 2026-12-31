@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { EphemeralEvent, WatchActiveInvocation, WatchActiveResponse } from '@prometheon/contracts';
 import type { DurableEventFrame, EventStreamListener } from './eventStreamClient';
 import { parseWatchActiveResponse } from './spec003ApiClient';
-import { WATCH_TAIL_LINE_CHARS, WATCH_WALL_MAX_TILES, createWatchWallStore, tailOf } from './watchWallStore';
+import { WATCH_TAIL_LINE_CHARS, WATCH_WALL_MAX_TILES, createWatchWallStore, orderWall, tailOf } from './watchWallStore';
 import type { WatchWallStream } from './watchWallStore';
 
 const agent = (n: number, session: string): WatchActiveInvocation => ({
@@ -63,6 +63,45 @@ describe('watch wall store (WALL-01, WALL fix round)', () => {
     expect(stream.open.size).toBe(0);
     expect(stream.global).toEqual([]);
     expect(store.getState().agents).toEqual([]);
+  });
+
+  it('gives an agent waiting for an answer a tile before a working one, and moves no tile on a state frame alone', async () => {
+    vi.useFakeTimers();
+    const ids = (list: readonly WatchActiveInvocation[]): string[] => list.map((a) => a.running.invocation_id);
+    const inv = (n: number): string => `inv_${String(n).padStart(2, '0')}`;
+    const waiting = (a: WatchActiveInvocation): WatchActiveInvocation => ({ ...a, state: { kind: 'waiting_answer' } });
+    // 13 agents; the newest one waits for an answer.
+    let list = Array.from({ length: 13 }, (_, i) => (i === 12 ? waiting(agent(i, 'ses_a')) : agent(i, 'ses_a')));
+    const getWatchActive = vi.fn(() => answer(list));
+    const stream = fakeStream();
+    const store = createWatchWallStore();
+    store.getState().start({ getWatchActive }, stream);
+    await vi.advanceTimersByTimeAsync(0);
+    const tiles = [...Array.from({ length: 11 }, (_, i) => inv(i)), inv(12)];
+    expect(ids(store.getState().tiles)).toEqual(tiles);
+    expect(ids(store.getState().overflow)).toEqual([inv(11)]);
+    expect([...stream.open.keys()].sort()).toEqual(tiles);
+
+    // A tile starts waiting and the waiting one works again: their frames move no tile.
+    stream.open.get(inv(3))?.onEphemeral?.(ephemeral(inv(3), { type: 'progress', elapsed_ms: 2_000, state: { kind: 'waiting_answer' } }));
+    stream.open.get(inv(12))?.onEphemeral?.(ephemeral(inv(12), { type: 'progress', elapsed_ms: 2_000, state: { kind: 'writing' } }));
+    await vi.advanceTimersByTimeAsync(16);
+    expect(ids(store.getState().tiles)).toEqual(tiles);
+    expect(store.getState().tiles[3]?.state).toEqual({ kind: 'waiting_answer' });
+    expect(getWatchActive).toHaveBeenCalledTimes(1);
+
+    // A question put to the person reads the list again: the agent below the tiles that now waits
+    // takes the tile of the newest working one; among equals the order is by start.
+    list = list.map((a, i) => (i === 3 || i === 11 ? waiting(a) : i === 12 ? { ...a, state: { kind: 'writing' } } : a));
+    stream.global[0]?.onAttention?.({ seq: 0, ts_utc_ms: 1, attention: { items: [], notices: [], activity: [] } });
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getWatchActive).toHaveBeenCalledTimes(2);
+    expect(ids(store.getState().tiles)).toEqual(Array.from({ length: 12 }, (_, i) => inv(i)));
+    expect(ids(store.getState().overflow)).toEqual([inv(12)]);
+    expect(stream.open.has(inv(11)) && !stream.open.has(inv(12))).toBe(true);
+    // More waiting agents than tiles: the oldest waiting ones are the tiles.
+    const crowd = Array.from({ length: 14 }, (_, i) => waiting(agent(13 - i, 'ses_a')));
+    expect(ids(orderWall(crowd, 3))).toEqual(Array.from({ length: 14 }, (_, i) => inv(i)));
   });
 
   it('reads at most once a second with one read waiting, and an ended agent never comes back', async () => {
