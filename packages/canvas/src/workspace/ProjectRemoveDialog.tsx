@@ -1,12 +1,35 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
-import type { ChosenBranch, Project } from '@prometheon/contracts';
-import { createRetentionApiClient, createSpec002ApiClient, useProjectStore } from '@prometheon/domain';
+import type { ChosenBranch, Project, Session } from '@prometheon/contracts';
+import { createRetentionApiClient, createSpec002ApiClient, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { RetentionApiClient } from '@prometheon/domain';
 import { getLocale, toast, translate } from '@prometheon/ui';
-import type { MessageKey } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
-import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
+import { DeleteImpactDialog, DeleteRefusal } from '../settings/DeleteImpactDialog';
+
+/** The run the daemon names when it refuses to remove a project that still has one going; `null` for any other refusal. */
+export function activeRunOf(message: string): string | null {
+  return /\bactive run \('([^'\s]+)'\)/.exec(message)?.[1] ?? null;
+}
+
+/**
+ * A removal refused because a run is still going, in plain words: the session running it by name
+ * with "Open the session" when the app knows it, the daemon's own words (with the run's id) only
+ * under Details. Any other refusal is said as the daemon said it.
+ */
+export function removalRefusal(message: string, sessions: readonly Pick<Session, 'id' | 'title' | 'linked_run_id'>[], openSession: (sessionId: string) => void): Error {
+  const runId = activeRunOf(message);
+  if (runId === null) return new Error(message);
+  const say = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+  const session = sessions.find((s) => s.linked_run_id === runId);
+  if (session === undefined) return new DeleteRefusal(say('project.removeBlocked.run'), say('project.removeBlocked.runNext'), null, message);
+  const name = session.title.trim();
+  return new DeleteRefusal(
+    name.length > 0 ? say('project.removeBlocked.session', { session: name }) : say('project.removeBlocked.run'), say('project.removeBlocked.sessionNext'),
+    { label: say('project.removeBlocked.open'), run: (): void => { openSession(session.id); } }, message,
+  );
+}
 
 export interface ProjectRemoveDialogProps {
   /** The project asked about; closed while `null`. */
@@ -23,8 +46,8 @@ export interface ProjectRemoveDialogProps {
 
 /**
  * The one way a project leaves Prometheon, from every menu that offers it: a centered
- * confirmation that says what goes and what stays, keeps a refusal inside itself in the daemon's
- * words, and once done offers Undo (the project waits in Recently Deleted).
+ * confirmation that says what goes and what stays, keeps a refusal inside itself in plain words
+ * (the daemon's under Details), and once done offers Undo (the project waits in Recently Deleted).
  */
 export function ProjectRemoveDialog(props: ProjectRemoveDialogProps): ReactElement {
   const { project, onClose, onRemove, onRestored } = props;
@@ -65,7 +88,7 @@ export function ProjectRemoveDialog(props: ProjectRemoveDialogProps): ReactEleme
           const store = useProjectStore.getState();
           const reason = store.errorMessage ?? translate(getLocale(), 'project.deleteFailed');
           store.clearErrors();
-          throw new Error(reason);
+          throw removalRefusal(reason, useSessionStore.getState().sessions, (id): void => { useNavigationStore.getState().openSession(id); });
         }
         onClose();
         offerUndo(project);

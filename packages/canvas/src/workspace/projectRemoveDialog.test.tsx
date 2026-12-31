@@ -1,11 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DeleteImpactPreview, Project } from '@prometheon/contracts';
-import { useProjectStore } from '@prometheon/domain';
+import { useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { makeSession } from '@prometheon/domain/testing';
 import type { RetentionApiClient } from '@prometheon/domain';
 import { Toaster, clearToasts } from '@prometheon/ui';
 import { ProjectsSection } from '../home/ProjectsSection';
-import { ProjectRemoveDialog } from './ProjectRemoveDialog';
+import { ProjectRemoveDialog, activeRunOf } from './ProjectRemoveDialog';
 
 const PROJECT: Project = {
   id: 'prj_a', name: 'Alpha', description: '', root_path: '/Users/dev/alpha', asset_output_subdir: 'outputs',
@@ -67,6 +68,53 @@ describe('removing a project asks first, keeps a refusal in view and can be undo
     // The dialog stays open with the reason; the store's copy is taken so no banner repeats it.
     expect(screen.getByTestId('delete-impact-dialog')).toBeTruthy();
     expect(useProjectStore.getState().errorMessage).toBeNull();
+  });
+
+  it('a run still going is said in plain words, names its session with "Open the session", and keeps the raw words under Details', async () => {
+    const RUN = '5f3c7917-9b75-4780-8ed9-9553c6f4205e';
+    const raw = `Project 'Alpha' has an active run ('${RUN}') and cannot be deleted until the run finishes or is cancelled`;
+    expect(activeRunOf(raw)).toBe(RUN);
+    expect(activeRunOf('Alpha has a run going. Stop it first.')).toBeNull();
+    useSessionStore.setState({ sessions: [makeSession({ id: 'ses_site', title: 'Site launch', project_id: 'prj_a', linked_run_id: RUN })] });
+    useNavigationStore.getState().resetNavigation();
+    const onClose = vi.fn();
+    const onRemove = vi.fn(() => {
+      useProjectStore.setState({ errorMessage: raw });
+      return Promise.resolve(false);
+    });
+    render(<ProjectRemoveDialog project={PROJECT} retention={fakeRetention()} onClose={onClose} onRemove={onRemove} />);
+    await screen.findByTestId('delete-impact-removed');
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
+
+    const refusal = await screen.findByTestId('delete-impact-refusal');
+    expect(refusal.getAttribute('role')).toBe('alert');
+    expect(screen.getByTestId('delete-impact-failure').textContent).toBe("'Site launch' is still running in this project, so it cannot be removed yet.");
+    expect(screen.getByTestId('delete-impact-refusal-next').textContent).toBe('What to do: Stop the session or let it finish, then remove the project.');
+    // The run's id is never the main text; the daemon's words wait behind Details.
+    expect(refusal.textContent).not.toContain(RUN);
+    fireEvent.click(screen.getByTestId('delete-impact-refusal-details-toggle'));
+    expect(screen.getByTestId('delete-impact-refusal-details').textContent).toBe(raw);
+
+    fireEvent.click(screen.getByTestId('delete-impact-refusal-action'));
+    expect(onClose).toHaveBeenCalled();
+    expect(useNavigationStore.getState().activeSessionId).toBe('ses_site');
+    useSessionStore.setState({ sessions: [] });
+  });
+
+  it('a run the app cannot name is still said in plain words, with no button that leads nowhere', async () => {
+    const raw = "Project 'Alpha' has an active run ('run-elsewhere') and cannot be deleted until the run finishes or is cancelled";
+    useSessionStore.setState({ sessions: [] });
+    render(
+      <ProjectRemoveDialog project={PROJECT} retention={fakeRetention()} onClose={vi.fn()}
+        onRemove={() => { useProjectStore.setState({ errorMessage: raw }); return Promise.resolve(false); }}
+      />,
+    );
+    await screen.findByTestId('delete-impact-removed');
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
+    expect((await screen.findByTestId('delete-impact-failure')).textContent).toBe('A run is still going in this project, so it cannot be removed yet.');
+    expect(screen.getByTestId('delete-impact-refusal-next').textContent).toBe('What to do: Stop the run or let it finish, then remove the project.');
+    expect(screen.queryByTestId('delete-impact-refusal-action')).toBeNull();
+    expect(screen.getByTestId('delete-impact-refusal').textContent).not.toContain('run-elsewhere');
   });
 
   it('once removed the dialog closes and the toast offers Undo, which puts the project back', async () => {
