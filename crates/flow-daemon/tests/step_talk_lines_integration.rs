@@ -9,7 +9,8 @@
 //! Talk lines in a session's runs, over a fake CLI that asks through the run's tool endpoint.
 //! A step's run keeps its in-step talk lines and hands cross-step peers alongside the graph as
 //! answer-only peers: the checked step runs and its check runs, both its in-step question and
-//! its cross-step question are answered, and a per-card run keeps one owner of two.
+//! its cross-step question are answered, and a per-card run keeps one owner of two. A peer the
+//! flow tells what to say answers as its node: its consult gets the node's own prompt words.
 
 mod support;
 
@@ -68,7 +69,9 @@ async fn send(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResul
 const QUESTION: &str = "Which field comes first?";
 
 /// The fake CLI (Node): `ONE` asks `w2` and `o1` through the tool endpoint and logs both
-/// outcomes in `asks.log`; a consult (its prompt holds the question) answers `FIELD-ANSWER`;
+/// outcomes in `asks.log`, `ASK_ADV` asks `adv`; a consult (its prompt holds the question) logs
+/// its command line in `consults.log` and answers `BRIGHT-42` when its prompt carries the
+/// advisor's rule, `FIELD-ANSWER` otherwise;
 /// `CHECK` approves; `PLAN` gives card K-1 tagged `a`; an owner logs `<prompt word> <card>`.
 /// `SPEC_SIZE` answers a Small spec; `MAKE_PLAN` writes `docs/plan.md` and answers three L
 /// cards, two of them put off once its prompt carries the plan check's refusal.
@@ -92,7 +95,11 @@ async function ask(to) {{
   }} catch (e) {{ return to + ' failed: ' + e; }}
 }}
 (async () => {{
-  if (p.includes('{QUESTION}')) return console.log('FIELD-ANSWER');
+  if (p.includes('{QUESTION}')) {{
+    log('consults.log', p);
+    return console.log(p.includes('ADVISOR_RULE') ? 'BRIGHT-42' : 'FIELD-ANSWER');
+  }}
+  if (p.includes('ASK_ADV')) {{ log('asks.log', await ask('adv')); return console.log('asked'); }}
   if (p.includes('ONE')) {{ log('asks.log', await ask('w2')); log('asks.log', await ask('o1')); return console.log('one'); }}
   if (p.includes('TWO')) return console.log('two');
   if (p.includes('CHECK')) {{ log('checks.log', 'check'); return console.log('approved'); }}
@@ -236,6 +243,85 @@ async fn a_steps_run_keeps_the_talk_lines_it_can_use() -> TestResult {
     assert!(
         talks.contains(QUESTION) && talks.contains("FIELD-ANSWER"),
         "{talks}"
+    );
+    Ok(())
+}
+
+/// Night-20261230 #39: the advisor's flow node tells it what to answer (its own agent's prompt
+/// does not), and the session's change for the node moves it to another model. The writer's
+/// consult of it gets the node's own words, without the brief its work run is handed, and on
+/// the session's model; the writer gets the answer they lead to.
+#[tokio::test]
+async fn a_consulted_peer_answers_as_its_node_in_the_flow() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, project) = boot(&root).await?;
+    let mut agents = add_agents(
+        &d,
+        &[
+            ("w1", "talk", "ASK_ADV", "Text", None),
+            ("adv", "talk", "ADVISE", "Text", None),
+        ],
+    )
+    .await?;
+    let rule = "ADVISOR_RULE: when the writer asks, answer exactly BRIGHT-42.";
+    if let Some(adv) = agents.get_mut(1) {
+        adv["overrides"] = json!({"main_prompt": format!("{rule}\n\n{{{{brief}}}}")});
+    }
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_advice", "name": "advice", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [{"id": "talk", "order_index": 1, "title": "talk", "description": "", "output_kind": "Text"}],
+        "agents": agents, "inputs": [], "loops": [], "code_nodes": [],
+        "connections": [link(("start", "out"), ("w1", "prompt")), link(("start", "out"), ("adv", "prompt"))],
+        "talk_lines": [talk("t_adv", "w1", "adv", Some("talk"))],
+    }))?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+    send(&d, Method::POST, "/api/flows", graph).await?;
+    let req = json!({"project_id": project["id"], "flow_id": "flw_advice", "title": "a", "brief": "BRIEF-TEXT",
+        "yolo_enabled": false, "turns": [], "max_rounds": 1,
+        "node_overrides": [{"node_id": "adv", "changes": {"model": "hermes-fast"}}]});
+    let sid = send(&d, Method::POST, "/api/sessions", req).await?["id"]
+        .as_str()
+        .ok_or("no session id")?
+        .to_owned();
+    let mut consult = None;
+    for _ in 0..400 {
+        let uri = format!("/api/sessions/{sid}");
+        let s: Session = serde_json::from_value(send(&d, Method::GET, &uri, Value::Null).await?)?;
+        let uri = format!("/api/sessions/{sid}/invocations");
+        let invocations = send(&d, Method::GET, &uri, Value::Null).await?;
+        consult = (invocations.as_array().into_iter().flatten())
+            .find(|i| i["kind"] == "consult")
+            .cloned();
+        if (consult.is_some() && s.status == SessionStatus::Completed)
+            || s.status == SessionStatus::Failed
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    d.shutdown().await;
+    let read = |name: &str| std::fs::read_to_string(root.join(name)).unwrap_or_default();
+    assert_eq!(read("asks.log"), "adv answered: BRIGHT-42\n");
+    let consult = consult.ok_or("the advisor was never consulted")?;
+    assert_eq!(consult["node_id"], "adv");
+    // The record holds what the advisor got: its node's own words, then the question.
+    let main = consult["prompt"]["main_parts"].clone();
+    assert_eq!(main[0]["origin"], "MainTemplate", "{main}");
+    assert_eq!(main[0]["content"], rule, "{main}");
+    assert_eq!(main[1]["origin"], "PeerQuestion", "{main}");
+    let question = main[1]["content"].as_str().unwrap_or_default();
+    assert!(
+        question.ends_with(&format!("Question: {QUESTION}")),
+        "{question}"
+    );
+    assert!(!main.to_string().contains("BRIEF-TEXT"), "{main}");
+    let sent = read("consults.log");
+    assert!(
+        sent.contains(rule) && sent.contains("--model hermes-fast"),
+        "{sent}"
     );
     Ok(())
 }

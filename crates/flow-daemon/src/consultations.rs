@@ -4,11 +4,14 @@
 //! because of a failure or a cancel. At most [`MAX_CONCURRENT_CONSULTS`] consults run at once per
 //! session; consults never hold a lock while they run, so two agents may consult each other.
 //! A consult runs in its asker's folder, with edit and shell off and the read-only folders set.
+//! The peer answers as its node in the flow: its prompt opens with the node's own words (what
+//! the flow tells it to know and say, through the same override layers as its work run), and
+//! the question closes it as the task.
 
 use std::{
     collections::{BTreeMap, HashMap},
     num::NonZeroU32,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
         atomic::{AtomicU32, Ordering},
@@ -17,8 +20,8 @@ use std::{
 
 use flow_contracts::{
     AgentId, AgentInvocation, AgentMessageKind as Kind, AgentMessageRecord, AskAgentToolArgs,
-    ComposedPromptBundle, ConversationMode, ConversationRecord, EventStore, LimitKind, NewEvent,
-    NodeId, RunId, ToolPermissions,
+    ComposedPromptBundle, ComposedPromptPart, ConversationMode, ConversationRecord, EventStore,
+    LimitKind, NewEvent, NodeId, PromptPartOrigin, RunId, ToolPermissions,
     harness::AdapterErrorClass as Class,
     now_utc_ms,
     session_runtime::{InvocationKind, InvocationPlan, SessionEvent},
@@ -34,7 +37,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    InvocationRequest, InvocationRunner, ToolContext, WorkspaceStore, agent_executor::PlannedNode,
+    InvocationRequest, InvocationRunner, ToolContext, WorkspaceStore,
+    agent_executor::{PlannedNode, slot_recorded_apart},
 };
 
 /// Consults that may run at the same time in one session (or run, without a session).
@@ -43,6 +47,10 @@ pub const MAX_CONCURRENT_CONSULTS: usize = 4;
 pub const CONSULT_TIMEOUT_SECS: u32 = 300;
 pub const CANCELLED_MESSAGE: &str = "The question was cancelled before an answer.";
 const LAST_MESSAGE_NOTE: &str = " This is the last message of this conversation: answer finally.";
+/// How a consult reads the peer node's own words that open its prompt.
+const BY_INSTRUCTIONS: &str = " The text above is your part in this flow: answer as it tells \
+     you, from what you know and can read. Its work is not your task now and you change nothing: \
+     the question is your task.";
 
 /// What one work invocation may consult: registered by whoever starts it, for as long as it runs.
 pub struct ConsultScope {
@@ -373,6 +381,42 @@ impl Drop for Claim {
     }
 }
 
+/// The peer node's own prompt as its standing instructions in a consult: its template's words
+/// with its static values, as its work run renders them, and every slot a run fills left empty
+/// (its inputs, the brief, the session's context, the peers it may ask, the Multi-agent line),
+/// since the question is the consult's task, never the node's work. `None` when no words are
+/// left. A peer without a planned template (an answer-only peer) has its resolved main prompt.
+fn standing_instructions(
+    peer: &PlannedNode,
+    workdir: &Path,
+    run_id: &RunId,
+    node_id: &NodeId,
+) -> Option<String> {
+    let joined: String;
+    let (template, statics) = if let Some(planned) = &peer.template {
+        (planned.template.as_str(), Some(&planned.vars))
+    } else {
+        let own = (peer.prompt.main_parts.iter())
+            .filter(|p| p.origin == PromptPartOrigin::MainTemplate)
+            .map(|p| p.content.as_str());
+        joined = own.collect::<Vec<_>>().join("\n\n");
+        (joined.as_str(), None)
+    };
+    let no_inputs = BTreeMap::new();
+    let mut vars = flow_engine::project_rules::node_prompt_variables(statics, &no_inputs);
+    vars.retain(|key, _| !slot_recorded_apart(key, true));
+    let workdir = workdir.to_string_lossy().into_owned();
+    vars.insert("workdir", workdir.clone());
+    vars.insert("project.root_path", workdir);
+    vars.insert("node_id", node_id.as_str().to_owned());
+    vars.insert("run_id", run_id.as_str().to_owned());
+    let unset = |key: &str| !vars.contains_key(key);
+    let parts = flow_engine::split_main_template(template, &vars, |_| false, unset);
+    (parts.into_iter())
+        .find(|p| p.origin == PromptPartOrigin::MainTemplate)
+        .map(|p| p.content)
+}
+
 /// Runs the consult invocation of `peer` for one accepted question and records its messages.
 async fn consult(
     store: &WorkspaceStore,
@@ -457,10 +501,30 @@ async fn consult(
         (Some(_) | None, Some(_) | None) => (ConversationMode::Fresh, None, None),
     };
     let note = if last { LAST_MESSAGE_NOTE } else { "" };
-    let prompt = format!(
-        "{asker} consults you while it works. Answer from what you know and can read; change \
-         nothing.{note}\n\nQuestion: {ask}"
-    );
+    // A follow-up in the thread's own consult session told them already.
+    let instructions = (!matches!(mode, ConversationMode::Resume { .. }))
+        .then(|| standing_instructions(peer, &scope.working_dir, &ctx.run_id, target))
+        .flatten();
+    let how = if instructions.is_some() {
+        BY_INSTRUCTIONS
+    } else {
+        " Answer from what you know and can read; change nothing."
+    };
+    let main_parts: Vec<ComposedPromptPart> = (instructions.map(|content| ComposedPromptPart {
+        origin: PromptPartOrigin::MainTemplate,
+        source: None,
+        content,
+    }))
+    .into_iter()
+    .chain([ComposedPromptPart {
+        origin: PromptPartOrigin::PeerQuestion,
+        source: Some(asker.as_str().to_owned()),
+        content: format!("{asker} consults you while it works.{how}{note}\n\nQuestion: {ask}"),
+    }])
+    .collect();
+    let prompt = (main_parts.iter().map(|p| p.content.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n\n");
     let paths = store.paths();
     let scratch_dir = (paths.run_scratch_dir(&ctx.run_id, target))
         .unwrap_or_else(|| paths.runs.clone())
@@ -488,14 +552,11 @@ async fn consult(
         parent_invocation_id: Some(ctx.invocation_id.clone()),
         conversation_id: Some(conversation.id.clone()),
         agent_snapshot: snapshot.clone(),
-        // The peer's system prompt plus the origin-labeled peer question (`PeerQuestion`).
+        // The peer's system prompt, its node's own words (`MainTemplate`) and the origin-labeled
+        // peer question (`PeerQuestion`), as the CLI gets them.
         prompt: ComposedPromptBundle {
             system_parts,
-            main_parts: vec![flow_contracts::ComposedPromptPart {
-                origin: flow_contracts::PromptPartOrigin::PeerQuestion,
-                source: Some(asker.as_str().to_owned()),
-                content: prompt.clone(),
-            }],
+            main_parts,
             warnings: Vec::new(),
         },
         invocation: AgentInvocation {
