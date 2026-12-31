@@ -23,7 +23,7 @@ import type {
   ZoomDetailTier,
 } from './nodeCard/types';
 
-export type { NodeCardShellProps, ZoomDetailTier } from './nodeCard/types';
+export type { NodeCardShellProps, NodeCardTurn, ZoomDetailTier } from './nodeCard/types';
 
 export function resolveZoomDetailTier(zoom: number): ZoomDetailTier {
   if (!Number.isFinite(zoom)) return 'near';
@@ -200,6 +200,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     portShape,
     portsPlace,
     dragging = false,
+    turn,
   } = props;
 
   const slotVariant = useThemeSlot('node.card');
@@ -241,6 +242,7 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     footerSlot,
     zoomTier,
     middleSlot,
+    turn,
   };
 
   return resolvedVariant === 'banner' ? (

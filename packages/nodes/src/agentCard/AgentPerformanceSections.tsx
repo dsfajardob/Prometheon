@@ -1,20 +1,24 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type {
   AgentLevelTier,
   AgentPerformanceCardPayload,
   AgentProfile,
   AgentRuntimeConfig,
+  HarnessOverview,
 } from '@prometheon/contracts';
 import {
   Badge,
   Button,
   Icon,
+  RelativeTime,
   exportAgentPerformanceCardPicture,
   formatNumber,
+  formatCurrency,
   joinClassNames,
   part,
   useI18n,
 } from '@prometheon/ui';
+import { findHarnessOverview } from '../agentHelpers';
 import type { Locale, UseI18nResult } from '@prometheon/ui';
 
 function formatCardPlanHealth(
@@ -55,28 +59,112 @@ function formatToolsSummary(runtime: AgentRuntimeConfig, t: UseI18nResult['t']):
   return active.length > 0 ? active.join(', ') : t('agentCard.tool.none');
 }
 
-export interface AgentPerformanceBackProps {
+export interface AgentCardBackProps {
   readonly agent: AgentProfile;
-  readonly performanceCard: AgentPerformanceCardPayload;
+  readonly harnesses: readonly HarnessOverview[];
+  /** Its runs and level, when the daemon served them: recent use, the level scale and the picture. */
+  readonly performanceCard: AgentPerformanceCardPayload | null;
 }
 
-export function AgentPerformanceBack(props: AgentPerformanceBackProps): ReactElement {
-  const { agent, performanceCard } = props;
+/** The version a CLI printed, without its name (`agy 1.2.0` reads `1.2.0`), as the Host CLIs line says it. */
+function versionNumber(printed: string): string {
+  const words = printed.trim().split(/\s+/);
+  const last = words[words.length - 1];
+  return words.length > 1 && last !== undefined && /\d/.test(last) ? last : printed.trim();
+}
+
+/** One fact of the back: its word and its value, on one line. */
+function BackFact(props: { readonly label: string; readonly children: ReactNode; readonly title?: string | undefined; readonly testId?: string | undefined }): ReactElement {
+  return (
+    <div className="flex min-w-0 items-baseline justify-between gap-2">
+      <span className="shrink-0 text-muted-foreground">{props.label}</span>
+      <span data-testid={props.testId} title={props.title} className="min-w-0 truncate text-right font-mono text-card-foreground">{props.children}</span>
+    </div>
+  );
+}
+
+/**
+ * The back of an agent card in the Library (UIFIX-FLIPED, decision 8): how it runs, which the flat
+ * front no longer says. Its CLI with the version found and the class behind it, its model, tools
+ * and context, the CLI's own commands, its prompts, its recent use and level scale, and the
+ * picture export. One level inside the card: parts parted by space, not rules (DESIGN.md §2.2).
+ */
+export function AgentCardBack(props: AgentCardBackProps): ReactElement {
+  const { agent, harnesses, performanceCard } = props;
   const { locale, t } = useI18n();
   const uiMeta = agent.ui_meta ?? null;
-  const systemPromptPreview =
-    agent.runtime.runtime_kind === 'cli_harness' ? agent.runtime.system_prompt.trim() : '';
-  const mainPromptPreview =
-    agent.runtime.runtime_kind === 'cli_harness'
-      ? agent.runtime.main_prompt.trim()
-      : agent.runtime.source_path;
+  const cli = agent.runtime.runtime_kind === 'cli_harness' ? agent.runtime : null;
+  const overview = cli === null ? undefined : findHarnessOverview(harnesses, cli.provider);
+  const systemPromptPreview = cli !== null ? cli.system_prompt.trim() : '';
+  const mainPromptPreview = agent.runtime.runtime_kind === 'cli_harness'
+    ? agent.runtime.main_prompt.trim()
+    : agent.runtime.source_path;
+  const harnessClass = overview?.descriptor.harness_class ?? uiMeta?.harness_class ?? null;
+  const cliText = cli === null
+    ? null
+    : overview === undefined
+      ? cli.provider
+      : overview.detection.installed
+        ? [overview.descriptor.display_name, versionNumber(overview.detection.version ?? '')].filter((word) => word.trim().length > 0).join(' ')
+        : `${overview.descriptor.display_name} · ${t('agentCard.notInstalled')}`;
+  const modelText = cli === null
+    ? null
+    : [cli.model.trim().length > 0 ? cli.model : t('modelControl.cliDefault'), cli.effort ?? ''].filter((word) => word.trim().length > 0).join(' · ');
+  const items = cli?.tools.library_item_ids.length ?? 0;
+  const commands = overview?.descriptor.commands ?? [];
+  const fallbacks = performanceCard?.fallback_models ?? uiMeta?.fallback_models ?? [];
+  const level = performanceCard?.level_info ?? null;
+  const record = performanceCard?.record ?? null;
+  const cost = record?.threshold_met === true ? (record.median_cost_usd ?? null) : null;
 
   return (
-    // One level inside the card: no box of its own, its parts parted by space, not rules (DESIGN.md §2.2).
     <div
       data-testid={`agent-card-back-${agent.id}`}
+      aria-label={t('agentCard.back.label', { name: agent.name })}
       className="space-y-3 text-xs"
     >
+      <div className="flex min-w-0 items-baseline gap-1.5">
+        <span className="min-w-0 truncate text-sm font-semibold tracking-tight text-card-foreground">{agent.name}</span>
+        <span className="shrink-0 text-2xs text-muted-foreground">{t('agentCard.back.howItRuns')}</span>
+      </div>
+
+      <div data-testid={`agent-card-settings-${agent.id}`} className="space-y-1 text-2xs">
+        {cliText !== null ? (
+          <BackFact label={t('agentCard.back.cli')} title={overview?.detection.resolved_path ?? undefined} testId={`agent-card-back-cli-${agent.id}`}>{cliText}</BackFact>
+        ) : null}
+        {harnessClass !== null && harnessClass.length > 0 ? (
+          <BackFact label={t('agentCard.back.class')} testId={`agent-card-back-class-${agent.id}`}>{harnessClass}</BackFact>
+        ) : null}
+        {modelText !== null ? (
+          <BackFact label={t('agentCard.back.model')} testId={`agent-card-back-model-${agent.id}`}>{modelText}</BackFact>
+        ) : null}
+        <BackFact label={t('agentCard.fallbackModels')} title={fallbacks.join(', ')}>
+          {fallbacks.length > 0 ? fallbacks.join(', ') : t('agentCard.none')}
+        </BackFact>
+        <BackFact label={t('agentCard.tools')}>
+          {[formatToolsSummary(agent.runtime, t), ...(items > 0 ? [t(items === 1 ? 'agentCard.back.items.one' : 'agentCard.back.items.other', { count: items })] : [])].join(' · ')}
+        </BackFact>
+        <BackFact label={t('agentCard.context')}>{uiMeta?.context_mode ?? 'fresh'}</BackFact>
+      </div>
+
+      {commands.length > 0 ? (
+        <div className="space-y-1 text-2xs">
+          <div className="text-muted-foreground">{t('agentCard.back.commands')}</div>
+          <ul data-testid={`agent-card-back-commands-${agent.id}`} className="flex flex-wrap gap-1">
+            {commands.map((command) => (
+              <li
+                {...part('chip', { tone: 'neutral' })}
+                key={command.command}
+                title={`${command.label}: ${command.description}`}
+                className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground"
+              >
+                {command.command}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
       <div className="space-y-1.5">
         <div>
           <div className="text-2xs font-medium text-muted-foreground">
@@ -85,7 +173,7 @@ export function AgentPerformanceBack(props: AgentPerformanceBackProps): ReactEle
           <p
             {...part('code')}
             data-testid={`agent-card-system-prompt-${agent.id}`}
-            className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-2xs text-card-foreground"
+            className="mt-0.5 line-clamp-3 rounded-sm bg-muted/60 px-2 py-1 font-mono text-2xs text-card-foreground"
           >
             {systemPromptPreview.length > 0 ? systemPromptPreview : t('agentCard.none')}
           </p>
@@ -97,103 +185,90 @@ export function AgentPerformanceBack(props: AgentPerformanceBackProps): ReactEle
           <p
             {...part('code')}
             data-testid={`agent-card-main-prompt-${agent.id}`}
-            className="mt-0.5 line-clamp-3 rounded-sm bg-card/70 px-2 py-1 font-mono text-2xs text-card-foreground"
+            className="mt-0.5 line-clamp-3 rounded-sm bg-muted/60 px-2 py-1 font-mono text-2xs text-card-foreground"
           >
             {mainPromptPreview.length > 0 ? mainPromptPreview : t('agentCard.none')}
           </p>
         </div>
       </div>
 
-      <div
-        data-testid={`agent-card-settings-${agent.id}`}
-        className="space-y-1 text-2xs"
-      >
+      <div data-testid={`agent-card-back-recent-${agent.id}`} className="space-y-1 text-2xs">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-muted-foreground">{t('agentCard.tools')}</span>
-          <span className="font-mono text-card-foreground">
-            {formatToolsSummary(agent.runtime, t)}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-muted-foreground">{t('agentCard.context')}</span>
-          <span className="font-mono text-card-foreground">
-            {uiMeta?.context_mode ?? 'fresh'}
-          </span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-muted-foreground">{t('agentCard.fallbackModels')}</span>
-          <span className="truncate font-mono text-card-foreground">
-            {performanceCard.fallback_models.length > 0
-              ? performanceCard.fallback_models.join(', ')
-              : t('agentCard.none')}
-          </span>
-        </div>
-      </div>
-
-      <div className="space-y-1 text-2xs">
-        <div className="flex items-center justify-between gap-2">
-          <span className="font-medium text-card-foreground">
-            {t('agentCard.levelScale')}
-          </span>
+          <span className="font-medium text-card-foreground">{t('agentCard.back.recentUse')}</span>
           <span className="tabular-nums text-muted-foreground">
-            {`${String(performanceCard.level_info.completed_real_runs)} real runs`}
+            {t('agentCard.back.changed')} <RelativeTime utcMs={agent.updated_at_utc_ms} />
           </span>
         </div>
-        <ul data-testid={`agent-card-scale-tiers-${agent.id}`} className="space-y-0.5">
-          {performanceCard.level_info.scale_tiers.map((tier) => {
-            const isActive = tier.level === performanceCard.level_info.level;
-            return (
-              <li
-                key={tier.level}
-                className={joinClassNames(
-                  'flex items-center justify-between rounded-sm px-1.5 py-0.5 tabular-nums',
-                  isActive ? 'bg-primary/12 font-medium text-foreground' : 'text-muted-foreground',
-                )}
-              >
-                <span>
-                  {t('agentCard.levelTier', {
-                    level: formatNumber(tier.level, locale),
-                    title: tier.title,
-                  })}
-                </span>
-                <span className="font-mono">{formatLevelTierRange(tier)}</span>
-              </li>
-            );
-          })}
-        </ul>
+        {level !== null && record !== null ? (
+          <p className="tabular-nums text-muted-foreground">
+            {[
+              t(record.total_real_runs === 1 ? 'agentCard.back.runs.one' : 'agentCard.back.runs.other', { count: formatNumber(record.total_real_runs, locale) }),
+              t('agentCard.levelTier', { level: formatNumber(level.level, locale), title: level.title }),
+              ...(cost !== null ? [t('agentCard.back.cost', { cost: formatCurrency(cost.value, locale) })] : []),
+            ].join(' · ')}
+          </p>
+        ) : (
+          <p className="text-muted-foreground">{t('agentCard.back.noRuns')}</p>
+        )}
+        {level !== null ? (
+          <ul data-testid={`agent-card-scale-tiers-${agent.id}`} className="space-y-0.5">
+            {level.scale_tiers.map((tier) => {
+              const isActive = tier.level === level.level;
+              return (
+                <li
+                  key={tier.level}
+                  className={joinClassNames(
+                    'flex items-center justify-between rounded-sm px-1.5 py-0.5 tabular-nums',
+                    isActive ? 'bg-primary/12 font-medium text-foreground' : 'text-muted-foreground',
+                  )}
+                >
+                  <span>
+                    {t('agentCard.levelTier', {
+                      level: formatNumber(tier.level, locale),
+                      title: tier.title,
+                    })}
+                  </span>
+                  <span className="font-mono">{formatLevelTierRange(tier)}</span>
+                </li>
+              );
+            })}
+          </ul>
+        ) : null}
       </div>
 
-      <div className="flex items-center justify-end gap-1.5">
-        <Button
-          variant="secondary"
-          size="xs"
-          testId={`agent-card-export-picture-${agent.id}`}
-          onClick={(): void => {
-            void exportAgentPerformanceCardPicture(performanceCard, {
-              format: 'svg',
-              systemPromptPreview,
-              mainPromptPreview,
-            });
-          }}
-        >
-          <Icon name="download" className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{t('agentCard.saveAsPicture')}</span>
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          testId={`agent-card-export-png-${agent.id}`}
-          onClick={(): void => {
-            void exportAgentPerformanceCardPicture(performanceCard, {
-              format: 'png',
-              systemPromptPreview,
-              mainPromptPreview,
-            });
-          }}
-        >
-          <span>PNG</span>
-        </Button>
-      </div>
+      {performanceCard !== null ? (
+        <div className="flex items-center gap-1.5">
+          <Button
+            variant="secondary"
+            size="xs"
+            testId={`agent-card-export-picture-${agent.id}`}
+            onClick={(): void => {
+              void exportAgentPerformanceCardPicture(performanceCard, {
+                format: 'svg',
+                systemPromptPreview,
+                mainPromptPreview,
+              });
+            }}
+          >
+            <Icon name="download" className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span>{t('agentCard.saveAsPicture')}</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="xs"
+            testId={`agent-card-export-png-${agent.id}`}
+            onClick={(): void => {
+              void exportAgentPerformanceCardPicture(performanceCard, {
+                format: 'png',
+                systemPromptPreview,
+                mainPromptPreview,
+              });
+            }}
+          >
+            <span>PNG</span>
+          </Button>
+        </div>
+      ) : null}
     </div>
   );
 }
