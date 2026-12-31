@@ -333,7 +333,17 @@ impl<'a> RunSession<'a> {
         let mut scheduler = SchedulerState::new(&topology);
         let continuations = if let Some(checkpoint) = opts.checkpoint {
             scheduler.seed_completed(&topology, &checkpoint.completed);
-            carried_continuations(&topology, checkpoint)
+            let mut carried = carried_continuations(&topology, checkpoint);
+            for (node_id, mode) in &checkpoint.earlier_tries {
+                if topology.nodes.contains_key(node_id)
+                    && !checkpoint.completed.contains_key(node_id)
+                {
+                    carried
+                        .entry(node_id.clone())
+                        .or_insert_with(|| mode.clone());
+                }
+            }
+            carried
         } else {
             BTreeMap::new()
         };

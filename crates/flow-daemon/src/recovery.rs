@@ -203,13 +203,26 @@ const FAILED_FROM_SUFFIX: &str = "_from";
 
 /// The sentence a node's brief carries when it continues from its earlier try's files: only
 /// those in the workspace's own folder are carried, which it says when the unit works in other
-/// folders too (`other_folders`).
-pub(crate) fn earlier_try_line(other_folders: bool) -> &'static str {
-    if other_folders {
-        "You continue from your earlier try: the files it wrote in the workspace's folder are \
-         already there; what it wrote in the other folders was not kept."
-    } else {
-        "You continue from your earlier try: the files it wrote are already in your folder."
+/// folders too (`other_folders`). A loop's member (`looped`) hears it in every round of its
+/// loop, which started again from round 1 with them: it says so, true in each round.
+pub(crate) fn earlier_try_line(other_folders: bool, looped: bool) -> &'static str {
+    match (other_folders, looped) {
+        (true, false) => {
+            "You continue from your earlier try: the files it wrote in the workspace's folder \
+             are already there; what it wrote in the other folders was not kept."
+        }
+        (false, false) => {
+            "You continue from your earlier try: the files it wrote are already in your folder."
+        }
+        (true, true) => {
+            "You continue from your earlier try: the files it wrote in the workspace's folder \
+             were put there when this loop started again from round 1; what it wrote in the \
+             other folders was not kept."
+        }
+        (false, true) => {
+            "You continue from your earlier try: the files it wrote were put in your folder \
+             when this loop started again from round 1."
+        }
     }
 }
 

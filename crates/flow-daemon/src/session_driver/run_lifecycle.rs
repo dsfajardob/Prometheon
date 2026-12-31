@@ -681,9 +681,16 @@ impl Driver {
             }
             None => (PickUp::Start, Vec::new()),
         };
+        let looped = super::failures::loop_members(&slice.graph, &context.earlier_tries);
         for node in &context.earlier_tries {
+            // A loop's member: its loop starts again from round 1, where it gets its files.
+            let again = if looped.contains(&node) {
+                "; its loop starts again from round 1"
+            } else {
+                ""
+            };
             let text = format!(
-                "{} continues from the files its earlier try wrote",
+                "{} continues from the files its earlier try wrote{again}",
                 self.node_labels(std::slice::from_ref(node))
             );
             self.push_turn_activity(&key.turn_id, &text).await?;

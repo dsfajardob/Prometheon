@@ -585,6 +585,7 @@ mod cases {
                 (NodeId::from("a"), done("a", ports::HARNESS_OUT_WORKSPACE)),
             ]),
             continuations: BTreeMap::from([(NodeId::from("c"), resume.clone())]),
+            ..RunCheckpoint::default()
         };
         let end = coordinator
             .execute_flow_from_checkpoint(
@@ -897,6 +898,107 @@ mod cases {
             Some(BreakReason::MaxIterationsReached),
             "both rounds ran: the time in line did not count"
         );
+        Ok(())
+    }
+
+    /// Decision 2, loops too: a Try again's earlier try reaches a loop's member at its first
+    /// start, in round 1 of its loop (which starts again), never in a later round; a cut node's
+    /// work inside a loop that had not finished is still dropped.
+    #[tokio::test]
+    async fn an_earlier_try_reaches_a_loop_member_in_round_1_only() -> TestResult {
+        let tmp = TempDir::new()?;
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&seen);
+        let harness = Arc::new(ScriptedHarnessAdapter::new(move |req, _, _| {
+            let log = Arc::clone(&log);
+            async move {
+                let continuation = req.inputs.get(&PortId::from(CONTINUATION_PORT)).cloned();
+                log.lock().await.push((req.iteration, continuation));
+                Ok(ok_outcome(json!({ "done": false })))
+            }
+        }));
+        let coordinator = FlowCoordinator::new(
+            CoordinatorConfig::default(),
+            CoordinatorServices {
+                worktree_driver: Arc::new(MockWorktreeDriver::new(tmp.path().to_path_buf())),
+                asset_store: Arc::new(MockAssetStore::new(tmp.path().join("cas"))),
+                harness_adapter: harness,
+                event_sink: Arc::new(NoopEventSink),
+            },
+        );
+        let policy = LoopPolicy {
+            max_iterations: nz(2),
+            max_duration_ms: None,
+            max_loop_tokens: None,
+            max_run_tokens: None,
+            break_on_quota_warning: false,
+            until_data: Vec::new(),
+            exit_when: None,
+        };
+        let graph = FlowGraph {
+            id: FlowId::from("retried-loop"),
+            name: "Retried Loop".to_owned(),
+            description: String::new(),
+            nodes: vec![
+                make_node(
+                    "input_ws",
+                    NodeKind::Input {
+                        value: FlowValue::Workspace(base_workspace_snapshot(tmp.path())),
+                    },
+                ),
+                make_node("loop_ctrl", NodeKind::LoopController { policy }),
+                make_harness("body"),
+            ],
+            edges: vec![
+                make_edge(
+                    "e_entry",
+                    "input_ws",
+                    ports::INPUT_OUT,
+                    "loop_ctrl",
+                    ports::LOOP_IN,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_cont",
+                    "loop_ctrl",
+                    ports::LOOP_CONTINUE,
+                    "body",
+                    ports::HARNESS_IN_FEEDBACK,
+                    EdgeKind::Forward,
+                ),
+                make_edge(
+                    "e_back",
+                    "body",
+                    ports::HARNESS_OUT_WORKSPACE,
+                    "loop_ctrl",
+                    ports::LOOP_FEEDBACK,
+                    EdgeKind::LoopBack,
+                ),
+            ],
+            ui_meta: None,
+        };
+        let mode = |id: &str| NodeContinuationMode::ResumeCliSession {
+            cli_session_id: id.to_owned(),
+            recovery_brief: id.to_owned(),
+        };
+        let body = NodeId::from("body");
+        let checkpoint = RunCheckpoint {
+            continuations: BTreeMap::from([(body.clone(), mode("cut"))]),
+            earlier_tries: BTreeMap::from([(body, mode("earlier"))]),
+            ..RunCheckpoint::default()
+        };
+        let end = coordinator
+            .execute_flow_from_checkpoint(
+                RunId::from("run-retried-loop"),
+                WorkspacePaths::of(tmp.path()),
+                graph,
+                &controls(SessionGuardLimits::default(), None),
+                &checkpoint,
+            )
+            .await?;
+        assert!(matches!(end, RunEnd::Finished(_)), "{end:?}");
+        let earlier = FlowValue::Json(serde_json::to_value(mode("earlier"))?);
+        assert_eq!(*seen.lock().await, [(1, Some(earlier)), (2, None)]);
         Ok(())
     }
 }
