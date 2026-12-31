@@ -91,9 +91,59 @@ pub const VERDICT_RULE: &str =
 /// A weak word (ok, okay, yes, no, fine, sure) counts only alone on the line, at most with a
 /// closing `.` or `!`. A comma after the word, or any other text, is no verdict ("Ok, but the
 /// tests fail", "Approved, but…").
+///
+/// A CLI that writes a note before its answer keeps that note on the first line (Codex: "I'll
+/// inspect the changes…", then "approved" on the next, FINDINGS #29). So when the first line
+/// holds no verdict word at all, the first later line that starts with a strong word (approved,
+/// accepted, lgtm, rejected, changes requested, send back, revise) is the verdict, read by the
+/// same rule; a weak word or pass/fail on a later line is no verdict. A first line that starts
+/// with a verdict word but does not read as one stays no verdict.
 fn word_approval(text: &str) -> Option<bool> {
-    let first = text.trim().lines().next().unwrap_or_default();
-    let line = without_emphasis(first.trim_start_matches(['#', '>', '-', ' ', '\t']));
+    let mut lines = text.trim().lines();
+    match line_verdict(lines.next().unwrap_or_default()) {
+        LineVerdict::Reads { approves, .. } => Some(approves),
+        LineVerdict::Unclear { .. } => None,
+        LineVerdict::Silent => lines.find_map(|line| match line_verdict(line) {
+            LineVerdict::Reads {
+                approves,
+                strong: true,
+            } => Some(Some(approves)),
+            LineVerdict::Unclear { strong: true } => Some(None),
+            LineVerdict::Reads { strong: false, .. }
+            | LineVerdict::Unclear { strong: false }
+            | LineVerdict::Silent => None,
+        })?,
+    }
+}
+
+/// What one line says as a verdict ([`word_approval`]).
+enum LineVerdict {
+    /// It reads as a verdict; `strong` when its word is not a weak word nor pass/fail/true/false.
+    Reads { approves: bool, strong: bool },
+    /// It starts with a verdict word but does not read as a verdict ("Approved, but…"); `strong`
+    /// as for `Reads`.
+    Unclear { strong: bool },
+    /// It holds no verdict, nor a strong word at its start.
+    Silent,
+}
+
+/// The words that start a strong verdict, as [`line_verdict`] joins a line's words.
+const STRONG_VERDICT_WORDS: [&str; 11] = [
+    "approved",
+    "approve",
+    "accepted",
+    "accept",
+    "lgtm",
+    "rejected",
+    "reject",
+    "changes_requested",
+    "send_back",
+    "sent_back",
+    "revise",
+];
+
+fn line_verdict(raw: &str) -> LineVerdict {
+    let line = without_emphasis(raw.trim().trim_start_matches(['#', '>', '-', ' ', '\t']));
     let line = line.trim().to_lowercase();
     let end = [".", "!", ":", " -", " \u{2014}", ","]
         .iter()
@@ -103,8 +153,14 @@ fn word_approval(text: &str) -> Option<bool> {
     let words: Vec<&str> = (head.split(|c: char| c.is_whitespace() || c == '-' || c == '_'))
         .filter(|w| !w.is_empty())
         .collect();
+    let joined = words.join("_");
+    let starts_strong = STRONG_VERDICT_WORDS.iter().any(|word| {
+        joined
+            .strip_prefix(word)
+            .is_some_and(|after| after.is_empty() || after.starts_with('_'))
+    });
     // (what the word says, whether it is a weak word)
-    let (approves, weak) = match words.join("_").as_str() {
+    let (approves, weak) = match joined.as_str() {
         "approved" | "approve" | "accepted" | "accept" | "passed" | "pass" | "lgtm" | "true" => {
             (true, false)
         }
@@ -112,14 +168,24 @@ fn word_approval(text: &str) -> Option<bool> {
         | "sent_back" | "revise" | "false" => (false, false),
         "ok" | "okay" | "yes" | "fine" | "sure" => (true, true),
         "no" => (false, true),
-        _ => return None,
+        _ if starts_strong => return LineVerdict::Unclear { strong: true },
+        _ => return LineVerdict::Silent,
     };
     let reads = if weak {
         matches!(rest, "" | "." | "!")
     } else {
         !rest.starts_with(',')
     };
-    reads.then_some(approves)
+    if reads {
+        LineVerdict::Reads {
+            approves,
+            strong: starts_strong,
+        }
+    } else {
+        LineVerdict::Unclear {
+            strong: starts_strong,
+        }
+    }
 }
 
 /// `line` without markdown emphasis: every `*` and `~`, and each `_` not inside a word.
@@ -171,6 +237,36 @@ mod tests {
             (FlowValue::Json(json!({"score": 3})), None),
         ] {
             assert_eq!(verdict_approval(&value), want, "{value:?}");
+        }
+    }
+
+    /// FINDINGS #29: Codex wrote a note before its verdict ("I'll inspect…" then "approved"),
+    /// and a first-line-only reading never saw the approval, so the review loop ran all rounds.
+    #[test]
+    fn a_verdict_after_a_cli_note_is_read_but_a_hedged_or_weak_one_is_not() {
+        for (text, want) in [
+            (
+                "I\u{2019}ll inspect the Git changes and check the HTML.\napproved\n\n### Evidence",
+                Some(true),
+            ),
+            (
+                "I'll check the diff.\n\n**Rejected**: the title is wrong",
+                Some(false),
+            ),
+            ("Checking.\n- Changes requested.\nApproved", Some(false)),
+            // The note's verdict word decides, not a later one.
+            ("Approved, but the tests fail.\nApproved", None),
+            ("Rejected the old title.\nApproved", None),
+            // A later line that does not read as a verdict ends the search.
+            ("Checking.\nApproved, but the tests fail.\nApproved", None),
+            // On a later line a weak word, pass/fail or a table cell is no verdict.
+            ("Checking.\nOk.", None),
+            ("Checking.\nNo.", None),
+            ("Checking.\nPassed", None),
+            ("Checking.\n| Approved | yes |", None),
+            ("Looks fine to me.\nThe tests pass.", None),
+        ] {
+            assert_eq!(word_approval(text), want, "{text:?}");
         }
     }
 

@@ -1407,6 +1407,13 @@ mod cases {
                 3,
                 BreakReason::MaxIterationsReached,
             ),
+            // A Codex reviewer's note comes before its verdict (FINDINGS #29).
+            (
+                "I\u{2019}ll inspect the Git changes and check the HTML.\napproved\n\n### Evidence",
+                None,
+                1,
+                BreakReason::DataConditionMet { predicate_index: 0 },
+            ),
             (
                 "",
                 Some(envelope.clone()),
