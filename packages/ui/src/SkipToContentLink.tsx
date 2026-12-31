@@ -23,8 +23,9 @@ export function SkipToContentLink(): ReactElement {
         main.focus();
       }}
       // Focused, it is a solid row as wide as the sidebar's header, so it reads alone and nothing
-      // shows through or beside it (`not-sr-only` drops padding: hence the `!`).
-      className="sr-only rounded-md border border-border bg-popover text-xs font-medium text-popover-foreground shadow-pop focus-visible:not-sr-only focus-visible:fixed focus-visible:left-2 focus-visible:top-2 focus-visible:z-50 focus-visible:flex focus-visible:h-8 focus-visible:min-w-56 focus-visible:items-center focus-visible:px-3! focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      // shows through or beside it (`not-sr-only` drops padding: hence the `!`). Its focus ring is
+      // an outline: a box-shadow ring would share the one `box-shadow` with the popover shadow.
+      className="sr-only rounded-md border border-border bg-popover text-xs font-medium text-popover-foreground shadow-pop focus-visible:not-sr-only focus-visible:fixed focus-visible:left-2 focus-visible:top-2 focus-visible:z-50 focus-visible:flex focus-visible:h-8 focus-visible:min-w-56 focus-visible:items-center focus-visible:px-3! focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
     >
       {t('ui.skipToContent')}
     </a>
