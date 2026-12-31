@@ -1,9 +1,9 @@
 //! Pure session, turn, gate, and board-card domain transition helpers (zero Tokio/SQLite/I/O).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use flow_contracts::{
-    AgentProfile, AgentRuntimeConfig, BoardColumn, CardId, CreateSessionTurnInput, GateId,
+    AgentId, AgentProfile, AgentRuntimeConfig, BoardColumn, CardId, CreateSessionTurnInput, GateId,
     GateKind, OpenGate, Session, SessionCard, SessionFolderBinding, SessionId, SessionStatus,
     SessionTurn, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus,
     generate_prefixed_ulid,
@@ -275,6 +275,26 @@ pub fn apply_turn_status_transition(turn: &mut SessionTurn, new_status: TurnStat
                     agent.duration_ms = turn.duration_ms;
                 }
             }
+        }
+    }
+}
+
+/// An agent of a failed turn that never started did not fail: it goes back to `Pending` (it has
+/// not started; a retry of the step runs it) with no time of its own. `started` are the agents
+/// some invocation of the turn ran (its writers, checker and consults alike); an agent with no
+/// id cannot be told apart and keeps the turn's status. Any other turn is left as it is.
+pub fn unstarted_agents_not_failed(turn: &mut SessionTurn, started: &BTreeSet<AgentId>) {
+    if turn.status != TurnStatus::Failed {
+        return;
+    }
+    for agent in &mut turn.agents {
+        let never_ran = agent
+            .agent_id
+            .as_ref()
+            .is_some_and(|id| !started.contains(id));
+        if never_ran && agent.status == TurnStatus::Failed {
+            agent.status = TurnStatus::Pending;
+            agent.duration_ms = 0;
         }
     }
 }
@@ -571,6 +591,18 @@ mod tests {
         assert_eq!(turn.ended_at_utc_ms, Some(3_500));
         assert_eq!(turn.duration_ms, 2_500);
         assert!(turn.agents.iter().all(|a| a.duration_ms == 2_500));
+
+        // In a failed turn an agent that never started did not fail; one with no id keeps it.
+        let mut failed = turn.clone();
+        apply_turn_status_transition(&mut failed, TurnStatus::Running, 4_000);
+        apply_turn_status_transition(&mut failed, TurnStatus::Failed, 5_000);
+        let mut ran = failed.clone();
+        unstarted_agents_not_failed(&mut failed, &BTreeSet::new());
+        let first = (failed.agents[0].status, failed.agents[0].duration_ms);
+        assert_eq!(first, (TurnStatus::Pending, 0));
+        assert_eq!(failed.agents[1].status, TurnStatus::Failed);
+        unstarted_agents_not_failed(&mut ran, &BTreeSet::from([AgentId::from("agt_arch")]));
+        assert!(ran.agents.iter().all(|a| a.status == TurnStatus::Failed));
 
         let mut t_waiting = turn.clone();
         t_waiting.id = TurnId::generate();

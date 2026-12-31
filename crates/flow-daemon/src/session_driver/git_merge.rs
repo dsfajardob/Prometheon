@@ -316,8 +316,9 @@ impl Driver {
 /// parent is the snapshot of `last` (the node that gives the step's output). They are folded in
 /// the order the run's `graph` runs their nodes: where one node is reachable from the other,
 /// the later one's lines win a conflict; a conflict with a node that has no path to it names its
-/// paths and fails the unit. A branch that moved meanwhile, is symbolic, would not move
-/// forward, or is open in another checkout is left as it is and fails the unit. The card's
+/// paths and fails the unit. Work that started behind the branch's tip is merged on top of it
+/// ([`on_top_of`]), or refused with why. A branch that moved under this compare-and-swap, is
+/// symbolic, or is open in another checkout is left as it is and fails the unit. The card's
 /// worktree then shows the new head, unless it holds uncommitted changes (they are kept); when
 /// it does not, the note returned says so. The user's checkout is never touched. Runs under
 /// the repository's lock, as every ref write of the app does.
@@ -393,6 +394,15 @@ pub(super) async fn move_unit_branch(
     if target == base {
         return Ok(Moved::default());
     }
+    // Work that started behind the branch's tip goes on top of it as a merge (`None`: the
+    // branch already holds it).
+    let (target, merged) = match on_top_of(delivery, repo, name, base, &target).await? {
+        Some(on_top) => {
+            let merged = on_top != target;
+            (on_top, merged)
+        }
+        None => return Ok(Moved::default()),
+    };
     // A move that changes no file (a checkpoint of a run that wrote nothing) is no change.
     let base_tree = git_text(repo, &["rev-parse", &format!("{base}^{{tree}}")]).await;
     let target_tree = git_text(repo, &["rev-parse", &format!("{target}^{{tree}}")]).await;
@@ -404,14 +414,6 @@ pub(super) async fn move_unit_branch(
     if git_text(repo, &["symbolic-ref", "-q", &full]).await.is_ok() {
         return Err(format!(
             "{name} is a symbolic ref; the run's work was not put on it"
-        ));
-    }
-    if git_text(repo, &["merge-base", "--is-ancestor", base, &target])
-        .await
-        .is_err()
-    {
-        return Err(format!(
-            "The run's work does not follow {name}, so it was not put on it"
         ));
     }
     let own = match &unit.worktree {
@@ -452,8 +454,14 @@ pub(super) async fn move_unit_branch(
         .map(|p| p.node_id.clone())
         .collect();
     nodes.sort_by_key(|n| order.rank(n));
+    let merged = merged.then(|| {
+        format!(
+            "{name} had moved on to {} while the run worked, so its work was merged on top",
+            short_commit(base)
+        )
+    });
     let mut moved = Moved {
-        note: None,
+        note: merged.clone(),
         head: (!same).then_some(target),
         nodes,
     };
@@ -469,7 +477,7 @@ pub(super) async fn move_unit_branch(
         }
         (Some(_) | None, Ok(_) | Err(_)) => false,
     };
-    moved.note = match (synced, clean) {
+    let shown = match (synced, clean) {
         (true, _) => None,
         (false, Ok(false)) => Some(format!(
             "{name} holds the run's work, but its worktree {} has uncommitted changes, so it \
@@ -481,7 +489,84 @@ pub(super) async fn move_unit_branch(
             wt.display()
         )),
     };
+    moved.note = match (merged, shown) {
+        (Some(merged), Some(shown)) => Some(format!("{merged}. {shown}")),
+        (merged, shown) => merged.or(shown),
+    };
     Ok(moved)
+}
+
+/// The first characters of a commit id, as Git shows it.
+fn short_commit(commit: &str) -> &str {
+    commit.get(..8).unwrap_or(commit)
+}
+
+/// Where the run's work `target` goes on the branch `name`, whose tip is `base`: `target`
+/// itself when it follows `base`; `None` when `base` already holds it. Else the run started
+/// behind the tip (the branch moved on while it worked, or it was handed an older commit): its
+/// work goes on top as a merge commit (the tip its first parent, the run's work its second)
+/// when the two changed different lines since the commit they share. Work that changed the same
+/// lines, or shares no history with the branch, is refused with which commits and files, and
+/// what the person can do. Runs under the repository's lock (the caller's).
+async fn on_top_of(
+    delivery: &GitDeliveryDriver,
+    repo: &Path,
+    name: &str,
+    base: &str,
+    target: &str,
+) -> Result<Option<String>, String> {
+    if git_text(repo, &["merge-base", "--is-ancestor", base, target])
+        .await
+        .is_ok()
+    {
+        return Ok(Some(target.to_owned()));
+    }
+    if git_text(repo, &["merge-base", "--is-ancestor", target, base])
+        .await
+        .is_ok()
+    {
+        return Ok(None);
+    }
+    let (tip, work) = (short_commit(base), short_commit(target));
+    let Ok(start) = git_text(repo, &["merge-base", base, target]).await else {
+        return Err(format!(
+            "The run's work ({work}) shares no history with {name} ({tip}), so it was not put \
+             on it; retry the step to run it again from {name}"
+        ));
+    };
+    match merge_trees(repo, &start, base, target, false).await? {
+        Ok(tree) => {
+            let tip_tree = git_text(repo, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
+            if tree == tip_tree {
+                return Ok(None);
+            }
+            let message = format!("Put the run's work on {name}");
+            let made = delivery
+                .commit_tree(repo, &tree, &[base, target], &message)
+                .await;
+            made.map(Some)
+                .map_err(|e| format!("The run's work could not be merged into {name}: {e}"))
+        }
+        Err(paths) => {
+            const SHOWN: usize = 5;
+            let range = format!("{start}..{base}");
+            let count = git_text(repo, &["rev-list", "--count", &range]).await;
+            let count = count.unwrap_or_default();
+            let more = paths.len().saturating_sub(SHOWN);
+            let files = paths.get(..SHOWN).unwrap_or(&paths).join(", ");
+            let files = if more > 0 {
+                format!("{files} and {more} more")
+            } else {
+                files
+            };
+            Err(format!(
+                "The run started from {} and {name} moved on to {tip} meanwhile ({count} \
+                 commits); both changed {files}, so the run's work ({work}) was not put on \
+                 {name}. Retry the step to run it again from {name}'s latest work",
+                short_commit(&start)
+            ))
+        }
+    }
 }
 
 /// The Git evidence of a code step's unit once its run's work is on the unit branch: its
@@ -1311,18 +1396,24 @@ pub(super) async fn git_out(
     Ok((out.code == Some(0), out.stdout, out.stderr))
 }
 
-/// [`git_out`] with no ceiling: its output, or why it failed.
 /// A cut run picked up again goes on from its branches: a completed node's workspace whose
 /// commit the unit's branch base already holds starts at that base, and so does each other
 /// folder's head at its own folder's base, so the run never goes back behind what was handed on.
+///
+/// Every workspace a seeded node hands on follows, on whichever port: an agent's `workspace`
+/// and a workspace Input's `out` alike. The session branch is where each run of a unit starts
+/// (its tip when the run starts, `UnitBranch::base`); an attempt that asked put its work before
+/// asking on that branch, so the attempt after the answers must start from there. A seeded
+/// Input still naming the commit the asking attempt started from would start every agent of the
+/// step behind the branch, and its work could then not be put on it.
 pub(super) async fn follow_branch_bases(
     cp: &mut flow_engine::coordinator::RunCheckpoint,
     main: Option<&UnitBranch>,
     others: &[UnitBranch],
 ) {
-    let ws_port = PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
-    for snap in cp.completed.values_mut() {
-        let Some(FlowValue::Workspace(ws)) = snap.outputs.get_mut(&ws_port) else {
+    let workspaces = (cp.completed.values_mut()).flat_map(|snap| snap.outputs.values_mut());
+    for value in workspaces {
+        let FlowValue::Workspace(ws) = value else {
             continue;
         };
         if let Some(b) = main
@@ -1341,12 +1432,34 @@ pub(super) async fn follow_branch_bases(
     }
 }
 
+/// The snapshots of `snaps` whose files differ from those of `base`: a snapshot that changes no
+/// file holds no work to put on a branch. All of them when `base` cannot be read.
+pub(super) async fn with_changes(
+    repo: &Path,
+    base: &str,
+    snaps: Vec<RunResultBranch>,
+) -> Vec<RunResultBranch> {
+    let tree_of = |commit: &str| format!("{commit}^{{tree}}");
+    let Ok(base_tree) = git_text(repo, &["rev-parse", &tree_of(base)]).await else {
+        return snaps;
+    };
+    let mut kept = Vec::with_capacity(snaps.len());
+    for snap in snaps {
+        let tree = git_text(repo, &["rev-parse", &tree_of(&snap.commit)]).await;
+        if tree.as_deref() != Ok(base_tree.as_str()) {
+            kept.push(snap);
+        }
+    }
+    kept
+}
+
 /// Whether `head` is an earlier commit of `base` in `repo`.
 pub(super) async fn behind_base(repo: &Path, head: &str, base: &str) -> bool {
     let args = ["merge-base", "--is-ancestor", head, base];
     !head.is_empty() && head != base && git_text(repo, &args).await.is_ok()
 }
 
+/// [`git_out`] with no ceiling: its output, or why it failed.
 pub(crate) async fn git_text(dir: &Path, args: &[&str]) -> Result<String, String> {
     match git_out(dir, args, None).await? {
         (true, out, _) => Ok(out),
@@ -1509,9 +1622,35 @@ mod merge_tests {
             error: None,
             composed_prompt: None,
         };
+        // A workspace Input the cut run finished hands on the commit that run started from.
+        let input_port = PortId::from(ports::INPUT_OUT);
+        let input = NodeExecutionSnapshot {
+            node_id: NodeId::new("input-workspace"),
+            outputs: BTreeMap::from([(
+                input_port.clone(),
+                FlowValue::Workspace(GitSnapshot {
+                    folder_heads: None,
+                    ..match done.outputs.get(&ws_port) {
+                        Some(FlowValue::Workspace(ws)) => ws.clone(),
+                        _ => return Err("the workspace output".into()),
+                    }
+                }),
+            )]),
+            ..done.clone()
+        };
         let mut cp = flow_engine::coordinator::RunCheckpoint::default();
         cp.completed.insert(NodeId::new("dev"), done);
+        cp.completed.insert(NodeId::new("input-workspace"), input);
         follow_branch_bases(&mut cp, Some(&main), &others).await;
+        let handed = cp.completed.remove(&NodeId::new("input-workspace"));
+        let handed = handed.and_then(|s| s.outputs.get(&input_port).cloned());
+        let Some(FlowValue::Workspace(handed)) = handed else {
+            return Err("the input's workspace".into());
+        };
+        assert_eq!(
+            handed.commit_sha, main_base,
+            "the Input starts at the branch base too"
+        );
         let workspace_of = |s: &NodeExecutionSnapshot| {
             if let Some(FlowValue::Workspace(ws)) = s.outputs.get(&ws_port) {
                 Some(ws.clone())
@@ -1542,6 +1681,120 @@ mod merge_tests {
         let kept = again.completed.values().find_map(workspace_of);
         let kept = kept.and_then(|ws| ws.folder_heads);
         assert_eq!(kept.unwrap_or_default().get("f_site"), Some(&site_base));
+        Ok(())
+    }
+
+    /// Work that started behind the session branch's tip (here: before the work an agent put
+    /// there before asking) is merged on top of it, both files kept and the note saying so;
+    /// work the branch already holds moves nothing; work that changed the same lines is refused
+    /// with the branch, the commits and the file named, and the branch stays where it was.
+    #[tokio::test]
+    async fn work_behind_the_branch_tip_is_merged_on_top_or_refused_with_why() -> Res {
+        let name = "session_driver::git_merge::merge_tests::\
+                    work_behind_the_branch_tip_is_merged_on_top_or_refused_with_why";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        let tmp = tempfile::TempDir::new()?;
+        let repo = std::fs::canonicalize(tmp.path())?.join("repo");
+        std::fs::create_dir_all(&repo)?;
+        let session = "prometheon/session-t";
+        std::fs::write(repo.join("a.txt"), "base\n")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["add", "a.txt"],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            git(&repo, args)?;
+        }
+        let start = git(&repo, &["rev-parse", "HEAD"])?;
+        // A commit made from `start` on a branch of its own, which is then removed.
+        let snapshot = |file: &str, text: &str| -> Result<String, Box<dyn std::error::Error>> {
+            git(&repo, &["switch", "-q", "-c", "snap", &start])?;
+            std::fs::write(repo.join(file), text)?;
+            git(&repo, &["add", file])?;
+            git(&repo, &["commit", "-q", "-m", "snapshot"])?;
+            let made = git(&repo, &["rev-parse", "HEAD"])?;
+            git(&repo, &["switch", "-q", "main"])?;
+            git(&repo, &["branch", "-D", "snap"])?;
+            Ok(made)
+        };
+        let tip = snapshot("pre-ask.txt", "asked\n")?;
+        git(&repo, &["branch", session, &tip])?;
+        let work = snapshot("work.txt", "work\n")?;
+        let details = |commit: &str| -> Result<RunDetailsResponse, serde_json::Error> {
+            serde_json::from_value(serde_json::json!({
+                "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded",
+                    "started_at_ms": 0, "finished_at_ms": null,
+                    "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+                "nodes": [],
+                "result_branches": [{"node_id": "n", "branch": "x", "commit": commit}],
+            }))
+        };
+        let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+            "id": "g", "name": "g", "description": "", "nodes": [], "edges": []
+        }))?;
+        let unit = |base: &str| UnitBranch {
+            repo: repo.clone(),
+            name: session.to_owned(),
+            base: base.to_owned(),
+            worktree: None,
+            folder_id: "fld".to_owned(),
+            extra: false,
+        };
+        let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+
+        let moved = move_unit_branch(&driver, &unit(&tip), &details(&work)?, None, &graph).await?;
+        let head = git(&repo, &["rev-parse", session])?;
+        assert_eq!(moved.head.as_deref(), Some(head.as_str()));
+        let parents = git(
+            &repo,
+            &["rev-parse", &format!("{head}^1"), &format!("{head}^2")],
+        )?;
+        assert_eq!(parents, format!("{tip}\n{work}"));
+        for (file, text) in [
+            ("pre-ask.txt", "asked"),
+            ("work.txt", "work"),
+            ("a.txt", "base"),
+        ] {
+            assert_eq!(git(&repo, &["show", &format!("{head}:{file}")])?, text);
+        }
+        let note = moved.note.unwrap_or_default();
+        assert!(
+            note.contains(session) && note.contains("merged on top"),
+            "{note}"
+        );
+
+        let held = move_unit_branch(&driver, &unit(&head), &details(&work)?, None, &graph).await?;
+        assert_eq!(
+            (held.head, git(&repo, &["rev-parse", session])?),
+            (None, head.clone())
+        );
+
+        git(&repo, &["switch", "-q", session])?;
+        std::fs::write(repo.join("a.txt"), "ours\n")?;
+        git(&repo, &["commit", "-q", "-am", "ours"])?;
+        git(&repo, &["switch", "-q", "main"])?;
+        let ours = git(&repo, &["rev-parse", session])?;
+        let theirs = snapshot("a.txt", "theirs\n")?;
+        let (unit, details) = (unit(&ours), details(&theirs)?);
+        let refused = move_unit_branch(&driver, &unit, &details, None, &graph).await;
+        let Err(reason) = refused else {
+            return Err("work that changed the same lines must be refused".into());
+        };
+        for part in [
+            session,
+            "a.txt",
+            &start[..8],
+            &ours[..8],
+            &theirs[..8],
+            "Retry the step",
+        ] {
+            assert!(reason.contains(part), "{part} in {reason}");
+        }
+        assert_eq!(git(&repo, &["rev-parse", session])?, ours);
         Ok(())
     }
 
