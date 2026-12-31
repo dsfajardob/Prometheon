@@ -259,6 +259,7 @@ fn apply(
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
         sub_agents: None,
+        multi_agent: None,
         template: None,
     };
     let mut planned = BTreeMap::from([(NodeId::new("n1"), plan)]);

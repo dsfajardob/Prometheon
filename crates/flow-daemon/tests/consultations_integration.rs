@@ -273,6 +273,7 @@ fn asker(
                 grants: ToolGrantSet::default(),
                 mcp_servers: Vec::new(),
                 sub_agents: None,
+                multi_agent: None,
                 template: None,
             },
         );

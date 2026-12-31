@@ -629,6 +629,7 @@ async fn flow_nodes_are_not_cut_by_the_agents_session_budgets() -> TestResult {
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
         sub_agents: None,
+        multi_agent: None,
         template: None,
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
@@ -684,6 +685,7 @@ async fn a_step_set_to_start_another_cli_than_its_agent_runs_is_refused_and_noth
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
         sub_agents: None,
+        multi_agent: None,
         template: None,
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);

@@ -83,6 +83,13 @@ const ASSET_TOOLS_VAR: &str = "asset.tools";
 /// The template value that carries a project's or session's art direction into an asset node.
 const ART_DIRECTION_VAR: &str = "art.direction";
 
+/// The template value that ends a work run's prompt with its CLI's Multi-agent line
+/// ([`apply_multi_agent`]).
+const MULTI_AGENT_VAR: &str = "multi_agent.line";
+
+/// The source of the record's part that holds the Multi-agent line, the prompt's last.
+const MULTI_AGENT_SOURCE: &str = "multi-agent";
+
 /// How long a flow node's CLI may run.
 // shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
 // normal coding node); a flow-level node budget replaces this bound in a later task.
@@ -140,6 +147,9 @@ pub struct PlannedNode {
     pub mcp_servers: Vec<McpServerSpec>,
     /// What the merged override layers explicitly set for `sub_agents` (`None`: unset).
     pub sub_agents: Option<bool>,
+    /// What the merged override layers explicitly set for `multi_agent`, the node's Multi-agent
+    /// switch (`None`: unset, so off).
+    pub multi_agent: Option<bool>,
     /// Its prompt template as the run renders it, with its static values, for the record of
     /// what each launch sent ([`refresh_main_parts`]); `None` until the run is planned.
     pub template: Option<PlannedTemplate>,
@@ -181,6 +191,7 @@ fn plan_one_node(
         backend.class_name().clone_into(&mut snapshot.harness_class);
     }
     let sub_agents = layers.iter().rev().find_map(|(_, ov)| ov.sub_agents);
+    let multi_agent = layers.iter().rev().find_map(|(_, ov)| ov.multi_agent);
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
     snapshot.provider = resolved.harness_id;
     snapshot.model = resolved.model.unwrap_or_default();
@@ -204,6 +215,7 @@ fn plan_one_node(
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
         sub_agents,
+        multi_agent,
         template: None,
     })
 }
@@ -392,6 +404,7 @@ fn slot_recorded_apart(key: &str, has_brief_part: bool) -> bool {
         TALK_ROSTER_VAR,
         ASSET_TOOLS_VAR,
         ART_DIRECTION_VAR,
+        MULTI_AGENT_VAR,
     ]
     .contains(&key)
         || key.starts_with("card.")
@@ -902,6 +915,68 @@ pub fn apply_art_direction(
     }
 }
 
+/// Ends the prompt of each planned node whose Multi-agent switch is on with its CLI's line
+/// (`CliHarnessBackend::multi_agent_way`), by the rule [`invocation_multi_agent`] over what its
+/// layers say (every layer, the session's included): its last template slot, and its record's
+/// part. Called after every other part of the prompt is in place, so the line comes last; a
+/// node whose switch is off or unset, or whose CLI has no way, is left exactly as it was. The
+/// command line is not changed.
+///
+/// [`invocation_multi_agent`]: flow_engine::agent_binding::invocation_multi_agent
+pub fn apply_multi_agent(
+    flow: &mut FlowGraph,
+    planned: &mut BTreeMap<NodeId, PlannedNode>,
+    registry: &dyn HarnessRegistry,
+) {
+    let has_prompt_in = prompt_in_targets(flow);
+    for node in &mut flow.nodes {
+        let (
+            NodeKind::Harness {
+                prompt_template,
+                static_vars,
+                ..
+            },
+            Some(plan),
+        ) = (&mut node.kind, planned.get_mut(&node.id))
+        else {
+            continue;
+        };
+        let way = (registry.get(&plan.snapshot.provider)).and_then(|cli| cli.multi_agent_way());
+        let (multi, sub) = (plan.multi_agent, plan.sub_agents);
+        let on = flow_engine::agent_binding::invocation_multi_agent(
+            multi,
+            sub,
+            InvocationKind::Work,
+            way.is_some(),
+        );
+        let Some(line) = way.filter(|_| on).map(|w| w.prompt_line) else {
+            continue;
+        };
+        let vars = static_vars.get_or_insert_with(BTreeMap::new);
+        vars.insert(MULTI_AGENT_VAR.to_owned(), line.clone());
+        let prompt_in = has_prompt_in.contains(&node.id);
+        *prompt_template = with_slot(prompt_template, MULTI_AGENT_VAR, prompt_in);
+        plan.prompt.main_parts.push(ComposedPromptPart {
+            origin: PromptPartOrigin::RuntimeFooter,
+            source: Some(MULTI_AGENT_SOURCE.to_owned()),
+            content: line,
+        });
+    }
+}
+
+/// Puts the Multi-agent line's part last in the record, where the line is in the prompt: the
+/// list of files made before, put in at launch, comes before it.
+fn keep_multi_agent_last(prompt: &mut ComposedPromptBundle) {
+    let is_line = |p: &ComposedPromptPart| {
+        p.origin == PromptPartOrigin::RuntimeFooter
+            && p.source.as_deref() == Some(MULTI_AGENT_SOURCE)
+    };
+    if let Some(at) = prompt.main_parts.iter().position(is_line) {
+        let part = prompt.main_parts.remove(at);
+        prompt.main_parts.push(part);
+    }
+}
+
 /// The session side of a step run's invocations: their ids.
 #[derive(Clone, Debug)]
 pub struct BridgeSession {
@@ -1091,12 +1166,11 @@ pub fn apply_session_context_with_media(
         else {
             continue;
         };
-        if let Some(sub) = ctx
-            .node_overrides
-            .get(&node.id)
-            .and_then(|ov| ov.sub_agents)
-        {
-            plan.sub_agents = Some(sub);
+        // The session's layer is the top one: what it sets wins, for the CLI's own sub-agents
+        // and for the node's Multi-agent switch ([`apply_multi_agent`] decides from both).
+        if let Some(ov) = ctx.node_overrides.get(&node.id) {
+            plan.sub_agents = ov.sub_agents.or(plan.sub_agents);
+            plan.multi_agent = ov.multi_agent.or(plan.multi_agent);
         }
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if !ctx.brief.trim().is_empty() {
@@ -1767,6 +1841,7 @@ impl HarnessAdapter for InvocationBridge {
                 &log_tx,
             )
             .await?;
+        keep_multi_agent_last(&mut prompt);
 
         let lines = self.talk.get(&req.node_id).cloned().unwrap_or_default();
         let peers: BTreeMap<NodeId, PlannedNode> = (lines.iter())
@@ -2134,6 +2209,163 @@ mod tests {
             workspace_root: None,
             sub_agents: None,
         }
+    }
+
+    /// Claude Code (a Multi-agent way) and Pi (none), as the daemon's registry has them.
+    struct TwoClis;
+
+    impl HarnessRegistry for TwoClis {
+        fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
+            match id.as_str() {
+                "ClaudeCode" => Some(Arc::new(ClaudeCodeHarness)),
+                "Pi" => Some(Arc::new(flow_harnesses::classes::PiHarness)),
+                _ => None,
+            }
+        }
+        fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> {
+            Vec::new()
+        }
+        fn descriptor(&self, _: &HarnessId) -> Option<HarnessDescriptor> {
+            None
+        }
+    }
+
+    /// One bound agent node on `provider` and its plan, with what its layers say for the
+    /// Multi-agent switch and the CLI's own sub-agents.
+    fn one_node(
+        provider: &str,
+        (multi_agent, sub_agents): (Option<bool>, Option<bool>),
+    ) -> Result<(FlowGraph, BTreeMap<NodeId, PlannedNode>), serde_json::Error> {
+        let snapshot: AgentConfigFile = serde_json::from_value(serde_json::json!({
+            "schema_version": 1, "agent_id": "agt_dev", "name": "Dev", "role": "Developer",
+            "category": "Dev", "harness_class": "Cli", "provider": provider, "model": "m",
+            "effort": null, "system_prompt": "", "main_prompt": "Do the task",
+            "output_contract": {"kind": "any"},
+            "tools": {"read": true, "edit": true, "shell": false, "web": false, "library_item_ids": []},
+            "fallback_models": [], "fallback_when_judging": false, "capabilities": [],
+            "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null}
+        }))?;
+        let node = FlowNode {
+            id: NodeId::new("dev"),
+            label: "Dev".to_owned(),
+            position: NodePosition::default(),
+            kind: NodeKind::Harness {
+                cli_bin: "/opt/cli".to_owned(),
+                args_template: vec!["--".to_owned(), "{{prompt}}".to_owned()],
+                prompt_template: "Do the task\n\n{{session.context}}".to_owned(),
+                output_globs: Vec::new(),
+                agent_id: Some(snapshot.agent_id.clone()),
+                harness_id: Some(HarnessId::new(provider)),
+                env: None,
+                scratch_files: None,
+                stdin: None,
+                static_vars: Some(BTreeMap::from([(
+                    SESSION_CONTEXT_VAR.to_owned(),
+                    "## Feedback from the person\nShorter".to_owned(),
+                )])),
+            },
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            ui_meta: None,
+        };
+        let flow = FlowGraph {
+            id: FlowId::new("flw_multi"),
+            name: "Multi".to_owned(),
+            description: String::new(),
+            nodes: vec![node],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let plan = PlannedNode {
+            snapshot,
+            prompt: ComposedPromptBundle {
+                system_parts: Vec::new(),
+                main_parts: parts(PromptPartOrigin::MainTemplate, "Do the task"),
+                warnings: Vec::new(),
+            },
+            consult_system_parts: None,
+            grants: ToolGrantSet::default(),
+            mcp_servers: Vec::new(),
+            sub_agents,
+            multi_agent,
+            template: None,
+        };
+        Ok((flow, BTreeMap::from([(NodeId::new("dev"), plan)])))
+    }
+
+    #[test]
+    fn the_multi_agent_line_ends_the_prompt_only_when_the_switch_is_on()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let id = NodeId::new("dev");
+        // Unset, off, sub-agents off, a CLI without a way: the node is left exactly as it was.
+        for (cli, layers) in [
+            ("ClaudeCode", (None, None)),
+            ("ClaudeCode", (Some(false), Some(true))),
+            ("ClaudeCode", (Some(true), Some(false))),
+            ("Pi", (Some(true), None)),
+        ] {
+            let (mut flow, mut planned) = one_node(cli, layers)?;
+            let before = (flow.clone(), planned.get(&id).map(|p| p.prompt.clone()));
+            apply_multi_agent(&mut flow, &mut planned, &TwoClis);
+            let after = (flow, planned.get(&id).map(|p| p.prompt.clone()));
+            assert_eq!(after, before, "{cli} {layers:?}");
+        }
+        // On: the CLI's line is the prompt's last words and the record's last part.
+        let (mut flow, mut planned) = one_node("ClaudeCode", (Some(true), None))?;
+        apply_multi_agent(&mut flow, &mut planned, &TwoClis);
+        let line = (ClaudeCodeHarness.multi_agent_way()).map(|w| w.prompt_line);
+        let line = line.ok_or("Claude Code has a way")?;
+        let Some(NodeKind::Harness {
+            prompt_template,
+            static_vars,
+            ..
+        }) = flow.nodes.first().map(|n| &n.kind)
+        else {
+            return Err("no bound node".into());
+        };
+        let no_inputs = BTreeMap::new();
+        let vars =
+            flow_engine::project_rules::node_prompt_variables(static_vars.as_ref(), &no_inputs);
+        let sent = flow_engine::project_rules::render_node_prompt(prompt_template, &vars);
+        let want = format!("Do the task\n\n## Feedback from the person\nShorter\n\n{line}");
+        assert_eq!(sent, want);
+        let prompt = planned.get(&id).map(|p| &p.prompt).ok_or("no plan")?;
+        let last = prompt.main_parts.last().ok_or("no part")?;
+        assert_eq!(
+            (last.origin, last.source.as_deref(), last.content.as_str()),
+            (
+                PromptPartOrigin::RuntimeFooter,
+                Some(MULTI_AGENT_SOURCE),
+                line.as_str()
+            )
+        );
+        // The record of what the template sent leaves the line to its own part.
+        let template = PlannedTemplate {
+            template: prompt_template.clone(),
+            vars: static_vars.clone().unwrap_or_default(),
+        };
+        let mut recorded = prompt.clone();
+        let req = HarnessRequest {
+            run_id: RunId::new("run_multi"),
+            node_id: id.clone(),
+            iteration: 1,
+            harness_id: None,
+            command_line: HarnessCommandLine::default(),
+            output_globs: Vec::new(),
+            workdir: PathBuf::from("/w"),
+            scratch_dir: PathBuf::from("/s"),
+            log_file: PathBuf::from("/s/log"),
+            inputs: BTreeMap::new(),
+            tool_access: None,
+        };
+        record_sent_template(&mut recorded, &template, &req);
+        let texts: Vec<&str> = recorded
+            .main_parts
+            .iter()
+            .map(|p| p.content.as_str())
+            .collect();
+        assert_eq!(texts, ["Do the task", line.as_str()]);
+        Ok(())
     }
 
     #[test]

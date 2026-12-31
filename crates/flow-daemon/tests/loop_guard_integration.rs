@@ -514,6 +514,7 @@ async fn a_stuck_flow_node_ends_stuck_without_an_identical_rerun() -> TestResult
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
         sub_agents: None,
+        multi_agent: None,
         template: None,
     };
     let nodes = BTreeMap::from([(fx.plan.node_id.clone(), node)]);
