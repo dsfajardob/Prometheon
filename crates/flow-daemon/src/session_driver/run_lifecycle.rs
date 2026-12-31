@@ -50,6 +50,7 @@ use crate::{
     round_outputs::load_checked_round_samples,
     run_manager::{PickUp, RunLaunch, RunManager},
     session_storage::SessionStorage,
+    sessions_db::own_agent_figures,
     sessions_routes::load_probed_project_folders,
     trial_runs::{extract_value_and_cards, step_value},
 };
@@ -2438,8 +2439,10 @@ impl Driver {
         }
     }
 
-    /// Adds what the run's nodes of this step spent to the turn and to each of its agents, and
-    /// the files they produced (asset outputs and the turn's artifacts) to the session's assets.
+    /// Adds what the run's nodes of this step spent to the turn, gives each of its agents its
+    /// own time and tokens there (its runs of the turn, [`own_agent_figures`]; an agent with
+    /// none recorded adds what its nodes spent, as before), and adds the files they produced
+    /// (asset outputs and the turn's artifacts) to the session's assets.
     pub(super) async fn record_usage_and_assets(
         &self,
         key: &UnitKey,
@@ -2552,6 +2555,7 @@ impl Driver {
             })
             .collect();
         let turn_id = &key.turn_id;
+        let runs = self.store.db().step_runs(&self.sid, turn_id).await?;
         let unit_card = self.unit_card_id(key);
         let card_id = unit_card.as_ref();
         self.edit(|s| {
@@ -2582,16 +2586,18 @@ impl Driver {
             let Some(turn) = s.turns.iter_mut().find(|t| &t.id == turn_id) else {
                 return;
             };
+            let own = own_agent_figures(turn, &runs);
+            let by_nodes = |id: &Option<AgentId>| id.as_ref().is_some_and(|id| !own.contains(id));
             for (agent_id, used) in spent.iter().cloned() {
                 add_tokens(&mut turn.tokens, used);
                 let agent = turn.agents.iter_mut().find(|a| a.agent_id == agent_id);
-                if let Some(agent) = agent.filter(|_| agent_id.is_some()) {
+                if let Some(agent) = agent.filter(|_| by_nodes(&agent_id)) {
                     add_tokens(&mut agent.tokens, used);
                 }
             }
             for (agent_id, tokens) in &reported {
                 let agent = turn.agents.iter_mut().find(|a| &a.agent_id == agent_id);
-                if let Some(agent) = agent.filter(|_| agent_id.is_some()) {
+                if let Some(agent) = agent.filter(|_| by_nodes(agent_id)) {
                     let into = agent.reported_tokens.get_or_insert_default();
                     flow_engine::usage_rules::add_reported(into, tokens);
                 }

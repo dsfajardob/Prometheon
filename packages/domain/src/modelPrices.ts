@@ -14,9 +14,12 @@ import type {
  */
 export type ModelPriceLookup = (harnessId: HarnessId, modelId: string) => ModelPrice | undefined;
 
-/** The price of the model one agent run of a turn used; `undefined` when none is known. */
+/**
+ * The price of the model one agent run of a turn used; `undefined` when none is known. A run
+ * that names the CLI it ran on (one a fallback moved) is priced there, else on its agent's CLI.
+ */
 export type RunPriceLookup = (
-  run: Pick<TurnAgentExecution, 'agent_id' | 'model_label'>,
+  run: Pick<TurnAgentExecution, 'agent_id' | 'model_label'> & { readonly harness_id?: HarnessId },
 ) => ModelPrice | undefined;
 
 export const NO_RUN_PRICES: RunPriceLookup = () => undefined;
@@ -50,7 +53,8 @@ export function buildRunPriceLookup(
     }
   }
   return (run) => {
-    const harnessId = run.agent_id === null || run.agent_id === undefined ? undefined : harnessByAgent.get(run.agent_id);
+    const harnessId = run.harness_id
+      ?? (run.agent_id === null || run.agent_id === undefined ? undefined : harnessByAgent.get(run.agent_id));
     return harnessId === undefined ? undefined : priceOf(harnessId, run.model_label);
   };
 }

@@ -8,7 +8,10 @@ use flow_contracts::{
     SessionTurn, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus,
     generate_prefixed_ulid,
 };
-use flow_engine::mask_json_text;
+use flow_engine::{
+    mask_json_text,
+    usage_rules::{StepRun, agent_step_figures},
+};
 
 /// What review comments are about: a card, or a step in one round (CHANGES-04D). A card's id
 /// stands for its card, so a card's callers pass `&CardId` as they did.
@@ -232,8 +235,9 @@ pub fn build_session_turn(
 }
 
 /// Applies a [`TurnStatus`] transition to a [`SessionTurn`], updating timestamps, elapsed
-/// duration, and per-agent statuses consistently. A turn or agent that is not `Failed` after it
-/// keeps no failure: one that runs again, or succeeded on a retry, carries no earlier one.
+/// duration, and per-agent statuses consistently. An agent's time is never the step's: it is
+/// its own runs' ([`own_agent_figures`]). A turn or agent that is not `Failed` after it keeps
+/// no failure: one that runs again, or succeeded on a retry, carries no earlier one.
 pub fn apply_turn_status_transition(turn: &mut SessionTurn, new_status: TurnStatus, now_ms: i64) {
     turn.status = new_status;
 
@@ -274,9 +278,6 @@ pub fn apply_turn_status_transition(turn: &mut SessionTurn, new_status: TurnStat
             }
             for agent in &mut turn.agents {
                 agent.status = new_status;
-                if agent.duration_ms == 0 {
-                    agent.duration_ms = turn.duration_ms;
-                }
             }
         }
     }
@@ -288,6 +289,30 @@ pub fn apply_turn_status_transition(turn: &mut SessionTurn, new_status: TurnStat
             agent.failure = None;
         }
     }
+}
+
+/// Each agent of `turn` that ran in it takes its own time and tokens from its runs there
+/// (FINDINGS #42): those of `runs` (the turn's, as [`crate::WorkspaceDb::step_runs`] reads them)
+/// that started since the turn did in this round, its latest try of each piece of work
+/// ([`flow_engine::usage_rules::agent_step_figures`]), never the step's wall time or every
+/// attempt's tokens. The turn's own tokens are what all its runs spent, and stay so. Returns
+/// the agents that got figures: one with no run recorded there (or no id) keeps its own.
+pub fn own_agent_figures(turn: &mut SessionTurn, runs: &[StepRun]) -> BTreeSet<AgentId> {
+    let since = turn.started_at_utc_ms;
+    let in_round: Vec<StepRun> = (runs.iter())
+        .filter(|r| since.is_none_or(|at| r.started_at_utc_ms >= at))
+        .cloned()
+        .collect();
+    let figures = agent_step_figures(&in_round);
+    for agent in &mut turn.agents {
+        let own = agent.agent_id.as_ref().and_then(|id| figures.get(id));
+        if let Some(own) = own {
+            agent.duration_ms = own.duration_ms;
+            agent.tokens = own.tokens;
+            agent.reported_tokens = own.reported;
+        }
+    }
+    figures.into_keys().collect()
 }
 
 /// An agent of a failed turn that never started did not fail: it goes back to `Pending` (it has
@@ -470,7 +495,7 @@ mod tests {
     use flow_contracts::{
         ActiveNodeState, AgentId, CardSize, HarnessId, InvocationBudgets, NodeId, OutputContract,
         OutputKind, SessionCard, ToolPermissions, TurnCardProgress, TurnOutputRequirement,
-        TurnOutputSpec,
+        TurnOutputSpec, harness::AdapterErrorClass,
     };
 
     use super::*;
@@ -619,10 +644,19 @@ mod tests {
         assert_eq!(turn.started_at_utc_ms, Some(1_000));
         assert!(turn.agents.iter().all(|a| a.status == TurnStatus::Running));
 
+        // The architect's own run took 1.2 s of the step's 2.5 s; the ghost has no run.
+        let ran = [step_run("inv_1", "agt_arch", 1_100, 1_200, (0, 0))];
+        let own = own_agent_figures(&mut turn, &ran);
+        assert_eq!(own, BTreeSet::from([AgentId::from("agt_arch")]));
         apply_turn_status_transition(&mut turn, TurnStatus::Done, 3_500);
         assert_eq!(turn.ended_at_utc_ms, Some(3_500));
         assert_eq!(turn.duration_ms, 2_500);
-        assert!(turn.agents.iter().all(|a| a.duration_ms == 2_500));
+        let times: Vec<u64> = turn.agents.iter().map(|a| a.duration_ms).collect();
+        assert_eq!(
+            times,
+            [1_200, 0],
+            "an agent's time is its own runs', never the step's"
+        );
 
         // In a failed turn an agent that never started did not fail; one with no id keeps it.
         let mut failed = turn.clone();
@@ -643,7 +677,7 @@ mod tests {
         let got: Vec<_> = (done.agents.iter())
             .map(|a| (a.status, a.duration_ms))
             .collect();
-        assert_eq!(got, [(TurnStatus::Skipped, 0), (TurnStatus::Done, 2_500)]);
+        assert_eq!(got, [(TurnStatus::Skipped, 0), (TurnStatus::Done, 0)]);
         let mut ran_all = turn.clone();
         unstarted_agents_skipped(&mut ran_all, &BTreeSet::from([AgentId::from("agt_arch")]));
         assert!(ran_all.agents.iter().all(|a| a.status == TurnStatus::Done));
@@ -656,6 +690,88 @@ mod tests {
         t_done.status = TurnStatus::Done;
         let turns = [t_waiting.clone(), turn, t_done];
         assert_eq!(find_next_active_turn_id(&turns, 1), Some(t_waiting.id));
+    }
+
+    fn step_run(id: &str, agent: &str, at: i64, ms: u64, tokens: (u64, u64)) -> StepRun {
+        StepRun {
+            invocation_id: id.to_owned(),
+            agent_id: AgentId::from(agent),
+            node_id: NodeId::from(format!("node-{agent}")),
+            card_id: None,
+            iteration: 1,
+            kind: None,
+            succeeded: true,
+            error_class: None,
+            started_at_utc_ms: at,
+            duration_ms: ms,
+            tokens: TokenUsage {
+                input_tokens: tokens.0,
+                output_tokens: tokens.1,
+            },
+            reported: None,
+        }
+    }
+
+    #[test]
+    fn each_agent_takes_its_own_time_and_its_latest_tries_tokens_from_its_runs_this_round() {
+        let sid = SessionId::new("ses_01JDOMAIN0000000000000002".to_owned());
+        let input = CreateSessionTurnInput {
+            title: "Build".to_owned(),
+            round: 1,
+            requires: String::new(),
+            output_spec: sample_output_spec(),
+            human_gate: false,
+            loop_label: None,
+            agent_names: vec![
+                "Writer".to_owned(),
+                "Reviewer".to_owned(),
+                "Ghost".to_owned(),
+            ],
+        };
+        let mut turn = build_session_turn(&sid, 0, input, &HashMap::new());
+        turn.agents[0].agent_id = Some(AgentId::from("agt_writer"));
+        turn.agents[1].agent_id = Some(AgentId::from("agt_reviewer"));
+        turn.tokens = TokenUsage {
+            input_tokens: 9_999,
+            output_tokens: 999,
+        };
+        apply_turn_status_transition(&mut turn, TurnStatus::Running, 10_000);
+        // A round before this one left the writer waiting for answers (its try would go on);
+        // the reviewer failed once and ran again.
+        let mut old = step_run("inv_old", "agt_writer", 1_000, 50_000, (5_000, 500));
+        (old.succeeded, old.error_class) = (false, Some(AdapterErrorClass::Cancelled));
+        let mut failed = step_run("inv_r1", "agt_reviewer", 10_500, 6_000, (900, 90));
+        (failed.succeeded, failed.error_class) = (false, Some(AdapterErrorClass::InternalError));
+        let mut retry = step_run("inv_r2", "agt_reviewer", 20_000, 3_000, (300, 30));
+        retry.reported = Some(flow_contracts::ReportedTokens {
+            input_tokens: Some(300),
+            output_tokens: Some(30),
+            cached_tokens: None,
+        });
+        let runs = [
+            old,
+            step_run("inv_w", "agt_writer", 10_100, 2_000, (100, 10)),
+            failed,
+            retry.clone(),
+        ];
+        let own = own_agent_figures(&mut turn, &runs);
+        let ids = ["agt_writer", "agt_reviewer"].map(AgentId::from);
+        assert_eq!(own, BTreeSet::from(ids));
+        apply_turn_status_transition(&mut turn, TurnStatus::Done, 30_000);
+        let got: Vec<_> = (turn.agents.iter())
+            .map(|a| (a.duration_ms, a.tokens.input_tokens, a.tokens.output_tokens))
+            .collect();
+        assert_eq!(got, [(2_000, 100, 10), (3_000, 300, 30), (0, 0, 0)]);
+        assert_eq!(turn.agents[1].reported_tokens, retry.reported);
+        assert_eq!(turn.agents[0].reported_tokens, None);
+        assert_eq!(
+            turn.duration_ms, 20_000,
+            "the step's own time is its wall time"
+        );
+        assert_eq!(
+            turn.tokens.input_tokens, 9_999,
+            "the step keeps what all its runs spent"
+        );
     }
 
     #[test]

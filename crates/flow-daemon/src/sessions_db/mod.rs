@@ -111,7 +111,8 @@ pub use domain::{
     CommentSubject, RETRY_THE_CHECK, apply_turn_status_transition, build_session_turn,
     card_gate_closed_by, card_with_branch_of, check_answer_gate, compute_session_status,
     find_next_active_turn_id, finished_by_user, free_card_code, gate_closed_by, keeps_ended_status,
-    make_turn_activity_item, next_card_code, unstarted_agents_not_failed, unstarted_agents_skipped,
+    make_turn_activity_item, next_card_code, own_agent_figures, unstarted_agents_not_failed,
+    unstarted_agents_skipped,
 };
 use domain::{apply_session_folder_bindings, highest_card_code, stored_session_json};
 
