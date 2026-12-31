@@ -267,13 +267,12 @@ export function NewSessionFlowLaunchSection(props: NewSessionFlowLaunchSectionPr
                     </div>
                   );
                 })}
-                {/* Not for a node left out; the control draws nothing on a gate or a checker (workers only). */}
+                {/* Not for a node left out; the control draws nothing on a gate (workers and checkers only). */}
                 {isNodeOff(node) ? null : (
                 <MultiAgentControl
                   compact
                   className="pl-5"
                   node={node}
-                  agents={agents}
                   harnessId={sessionOv?.provider ?? flowNodeHarnessId(node, agents)}
                   harnesses={harnesses}
                   checked={(sessionOv?.multi_agent ?? flowOv?.multi_agent) === true}

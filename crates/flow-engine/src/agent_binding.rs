@@ -137,18 +137,14 @@ pub const fn invocation_multi_agent(
         && !matches!(layers_sub, Some(false))
 }
 
-/// Whether a node is one the Multi-agent switch reaches: only a worker (decision U3). A gate
-/// decider (a node with a `gate_role`: it decides, routes or waits for the person) and a checker
-/// (a node whose declared output kind is `Verdict`: it judges the others' work) are never told to
-/// split their work, whatever a layer says; the flow editor hides the switch on the same nodes.
-/// `declared_output` is the node's own kind (its step's task kind, else its `required_output`),
-/// else its agent's.
+/// Whether a node is one the Multi-agent switch reaches: a worker or a checker, never a gate
+/// decider (decision 4, "checkers too"). A node with a `gate_role` decides, routes or waits for
+/// the person and is never told to split its work, whatever a layer says; a checker (its output
+/// a `Verdict`) may split its review between sub-agents. The flow editor hides the switch on the
+/// same nodes.
 #[must_use]
-pub const fn multi_agent_reaches(
-    gate_role: Option<FlowGateRole>,
-    declared_output: Option<OutputKind>,
-) -> bool {
-    gate_role.is_none() && !matches!(declared_output, Some(OutputKind::Verdict))
+pub const fn multi_agent_reaches(gate_role: Option<FlowGateRole>) -> bool {
+    gate_role.is_none()
 }
 
 /// Folds scoped [`AgentOverride`] layers over an [`AgentProfile`] into a [`ResolvedAgent`],
@@ -2139,23 +2135,13 @@ mod tests {
     }
 
     #[test]
-    fn the_multi_agent_switch_reaches_workers_only_never_a_gate_or_a_checker() {
+    fn the_multi_agent_switch_reaches_workers_and_checkers_never_a_gate() {
         use FlowGateRole::{AutoDecision, HumanReview, LoopRouter};
-        let cases = [
-            // (gate role, declared output kind) -> the switch reaches it
-            ((None, None), true),
-            ((None, Some(OutputKind::Code)), true),
-            ((None, Some(OutputKind::Any)), true),
-            ((None, Some(OutputKind::Cards)), true),
-            // A checker: it judges the work of others.
-            ((None, Some(OutputKind::Verdict)), false),
-            // A gate decider, whatever it hands in.
-            ((Some(AutoDecision), Some(OutputKind::Verdict)), false),
-            ((Some(LoopRouter), Some(OutputKind::Text)), false),
-            ((Some(HumanReview), None), false),
-        ];
-        for ((role, kind), want) in cases {
-            assert_eq!(multi_agent_reaches(role, kind), want, "{role:?} {kind:?}");
+        // A worker or a checker (decision 4: checkers too).
+        assert!(multi_agent_reaches(None));
+        // A gate decider, whatever it hands in.
+        for role in [AutoDecision, LoopRouter, HumanReview] {
+            assert!(!multi_agent_reaches(Some(role)), "{role:?}");
         }
     }
 
