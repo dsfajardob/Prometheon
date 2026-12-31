@@ -109,6 +109,21 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     expect(onInspectInvocation).toHaveBeenCalledWith('inv_42');
   });
 
+  it('draws one quiet Open session link in the header only when the host gives the way there (the Watch wall)', () => {
+    const onOpenSession = vi.fn();
+    render(<InvocationInspectorDrawer detail={makeDetail()} apiBaseUrl={API_BASE} onOpenSession={onOpenSession} onClose={vi.fn()} />);
+    // One link (`getByTestId` throws on two), in the drawer's own header.
+    const link = screen.getByTestId('invocation-open-session');
+    expect(link.textContent).toBe('Open session');
+    expect(link.closest('[data-testid="invocation-inspector-drawer"]')).not.toBeNull();
+    fireEvent.click(link);
+    expect(onOpenSession).toHaveBeenCalledTimes(1);
+    cleanup();
+    // Opened from its session: no way to the session it is already in.
+    render(<InvocationInspectorDrawer detail={makeDetail()} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    expect(screen.queryByTestId('invocation-open-session')).toBeNull();
+  });
+
   it('calls a run that asked "Asked a question" in a calm badge, never failed, cancelled or stopped', () => {
     const cut = makeDetail({ succeeded: false, incomplete_metrics: true, error_class: 'cancelled', error_message: 'Cancelled', output_validation: [] });
     render(<InvocationInspectorDrawer detail={cut} asked apiBaseUrl={API_BASE} onClose={vi.fn()} />);
