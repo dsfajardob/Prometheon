@@ -937,6 +937,10 @@ impl SchedulerState {
             }
         }
 
+        // A conversation's turn after an agreement does not run.
+        if crate::session_engine::conversation::ends_before(node_id, &inputs) {
+            all_skipped = true;
+        }
         let workspace_inputs = if direct_workspaces.is_empty() {
             feedback_workspaces
         } else {

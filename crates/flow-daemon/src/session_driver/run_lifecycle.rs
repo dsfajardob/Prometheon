@@ -1411,6 +1411,18 @@ impl Driver {
         key: UnitKey,
         result: RunResult,
     ) -> Result<(), DaemonError> {
+        // A conversation's speakers hand on what it said (UIFIX-CONVO).
+        let result = match self.step(&key.turn_id) {
+            Ok(step) => result.map(|mut d| {
+                flow_engine::session_engine::conversation::fold_turns(
+                    &self.graph,
+                    &step,
+                    &mut d.nodes,
+                );
+                d
+            }),
+            Err(_) => result,
+        };
         self.repairing.remove(&key);
         let branch = UnitBranchSlot::take(&mut self.branches, &key);
         let unit_run_id = self.run_ids.get(&key).cloned();
@@ -1528,6 +1540,7 @@ impl Driver {
         } = meta;
         let succeeded = |d: &RunDetailsResponse| d.summary.status == RunStatus::Succeeded;
         let in_step = |id: &NodeId| {
+            let id = &flow_engine::session_engine::conversation::origin_of(id);
             self.graph
                 .nodes
                 .iter()
@@ -1677,6 +1690,7 @@ impl Driver {
             contracts,
         } = meta;
         let in_step = |id: &NodeId| {
+            let id = &flow_engine::session_engine::conversation::origin_of(id);
             self.graph
                 .nodes
                 .iter()
@@ -2467,6 +2481,8 @@ impl Driver {
     ) -> Result<(), DaemonError> {
         let step = self.step(&key.turn_id)?;
         let agent_of = |id: &NodeId| {
+            // A conversation's later turn counts for its speaker (UIFIX-CONVO).
+            let id = &flow_engine::session_engine::conversation::origin_of(id);
             let node = self.graph.nodes.iter().find(|n| &n.id == id);
             node.filter(|n| n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id))
                 .map(|n| match &n.kind {

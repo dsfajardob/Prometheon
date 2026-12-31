@@ -167,28 +167,26 @@ MULTISEE, FIX7, UIFIX-LAST), and #18 #20 #21 #22 (round limit) #25 #30 #35-#38 #
 - #16 `{agent}` in an asset path becomes the agent id; #24 `question_policy: always` only invites asking (both low).
 - #23 (rest) a locked spec that QA wants changed (U14).
 
-## Decisions taken by default tonight, open for the user
-| # | Question | Taken tonight |
-|---|---|---|
-| U1 | Antigravity Multi-agent through `/swarm`: one paid, recorded headless run? | Not run; Antigravity is asked by wording. A yes covers that one run only |
-| U2 | Flow editor nodes and Library agent cards turn over like the step cards? | Not tonight; the next UI package, after you have used the step cards |
-| U3 | Multi-agent on a checker or gate decider? | Workers only: no switch and no line there (FIX6, MULTISEE) |
-| F7 | A file an agent was asked for and did not write | A warning on the output check and in the step's activity; the step still passes |
-| #45 | Antigravity's answer | Its progress messages joined, as the CLI sends them; taking only the final message needs a contract change |
-| #3 | "Checkpoint: the work … left uncommitted" commits | They reach `main` on delivery, authored as you |
-| TA | Try again after a failed agent | The failed agent's files are lost (the new run starts from the branch) |
-| U4 | Talk shows each agent's closing words | Yes, four lines and Show more (TALK2) |
-| U5 | "Run" and "Round" on screen instead of Invocation and Iteration | Yes (values only, TALK2) |
-| U6 | `/nano-banana` on the Antigravity page becomes a line about pictures, not a command | Yes, in the next Rust package (not done) |
-| U7 | Remove the strip under the Graph that repeats the card's back? | Both stay |
-| U8 | "Conversation · N turns" does nothing at run time: build it or remove the badge? | Remove until built (not done: still drawn) |
-| U9 | A picture per CLI drawn by theme packs | Not now |
-| U10 | State chips on a project's Sessions tab | Keep |
-| U11 | Vocabulary Finished, Needs you, Waits for you, Try again; no retry in the Turn view under a banner; a cancelled session not under Continue | Keep |
-| U12 | "Try again with a note" on the failure banner | Decide after a week with the banner |
-| U13 | Pull requests through your own `gh`; "Open in editor" | No to both for now |
-| U14 | A locked spec QA wants changed | Ask you after the second identical rejection; an engine package, not tonight |
-| RTK | The main checkout's uncommitted edits (AGENTS.md, CLAUDE.md, untracked RTK.md); no merge made them | Left as they are: commit or restore them on purpose |
+## Decisions (the person's answers, 2026-12-31 ~08:30, asked interactively)
+| # | Question | Answer | Where |
+|---|---|---|---|
+| U1 | Antigravity Multi-agent through `/swarm` | One paid run made: works headless (92 s, 4 members incl. a checker and a monitor agy adds itself), but the answer is still joined and the app's git note comes before `/swarm`; keep the wording way (`behavior_tests/reports/night-20261230/AGY-SWARM.md`) | done |
+| U2 | Flow editor nodes and Library agent cards turn over | Yes | UIFIX-FLIPED 16a2580c |
+| U3 | Multi-agent on a checker | Checkers too; gate deciders never | UIFIX-MULTICHK d4023c8b |
+| F7 | A file an agent was asked for and did not write | A warning, the step passes (unchanged) | — |
+| #45 | Antigravity's answer | Its final message only (contract: `HarnessStreamEvent::MessageEnded`); progress stays in the log | UIFIX-AGYMSG add6b5b6 |
+| #3 | "Checkpoint: … left uncommitted" commits reaching the person's branch | Squash on delivery: one commit, session title + steps | UIFIX-DELIVER (fixing review) |
+| TA | Try again after a failed agent | Keeps its files, byte for byte; the tooltip says so only then | UIFIX-ENGINE5 af3c7067 |
+| TA2 | The same inside a loop | Yes, within the round it failed in | UIFIX-LOOPRETRY (building) |
+| U8 | "Conversation · N turns" | Build it: speakers take turns, AGREED (first line) ends it | UIFIX-CONVO 6c706a06 |
+| U13 | Pull requests through the person's own `gh`; "Open in editor" | Both | UIFIX-DELIVER (fixing review) |
+| U14 | A locked spec QA keeps rejecting | Ask after the second identical rejection: Accept the work / Unlock the spec | UIFIX-ENGINE5 af3c7067 |
+| TOK | Faceplate light status words | Separate status text tokens (theme contract 1.3); faceplate, bored, kiln, galley packs | UIFIX-TOKENS 76464ced |
+| RTK | The main checkout's uncommitted edits (AGENTS.md, CLAUDE.md, git-excluded RTK.md) | Leave them | — |
+| U4–U7, U9–U12 | As taken tonight (Talk closing words, Run/Round words, `/nano-banana` line, strip under the Graph, theme pictures, state chips, vocabulary, Try again with a note) | Unchanged | — |
+
+Found 2026-12-31: a driven session read "Paused" between two steps (the real cause of the
+`declared_file_warning_integration` flake); it now reads Running (bbbff350).
 
 ## Leftovers
 - FINAL-REVIEW minors not fixed: (2) a card can still pass with no work anywhere, now with a trace (waive

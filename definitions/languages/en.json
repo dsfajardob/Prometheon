@@ -4873,6 +4873,7 @@
   "session.commitAuthor.keepAgentName": "Keep the agent's name",
   "session.commitAuthor.useGitConfig": "Squash under my name",
   "session.commitAuthorMode": "Commit author mode",
+  "session.conversationTurn": "Turn {now} of {total}",
   "session.copyToProject": "Copy to project...",
   "session.deleteFailed": "The session was not deleted.",
   "session.deliver": "deliver",
