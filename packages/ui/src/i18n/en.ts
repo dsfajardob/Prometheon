@@ -4170,6 +4170,8 @@ export const en = {
   'invocation.briefFrom': 'Brief from {name}',
   'invocation.checkFailed': 'Failed',
   'invocation.consult': 'Consult',
+  'invocation.answeredQuestion': 'Answered {name}\'s question',
+  'invocation.answeredAQuestion': 'Answered a question',
   'invocation.consultMessages': 'Consultation messages',
   'invocation.defaultLower': 'default',
   'invocation.download': 'Download',

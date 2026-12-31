@@ -1,5 +1,6 @@
 import type { InvocationRecord, Session, TurnId } from '@prometheon/contracts';
 import type { RunningInvocation } from '@prometheon/domain';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import type { InvocationContextView, InvocationTryView } from '@prometheon/inspectors';
 import { agentRunTotalsOf } from './graph/agentRunTotals';
 
@@ -90,4 +91,17 @@ export function agentTries(
       && same({ turn: r.turnId, agent: r.agentId, node: r.nodeId, card: r.cardId }))
     .map((r): InvocationTryView => ({ invocationId: r.invocationId, outcome: 'running', durationMs: null, tokens: null }));
   return [...ended, ...going];
+}
+
+/**
+ * How a consultation reads in a list of runs, where a work run says its round: whose question it
+ * answered (the asker's name when known). `null` for a work run. Pure.
+ */
+export function consultRunWords(
+  run: Pick<InvocationRecord, 'kind'>,
+  askerName: string | null,
+  t: (key: MessageKey, params?: MessageParams) => string,
+): string | null {
+  if (run.kind !== 'consult') return null;
+  return askerName === null || askerName.trim().length === 0 ? t('invocation.answeredAQuestion') : t('invocation.answeredQuestion', { name: askerName });
 }

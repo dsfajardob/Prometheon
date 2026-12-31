@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { InvocationRecord } from '@prometheon/contracts';
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
-import { agentTries, inspectedInvocationFacts } from './inspectorFacts';
+import { agentTries, consultRunWords, inspectedInvocationFacts } from './inspectorFacts';
+import { translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 
 const SESSION = 'ses_tries';
 function rec(id: string, over: Partial<InvocationRecord> = {}): InvocationRecord {

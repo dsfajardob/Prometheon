@@ -2908,6 +2908,8 @@
   "instructionTab.saving": "Saving...",
   "instructionTab.unsaved": "Unsaved changes",
   "instructionTab.warn": "Instruction exceeds 8,000 characters — consider trimming to keep per-run prompt tokens lean.",
+  "invocation.answeredAQuestion": "Answered a question",
+  "invocation.answeredQuestion": "Answered {name}'s question",
   "invocation.asked": "Asked a question",
   "invocation.attempt": "Attempt #{n}",
   "invocation.blob.hide": "Hide full preview",
