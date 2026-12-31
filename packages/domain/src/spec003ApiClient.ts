@@ -553,8 +553,8 @@ export interface Spec003ApiClient {
   listRunningInvocations?: (sessionId: SessionId) => Promise<LiveRunningInvocation[]>;
   /** `GET /api/watch/active`: every agent at work now in any session, the longest running first. */
   getWatchActive?: () => Promise<WatchActiveResponse>;
-  /** Full invocation detail (`GET /api/invocations/{id}`) with snapshot, prompt origins, tool calls, and blob refs. */
-  getInvocationDetail?: (invocationId: string) => Promise<InvocationDetailResponse>;
+  /** Full invocation detail (`GET /api/invocations/{id}`) with snapshot, prompt origins, tool calls, and blob refs; `signal` cancels the read. */
+  getInvocationDetail?: (invocationId: string, options?: { readonly signal?: AbortSignal }) => Promise<InvocationDetailResponse>;
   /** The inside of one invocation (`GET /api/invocations/{id}/inside`): its sub-agents without prompt and result, and its kept processes. */
   getInvocationInside?: (invocationId: string) => Promise<InvocationInsideRead>;
   /** One sub-agent in full (`GET /api/sub-runs/{id}`): prompt, result, tool calls and transcript. */
@@ -3587,8 +3587,9 @@ export function createSpec003ApiClient(
       return fetchJson(`${normalizedBase}/api/watch/active`, { method: 'GET' }, (raw) => parseWatchActiveResponse(raw));
     },
 
-    getInvocationDetail(invocationId: string): Promise<InvocationDetailResponse> {
-      return fetchJson(`${normalizedBase}/api/invocations/${encodeURIComponent(invocationId)}`, { method: 'GET' }, parseInvocationDetailResponse);
+    getInvocationDetail(invocationId: string, read?: { readonly signal?: AbortSignal }): Promise<InvocationDetailResponse> {
+      const init: RequestInit = read?.signal === undefined ? { method: 'GET' } : { method: 'GET', signal: read.signal };
+      return fetchJson(`${normalizedBase}/api/invocations/${encodeURIComponent(invocationId)}`, init, parseInvocationDetailResponse);
     },
     getInvocationInside(invocationId: string): Promise<InvocationInsideRead> {
       return fetchJson(`${normalizedBase}/api/invocations/${encodeURIComponent(invocationId)}/inside`, { method: 'GET' }, parseInvocationInsideResponse);

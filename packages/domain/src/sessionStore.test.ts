@@ -475,6 +475,32 @@ describe('sessionRules pure analytics & turn helpers', () => {
       expect(bareUsage.agents).toEqual([]);
     }
   });
+
+  it('keeps the row of an agent whose only record in the step is a consult it answered, and counts both', () => {
+    // The reviewer's work has no record under this step (an older store); it answered one consult here.
+    const turn = makeTurn({
+      id: 'trn_build',
+      tokens: { input_tokens: 400, output_tokens: 40 },
+      agents: [
+        makeExec({ agent_id: 'agt_writer', agent_name: 'Writer', model_label: 'm', tokens: { input_tokens: 100, output_tokens: 10 } }),
+        makeExec({ agent_id: 'agt_reviewer', agent_name: 'Reviewer', model_label: 'm', tokens: { input_tokens: 300, output_tokens: 30 } }),
+      ],
+    });
+    const session = makeSession({ id: 'ses_consult', turns: [turn] });
+    const record = (id: string, agent: string, input: number, output: number, kind: 'work' | 'consult'): InvocationRecord => ({
+      id, run_id: 'run_1', node_id: `node-${agent}`, agent_id: agent, iteration: 1, is_demo: false, succeeded: true,
+      started_at_utc_ms: 1, duration_ms: 1_000, input_tokens: input, output_tokens: output, incomplete_metrics: false,
+      kind, session_id: 'ses_consult', turn_id: 'trn_build',
+      usage: [{ model: 'm', usage: { input_tokens: input, output_tokens: output }, cached_input_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 }],
+    });
+    const flat = (): { input: number; output: number } => ({ input: 100, output: 1_000 });
+    const at = (input: number, output: number): number => (input * 100 + output * 1_000) / 1_000_000;
+    const usage = computeSessionUsage(session, flat, [record('inv_w', 'agt_writer', 100, 10, 'work'), record('inv_ask', 'agt_reviewer', 50, 5, 'consult')]);
+    expect(usage.agents.map((a) => [a.agentName, a.inputTokens, a.outputTokens])).toEqual([['Writer', 100, 10], ['Reviewer', 350, 35]]);
+    expect(usage.agents[1]?.apiEquivalentUsd).toBeCloseTo(at(300, 30) + at(50, 5), 8);
+    expect([usage.inputTokens, usage.outputTokens]).toEqual([450, 45]);
+    expect(usage.apiEquivalentUsd).toBeCloseTo(at(100, 10) + at(300, 30) + at(50, 5), 8);
+  });
 });
 
 describe('useSessionStore personalized turns, cards, and attention resolution', () => {

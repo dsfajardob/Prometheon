@@ -36,6 +36,20 @@ describe('an agent\'s own time and tokens in a step (FINDINGS #42)', () => {
     expect(totals?.invocationIds).toEqual(['inv_c2_asked', 'inv_c1_try2', 'inv_c2_after', 'inv_round2']);
   });
 
+  it('drops the later rounds of an earlier attempt once a round runs again, and keeps each node apart', () => {
+    // The first attempt ran rounds 1 to 3; the retry passes in round 1. Another node of the agent ran its own round 1.
+    const records = [
+      run('inv_a1_r1', { started_at_utc_ms: 1_000, duration_ms: 1_000 }),
+      run('inv_a1_r2', { iteration: 2, started_at_utc_ms: 2_000, duration_ms: 2_000 }),
+      run('inv_a1_r3', { iteration: 3, started_at_utc_ms: 4_000, duration_ms: 4_000, succeeded: false, error_class: 'timeout' }),
+      run('inv_a2_r1', { started_at_utc_ms: 10_000, duration_ms: 500 }),
+      run('inv_other_node', { node_id: 'agent-qa-2', started_at_utc_ms: 5_000, duration_ms: 300 }),
+    ];
+    const totals = agentRunTotalsOf(records, 'trn_spec', QA);
+    expect(totals?.invocationIds).toEqual(['inv_other_node', 'inv_a2_r1']);
+    expect(totals?.durationMs).toBe(800);
+  });
+
   it('says "not reported" only when every counted run counted none and never reported it', () => {
     const silent = run('inv_silent', { input_tokens: 0, output_tokens: 0, reported_tokens: { input_tokens: null, output_tokens: null } });
     expect(agentRunTotalsOf([silent], 'trn_spec', QA)).toMatchObject({ reportedInput: null, reportedOutput: null });

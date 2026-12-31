@@ -216,7 +216,7 @@ function rowPart(exec: TurnAgentExecution, inputTokens: number, outputTokens: nu
  * What `turn` spent over every try of it, and what that would cost on the API. An agent's row
  * keeps only its latest try's tokens (FINDINGS #42), so money is never read from the rows alone:
  * the turn's run records price each run by the CLI and model it ran on, consultations included,
- * and an agent with no record counts its row. With no record at all, the turn's own tokens (every
+ * and an agent with no work record there (one that only answered a consult) counts its row too. With no record at all, the turn's own tokens (every
  * try's, never fewer than its rows') are shared among its agents as their rows' tokens are. A turn
  * with no agent keeps its tokens, with no price.
  */
@@ -229,7 +229,8 @@ function turnSpend(turn: SessionTurn, priceOf: RunPriceLookup, invocations: read
   const records = invocations.filter((r) => r.turn_id === turn.id && r.node_id !== COORDINATOR_NODE_ID);
   let parts: SpendPart[];
   if (records.length > 0) {
-    const recorded = new Set<AgentId>(records.map((r) => r.agent_id));
+    // Only an agent's own work stands for its row: a consult it answered here is a question of another agent's.
+    const recorded = new Set<AgentId>(records.filter((r) => r.kind !== 'consult').map((r) => r.agent_id));
     parts = records.map((r) => ({
       exec: turn.agents.find((a) => a.agent_id === r.agent_id) ?? null,
       agentId: r.agent_id,
