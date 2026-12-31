@@ -14,9 +14,8 @@ use std::{
 use flow_contracts::{
     ASSET_FILE_LIMIT_MAX_BYTES, ASSET_TEXT_SCAN_MAX_BYTES, AssetFileProblem, AssetHandle,
     AssetKind, AssetMadeBy, AssetMeasures, AssetOutputEvidence, AssetStore, AssetTaken, AssetTry,
-    AssetTryId, LinkedFolder,
-    COLLECTED_FILES_PER_RUN_MAX, ContractError, ContractResult, FoundAssetFile, NodeId, RunId,
-    SCENE_ENTRY_FILE, SceneFile, SceneManifest,
+    AssetTryId, COLLECTED_FILES_PER_RUN_MAX, ContractError, ContractResult, FoundAssetFile,
+    LinkedFolder, NodeId, RunId, SCENE_ENTRY_FILE, SceneFile, SceneManifest,
     session_runtime::{InvocationKind, InvocationPlan},
 };
 use flow_engine::{
@@ -118,8 +117,10 @@ pub(crate) async fn list_handed_in(store: &WorkspaceStore, dir: &Path, made: &As
             .and_then(|(head, tail)| read_measures(&file.mime, &head, &tail, file.size_bytes)),
         Err(_) => None,
     };
-    let filename = (Path::new(&taken.relative_path).file_name())
-        .map_or_else(|| file.filename.clone(), |n| n.to_string_lossy().into_owned());
+    let filename = (Path::new(&taken.relative_path).file_name()).map_or_else(
+        || file.filename.clone(),
+        |n| n.to_string_lossy().into_owned(),
+    );
     let run = CollectedNodeRun {
         session_id: Some(session_id.clone()),
         turn_id: Some(turn_id.clone()),
@@ -162,7 +163,10 @@ async fn node_iteration(db: &WorkspaceDb, run_id: &RunId, node_id: &NodeId) -> u
     .await
     .ok()
     .flatten();
-    found.and_then(|n| u32::try_from(n).ok()).unwrap_or(1).max(1)
+    found
+        .and_then(|n| u32::try_from(n).ok())
+        .unwrap_or(1)
+        .max(1)
 }
 
 /// `HEAD` of `dir` when `dir` is the top of a Git checkout (a run's worktree); None otherwise,

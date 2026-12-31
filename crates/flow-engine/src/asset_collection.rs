@@ -1101,7 +1101,10 @@ mod tests {
             output_path: "assets/maker".to_owned(),
         };
         // Plain files left behind are set aside; a deleted file and a handed-in path stay.
-        assert_eq!(strays, [outside("assets/copy/sheet.png"), outside("work.aseprite")]);
+        assert_eq!(
+            strays,
+            [outside("assets/copy/sheet.png"), outside("work.aseprite")]
+        );
         assert_eq!(
             evidence.problems,
             [outside("README.md"), outside("notes/claimed.png")]

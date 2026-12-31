@@ -637,7 +637,11 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
     let listed: Vec<_> = (handed.iter())
         .map(|r| (r.relative_path.as_str(), r.version))
         .collect();
-    assert_eq!(listed, [("art/late.png", 1)], "one row for two tries of the same bytes");
+    assert_eq!(
+        listed,
+        [("art/late.png", 1)],
+        "one row for two tries of the same bytes"
+    );
     assert!(matches!(handed[0].made_by, AssetMadeBy::Try { .. }));
     let page = db
         .list_session_assets(&SessionId::new("ses_collect"), None, 200)
