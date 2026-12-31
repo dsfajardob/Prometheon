@@ -455,10 +455,11 @@ impl Driver {
         // size yet takes Medium first (SIZE-02).
         let root = &self.store.paths().workspace_root;
         let plans = crate::appetite_planning::sizes_or_plans;
-        let agents = if session.is_some_and(|s| plans(s, step)) {
-            Box::pin(self.runs.agent_clis_and_bindings(root)).await.ok()
-        } else {
-            None
+        let agents = match session.filter(|s| plans(s, step)) {
+            Some(s) => Box::pin(self.runs.session_agent_clis_and_bindings(root, s))
+                .await
+                .ok(),
+            None => None,
         };
         let (appetite, first_size) = session.map_or((None, None), |s| {
             let agents = agents.as_ref().map(|(clis, b)| (clis, b.as_slice()));

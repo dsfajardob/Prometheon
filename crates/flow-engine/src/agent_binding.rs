@@ -51,7 +51,8 @@ pub fn descriptors_by_id(registry: &dyn HarnessRegistry) -> BTreeMap<HarnessId, 
 }
 
 /// The agent nodes of a bound `flow` that would send their CLI a model of another CLI
-/// ([`crate::overrides::CliChoice::model_of_other_cli`]), each layered by `layers_of` (node,
+/// ([`crate::overrides::CliChoice::model_of_other_cli`]) that a layer chose (the agent's own
+/// CLI and model run as they are), each layered by `layers_of` (node,
 /// agent) as the run lays it: such a run does not start, and each refusal names the node and
 /// says what to change. Refused rather than swapped for the CLI's default so that nothing runs,
 /// or is billed, on a model nobody chose.
@@ -1084,6 +1085,94 @@ mod tests {
         }
     }
 
+    /// The effort the binder hands a CLI (ENGINE2 review, major 1): a CLI whose catalogue lists
+    /// efforts for no model (Pi, Antigravity) keeps the agent's; a change of CLI never carries
+    /// the old CLI's effort, catalogue loaded or not; a model whose entry lists none while
+    /// another model of its CLI lists some gets none.
+    #[test]
+    fn the_effort_a_cli_gets_follows_what_its_catalogue_says() {
+        let model = |id: &str, efforts: &[&str]| flow_contracts::HarnessModelDef {
+            id: id.to_owned(),
+            label: id.to_owned(),
+            efforts: efforts.iter().map(|e| EffortId::new(*e)).collect(),
+            default_effort: None,
+            price_per_mtok: None,
+            supports_vision: None,
+            local: None,
+            tokenizer: None,
+        };
+        let desc =
+            |id: &str, models: Vec<flow_contracts::HarnessModelDef>, default: Option<&str>| {
+                (
+                    HarnessId::new(id),
+                    HarnessDescriptor {
+                        harness_id: HarnessId::new(id),
+                        harness_class: "Cli".to_owned(),
+                        display_name: id.to_owned(),
+                        binary_name: id.to_owned(),
+                        capabilities: HarnessCapabilities::default(),
+                        commands: Vec::new(),
+                        models,
+                        default_model: default.map(str::to_owned),
+                        install_hint: None,
+                        checked_versions: None,
+                        polling_tools: Vec::new(),
+                    },
+                )
+            };
+        // Pi as its probe reports it: models without efforts, no default. Codex before its
+        // warm-up probe answered: no models, no default. Claude: one model without efforts.
+        let harnesses = BTreeMap::from([
+            desc("Pi", vec![model("anthropic/claude-opus", &[])], None),
+            desc(
+                "Claude",
+                vec![model("opus", &["high", "max"]), model("haiku", &[])],
+                Some("opus"),
+            ),
+            desc("Codex", Vec::new(), None),
+        ]);
+        let with = |provider: &str, m: &str, e: &str| {
+            let mut profile = base_profile("agt_p", provider);
+            if let AgentRuntimeConfig::CliHarness { model, effort, .. } = &mut profile.runtime {
+                m.clone_into(model);
+                *effort = Some(EffortId::new(e));
+            }
+            profile
+        };
+        let effort = |r: &ResolvedAgent| r.effort.as_ref().map(EffortId::as_str).map(str::to_owned);
+        // The shipped Pi agents: model empty or listed, effort high, no change at all.
+        for m in ["", "anthropic/claude-opus"] {
+            let pi = resolve_agent(&with("Pi", m, "high"), &[], &harnesses);
+            assert_eq!(effort(&pi).as_deref(), Some("high"), "Pi, model '{m}'");
+        }
+        // A Claude agent (opus, max) moved to Codex by the session, Codex catalogue not loaded.
+        let to_codex = AgentOverride {
+            provider: Some(HarnessId::new("Codex")),
+            ..AgentOverride::default()
+        };
+        let layers = [(OverrideLayer::Session, &to_codex)];
+        let moved = resolve_agent(&with("Claude", "opus", "max"), &layers, &harnesses);
+        assert_eq!(
+            (
+                moved.harness_id.as_str(),
+                moved.model.as_deref(),
+                effort(&moved)
+            ),
+            ("Codex", None, None)
+        );
+        // An effort the same layer names goes to the new CLI.
+        let with_effort = AgentOverride {
+            effort: Some(EffortId::new("high")),
+            ..to_codex.clone()
+        };
+        let layers = [(OverrideLayer::Session, &with_effort)];
+        let moved = resolve_agent(&with("Claude", "opus", "max"), &layers, &harnesses);
+        assert_eq!(effort(&moved).as_deref(), Some("high"));
+        // A Claude model without efforts beside one with: no effort.
+        let haiku = resolve_agent(&with("Claude", "haiku", "high"), &[], &harnesses);
+        assert_eq!(effort(&haiku), None);
+    }
+
     #[test]
     fn a_session_change_of_cli_runs_that_cli_with_its_own_model_and_refuses_a_foreign_one() {
         let mut profile = base_profile("agt_1", "Claude");
@@ -1207,7 +1296,20 @@ mod tests {
             said.not_runnable_reason.as_deref(),
             messages.first().and_then(|m| m.strip_prefix("Worker: "))
         );
-        // The agent's own CLI and model are no refusal, nor a model no catalogue knows.
+        // The agent's own CLI and model are no refusal, even with a model only the other CLI
+        // lists (its CLI may still run it), nor is a model no catalogue knows.
+        let mut own_foreign = agents.clone();
+        for profile in own_foreign.values_mut() {
+            if let AgentRuntimeConfig::CliHarness {
+                provider, model, ..
+            } = &mut profile.runtime
+            {
+                *provider = HarnessId::new("Codex");
+                *model = "opus".to_owned();
+            }
+        }
+        let none = models_of_other_clis(&graph, &own_foreign, &harnesses, |_, _| Vec::new());
+        assert!(none.is_empty(), "{none:?}");
         let unknown = AgentOverride {
             model: Some("gpt-7-preview".to_owned()),
             provider: Some(HarnessId::new("Codex")),

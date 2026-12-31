@@ -9,13 +9,14 @@ use std::{
 use flow_contracts::{
     Actor, AttemptEnd, BoardColumn, CardExecutionState as Cp, CardId, CardKind, CardMoveReason,
     EventFilter, EventPayload, EventStore, FlowSettings, FlowTurnDef, GateKind, NewEvent, NodeId,
-    NodeKind, NotificationKind, RoundTeamSummary, RunId, RunStatus, Session, SessionCard,
-    SessionCheckpoint, SessionEvent, SessionId, SessionStatus, SessionTurn, StepId, StoredEvent,
-    TurnId, TurnStatus, YoloConfig, generate_prefixed_ulid, now_utc_ms,
+    NotificationKind, RoundTeamSummary, RunId, RunStatus, Session, SessionCard, SessionCheckpoint,
+    SessionEvent, SessionId, SessionStatus, SessionTurn, StepId, StoredEvent, TurnId, TurnStatus,
+    YoloConfig, generate_prefixed_ulid, now_utc_ms,
     session_runtime::{GateDecision, GateId, OpenGate, PauseReason},
 };
 use flow_contracts::{
-    BreakRule, LimitKind, RoundEnding, STOP_REASON_MAX_CHARS, SessionStop, StopCause, StopWhen,
+    AgentId, BreakRule, HarnessId, LimitKind, RoundEnding, STOP_REASON_MAX_CHARS, SessionStop,
+    StopCause, StopWhen,
 };
 use flow_engine::{
     break_rules::eval_break_rules,
@@ -1108,30 +1109,15 @@ impl Driver {
         if holds.is_empty() {
             return Ok(false);
         }
-        if self.harness_of.is_none() {
-            let root = &self.store.paths().workspace_root;
-            self.harness_of = Some(self.runs.agent_harnesses(root).await?);
-        }
-        let harness_of = self.harness_of.as_ref();
+        let clis = Box::pin(self.node_clis()).await?;
         let remaining: Vec<_> = (self.state.turns.iter())
             .filter(|t| !self.state.completed.contains_key(&t.turn_id))
             .map(|t| &t.step.id)
             .collect();
         let in_remaining = |n: &&flow_contracts::FlowNode| limit_counts(n, &remaining, &off_round);
-        let harness = |n: &flow_contracts::FlowNode| match &n.kind {
-            NodeKind::Agent {
-                agent_id: Some(id), ..
-            } => harness_of.and_then(|h| h.get(id)),
-            NodeKind::Agent { agent_id: None, .. }
-            | NodeKind::Start {}
-            | NodeKind::End {}
-            | NodeKind::Input { .. }
-            | NodeKind::Code { .. }
-            | NodeKind::Harness { .. }
-            | NodeKind::LoopController { .. }
-            | NodeKind::Router { .. }
-            | NodeKind::SubFlow { .. } => None,
-        };
+        // The CLI the node runs on after the session's layers, not its agent's own: a session
+        // that moved a node off a held CLI is not held by it.
+        let harness = |n: &flow_contracts::FlowNode| clis.get(&n.id).map(|(_, h, _)| h);
         let mut used = self
             .graph
             .nodes
@@ -1139,6 +1125,23 @@ impl Driver {
             .filter(in_remaining)
             .filter_map(harness);
         Ok(used.any(|h| holds.iter().any(|hold| &hold.harness_id == h)))
+    }
+
+    /// The agent, CLI and model of each agent node after the session's changes and the
+    /// project's, as its runs start them; read once per driver.
+    pub(super) async fn node_clis(
+        &mut self,
+    ) -> Result<BTreeMap<NodeId, (AgentId, HarnessId, String)>, DaemonError> {
+        if let Some(known) = &self.node_clis {
+            return Ok(known.clone());
+        }
+        let root = &self.store.paths().workspace_root;
+        let changes = (self.overrides.iter())
+            .map(|o| (o.node_id.clone(), o.changes.clone()))
+            .collect();
+        let read = self.runs.node_clis(root, &self.graph, &changes).await?;
+        self.node_clis = Some(read.clone());
+        Ok(read)
     }
 
     /// Ends a failed pass without leaving runs going: cancels the live ones, waits for every
@@ -2587,6 +2590,8 @@ pub(super) fn limit_counts(
 
 #[cfg(test)]
 mod limit_tests {
+    use flow_contracts::NodeKind;
+
     use super::*;
 
     #[test]

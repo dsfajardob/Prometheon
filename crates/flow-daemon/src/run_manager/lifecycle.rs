@@ -8,10 +8,12 @@ use std::{
 };
 
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, AttemptEnd, CancelRunResponse, EphemeralEvent,
-    EventStore, HarnessId, NodeId, OutputContract, Project, ProjectFlowBinding, RunDetailsResponse,
-    RunId, SessionId, TrialRunView, WorktreeDriver,
+    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, AttemptEnd, CancelRunResponse,
+    EphemeralEvent, EventStore, FlowGraph, HarnessId, NodeId, NodeKind, OutputContract, Project,
+    ProjectFlowBinding, RunDetailsResponse, RunId, Session, SessionId, TrialRunView,
+    WorkspacePaths, WorktreeDriver,
 };
+use flow_engine::{ProjectAgentChanges, RunAgentChanges, resolve_cli_choice};
 use flow_git_cas::list_leases_for_run;
 
 use crate::{
@@ -117,19 +119,74 @@ impl RunManager {
         store.db().get_trial_run_view(run_id).await
     }
 
-    /// The CLI of each agent a run in `workspace_root` can bind (the workspace's own on top).
-    pub(crate) async fn agent_harnesses(
+    /// The agent, CLI and model (empty: the CLI's default) of each agent node of `graph` in a
+    /// run in `workspace_root`: the agent's own after the node's change, the project's changes
+    /// and `session`'s change for the node, resolved as the run's binder resolves them. What a
+    /// session's readers (its plan-limit hold, its estimates) say a node runs on is what runs.
+    pub(crate) async fn node_clis(
         &self,
         workspace_root: &Path,
-    ) -> Result<BTreeMap<AgentId, HarnessId>, StartRunError> {
+        graph: &FlowGraph,
+        session: &BTreeMap<NodeId, AgentOverride>,
+    ) -> Result<BTreeMap<NodeId, (AgentId, HarnessId, String)>, StartRunError> {
         let (agents, _) = self
             .resolve_workspace_project(workspace_root, false)
             .await?;
-        let cli = |p: AgentProfile| match p.runtime {
-            AgentRuntimeConfig::CliHarness { provider, .. } => Some((p.id, provider)),
-            AgentRuntimeConfig::CustomProgram { .. } => None,
+        let settings = WorkspacePaths::of(workspace_root).settings_file;
+        let (all, rows) = super::library_injection::read_project_agent_changes(&settings).await;
+        let changes = RunAgentChanges {
+            project: ProjectAgentChanges {
+                all_agents: all.as_ref(),
+                by_agent: &rows,
+            },
+            session: Some(session),
         };
-        Ok(agents.into_iter().filter_map(cli).collect())
+        let harnesses = flow_engine::descriptors_by_id(self.harness_registry.as_ref());
+        let by_id: BTreeMap<&AgentId, &AgentProfile> = agents.iter().map(|p| (&p.id, p)).collect();
+        let node_cli = |n: &flow_contracts::FlowNode| {
+            let NodeKind::Agent {
+                agent_id: Some(aid),
+                overrides,
+                ..
+            } = &n.kind
+            else {
+                return None;
+            };
+            let AgentRuntimeConfig::CliHarness {
+                provider,
+                model,
+                effort,
+                ..
+            } = &by_id.get(aid)?.runtime
+            else {
+                return None;
+            };
+            let layers = changes.layers(&n.id, Some(aid), overrides.as_ref());
+            let base = (provider, Some(model.as_str()), effort.as_ref());
+            let choice = resolve_cli_choice(base, &layers, &harnesses);
+            let model = choice.model.unwrap_or_default();
+            Some((n.id.clone(), (aid.clone(), choice.provider, model)))
+        };
+        Ok(graph.nodes.iter().filter_map(node_cli).collect())
+    }
+
+    /// [`Self::node_clis`] for `session`'s run graph and its changes (none without a launch
+    /// snapshot).
+    pub(crate) async fn session_node_clis(
+        &self,
+        workspace_root: &Path,
+        session: &Session,
+    ) -> Result<BTreeMap<NodeId, (AgentId, HarnessId, String)>, StartRunError> {
+        let Some(snap) = session.launch_snapshot.as_ref() else {
+            return Ok(BTreeMap::new());
+        };
+        let Ok(graph) = flow_engine::session_engine::run_graph::session_run_graph(snap) else {
+            return Ok(BTreeMap::new());
+        };
+        let changes = (snap.node_overrides.iter().flatten())
+            .map(|o| (o.node_id.clone(), o.changes.clone()))
+            .collect();
+        self.node_clis(workspace_root, &graph, &changes).await
     }
 
     /// The CLI and model of each agent a run in `workspace_root` can bind and the project's
@@ -149,6 +206,24 @@ impl RunManager {
         };
         let bindings = project.map_or_default(|(_, bindings)| bindings);
         Ok((agents.into_iter().filter_map(cli).collect(), bindings))
+    }
+
+    /// [`Self::agent_clis_and_bindings`] with each agent of `session`'s nodes on the CLI and
+    /// model the session's layers give it ([`Self::session_node_clis`]), as its runs start.
+    pub(crate) async fn session_agent_clis_and_bindings(
+        &self,
+        workspace_root: &Path,
+        session: &Session,
+    ) -> Result<(crate::session_estimates::AgentClis, Vec<ProjectFlowBinding>), StartRunError> {
+        let (mut clis, bindings) = self.agent_clis_and_bindings(workspace_root).await?;
+        for (agent, cli, model) in self
+            .session_node_clis(workspace_root, session)
+            .await?
+            .into_values()
+        {
+            clis.insert(agent, (cli, model));
+        }
+        Ok((clis, bindings))
     }
 
     /// The output contract of each agent a run in `workspace_root` can bind.

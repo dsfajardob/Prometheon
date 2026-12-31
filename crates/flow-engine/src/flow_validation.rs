@@ -187,6 +187,10 @@ impl V<'_> {
         err!(self, code, msg, node_id: Some(node.id.clone()), turn_id: turn_of(node).cloned());
     }
 
+    fn warn_node(&mut self, code: &str, msg: impl Into<String>, node: &FlowNode) {
+        warn!(self, code, msg, node_id: Some(node.id.clone()), turn_id: turn_of(node).cloned());
+    }
+
     fn check_base(&mut self) {
         let mut starts = 0usize;
         for n in &self.graph.nodes {
@@ -880,10 +884,23 @@ impl V<'_> {
                     crate::overrides::model_of_other_cli_reason(&choice, self.ctx.harnesses)
                 {
                     self.err_node("model_of_other_cli", reason, n);
+                } else if let (Some(owner), Some(model)) =
+                    (&choice.model_of_other_cli, choice.model.as_deref())
+                {
+                    // The agent's own CLI and model: it runs as it always did, with a word.
+                    let owner = (self.ctx.harnesses.get(owner))
+                        .map_or_else(|| owner.to_string(), |d| d.display_name.clone());
+                    let cli = &desc.display_name;
+                    let msg = format!(
+                        "The model '{model}' is listed for {owner}, not for {cli}; {cli} is given \
+                         it as the agent sets it"
+                    );
+                    self.warn_node("model_of_other_cli", msg, n);
                 }
                 // The effort asked for, before the run drops one its model does not take. One
-                // asked before a layer changed the CLI was the other CLI's: the run leaves it
-                // out and the new CLI's own default applies, so it refuses nothing.
+                // asked before a layer changed the CLI was the other CLI's: the run clears it
+                // (`resolve_cli_choice`) and the new CLI's own default applies, so it refuses
+                // nothing.
                 let (mut cli, mut cli_changed_at) = (provider, OverrideLayer::Agent);
                 for (layer, ov) in &layers {
                     if let Some(p) = ov.provider.as_ref().filter(|p| *p != cli) {
@@ -897,10 +914,12 @@ impl V<'_> {
                     .map(|(_, e)| e)
                     .filter(|e| !e.as_str().trim().is_empty());
                 // An empty model (`None`) means "use the CLI's own live default model".
-                if let Some(mid) = res.model.as_deref()
-                    && let Some(cat) = desc.models.iter().find(|m| m.id == mid)
-                    && let Some(ef) = asked_effort
-                    && (cat.efforts.is_empty() || !cat.efforts.contains(ef))
+                // Refused on what the catalogue says only, as the run drops it
+                // (`unsupported_effort`): a CLI whose catalogue lists no effort for any model
+                // takes the effort asked for.
+                if let Some(ef) = asked_effort
+                    && crate::overrides::unsupported_effort(desc, res.model.as_deref(), ef)
+                        .is_some()
                 {
                     self.err_node("unsupported_effort", format!("Unsupported '{ef}'"), n);
                 }

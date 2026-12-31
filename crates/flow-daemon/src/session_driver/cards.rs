@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    Actor, BoardColumn, BreakReason, CardExecutionState as Cp, CardId, CardKind, CardMoveReason,
-    CardSize, CardWorktree, DeliveryDriver, EventPayload, EventStore, FlowEngineBackend, FlowGraph,
-    FlowValue, GateKind, MergeOutcome, NewEvent, NodeId, NodeKind, OutputKind, RunDetailsResponse,
-    RunId, RunStatus, Session, SessionCard, SessionCommand, SessionEvent, SessionStatus, StepId,
-    StructuredCardDraft, TurnId, TurnStatus, UpdateSessionCardRequest, now_utc_ms,
+    Actor, AgentId, BoardColumn, BreakReason, CardExecutionState as Cp, CardId, CardKind,
+    CardMoveReason, CardSize, CardWorktree, DeliveryDriver, EventPayload, EventStore,
+    FlowEngineBackend, FlowGraph, FlowValue, GateKind, HarnessId, MergeOutcome, NewEvent, NodeId,
+    NodeKind, OutputKind, RunDetailsResponse, RunId, RunStatus, Session, SessionCard,
+    SessionCommand, SessionEvent, SessionStatus, StepId, StructuredCardDraft, TurnId, TurnStatus,
+    UpdateSessionCardRequest, now_utc_ms,
     session_runtime::{CardDependencyEdit, GateDecision},
 };
 use flow_engine::{
@@ -39,9 +40,7 @@ use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     session_estimates,
-    sessions_db::{
-        apply_turn_status_transition, finished_by_user, make_turn_activity_item, next_card_code,
-    },
+    sessions_db::{apply_turn_status_transition, make_turn_activity_item, next_card_code},
     sessions_routes::{
         CardDraftsApply, apply_card_drafts, card_refused, card_routing,
         load_probed_project_folders, locked_code, update_session_card_once,
@@ -864,8 +863,8 @@ impl Driver {
         attempt: u32,
     ) -> Result<(), String> {
         let db = self.store.db();
-        let session = db.get_session(&self.sid, None).await;
-        let project = session.ok().flatten().and_then(|s| s.project_id);
+        let session = db.get_session(&self.sid, None).await.ok().flatten();
+        let project = session.as_ref().and_then(|s| s.project_id.clone());
         let now = now_utc_ms();
         let folders = load_probed_project_folders(&self.store, project.as_ref(), now).await;
         let folders = folders.map_err(|e| e.0.detail)?;
@@ -878,7 +877,11 @@ impl Driver {
             Vec::new()
         });
         let root = &self.store.paths().workspace_root;
-        let agents = Box::pin(self.runs.agent_clis_and_bindings(root)).await;
+        // Each agent on the CLI and model the session's layers give its node, as runs start.
+        let agents = match &session {
+            Some(s) => Box::pin(self.runs.session_agent_clis_and_bindings(root, s)).await,
+            None => Box::pin(self.runs.agent_clis_and_bindings(root)).await,
+        };
         let (clis, bindings) = agents.ok().unwrap_or_default();
         let registry = self.runs.harnesses();
         let estimator = crate::appetite_planning::Estimator {
@@ -1043,11 +1046,19 @@ impl Driver {
                 card.updated_at_utc_ms = now;
                 also(s);
                 // Out of Human review: a turn its review gate alone held waits no more (no
-                // "requires human review" while no gate is open). A paused session's waits.
+                // "requires human review" while no gate is open). A paused session's waits, and
+                // so does an ended one's: nothing will run it.
                 if from == BoardColumn::HumanReview && to != BoardColumn::HumanReview {
-                    let driving = s.pause_reason.is_none()
-                        && s.status != SessionStatus::Pausing
-                        && !finished_by_user(s);
+                    let ended = matches!(
+                        s.status,
+                        SessionStatus::Completed
+                            | SessionStatus::Stopped
+                            | SessionStatus::StoppedAtLimit
+                            | SessionStatus::Cancelled
+                            | SessionStatus::Failed
+                    );
+                    let driving =
+                        s.pause_reason.is_none() && s.status != SessionStatus::Pausing && !ended;
                     let back = if driving {
                         TurnStatus::Running
                     } else {
@@ -1529,12 +1540,21 @@ impl Driver {
     /// estimate again. A failure is logged and never fails the session.
     pub(super) async fn record_card_run(&self, card_id: &CardId, run_id: &RunId) {
         let root = &self.store.paths().workspace_root;
-        let read = match self.harness_of {
-            Some(_) => None,
-            None => (self.runs.agent_harnesses(root).await).ok(),
+        // Each agent on the CLI the session's layers give its node, as the run started it.
+        let read = if self.node_clis.is_some() {
+            None
+        } else {
+            let changes = (self.overrides.iter())
+                .map(|o| (o.node_id.clone(), o.changes.clone()))
+                .collect();
+            (self.runs.node_clis(root, &self.graph, &changes).await).ok()
         };
-        let (none, known) = (BTreeMap::new(), self.harness_of.as_ref().or(read.as_ref()));
-        let harness_of = known.unwrap_or(&none);
+        let harness_of: BTreeMap<AgentId, HarnessId> = (self.node_clis.as_ref().or(read.as_ref()))
+            .into_iter()
+            .flatten()
+            .map(|(_, (agent, cli, _))| (agent.clone(), cli.clone()))
+            .collect();
+        let harness_of = &harness_of;
         let stored = async {
             let db = self.store.db();
             let Some(session) = db.get_session(&self.sid, None).await? else {

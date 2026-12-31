@@ -46,15 +46,18 @@ struct FakeHermes(std::path::PathBuf);
 #[async_trait]
 impl CliProviderDetector for FakeHermes {
     async fn detect(&self) -> Vec<HarnessDetection> {
-        vec![HarnessDetection {
-            harness_id: HarnessId::new("Hermes"),
-            installed: true,
-            version: Some("1.0.0-fake".to_owned()),
-            resolved_path: Some(self.0.clone()),
-            login: LoginState::SignedIn,
-            checked_versions: None,
-            checked_version_notice: None,
-        }]
+        // Codex too (the same script), for a session that moves its nodes there.
+        ["Hermes", "Codex"]
+            .map(|id| HarnessDetection {
+                harness_id: HarnessId::new(id),
+                installed: true,
+                version: Some("1.0.0-fake".to_owned()),
+                resolved_path: Some(self.0.clone()),
+                login: LoginState::SignedIn,
+                checked_versions: None,
+                checked_version_notice: None,
+            })
+            .to_vec()
     }
 }
 
@@ -423,6 +426,79 @@ async fn an_active_plan_limit_keeps_yolo_from_starting_model_work_until_it_clear
     let plan_done =
         |s: &Session| (s.turns.iter()).any(|t| t.title == "plan" && t.status == TurnStatus::Done);
     wait_for(&d, &s, plan_done).await?;
+    d.shutdown().await;
+    Ok(())
+}
+
+/// ENGINE2 review, major 3: a plan limit holds a session by the CLI its nodes run on after the
+/// session's change, not by their agents' own. A hold on Hermes leaves a session that moved its
+/// nodes to Codex going; a hold on Codex holds it.
+#[tokio::test]
+async fn a_plan_limit_holds_by_the_cli_a_sessions_change_gives_its_nodes() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, project) = boot(&dirs).await?;
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let hold = async |cli: &str| -> TestResult {
+        let now = flow_contracts::now_utc_ms();
+        sqlx::query("UPDATE limit_events SET active = 0")
+            .execute(store.db().pool())
+            .await?;
+        sqlx::query(
+            "INSERT INTO limit_events (id, harness_id, why, next_try_at_utc_ms, tries, active,
+                created_at_utc_ms, updated_at_utc_ms) VALUES (?1, ?2, 'quota', ?3, 0, 1, ?4, ?4)",
+        )
+        .bind(format!("lim_{cli}"))
+        .bind(cli)
+        .bind(now + 3_600_000)
+        .bind(now)
+        .execute(store.db().pool())
+        .await?;
+        Ok(())
+    };
+    let to_codex = json!({"provider": "Codex"});
+    let req = json!({"project_id": project, "flow_id": "flw_yolo", "title": "y", "brief": "Goal",
+        "yolo_enabled": true, "yolo": {"auto_resolve_gates": ["approve_card"]}, "turns": [], "max_rounds": 1,
+        "node_overrides": [{"node_id": "n_plan", "changes": to_codex}, {"node_id": "n_build", "changes": to_codex}]});
+    let started = async |s: &Session, within: Duration| -> TestResult<bool> {
+        let filter = EventFilter {
+            session_id: Some(s.id.clone()),
+            run_id: None,
+        };
+        let until = std::time::Instant::now() + within;
+        loop {
+            let log = (store.db().event_store())
+                .replay(&filter, 0, u32::MAX)
+                .await?;
+            let turn_started = log.iter().any(|e| {
+                matches!(
+                    &e.payload,
+                    EventPayload::Session(SessionEvent::TurnStarted { .. })
+                )
+            });
+            if turn_started || std::time::Instant::now() > until {
+                return Ok(turn_started);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    // Held on the agents' own CLI: the session runs on Codex, so it goes on.
+    hold("Hermes").await?;
+    let s: Session =
+        serde_json::from_value(send(&d, Method::POST, "/api/sessions", req.clone()).await?)?;
+    assert!(
+        started(&s, Duration::from_secs(10)).await?,
+        "a hold on Hermes held a session moved to Codex"
+    );
+    // Held on the CLI the session moved to: nothing starts (the first pass is over when the
+    // launch answers).
+    hold("Codex").await?;
+    let s: Session = serde_json::from_value(send(&d, Method::POST, "/api/sessions", req).await?)?;
+    assert!(
+        !started(&s, Duration::from_millis(500)).await?,
+        "a hold on Codex left a session moved to Codex going"
+    );
     d.shutdown().await;
     Ok(())
 }
