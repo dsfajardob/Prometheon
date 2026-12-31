@@ -22,8 +22,9 @@ use flow_engine::session_engine::{
     gates::{EngineGate, GateStep, declared_gates, gate_step},
     slice_compiler::{ExternalTalk, compile_turn_slice},
     spec_check::{
-        CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, findings_comment,
-        protectable_documents, refused_protected_edits, resume_phase, step_check,
+        CHECK_NOT_RUN, CheckContext, CheckEffect, CheckEvent, CheckPhase, documents_locked_for,
+        findings_comment, locked_conflict_sentence, locked_documents_brief, protectable_documents,
+        refused_protected_edits, resume_phase, step_check,
     },
     state::{EngineEvent, UnitKey, UnitPhase},
 };
@@ -728,16 +729,20 @@ impl Driver {
     /// session branch for a whole step, in the card's `worktree` for a card. The findings and
     /// words are those of [`Self::documents_back`]: returned the first time this round (they
     /// fail the check, so the unit runs again, told why). A document that cannot be put back
-    /// fails the check every time, and so does a branch whose changes could not be read. The locking step itself (its revise runs; its checker never
-    /// moves a branch) writes its documents freely. A folder that is not a Git repository has no
-    /// unit branch: there, as before, only a document the step declares or captures, or the
-    /// document sync, catches a change ([`Self::guard_protected`], [`Self::documents_back`]).
+    /// fails the check every time, and so does a branch whose changes could not be read. A card
+    /// that changes a locked document again after it was put back this round stops cycling: the
+    /// check fails with [`locked_conflict_sentence`], also answered as the card's reason, and the
+    /// card waits for the person in Blocked with no repair. The locking step itself (its revise
+    /// runs; its checker never moves a branch) writes its documents freely. A folder that is not
+    /// a Git repository has no unit branch: there, as before, only a document the step declares
+    /// or captures, or the document sync, catches a change ([`Self::guard_protected`],
+    /// [`Self::documents_back`]).
     pub(super) async fn locked_on_branch(
         &self,
         key: &UnitKey,
         step_id: &StepId,
         ((repo, name, base), worktree): (&crate::appetite_planning::StepBranch, Option<&Path>),
-    ) -> Vec<OutputFinding> {
+    ) -> (Vec<OutputFinding>, Option<String>) {
         let found = async {
             let locked = self.session().await.map_err(said)?.protected_documents;
             let locked = locked.unwrap_or_default();
@@ -772,16 +777,17 @@ impl Driver {
             Ok::<_, String>((refused.filter(ours).collect::<Vec<_>>(), locked, at))
         };
         let (refused, locked, at) = match found.await {
-            Ok((refused, ..)) if refused.is_empty() => return refused,
+            Ok((refused, ..)) if refused.is_empty() => return (refused, None),
             Ok(found) => found,
             Err(why) => {
                 // A unit whose branch could not be checked does not pass unchecked.
                 let message = format!("The locked documents could not be checked on {name}: {why}");
-                return vec![OutputFinding {
+                let finding = OutputFinding {
                     severity: FindingSeverity::Error,
                     message,
                     path: None,
-                }];
+                };
+                return (vec![finding], None);
             }
         };
         let put_back = async {
@@ -825,16 +831,61 @@ impl Driver {
                 message: format!("{} It could not be put back on {name}: {why}", f.message),
                 ..f
             };
-            return refused.into_iter().map(fail).collect();
+            return (refused.into_iter().map(fail).collect(), None);
         }
         let unit = key.card_id.as_ref().map_or("the step", CardId::as_str);
         match self.refuse_once(&key.turn_id, unit, &refused).await {
-            Ok(true) => refused,
-            Ok(false) => Vec::new(),
+            Ok(true) => (refused, None),
+            // Changed again after it was put back: the card's work and the locked document
+            // disagree, and cycling cannot settle it.
+            Ok(false) => match key.card_id.as_ref() {
+                Some(card_id) => {
+                    let code = (self.state.cards.iter().find(|c| &c.id == card_id))
+                        .map_or_else(|| card_id.to_string(), |c| c.code.clone());
+                    let paths: Vec<String> =
+                        refused.iter().filter_map(|f| f.path.clone()).collect();
+                    let conflict = locked_conflict_sentence(&code, &paths);
+                    let finding = OutputFinding {
+                        severity: FindingSeverity::Error,
+                        message: conflict.clone(),
+                        path: paths.first().cloned(),
+                    };
+                    (vec![finding], Some(conflict))
+                }
+                None => (Vec::new(), None),
+            },
             Err(err) => {
                 tracing::warn!(session = %self.sid, error = %err, "a refusal was not kept");
-                Vec::new()
+                (Vec::new(), None)
             }
+        }
+    }
+
+    /// The step's brief with the documents locked for it named ([`locked_documents_brief`]), at
+    /// their paths in the agents' folder (under the documents folder when the session syncs its
+    /// documents to the repository), so that its agents neither change one nor ask for a change.
+    pub(super) async fn with_locked_documents(
+        &self,
+        brief: String,
+        step: &FlowTurnDef,
+        session: Option<&Session>,
+    ) -> String {
+        let locked = session.and_then(|s| s.protected_documents.as_deref());
+        let steps: Vec<FlowTurnDef> = self.state.turns.iter().map(|t| t.step.clone()).collect();
+        let mut paths = documents_locked_for(&steps, locked.unwrap_or_default(), &step.id);
+        if paths.is_empty() {
+            return brief;
+        }
+        if let Ok(Some((sync, ..))) = self.document_sync().await {
+            let place = flow_engine::documents_sync::document_target_path;
+            for path in &mut paths {
+                *path = place(&sync.settings, path);
+            }
+        }
+        match locked_documents_brief(&paths) {
+            Some(line) if brief.trim().is_empty() => line,
+            Some(line) => format!("{brief}\n\n{line}"),
+            None => brief,
         }
     }
 

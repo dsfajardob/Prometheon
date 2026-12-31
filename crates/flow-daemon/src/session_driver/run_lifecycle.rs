@@ -107,6 +107,8 @@ struct EvaluatedStep {
     verdict: Option<bool>,
     attempt: NonZeroU32,
     ended: Option<(u32, LoopOutcome)>,
+    /// Why the card waits for the person: it changed a locked document again.
+    locked_conflict: Option<String>,
 }
 
 /// Tri-state result of taking a unit's recorded branch entry out of `Driver::branches`.
@@ -286,7 +288,7 @@ impl Driver {
         if passed {
             Box::pin(self.end_card_loop(key, None)).await?;
         } else {
-            Box::pin(self.card_failed(key, None, true)).await?;
+            Box::pin(self.card_failed(key, None, true, None)).await?;
         }
         let node_id = last_file.map_or_else(|| NodeId::from(step.id.as_str()), |(n, _)| n);
         let ev = SessionEvent::OutputChecked {
@@ -318,6 +320,9 @@ impl Driver {
             step_brief(&step, asked),
             asked_missing(&step, asked.to_owned()),
         );
+        let brief = self
+            .with_locked_documents(brief, &step, session.as_ref())
+            .await;
         let unit_card_id = self.unit_card_id(&key);
         let mut card = cards
             .iter()
@@ -1742,9 +1747,17 @@ impl Driver {
                 }
             }
         }
+        let mut locked_conflict = None;
         if let Some(branch) = step_branch.filter(|_| ok.is_some() && committed) {
             let locked = self.locked_on_branch(key, &step.id, (branch, card_worktree));
-            found.findings.extend(Box::pin(locked).await);
+            let (refused, conflict) = Box::pin(locked).await;
+            found.findings.extend(refused);
+            // A card that keeps changing a locked document gets no repair: it waits for the
+            // person, who says which is right.
+            if conflict.is_some() {
+                attempt = attempt.max(NonZeroU32::MIN.saturating_add(1));
+            }
+            locked_conflict = conflict;
         }
         // How the card's loop ended, read from a run that succeeded; a loop that did not pass
         // is a rejection, folded before the card could be merged.
@@ -1826,6 +1839,7 @@ impl Driver {
             verdict,
             attempt,
             ended,
+            locked_conflict,
         })
     }
 
@@ -1852,6 +1866,7 @@ impl Driver {
             verdict,
             attempt,
             ended,
+            locked_conflict,
         } = evaluated;
         let ok = result
             .as_ref()
@@ -1912,7 +1927,8 @@ impl Driver {
             self.record_step_failure(key, result, &finding).await;
         }
         if state == Cp::Failed && self.sent_back_node_gate(key).await?.is_none() {
-            Box::pin(self.card_failed(key, ran, result.is_ok())).await?;
+            let why = locked_conflict.as_deref();
+            Box::pin(self.card_failed(key, ran, result.is_ok(), why)).await?;
         }
         if state == Cp::Succeeded {
             if let Some(details) = ok {

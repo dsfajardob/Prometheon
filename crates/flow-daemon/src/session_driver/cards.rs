@@ -535,13 +535,15 @@ impl Driver {
     }
 
     /// A per-card unit's attempt failed for good: its card goes to Blocked (`failed`) with one
-    /// plain sentence on what happened, from how its run `ended` (`None`: it ended as no run).
-    /// The engine's own words stay in the attempt's error.
+    /// plain sentence on what happened: `said` when its check gave one in plain words, else how
+    /// its run `ended` (`None`: it ended as no run). The engine's own words stay in the
+    /// attempt's error.
     pub(super) async fn card_failed(
         &mut self,
         key: &UnitKey,
         ran: Option<RunStatus>,
         saved: bool,
+        said: Option<&str>,
     ) -> Result<(), DaemonError> {
         let Some(card_id) = key.card_id.as_ref() else {
             return Ok(());
@@ -554,7 +556,8 @@ impl Driver {
             checks_owners(&self.graph, step_id)
                 && route_of(&self.graph, step_id, tag, folder).is_empty()
         });
-        let why = failed_sentence(unrouted, ran, saved);
+        // Its own reason when the check gave one in plain words, else how its run ended.
+        let why = said.unwrap_or_else(|| failed_sentence(unrouted, ran, saved));
         let (failed, why) = (CardMoveReason::Failed, Some(why.to_owned()));
         let moved = self.move_card(card_id, failed, Mover::Run, why, None, |_| {});
         // A card already Blocked or Done stays (the refusal is logged by `move_card`), and one
