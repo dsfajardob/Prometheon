@@ -37,8 +37,8 @@ use crate::{
     run_manager::RunLaunch,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
-        apply_turn_status_transition, make_turn_activity_item, unstarted_agents_not_failed,
-        unstarted_agents_skipped,
+        apply_turn_status_transition, make_turn_activity_item, own_agent_figures,
+        unstarted_agents_not_failed, unstarted_agents_skipped,
     },
     sessions_routes::load_probed_project_folders,
     trial_runs::step_value,
@@ -534,9 +534,14 @@ impl Driver {
             turn_id: turn_id.clone(),
         })?;
         let status = TurnStatus::Done;
-        // An agent the step never ran reads Skipped, not Done with the step's time.
+        // An agent the step never ran reads Skipped, not Done with the step's time; one that
+        // ran has its own figures, its checker's run included.
         let started = self.agents_started(turn_id).await.ok().flatten();
+        let runs = self.store.db().step_runs(&self.sid, turn_id).await.ok();
         self.edit_turn(turn_id, |t, now| {
+            if let Some(runs) = &runs {
+                own_agent_figures(t, runs);
+            }
             apply_turn_status_transition(t, status, now);
             if let Some(started) = &started {
                 unstarted_agents_skipped(t, started);
@@ -601,14 +606,19 @@ impl Driver {
         // Of a step that failed, only the agents that ran failed: the others never started.
         // When that cannot be read, every agent keeps the turn's status: the turn is still
         // marked Failed.
-        let started = match status {
-            Some(TurnStatus::Failed | TurnStatus::Done) => {
-                self.agents_started(turn_id).await.ok().flatten()
-            }
-            Some(_) | None => None,
+        // Each agent that ran ends with its own figures there.
+        let (started, runs) = match status {
+            Some(TurnStatus::Failed | TurnStatus::Done) => (
+                self.agents_started(turn_id).await.ok().flatten(),
+                self.store.db().step_runs(&self.sid, turn_id).await.ok(),
+            ),
+            Some(_) | None => (None, None),
         };
         self.edit_turn(turn_id, |t, now| {
             if let Some(status) = status.filter(|s| *s != t.status) {
+                if let Some(runs) = &runs {
+                    own_agent_figures(t, runs);
+                }
                 apply_turn_status_transition(t, status, now);
                 if let Some(started) = &started {
                     unstarted_agents_not_failed(t, started);

@@ -5,13 +5,14 @@
 use std::path::Path;
 
 use flow_contracts::{
-    AssetHandle, AssetKind, AssetStore, Blake3Hash, ComposedPromptBundle, ComposedPromptPart,
-    EnvAuditSummary, HarnessId, NodeId, PromptPartRecord, PromptSection, TokenUsage,
+    AgentId, AssetHandle, AssetKind, AssetStore, Blake3Hash, CardId, ComposedPromptBundle,
+    ComposedPromptPart, EnvAuditSummary, HarnessId, NodeId, PromptPartRecord, PromptSection,
+    ReportedTokens, SessionId, TokenUsage, TurnId,
     session_runtime::{InvocationPlan, InvocationResult},
 };
 use flow_engine::{
     ARTIFACT_DB_MAX_BYTES, mask_json_text, mask_secrets, snapshot_from_agent_config,
-    truncate_for_db_utf8,
+    truncate_for_db_utf8, usage_rules::StepRun,
 };
 use flow_git_cas::FsAssetStore;
 use serde::Serialize;
@@ -176,6 +177,67 @@ async fn prepare_prompt(
 }
 
 impl WorkspaceDb {
+    /// The runs the store recorded in turn `turn_id` of session `session_id` (each once it
+    /// ended), oldest first, with what their usage records reported: what each agent of the
+    /// step spent there is read from them ([`flow_engine::usage_rules::agent_step_figures`]).
+    /// A row with no agent is left out.
+    pub async fn step_runs(
+        &self,
+        session_id: &SessionId,
+        turn_id: &TurnId,
+    ) -> Result<Vec<StepRun>, DaemonError> {
+        use sqlx::Row;
+        let rows = sqlx::query(
+            "SELECT i.id, i.node_id, i.agent_id, i.card_id, i.iteration, i.kind, i.succeeded,
+                i.error_class, i.started_at_utc_ms, i.duration_ms, i.input_tokens,
+                i.output_tokens, u.invocation_id AS usage_id, u.input_tokens AS reported_input,
+                u.output_tokens AS reported_output, u.cached_tokens AS reported_cached
+             FROM invocations AS i LEFT JOIN usage_records AS u ON u.invocation_id = i.id
+             WHERE i.session_id = ?1 AND i.turn_id = ?2 AND i.agent_id IS NOT NULL
+             ORDER BY i.started_at_utc_ms, i.id",
+        )
+        .bind(session_id.as_str())
+        .bind(turn_id.as_str())
+        .fetch_all(self.pool())
+        .await?;
+        let unsigned = |v: i64| u64::try_from(v).unwrap_or(0);
+        let word = |row: &sqlx::sqlite::SqliteRow, col: &str| {
+            let raw: Option<String> = row.try_get(col)?;
+            Ok::<_, sqlx::Error>(raw.filter(|s| !s.is_empty()))
+        };
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let reported = match word(&row, "usage_id")? {
+                None => None,
+                Some(_) => Some(ReportedTokens {
+                    input_tokens: crate::usage_db::tokens(&row, "reported_input")?,
+                    output_tokens: crate::usage_db::tokens(&row, "reported_output")?,
+                    cached_tokens: crate::usage_db::tokens(&row, "reported_cached")?,
+                }),
+            };
+            let parse = |raw: Option<String>| raw.map(serde_json::Value::String);
+            out.push(StepRun {
+                invocation_id: row.try_get("id")?,
+                agent_id: AgentId::new(row.try_get::<String, _>("agent_id")?),
+                node_id: NodeId::new(row.try_get::<String, _>("node_id")?),
+                card_id: word(&row, "card_id")?.map(CardId),
+                iteration: u32::try_from(row.try_get::<i64, _>("iteration")?).unwrap_or(1),
+                kind: parse(word(&row, "kind")?).and_then(|k| serde_json::from_value(k).ok()),
+                succeeded: row.try_get::<i64, _>("succeeded")? != 0,
+                error_class: (parse(word(&row, "error_class")?))
+                    .and_then(|c| serde_json::from_value(c).ok()),
+                started_at_utc_ms: row.try_get("started_at_utc_ms")?,
+                duration_ms: unsigned(row.try_get("duration_ms")?),
+                tokens: TokenUsage {
+                    input_tokens: unsigned(row.try_get("input_tokens")?),
+                    output_tokens: unsigned(row.try_get("output_tokens")?),
+                },
+                reported,
+            });
+        }
+        Ok(out)
+    }
+
     /// How many consults the invocation `parent_invocation_id` has already made.
     pub async fn count_consults(&self, parent_invocation_id: &str) -> Result<u32, DaemonError> {
         let count: i64 = sqlx::query_scalar(
