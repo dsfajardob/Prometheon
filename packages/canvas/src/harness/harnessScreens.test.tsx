@@ -550,7 +550,7 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     const several = screen.getByTestId('harness-several-agents').textContent;
     expect(several).toContain('Claude Code starts sub-agents when the task asks in words');
     expect(several).toContain('With Multi-agent on, each task also says: "Split the work between sub-agents."');
-    expect(several).toContain('This uses quota faster.');
+    expect(several).toContain('Its own docs say this uses your plan much faster.');
     expect(screen.queryByTestId('harness-in-terminal')).toBeNull();
 
     // A CLI this page has no sentence for, with no way served (Hermes): it says it has none, and nothing answers here.

@@ -3069,7 +3069,7 @@ function NestedNodeDrawer(props: { readonly open: NestedOpenNode; readonly onIns
 function multiAgentWords(sentence: MultiAgentSentence): string {
   switch (sentence.kind) {
     case 'asked':
-      return ` · ${trNow('graph.multiAgent.asked', { cli: sentence.cli })}${sentence.quotaHeavy ? ` ${trNow('graph.multiAgent.quotaHeavy')}` : ''}`;
+      return ` · ${trNow('graph.multiAgent.asked', { cli: sentence.cli })}${sentence.quotaHeavy ? ` ${trNow('multiAgent.quotaHeavy')}` : ''}`;
     case 'none':
       return ` · ${trNow('graph.multiAgent.none', { cli: sentence.cli })}`;
     case 'unknown':

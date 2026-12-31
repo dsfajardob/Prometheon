@@ -160,7 +160,7 @@ function CommandNotes(props: CommandNotesProps): ReactElement | null {
   const several = [
     severalKey !== null ? t(severalKey) : multiAgentWay === null ? t('harnessScreen.severalAgents.none', { cli }) : null,
     multiAgentWay !== null ? t('harnessScreen.severalAgents.withSwitch', { line: multiAgentWay.prompt_line.trim() }) : null,
-    multiAgentWay?.quota_heavy === true ? t('harnessScreen.severalAgents.quotaHeavy') : null,
+    multiAgentWay?.quota_heavy === true ? t('multiAgent.quotaHeavy') : null,
   ].filter((text): text is string => text !== null).join(' ');
   if (insideCommands.length === 0 && terminalNote === null && several.length === 0) return null;
 
