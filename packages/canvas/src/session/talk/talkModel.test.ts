@@ -148,7 +148,7 @@ describe('buildTalk', () => {
 });
 
 describe('closing words', () => {
-  it('says what each agent said last, once per piece of work and round, among the consults; a consult run is its answer line only', () => {
+  it('says what each agent said when its run ended, among the consults; a try tried again and a consult run say nothing of their own', () => {
     const listing: ConversationsListing = {
       conversations: [conversation()],
       messages: [message('m1', 'question', T0 + MIN + 10), message('m2', 'answer', T0 + MIN + 20)],
@@ -162,6 +162,9 @@ describe('closing words', () => {
       run('inv_arch_r2', 'agent-arch', T0 + 5 * MIN, { iteration: 2 }),
     ];
     expect(closingRuns(records, []).map((r) => r.id)).toEqual(['inv_dev_2', 'inv_arch', 'inv_arch_r2']);
+    // A revision after a check sent the work back is a turn of the talk: both runs that ended well speak.
+    const revised = [run('inv_pm_1', 'agent-design', T0), run('inv_pm_2', 'agent-design', T0 + 2 * MIN)];
+    expect(closingRuns(revised, []).map((r) => r.id)).toEqual(['inv_pm_1', 'inv_pm_2']);
     const words = { inv_dev_1: 'Timed out.', inv_arch_c: 'Use the queue.', inv_dev_2: 'Built the queue worker.', inv_arch: 'Reviewed the plan.', inv_arch_r2: 'Round two holds.' };
     const talk = buildTalk(makeTurn({ id: 'trn_1', status: 'Done' }), listing, [], whoIs, { runs: runs(records, words) });
     expect(summary(talk)).toEqual(['Developer asks Architect', 'Architect answers Developer', 'Developer says', 'Architect says', 'Architect says']);

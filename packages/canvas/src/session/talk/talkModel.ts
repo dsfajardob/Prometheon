@@ -383,23 +383,24 @@ const endOf = (run: TalkRunRecord): number => run.started_at_utc_ms + Math.max(0
 const HANDOFF_SLACK_MS = 2_000;
 
 /**
- * The runs whose closing words Talk says, by the time they ended: of each piece of work (one
- * agent on one node, one card, one round, as the drawer's tries list counts them) the last stored
- * try. A consultation is already its answer line; a try that ended to ask the person is its
- * question, until the try after the answer ends. Pure.
+ * The runs whose closing words Talk says, by the time they ended: every run that ended well (a
+ * revision after a check sent the work back is a turn of the talk), and of the tries that did
+ * not, only the last of its piece of work (one agent on one node, one card, one round, as the
+ * drawer's tries list counts them), so a try that was tried again says nothing. A consultation is
+ * already its answer line; a try that ended to ask the person is its question. Pure.
  */
 export function closingRuns(records: readonly TalkRunRecord[], questions: readonly UserQuestion[]): TalkRunRecord[] {
   const asked = new Set(questions.map((q) => q.invocation_id));
+  const workOf = (run: TalkRunRecord): string => [run.node_id, run.agent_id, run.card_id ?? '', String(run.iteration)].join('|');
   const last = new Map<string, TalkRunRecord>();
   for (const run of records) {
     if (run.kind === 'consult') continue;
-    const work = [run.node_id, run.agent_id, run.card_id ?? '', String(run.iteration)].join('|');
-    const held = last.get(work);
-    if (held === undefined || run.started_at_utc_ms >= held.started_at_utc_ms) last.set(work, run);
+    const held = last.get(workOf(run));
+    if (held === undefined || run.started_at_utc_ms >= held.started_at_utc_ms) last.set(workOf(run), run);
   }
-  return [...last.values()]
-    .filter((run) => run.succeeded || !asked.has(run.id))
-    .sort((a, b) => endOf(a) - endOf(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+  return records
+    .filter((run) => run.kind !== 'consult' && (run.succeeded || (last.get(workOf(run)) === run && !asked.has(run.id))))
+    .toSorted((a, b) => endOf(a) - endOf(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
 }
 
 /**
@@ -445,9 +446,9 @@ function handoffsOf(
 }
 
 /**
- * Each agent that ran, once per piece of work and round, when its last try ended: its closing
- * words, or one muted line that it finished, failed or was stopped; then, for a run that ended
- * well, one muted line per agent it handed its work to.
+ * Each agent that ran, when a run of it ended (`closingRuns`): its closing words, or one muted
+ * line that it finished, failed or was stopped; then, for a run that ended well, one muted line
+ * per agent it handed its work to.
  */
 function runLines(turn: SessionTurn, runs: TalkRuns, questions: readonly UserQuestion[], whoIs: WhoIs, running: readonly RunningInvocation[]): Draft[] {
   const lines: Draft[] = [];
