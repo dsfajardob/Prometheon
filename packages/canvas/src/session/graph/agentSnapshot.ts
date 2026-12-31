@@ -11,6 +11,7 @@ import type {
   SessionTurn,
   TurnAgentExecution,
 } from '@prometheon/contracts';
+import { getOutputContractKind } from '@prometheon/contracts';
 
 // What a session froze at launch about one agent of one step, read for the Graph: the flow nodes
 // that run it, their two layers of changes (the flow node's own, then the session's), its CLI,
@@ -25,6 +26,20 @@ export function bindingsOfExec(session: Session, turn: SessionTurn, exec: TurnAg
     if ((binding.turn_id ?? null) !== null && stepId !== null && binding.turn_id !== stepId) return false;
     return agentId !== null && (binding.agent_id ?? null) !== null ? binding.agent_id === agentId : binding.label === exec.agent_name;
   });
+}
+
+/**
+ * A flow node Multi-agent applies to (decision U3, the daemon's rule): not a gate (any gate role)
+ * and not a checker (its declared output is a Verdict: its step's kind for it, else the node's,
+ * else its agent's). Pure.
+ */
+export function isWorkerBinding(binding: FlowAgentBindingDef, agents: readonly AgentProfile[] = []): boolean {
+  if ((binding.gate_role ?? null) !== null) return false;
+  const stepId = binding.turn_id ?? null;
+  const forStep = stepId === null ? null : (binding.turn_tasks?.find((task) => task.turn_id === stepId)?.output_kind ?? null);
+  const agent = (binding.agent_id ?? null) === null ? undefined : agents.find((entry) => entry.id === binding.agent_id);
+  const declared = forStep ?? binding.output_kind ?? (agent === undefined ? null : getOutputContractKind(agent.output_contract));
+  return declared !== 'Verdict';
 }
 
 /** The changes to the agent of `nodeIds`, lowest layer first: each flow node's own, then the session's at launch. */
@@ -56,7 +71,7 @@ export interface AgentRowFactsData {
   readonly tokens: number;
   /** How many times it did this step's work; "Try 2" from the second on. */
   readonly tries: number;
-  /** Its Multi-agent switch as the session froze it (the session's layer over the flow node's). */
+  /** Its Multi-agent switch as the session froze it (the session's layer over the flow node's); never on a gate or a checker. */
   readonly multiAgent: boolean;
 }
 
@@ -75,7 +90,9 @@ export interface AgentRowFactsInput {
 /** The facts of one agent row: the session's layers first, then the agent's own settings, then what the turn recorded. */
 export function agentRowFactsOf(input: AgentRowFactsInput): AgentRowFactsData {
   const { session, turn, exec, profile, harnessNames, tries, ran } = input;
-  const layers = overrideLayersOf(session, bindingsOfExec(session, turn, exec));
+  const bindings = bindingsOfExec(session, turn, exec);
+  const layers = overrideLayersOf(session, bindings);
+  const worker = bindings.every((binding) => isWorkerBinding(binding, profile === undefined ? [] : [profile]));
   const runtime = profile?.runtime;
   const own = runtime?.runtime_kind === 'cli_harness' ? runtime : undefined;
   const provider = topValue(layers, 'provider') ?? own?.provider ?? null;
@@ -89,8 +106,8 @@ export function agentRowFactsOf(input: AgentRowFactsInput): AgentRowFactsData {
     durationMs: ran ? exec.duration_ms : 0,
     tokens: exec.tokens.input_tokens + exec.tokens.output_tokens,
     tries,
-    // As the daemon's rule: sub-agents off wins, and then no line is sent.
-    multiAgent: topValue(layers, 'multi_agent') === true && topValue(layers, 'sub_agents') !== false,
+    // As the daemon's rule: workers only, sub-agents off wins, and then no line is sent.
+    multiAgent: worker && topValue(layers, 'multi_agent') === true && topValue(layers, 'sub_agents') !== false,
   };
 }
 

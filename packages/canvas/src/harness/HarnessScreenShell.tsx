@@ -145,6 +145,8 @@ interface CommandNotesProps {
   readonly terminalNote: InTerminalNote | null;
   readonly severalKey: MessageKey | null;
   readonly multiAgentWay: MultiAgentWay | null;
+  /** The CLI's name, for a CLI with neither its own sentence nor a way ("Hermes cannot be asked…"). */
+  readonly cli: string;
 }
 
 /**
@@ -152,11 +154,11 @@ interface CommandNotesProps {
  * descriptions on request), what a terminal answers, and how this CLI runs several agents at once.
  */
 function CommandNotes(props: CommandNotesProps): ReactElement | null {
-  const { insideCommands, terminalNote, severalKey, multiAgentWay } = props;
+  const { insideCommands, terminalNote, severalKey, multiAgentWay, cli } = props;
   const { t } = useI18n();
   const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
   const several = [
-    severalKey !== null ? t(severalKey) : null,
+    severalKey !== null ? t(severalKey) : multiAgentWay === null ? t('harnessScreen.severalAgents.none', { cli }) : null,
     multiAgentWay !== null ? t('harnessScreen.severalAgents.withSwitch', { line: multiAgentWay.prompt_line.trim() }) : null,
     multiAgentWay?.quota_heavy === true ? t('harnessScreen.severalAgents.quotaHeavy') : null,
   ].filter((text): text is string => text !== null).join(' ');
@@ -479,6 +481,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
             terminalNote={terminalNote}
             severalKey={severalKey}
             multiAgentWay={multiAgentWay}
+            cli={descriptor.display_name.trim().length > 0 ? descriptor.display_name : descriptor.harness_id}
           />
         </section>
 

@@ -72,11 +72,12 @@ describe('what an agent row reads from the session it ran in', () => {
     expect(multiAgentSentenceOf({ ...descriptor, multi_agent: { prompt_line: '/swarm', quota_heavy: true } })).toEqual({ kind: 'asked', cli: 'Codex', quotaHeavy: true });
   });
 
-  it('reads the Multi-agent switch as the daemon does: sub-agents off wins', () => {
-    const factsWith = (changes: { multi_agent?: boolean; sub_agents?: boolean }): boolean => {
+  it('reads the Multi-agent switch as the daemon does: sub-agents off wins, and workers only', () => {
+    const factsWith = (changes: { multi_agent?: boolean; sub_agents?: boolean }, binding: Partial<FlowConfigFile['agents'][number]> = {}): boolean => {
+      const flow: FlowConfigFile = { ...FLOW, agents: FLOW.agents.map((a) => (a.node_id === 'n_a' ? { ...a, ...binding } : a)) };
       const session = makeSession({
         launch_snapshot: {
-          flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1,
+          flow, skipped_step_ids: [], launched_at_utc_ms: 1,
           node_overrides: [{ node_id: 'n_a', changes }],
         },
         turns: [makeTurn({ id: 'trn_1', step_id: 'step_a', agents: [makeExec({ agent_id: 'agt_a', agent_name: 'Asker' })] })],
@@ -89,6 +90,11 @@ describe('what an agent row reads from the session it ran in', () => {
     expect(factsWith({ multi_agent: true })).toBe(true);
     expect(factsWith({ multi_agent: true, sub_agents: false })).toBe(false);
     expect(factsWith({})).toBe(false);
+    // Decision U3: a checker (it returns a Verdict) or a gate is never asked, whatever its layers say.
+    expect(factsWith({ multi_agent: true }, { output_kind: 'Verdict' })).toBe(false);
+    expect(factsWith({ multi_agent: true }, { turn_id: 'step_a', turn_tasks: [{ turn_id: 'step_a', output_kind: 'Verdict' }] })).toBe(false);
+    expect(factsWith({ multi_agent: true }, { gate_role: 'AutoDecision' })).toBe(false);
+    expect(factsWith({ multi_agent: true }, { output_kind: 'Code' })).toBe(true);
   });
 
   it('writes the ids and the figures that exist, and "Try N" only from the second', () => {

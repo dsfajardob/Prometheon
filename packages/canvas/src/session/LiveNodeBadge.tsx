@@ -10,6 +10,7 @@ import { LimitRing } from '@prometheon/nodes';
 import { useNodeId, useStore } from '@xyflow/react';
 import type { ReactFlowState } from '@xyflow/react';
 import { useRunningInvocations } from './LiveActivityLine';
+import { useSubagentCounts } from './subagents/useSubagents';
 import { formatNumber, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { formatLastAction, formatLiveElapsed, formatLiveStateLabel } from './sessionFormatters';
@@ -71,11 +72,17 @@ export function LiveNodeBadge(props: LiveNodeBadgeProps): ReactElement | null {
   const onScreen = useStore(nodeOnScreen(nodeId));
   const view = useLiveView(sessionId, invocationId, onScreen, false);
   const nowMs = useLiveClock(view !== undefined);
+  const helpers = useSubagentCounts(invocationId)?.running ?? 0;
   const { t } = useI18n();
   if (view === undefined) return fallback === null ? null : <>{fallback}</>;
   const cardId = view.activeCardId;
   const cardCode = cardId === null || shownCardIds?.includes(cardId) === true ? undefined : cards.find((card) => card.id === cardId)?.code;
-  const state = view.state === null ? null : formatLiveStateLabel(view.state);
+  // While its sub-agents work, a CLI that says nothing of its own reads "Working with 2 helpers", not
+  // "Starting" (#44); a state that says more (stuck, waiting for an answer, writing) keeps its words.
+  const quiet = view.state === null || view.state.kind === 'starting' || view.state.kind === 'thinking' || view.state.kind === 'tool_call';
+  const state = helpers > 0 && quiet
+    ? t(helpers === 1 ? 'subagents.workingWith.one' : 'subagents.workingWith.other', { n: helpers })
+    : view.state === null ? null : formatLiveStateLabel(view.state);
   const action = view.lastAction === null ? null : formatLastAction(view.lastAction);
   return (
     <div data-testid={`graph-live-badge-${invocationId}`} className="mt-0.5 flex min-w-0 max-w-full items-center gap-1 text-4xs text-current/70 tabular-nums">

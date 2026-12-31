@@ -562,6 +562,9 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
   const stepLabel = step !== undefined && step.title.trim().length > 0 ? step.title.trim() : turnId;
   const outputName = step?.output_name?.trim() ?? '';
   const outSpec = outputName.length > 0 ? `${outputName} · ${outputStyle.label}` : outputStyle.label;
+  // The words around the output in this language ("Out: " and ""), so its name alone can give way.
+  const outWords = t('nodes.agent.out', { spec: '\u0000' }).split('\u0000');
+  const outAround: readonly [string, string] = [outWords[0] ?? '', outWords.slice(1).join('')];
   const cliLine = cliModelLine(node, rosterAgents ?? [], harnesses);
 
   if (gateRole !== null) {
@@ -644,19 +647,28 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
             {cliLine.text}
           </p>
         ) : null}
-        {/* Step and output share one line, so the card keeps close to the height its step frame expects;
-            the step gives way first, so the output kind stays readable. */}
-        <p className="flex min-w-0 items-baseline gap-1 text-2xs leading-4 text-muted-foreground">
+        {/* Step and output share one line, so the card keeps the height its step frame is laid out for
+            (an estimate, not a measure). The step reads in full; in a wider type the output's name gives
+            way first, so its kind stays readable. Both are whole in their titles. */}
+        <p data-testid={`agent-node-step-line-${node.id}`} className="flex min-w-0 items-baseline gap-1 text-2xs leading-4 text-muted-foreground">
           {turnId.length > 0 ? (
             <>
-              <span data-testid="agent-node-turn-badge" title={t('nodes.stepPrefix', { step: stepLabel })} className="min-w-0 truncate">
+              <span data-testid="agent-node-turn-badge" title={t('nodes.stepPrefix', { step: stepLabel })} className="max-w-[60%] shrink-0 truncate">
                 {t('nodes.stepPrefix', { step: stepLabel })}
               </span>
               <span aria-hidden="true">·</span>
             </>
           ) : null}
-          <span data-testid="agent-node-output-kind" title={t('nodes.agent.produces', { kind: outSpec })} className="max-w-[75%] shrink-0 truncate">
-            {t('nodes.agent.out', { spec: outSpec })}
+          <span data-testid="agent-node-output-kind" title={t('nodes.agent.produces', { kind: outSpec })} className="flex min-w-0 items-baseline overflow-hidden whitespace-pre">
+            <span className="shrink-0">{outAround[0]}</span>
+            {outputName.length > 0 ? (
+              <>
+                <span className="min-w-0 truncate">{outputName}</span>
+                <span className="shrink-0">{' · '}</span>
+              </>
+            ) : null}
+            <span className="shrink-0">{outputStyle.label}</span>
+            {outAround[1].length > 0 ? <span className="shrink-0">{outAround[1]}</span> : null}
           </span>
         </p>
 
@@ -1044,23 +1056,23 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </div>
       ) : null}
 
-      {/* A gate decides or waits for the person; it has no work to split. */}
-      {currentGateRole === '' ? (
-        <MultiAgentControl
-          harnessId={flowNodeHarnessId(node, rosterAgents ?? [])}
-          checked={(agentPayload.overrides?.multi_agent ?? node.ui_meta?.override_patch?.multi_agent) === true}
-          subAgentsOff={(agentPayload.overrides?.sub_agents ?? node.ui_meta?.override_patch?.sub_agents) === false}
-          idBase={`agent-node-multi-agent-${node.id}`}
-          testId={`agent-node-multi-agent-${node.id}`}
-          onCheckedChange={(next): void => {
-            // Off at the bottom: off clears this layer, unless an older patch on the node says on.
-            const fromPatch = node.ui_meta?.override_patch?.multi_agent === true;
-            emitAgentUpdate({
-              overrides: compactOverridePatch({ ...(agentPayload.overrides ?? {}), multi_agent: next ? true : fromPatch ? false : null }),
-            });
-          }}
-        />
-      ) : null}
+      {/* Workers only: a gate decides or waits for the person, a checker returns a verdict; neither has work to split. */}
+      <MultiAgentControl
+        node={node}
+        agents={rosterAgents ?? []}
+        harnessId={flowNodeHarnessId(node, rosterAgents ?? [])}
+        checked={(agentPayload.overrides?.multi_agent ?? node.ui_meta?.override_patch?.multi_agent) === true}
+        subAgentsOff={(agentPayload.overrides?.sub_agents ?? node.ui_meta?.override_patch?.sub_agents) === false}
+        idBase={`agent-node-multi-agent-${node.id}`}
+        testId={`agent-node-multi-agent-${node.id}`}
+        onCheckedChange={(next): void => {
+          // Off at the bottom: off clears this layer, unless an older patch on the node says on.
+          const fromPatch = node.ui_meta?.override_patch?.multi_agent === true;
+          emitAgentUpdate({
+            overrides: compactOverridePatch({ ...(agentPayload.overrides ?? {}), multi_agent: next ? true : fromPatch ? false : null }),
+          });
+        }}
+      />
 
       <div className="space-y-1">
         <label htmlFor={`harness-globs-${node.id}`} className={EDITOR_LABEL_CLASS}>

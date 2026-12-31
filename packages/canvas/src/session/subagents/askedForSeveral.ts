@@ -8,12 +8,13 @@ import type {
   SessionLaunchSnapshot,
 } from '@prometheon/contracts';
 import { useAgentRosterStore } from '@prometheon/domain';
+import { isWorkerBinding } from '../graph/agentSnapshot';
 
 // Whether a run was asked to use several agents (UIFIX-NODES, R28 2): the line its CLI's way adds
 // (`HarnessDescriptor.multi_agent.prompt_line`) is in the prompt the run recorded. A run still going
 // has no stored prompt yet (its record is written when it ends), so until then the launch snapshot
 // answers with the daemon's rule: the node's switch on, its sub-agents not off, a CLI with a way,
-// a work run.
+// a work run, a worker (not a gate or a checker).
 
 /** The line the CLI's way adds to a task; `null`: no such CLI, or it has no way. Pure. */
 export function multiAgentLine(harnesses: readonly HarnessOverview[], harnessId: string | null): string | null {
@@ -48,15 +49,18 @@ export function snapshotHarnessId(
   return session?.provider ?? binding?.overrides?.provider ?? (runtime?.runtime_kind === 'cli_harness' ? runtime.provider : null);
 }
 
-/** The daemon's rule on the launch snapshot, for a run whose prompt is not stored yet. Pure. */
+/** The daemon's rule on the launch snapshot, for a run whose prompt is not stored yet (workers only). Pure. */
 export function snapshotAsksForSeveral(
   snapshot: SessionLaunchSnapshot | null,
   nodeId: string | null,
   kind: InvocationKind | null,
   hasWay: boolean,
+  agents: readonly AgentProfile[] = [],
 ): boolean {
   if (snapshot === null || nodeId === null || kind === 'consult' || !hasWay) return false;
-  const flow = snapshot.flow.agents.find((a) => a.node_id === nodeId)?.overrides;
+  const binding = snapshot.flow.agents.find((a) => a.node_id === nodeId);
+  if (binding !== undefined && !isWorkerBinding(binding, agents)) return false;
+  const flow = binding?.overrides;
   const session = snapshot.node_overrides?.find((o) => o.node_id === nodeId)?.changes;
   return (session?.multi_agent ?? flow?.multi_agent) === true && (session?.sub_agents ?? flow?.sub_agents) !== false;
 }
@@ -116,7 +120,7 @@ export function useAskedForSeveral(args: {
   if (invocationId === null) return { asked: false, harnessId: null };
   if (running) {
     const harnessId = snapshotHarnessId(snapshot, nodeId, agents);
-    return { asked: snapshotAsksForSeveral(snapshot, nodeId, kind, multiAgentLine(harnesses, harnessId) !== null), harnessId };
+    return { asked: snapshotAsksForSeveral(snapshot, nodeId, kind, multiAgentLine(harnesses, harnessId) !== null, agents), harnessId };
   }
   const detail = read?.invocationId === invocationId ? read.detail : null;
   const harnessId = detail?.harness_id ?? snapshotHarnessId(snapshot, nodeId, agents);

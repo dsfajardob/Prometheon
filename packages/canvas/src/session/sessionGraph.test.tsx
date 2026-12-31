@@ -1642,6 +1642,19 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     });
     expect(screen.getByTestId('graph-live-ring-inv_be').getAttribute('data-limit-tone')).toBe('error');
 
+    // #44: while its sub-agents work, a quiet state reads as working with them; one that says more keeps its words.
+    act(() => { useRunTelemetryStore.setState({ liveInsideByInvocationId: { inv_be: { active_subagents: 2, total_subagents: 2 } } }); });
+    send(progress('inv_be', { state: { kind: 'starting' }, elapsed_ms: 39_000 }));
+    expect(screen.getByTestId('graph-live-state-inv_be').textContent).toBe('Working with 2 helpers');
+    send(progress('inv_be', { state: { kind: 'waiting_answer' }, elapsed_ms: 40_000 }));
+    expect(screen.getByTestId('graph-live-state-inv_be').textContent).toBe('Waiting for an answer');
+    act(() => { useRunTelemetryStore.setState({ liveInsideByInvocationId: { inv_be: { active_subagents: 1, total_subagents: 2 } } }); });
+    send(progress('inv_be', { state: { kind: 'thinking' }, elapsed_ms: 41_000 }));
+    expect(screen.getByTestId('graph-live-state-inv_be').textContent).toBe('Working with 1 helper');
+    act(() => { useRunTelemetryStore.setState({ liveInsideByInvocationId: { inv_be: { active_subagents: 0, total_subagents: 2 } } }); });
+    expect(screen.getByTestId('graph-live-state-inv_be').textContent).toBe('Thinking');
+    act(() => { useRunTelemetryStore.setState({ liveInsideByInvocationId: {} }); });
+
     expect(screen.queryByTestId('graph-live-overflow')).toBeNull();
     act(() => { useRunTelemetryStore.setState({ liveOverflow: 2 }); });
     expect(screen.getAllByTestId('graph-live-overflow').map((el) => el.textContent)).toEqual(['2 more running without live detail']);

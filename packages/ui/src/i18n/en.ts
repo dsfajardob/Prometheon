@@ -497,6 +497,7 @@ export const en = {
   'harnessScreen.severalAgents.codex': 'Codex starts sub-agents when the task asks in words, for example "spawn one agent per point and sum up each". A session shows each one with its own tokens.',
   'harnessScreen.severalAgents.openCode': 'OpenCode runs its sub-agents, such as explore and general, in the background when the task names one, for example "use the explore sub-agent to map the tests". A session reads each one after the run ends.',
   'harnessScreen.severalAgents.pi': 'Pi has no sub-agents of its own.',
+  'harnessScreen.severalAgents.none': '{cli} cannot be asked to use several agents yet.',
   'harnessScreen.severalAgents.quotaHeavy': 'This uses quota faster.',
   'harnessScreen.severalAgents.withSwitch': 'With Multi-agent on, each task also says: "{line}"',
   'harnessScreen.showRaw': 'Show raw output',
@@ -2841,6 +2842,8 @@ export const en = {
   'subagents.timeBar': 'When it ran, within its run',
   // UIFIX-NODES: a run asked for several agents (the line its prompt carried), and each CLI's limits
   'subagents.askedNone.running': 'Asked to use several agents; none started yet.',
+  'subagents.workingWith.one': 'Working with 1 helper',
+  'subagents.workingWith.other': 'Working with {n} helpers',
   'subagents.askedNone.ended': 'Asked to use several agents; it started none.',
   'subagents.limit.Antigravity': 'Antigravity says when a sub-agent starts, never when it ends or what it did.',
   'subagents.limit.OpenCode': 'OpenCode’s sub-agents are read from its own records once the run ends.',
