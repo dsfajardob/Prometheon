@@ -7,10 +7,10 @@ use flow_contracts::{
     AgentInvocation, AssetKind, CliHarnessBackend, DiscoveredModels, HarnessCapabilities,
     HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec, HarnessId, HarnessModelDef,
     HarnessReportSection, HarnessStreamEvent, PlanWindowSample, ReportMeter, ReportTone,
-    StreamSource, SubAgentStart, SubAgentStreamEvent, TelemetryReportingState, UsageScope,
-    live_line,
+    ScratchFile, StreamSource, SubAgentStart, SubAgentStreamEvent, TelemetryReportingState,
+    UsageScope, live_line,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::{
     UsageFields, build_usage_event, combine_system_and_task, ev_conversation, ev_init_or_system,
@@ -87,11 +87,18 @@ impl_cli_harness_backend! {
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["--output-format".to_owned(), "stream-json".to_owned()];
             push_optional_flags(&mut args, invocation, Some("--effort"), None);
-            // `agy 1.6.4 --help` lists no `--allowed-tools` flag, so `invocation.permissions` is
-            // not forwarded as a CLI option.
+            // `agy 1.6.6 --help` lists no `--allowed-tools` flag, so `invocation.permissions` is
+            // not forwarded as a CLI option; `--settings` only lets a run read its own `.git`
+            // (`agy_session_settings`).
             // `agy --help` documents `--prompt` as an alias for `--print`, which takes the prompt
             // string as its flag value; `--flag=value` prevents dash-prefixed prompts from being
             // parsed as options.
+            let mut scratch_files = Vec::new();
+            if let Some(settings) = agy_session_settings(invocation) {
+                let path = invocation.scratch_dir.join(AGY_SETTINGS_FILE);
+                args.push(format!("--settings={}", path.to_string_lossy()));
+                scratch_files.push(settings);
+            }
             let combined_prompt =
                 combine_system_and_task(&invocation.system_prompt, &invocation.prompt);
             args.push(format!("--prompt={combined_prompt}"));
@@ -99,6 +106,7 @@ impl_cli_harness_backend! {
             HarnessCommandLine {
                 program: self.binary_name().to_owned(),
                 args,
+                scratch_files,
                 ..HarnessCommandLine::default()
             }
         }
@@ -176,6 +184,54 @@ impl_cli_harness_backend! {
             parse_antigravity_quota_windows(&output.stdout)
         }
     }
+}
+
+/// The run's own settings file, in its scratch folder.
+const AGY_SETTINGS_FILE: &str = "agy-settings.json";
+
+/// The settings of one run, passed with `--settings=<file>` ("Settings for this session only,
+/// never saved: a JSON object of settings.json keys", `agy --help` 1.6.6), or `None` for a run
+/// that may not read or has no working folder (a preview).
+///
+/// agy guards `.git` as a sensitive path: a headless run cannot ask to read it, so agy refuses
+/// the read and stops with no answer (night-20261230, FINDINGS #27). The run's own working
+/// folder's `.git` (a worktree's pointer file) is allowed by an allow rule of the form agy's
+/// refusal names (`permissions.allow`, `read_file(<target>)`). Nothing else is opened: the
+/// repository's own `.git` folder, whose config can hold a remote's credentials, stays guarded.
+/// A path with a parenthesis would not read as one rule, so such a run gets no settings.
+fn agy_session_settings(invocation: &AgentInvocation) -> Option<ScratchFile> {
+    let dir = invocation.working_dir.to_str()?;
+    if !invocation.permissions.read || dir.is_empty() || dir.contains(['(', ')']) {
+        return None;
+    }
+    let git = invocation.working_dir.join(".git");
+    let rule = format!("read_file({})", git.to_str()?);
+    let settings = json!({ "permissions": { "allow": [rule] } });
+    Some(ScratchFile {
+        relative_path: AGY_SETTINGS_FILE.to_owned(),
+        contents: serde_json::to_string_pretty(&settings).ok()?,
+    })
+}
+
+/// The tools agy refused (`denied_actions`, by `action`, first seen first), as a result lists
+/// them when a headless run needed a permission it could not ask for.
+fn denied_actions(map: &Map<String, Value>) -> Vec<&str> {
+    let mut actions: Vec<&str> = Vec::new();
+    let listed = map.get("denied_actions").and_then(Value::as_array);
+    for entry in listed.into_iter().flatten() {
+        let name = entry
+            .get("action")
+            .and_then(Value::as_str)
+            .or_else(|| entry.as_str())
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if let Some(name) = name
+            && !actions.contains(&name)
+        {
+            actions.push(name);
+        }
+    }
+    actions
 }
 
 fn parse_antigravity_models(stdout: &str) -> Vec<HarnessModelDef> {
@@ -614,18 +670,29 @@ fn parse_antigravity_object(
         events.extend(antigravity_usage_from_obj(u, model));
     }
 
+    let text = map
+        .get("response")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let denied = denied_actions(map);
     if map
         .get("status")
         .and_then(Value::as_str)
         .is_some_and(|status| status != "SUCCESS")
     {
         events.extend(error_events(map, trimmed));
+    } else if text.trim().is_empty() && !denied.is_empty() {
+        // agy reports `SUCCESS` when a refused permission stopped it before it answered: the run
+        // did nothing, and says why.
+        events.push(HarnessStreamEvent::Error {
+            message: format!(
+                "Antigravity stopped without an answer: it was not allowed to use {}, and a run \
+                 in the background cannot ask you to allow it.",
+                denied.join(", ")
+            ),
+        });
     } else if source == StreamSource::Stdout {
-        let text = map
-            .get("response")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_owned();
         for path in extract_image_file_uri_paths(&text) {
             events.push(HarnessStreamEvent::Asset {
                 path,
@@ -770,9 +837,58 @@ mod tests {
         HarnessCommandSpec, HarnessStreamEvent, StreamSource, TokenUsage, ToolPermissions,
         UsageScope,
     };
+    use serde_json::Value;
 
     use super::AntigravityHarness;
     use crate::classes::tests::assert_caps_match;
+
+    /// FINDINGS #27: a `SUCCESS` whose empty answer comes from a refused permission is an error
+    /// naming the refused tools; an answer given despite a refusal still stands.
+    #[test]
+    fn an_agy_result_with_no_answer_and_denied_actions_is_an_error() {
+        let line = |response: &str| {
+            format!(
+                r#"{{"event":"result","result":{{"conversation_id":"c1","status":"SUCCESS","response":"{response}","usage":{{"input_tokens":10,"output_tokens":2}},"denied_actions":[{{"action":"read_file","display_name":"ReadFile"}},{{"action":"read_file"}},{{"action":"run_command"}}]}}}}"#
+            )
+        };
+        let refused = AntigravityHarness.parse_stream_line(&line(""), StreamSource::Stdout);
+        let errors: Vec<&str> = (refused.iter())
+            .filter_map(|e| {
+                if let HarnessStreamEvent::Error { message } = e {
+                    Some(message.as_str())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(
+            errors,
+            vec![
+                "Antigravity stopped without an answer: it was not allowed to use read_file, \
+                 run_command, and a run in the background cannot ask you to allow it."
+            ]
+        );
+        assert!(
+            refused
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Usage { .. }))
+        );
+        assert!(!refused.iter().any(|e| matches!(
+            e,
+            HarnessStreamEvent::Result { .. } | HarnessStreamEvent::Final { .. }
+        )));
+        let answered = AntigravityHarness.parse_stream_line(&line("Done."), StreamSource::Stdout);
+        assert!(
+            answered
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Final { .. }))
+        );
+        assert!(
+            !answered
+                .iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
+        );
+    }
 
     #[test]
     fn antigravity_invocation_only_emits_confirmed_flags_without_allowed_tools() {
@@ -816,9 +932,30 @@ mod tests {
                 "gemini-4-neon",
                 "--effort",
                 "high",
+                "--settings=scratch/agy-settings.json",
                 "--prompt=sys\n\n-dash",
             ]
         );
+        let settings = (cmd.scratch_files.iter())
+            .find(|f| f.relative_path == "agy-settings.json")
+            .and_then(|f| serde_json::from_str::<Value>(&f.contents).ok());
+        assert_eq!(
+            settings,
+            Some(serde_json::json!({"permissions": {"allow": ["read_file(./.git)"]}}))
+        );
+        // A run that may not read, or a preview with no working folder, gets no settings.
+        for (read, dir) in [(false, "."), (true, ""), (true, "/ws/odd (copy)")] {
+            let quiet = AntigravityHarness.build_invocation(&AgentInvocation {
+                permissions: ToolPermissions {
+                    read,
+                    ..invocation.permissions.clone()
+                },
+                working_dir: PathBuf::from(dir),
+                ..invocation.clone()
+            });
+            assert!(quiet.scratch_files.is_empty(), "{read} {dir}");
+            assert!(!quiet.args.iter().any(|a| a.starts_with("--settings")));
+        }
         // Only the agent run changed: a command runs as its definition says, and there is
         // still no sign-in probe.
         let usage = HarnessCommandSpec {

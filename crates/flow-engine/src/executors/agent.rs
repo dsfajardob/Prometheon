@@ -514,7 +514,9 @@ impl AgentExecutor {
     ) -> NodeExecutionResult {
         let quota_exhausted = is_quota_exhausted(&outcome.quota_status);
 
-        if outcome.exit_code != 0 && !quota_exhausted && outcome.stdout_json.is_none() {
+        // A non-zero exit fails the node even after a JSON result: no CLI documents a non-zero
+        // status as success, and the result it printed then is its error (`is_error`).
+        if outcome.exit_code != 0 && !quota_exhausted {
             return self
                 .failed_result(
                     req,

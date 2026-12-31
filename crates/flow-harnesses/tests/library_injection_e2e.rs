@@ -99,7 +99,6 @@ fn all_harnesses_emit_tool_permission_flags_without_breaking_baseline()
             "read,grep,find,ls,edit,write,bash",
             "read,grep,find,ls",
         ),
-        ("OpenCode", "read,edit,bash,web", "read,web"),
         ("Hermes", "read,edit,shell,web", "read,web"),
     ] {
         let backend = registry
@@ -132,6 +131,36 @@ fn all_harnesses_emit_tool_permission_flags_without_breaking_baseline()
             ro_cmd.args
         );
     }
+
+    // `opencode run` has no tool flag (it refuses `--tools`): its limits are the run's scratch
+    // `opencode.json`, which denies what the run may not use and is absent when it may use all.
+    let opencode = registry
+        .get(&HarnessId::new("OpenCode"))
+        .ok_or("missing harness OpenCode")?;
+    let baseline = preview_invocation(None, None, String::new(), "task".to_owned());
+    let base_cmd = opencode.build_invocation(&baseline);
+    let full_cmd = opencode.build_invocation(&AgentInvocation {
+        permissions: full_perms,
+        ..baseline.clone()
+    });
+    assert_eq!(full_cmd.args, base_cmd.args);
+    assert!(full_cmd.scratch_files.is_empty());
+    let ro_cmd = opencode.build_invocation(&AgentInvocation {
+        permissions: read_only_perms,
+        ..baseline
+    });
+    assert_eq!(ro_cmd.args, base_cmd.args);
+    let config: Value = serde_json::from_str(
+        &ro_cmd
+            .scratch_files
+            .first()
+            .ok_or("OpenCode read-only run has no opencode.json")?
+            .contents,
+    )?;
+    assert_eq!(
+        config["permission"],
+        json!({"edit": "deny", "bash": "deny", "execute": "deny", "task": "deny"})
+    );
 
     Ok(())
 }

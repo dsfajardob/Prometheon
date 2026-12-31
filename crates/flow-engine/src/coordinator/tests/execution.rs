@@ -1038,23 +1038,40 @@ mod cases {
         Ok(())
     }
 
+    /// A non-zero exit fails the node, also when the CLI printed a JSON result first (a CLI's
+    /// error result, e.g. Claude Code's `is_error` result with exit status 1, is no answer).
     #[tokio::test]
     async fn nonzero_exit_still_emits_node_telemetry_with_spent_tokens() -> TestResult {
+        let error_result = serde_json::json!({
+            "type": "result", "is_error": true, "result": "The model refused the edit"
+        });
+        for stdout_json in [None, Some(error_result)] {
+            nonzero_exit_fails_with_telemetry(stdout_json).await?;
+        }
+        Ok(())
+    }
+
+    async fn nonzero_exit_fails_with_telemetry(
+        stdout_json: Option<serde_json::Value>,
+    ) -> TestResult {
         let tmp = TempDir::new()?;
         let sink = Arc::new(RecordingEventSink::new());
         let spent = TokenUsage {
             input_tokens: 40,
             output_tokens: 15,
         };
-        let harness = Arc::new(ScriptedHarnessAdapter::new(move |_, _, _| async move {
-            Ok(HarnessOutcome {
-                exit_code: 1,
-                token_usage: spent,
-                quota_status: QuotaStatus::Healthy,
-                stdout_json: None,
-                stdout_text: "compile error".to_owned(),
-                captured_files: Vec::new(),
-            })
+        let harness = Arc::new(ScriptedHarnessAdapter::new(move |_, _, _| {
+            let stdout_json = stdout_json.clone();
+            async move {
+                Ok(HarnessOutcome {
+                    exit_code: 1,
+                    token_usage: spent,
+                    quota_status: QuotaStatus::Healthy,
+                    stdout_json,
+                    stdout_text: "compile error".to_owned(),
+                    captured_files: Vec::new(),
+                })
+            }
         }));
 
         let coordinator = FlowCoordinator::new(
