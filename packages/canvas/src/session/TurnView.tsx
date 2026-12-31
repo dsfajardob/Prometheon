@@ -1105,7 +1105,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {/* Agents do it: completing it by hand is one quiet, closed disclosure. */}
       {agentsDoTheWork && (canCompleteWithOutput || canCompleteWithoutOutput) ? (
         <details data-testid="turn-complete-by-hand" className="space-y-2 text-xs">
-          <summary {...part('button', { variant: 'ghost', size: 'xs' })} data-testid="turn-complete-by-hand-toggle" className="cursor-pointer select-none text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
+          <summary {...part('button', { variant: 'ghost', size: 'xs' })} data-testid="turn-complete-by-hand-toggle" className="w-fit cursor-pointer select-none text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
             {t('turn.completeByHand')}
           </summary>
           <div className="mt-2 space-y-2">
