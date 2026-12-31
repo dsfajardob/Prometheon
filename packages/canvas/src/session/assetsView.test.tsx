@@ -353,11 +353,13 @@ describe('Assets tab cards keep file names, pixel art and working files readable
     expect(line.getAttribute('aria-hidden')).toBe('true');
     expect(line.className).toContain('flex-row-reverse');
     expect(Array.from(line.children).map((el) => el.textContent).reverse().join('')).toBe('assets/agt_studio_sprite_maker/robot_walk_sheet.png');
-    expect(within(sheet).getByTestId('collected-asset-title-asc_sheet-name').textContent).toBe('/robot_walk_sheet.png');
-    expect(within(title).getByText('agt_studio_sprite_maker').getAttribute('dir')).toBe('rtl');
+    expect(within(sheet).getByTestId('collected-asset-title-asc_sheet-name').textContent).toBe('robot_walk_sheet.png');
+    const between = within(title).getByText('agt_studio_sprite_maker/');
+    expect(between.getAttribute('dir')).toBe('ltr');
+    expect(between.parentElement?.getAttribute('dir')).toBe('rtl');
     // Seen in the app: the name must not give way before the folders do.
     expect(within(sheet).getByTestId('collected-asset-title-asc_sheet-name').className).toContain('shrink-0');
-    expect(within(title).getByText('agt_studio_sprite_maker').className).toContain('min-w-[1ch]');
+    expect(between.parentElement?.className).toContain('min-w-[4ch]');
 
     // A 128 × 32 sheet shows every frame with hard pixels; a 1024 px logo stays smooth, also whole.
     const thumb = within(sheet).getByTestId('collected-asset-thumb-asc_sheet');
@@ -371,7 +373,7 @@ describe('Assets tab cards keep file names, pixel art and working files readable
 
     // The working file: its name and a plain type word, never a nameless "Binary" with a MIME type.
     const working = screen.getByTestId('collected-asset-asc_ase');
-    expect(within(working).getByTestId('collected-asset-title-asc_ase-name').textContent).toBe('/robot_walk.aseprite');
+    expect(within(working).getByTestId('collected-asset-title-asc_ase-name').textContent).toBe('robot_walk.aseprite');
     expect(within(working).getByTestId('collected-asset-type-asc_ase').textContent).toBe('Aseprite file');
     expect(within(working).getByTestId('collected-asset-facts-asc_ase').textContent).toBe('Aseprite file · 12.0 KB');
     expect(working.textContent).not.toContain('Binary');

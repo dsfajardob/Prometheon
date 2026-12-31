@@ -15,7 +15,7 @@ import type {
   TurnId,
 } from '@prometheon/contracts';
 import { ASSET_KINDS, isPassiveRasterImageMime, latestAssetVersions, readAssetKind, soleAgentWay } from '@prometheon/contracts';
-import { Badge, Icon, NativeSelect, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Icon, NativeSelect, SectionHeading, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { NativeSelectOption } from '@prometheon/ui';
 import {
   createArtDirectionApiClient,
@@ -116,12 +116,14 @@ function AssetPathTitle(props: { readonly path: string; readonly testId: string 
       <span className="sr-only">{props.path}</span>
       {/*
         Laid out from the right and wrapped onto a hidden second line: the name is placed first, the
-        folders between keep at least "…" and grow into the room left, and the first folder is the
+        folders between keep at least "…" and three letters and grow into the room left, and the first folder is the
         one that wraps away when it does not fit.
       */}
       <span aria-hidden="true" data-testid={`${props.testId}-line`} className="flex h-[1lh] min-w-0 flex-row-reverse flex-wrap content-start justify-end overflow-hidden">
-        <span data-testid={`${props.testId}-name`} className="max-w-full shrink-0 truncate">{`${middle.length > 0 ? '/' : ''}${name}`}</span>
-        {middle.length > 0 ? <span dir="rtl" className="min-w-[1ch] max-w-max shrink grow basis-0 truncate">{middle}</span> : null}
+        <span data-testid={`${props.testId}-name`} className="max-w-full shrink-0 truncate">{name}</span>
+        {/* Never cut below "…" and three letters (a shorter one stays whole): past that the first folder leaves instead. */}
+        {/* Right to left so it is cut from its start; the folders inside read left to right, their slash last. */}
+        {middle.length > 0 ? <span dir="rtl" className={cn('max-w-max shrink grow basis-0 truncate', middle.length > 4 ? 'min-w-[4ch]' : 'min-w-max')}><bdi dir="ltr">{`${middle}/`}</bdi></span> : null}
         {head.length > 0 ? <span className="shrink-0">{`${head}/`}</span> : null}
       </span>
     </span>
