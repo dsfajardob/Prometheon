@@ -751,7 +751,9 @@ impl V<'_> {
                 .map(|p| p.name.trim())
                 .filter(|s| !s.is_empty());
             let name = prof_name.unwrap_or_else(|| n.label.trim());
-            if !name.is_empty() {
+            // A later turn of a step's conversation is its speaker again, not a second agent.
+            let turn_copy = crate::session_engine::conversation::copy_of(&n.id).is_some();
+            if !name.is_empty() && !turn_copy {
                 by_name
                     .entry(name.to_ascii_lowercase())
                     .or_default()
