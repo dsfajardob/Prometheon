@@ -9,6 +9,7 @@ use flow_contracts::{
     FlowGraph, FlowNode, FlowValue, HarnessDescriptor, HarnessDetection, HarnessId,
     HarnessRegistry, NodeId, NodeKind, OutputKind, OverrideLayer, PortDataType, PortSpec,
     ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError, is_safe_relative_path, ports,
+    session_runtime::InvocationKind,
 };
 use serde::Deserialize;
 
@@ -113,6 +114,27 @@ pub const fn invocation_sub_agents(
     cli_offers_switch: bool,
 ) -> Option<bool> {
     if cli_offers_switch { layers_say } else { None }
+}
+
+/// Whether a run's prompt ends with its CLI's Multi-agent line (`MultiAgentWay::prompt_line`):
+/// only a work run, only on a CLI that has a way (`has_way`), only when the merged override
+/// layers turned the node's switch on, and never when they turned the CLI's own sub-agents off.
+/// It takes what the layers say, not [`invocation_sub_agents`]: that one forgets an off on a CLI
+/// that offers no sub-agent switch (Codex, Antigravity, OpenCode), and the off wins there too.
+/// The daemon applies it where a run's plan is built, from every layer, and puts the line at the
+/// end of the prompt; the command line never changes with it, so the binder, which builds only
+/// that, does not read the switch.
+#[must_use]
+pub const fn invocation_multi_agent(
+    layers_multi: Option<bool>,
+    layers_sub: Option<bool>,
+    kind: InvocationKind,
+    has_way: bool,
+) -> bool {
+    matches!(kind, InvocationKind::Work)
+        && has_way
+        && matches!(layers_multi, Some(true))
+        && !matches!(layers_sub, Some(false))
 }
 
 /// Folds scoped [`AgentOverride`] layers over an [`AgentProfile`] into a [`ResolvedAgent`],
@@ -2076,6 +2098,30 @@ mod tests {
             assert_eq!(switch_of(Arc::new(NoSwitch), setting), None);
             assert_eq!(invocation_sub_agents(setting, false), None);
         }
+    }
+
+    #[test]
+    fn the_multi_agent_line_is_for_a_work_run_with_a_way_turned_on_and_sub_agents_not_off() {
+        use InvocationKind::{Consult, Work};
+        let cases = [
+            // (layers' Multi-agent, layers' sub-agents, kind, the CLI has a way) -> the line
+            ((Some(true), None, Work, true), true),
+            ((Some(true), Some(true), Work, true), true),
+            // A Codex node (no sub-agent switch to offer) whose sub-agents are off: off wins,
+            // though the CLI is asked nothing about them.
+            ((Some(true), Some(false), Work, true), false),
+            ((None, None, Work, true), false),
+            ((Some(false), Some(true), Work, true), false),
+            ((Some(true), None, Consult, true), false),
+            ((Some(true), None, Work, false), false),
+        ];
+        for ((multi, sub, kind, way), want) in cases {
+            let got = invocation_multi_agent(multi, sub, kind, way);
+            assert_eq!(got, want, "{multi:?} {sub:?} {kind:?} {way}");
+        }
+        // What the request carries for the sub-agents does not decide it: Codex's off is
+        // forgotten there.
+        assert_eq!(invocation_sub_agents(Some(false), false), None);
     }
 
     #[test]

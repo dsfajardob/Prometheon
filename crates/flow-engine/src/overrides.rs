@@ -11,9 +11,9 @@ use flow_contracts::{
 use crate::asset_paths::resolve_output_path;
 
 #[rustfmt::skip]
-const KEYS: [&str; 15] = [
+const KEYS: [&str; 16] = [
     "provider", "model", "effort", "temperature", "system_prompt", "main_prompt", "tools",
-    "sub_agents", "library_item_ids", "budgets",
+    "sub_agents", "multi_agent", "library_item_ids", "budgets",
     "fallback_models", "context_mode", "env_names", "enabled", "asset_output_path",
 ];
 
@@ -267,6 +267,13 @@ fn check_capabilities(
             format!("'{name}' has no switch for its own sub-agents"),
         );
     }
+    if desc.multi_agent.is_none() {
+        deny(
+            &mut s.provenance,
+            "multi_agent",
+            format!("'{name}' has no way to split a task between agents of its own"),
+        );
+    }
     if s.context_mode == ContextMode::Resume && !cap.resume {
         deny(
             &mut s.provenance,
@@ -456,6 +463,9 @@ pub fn resolve_agent_settings(
             set_layer(&mut s.provenance, "library_item_ids", layer);
         }
         ov_set!(ov.sub_agents, s.sub_agents, "sub_agents");
+        if ov.multi_agent.is_some() {
+            set_layer(&mut s.provenance, "multi_agent", layer);
+        }
         ov_clone!(ov.budgets, s.budgets, "budgets");
         ov_clone!(ov.fallback_models, s.fallback_models, "fallback_models");
         ov_set!(ov.context_mode, s.context_mode, "context_mode");
@@ -555,7 +565,10 @@ mod tests {
         map.insert(
             HarnessId::from("ClaudeCode"),
             HarnessDescriptor {
-                multi_agent: None,
+                multi_agent: Some(flow_contracts::MultiAgentWay {
+                    prompt_line: "Use separate subagents.".to_owned(),
+                    quota_heavy: false,
+                }),
                 harness_id: HarnessId::from("ClaudeCode"),
                 harness_class: "ClaudeCodeHarness".to_owned(),
                 display_name: "Claude Code".to_owned(),
@@ -661,6 +674,7 @@ mod tests {
         let session_ov = AgentOverride {
             effort: Some(EffortId::new("low")),
             sub_agents: Some(true),
+            multi_agent: Some(true),
             ..AgentOverride::default()
         };
 
@@ -709,6 +723,10 @@ mod tests {
             resolved.provenance.get("effort").map(|p| p.layer),
             Some(OverrideLayer::Session)
         );
+        assert_eq!(
+            (resolved.provenance.get("multi_agent")).map(|p| (p.layer, p.supported)),
+            Some((OverrideLayer::Session, true))
+        );
     }
 
     #[test]
@@ -722,6 +740,7 @@ mod tests {
             provider: Some(HarnessId::from("OpenCode")),
             context_mode: Some(ContextMode::Resume),
             sub_agents: Some(true),
+            multi_agent: Some(true),
             ..AgentOverride::default()
         };
 
@@ -757,6 +776,11 @@ mod tests {
         assert_eq!(
             resolved.provenance.get("sub_agents").map(|p| p.supported),
             Some(false)
+        );
+        // OpenCode's test descriptor has no way to split a task between agents of its own.
+        assert_eq!(
+            (resolved.provenance.get("multi_agent")).map(|p| (p.layer, p.supported)),
+            Some((OverrideLayer::Project, false))
         );
         assert_eq!(
             resolved.provenance.get("context_mode").map(|p| p.supported),
