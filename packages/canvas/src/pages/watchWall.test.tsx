@@ -1,13 +1,17 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { WatchActiveInvocation, WatchActiveResponse } from '@prometheon/contracts';
+import { useNavigationStore } from '@prometheon/domain';
 import type { WatchWallStream } from '@prometheon/domain';
 import { WatchWallPage, wallColumns } from './WatchWallPage';
 
 vi.mock('@prometheon/inspectors', () => ({
   loadInvocationInspectorDrawer: () => Promise.resolve({
-    default: (props: { readonly invocationId?: string | null; readonly live?: { readonly agentName?: string | null; readonly stateLabel: string | null } | null }) => (
-      <div data-testid="invocation-inspector-drawer" data-live={props.live == null ? '' : `${props.live.agentName ?? ''} · ${props.live.stateLabel ?? ''}`}>{props.invocationId}</div>
+    default: (props: { readonly invocationId?: string | null; readonly live?: { readonly agentName?: string | null; readonly stateLabel: string | null } | null; readonly onOpenSession?: () => void }) => (
+      <>
+        <div data-testid="invocation-inspector-drawer" data-live={props.live == null ? '' : `${props.live.agentName ?? ''} · ${props.live.stateLabel ?? ''}`}>{props.invocationId}</div>
+        {props.onOpenSession === undefined ? null : <button type="button" data-testid="invocation-open-session" onClick={props.onOpenSession}>Open session</button>}
+      </>
     ),
   }),
 }));
@@ -42,9 +46,12 @@ function wall(count: number, extra: { secondScreen?: boolean; onSecondScreenChan
   return { props, ...render(<WatchWallPage {...props} />) };
 }
 
+const initialNavigation = useNavigationStore.getState();
+
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  useNavigationStore.setState(initialNavigation, true);
   Reflect.deleteProperty(navigator, 'wakeLock');
 });
 
@@ -80,6 +87,14 @@ describe('WatchWallPage (WALL-02, 1440x900)', () => {
     fireEvent.click(screen.getByTestId('wall-row-inv_12'));
     await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toBe('inv_12'); });
     expect(screen.getByTestId('page-watch')).toBeTruthy();
+  });
+
+  it('opens the agent\'s session on Turn from its inspector and closes the inspector', async () => {
+    wall(13);
+    fireEvent.click(await screen.findByTestId('wall-row-inv_12'));
+    fireEvent.click(await screen.findByTestId('invocation-open-session'));
+    expect(useNavigationStore.getState()).toMatchObject({ activeSessionId: 'ses_a', activeSessionTab: 'turn' });
+    expect(screen.queryByTestId('invocation-inspector-drawer')).toBeNull();
   });
 
   it('says Starting for the first 10 s of an agent that has not said what it does, then Working, on the tile, the row and the inspector', async () => {

@@ -45,6 +45,8 @@ export interface InvocationInspectorDrawerProps {
   readonly problem?: ProblemView | null | undefined;
   /** The drawer takes focus when it opens (and gives it back on close), without trapping it. */
   readonly autoFocus?: boolean | undefined;
+  /** Opens the run's session (from the Watch wall); absent, as in a drawer opened from its session: no link. */
+  readonly onOpenSession?: (() => void) | undefined;
   readonly onClose: () => void;
 }
 
@@ -453,7 +455,7 @@ function joinFacts(items: readonly (ReactElement | null)[]): ReactElement[] {
  * log open on demand.
  */
 export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps): ReactElement {
-  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, loadPromptParts, context, helpers, problem: givenProblem, autoFocus, onClose } = props;
+  const { invocationId, detail: givenDetail, loadInvocationDetail, onLoadBlobText, apiBaseUrl, onInspectInvocation, live: liveActivity, asked, inside, initialTab, loadPromptParts, context, helpers, problem: givenProblem, autoFocus, onOpenSession, onClose } = props;
   const running = liveActivity != null;
   const { locale, t } = useI18n();
   const targetId = invocationId ?? givenDetail?.id ?? null;
@@ -546,6 +548,9 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
       {detail.card_short_id != null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{detail.card_short_id}</Badge> : null}
     </>
   ) : liveCard !== null ? <Badge tone="neutral" className="font-mono" testId="invocation-card-badge">{liveCard}</Badge> : undefined;
+  const openSessionLink = onOpenSession === undefined ? null : (
+    <Button variant="link" size="xs" testId="invocation-open-session" onClick={onOpenSession}>{t('watch.openSession')}</Button>
+  );
 
   const insideSection = showInside ? (
     <InspectorDisclosure title={t('inspect.inside')} hint={t('inspect.insideHint')} testId="invocation-inside" lazy defaultOpen={initialTab === 'inside'}>
@@ -777,7 +782,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
       storageKey="prometheon.invocationInspector.width" testId="invocation-inspector-drawer"
       leading={<StatusIndicator shape={shape} testId="invocation-header-status" />}
       meta={meta}
-      headerActions={headerActions}
+      headerActions={openSessionLink === null ? headerActions : <>{headerActions}{openSessionLink}</>}
     >
       {/* Keyed on the run: another run opens with every section as it starts. */}
       <div key={targetId ?? ''} className="min-w-0 space-y-5">

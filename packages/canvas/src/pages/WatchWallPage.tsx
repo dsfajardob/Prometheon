@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LiveLimitKind, LiveWorkerState, SubRunLive, WatchActiveInvocation } from '@prometheon/contracts';
-import { subAgentCounts, useWatchWallStore } from '@prometheon/domain';
+import { subAgentCounts, useNavigationStore, useWatchWallStore } from '@prometheon/domain';
 import type { Spec003ApiClient, WatchLive, WatchWallReader, WatchWallState, WatchWallStream } from '@prometheon/domain';
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
@@ -249,8 +249,14 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
   const error = useWatchWallStore((s) => s.error);
   const subAgents = useWatchWallStore(selectActiveSubagentCount);
   const [inspected, setInspected] = useState<string | null>(null);
+  // The session of the agent whose tile or row opened the inspector: its "Open session" goes there.
+  const [inspectedSession, setInspectedSession] = useState<string | null>(null);
   // The same tile opens and closes the inspector.
-  const toggleInspected = (id: string): void => { setInspected((open) => (open === id ? null : id)); };
+  const toggleInspected = (agent: WatchActiveInvocation): void => {
+    const id = agent.running.invocation_id;
+    setInspectedSession(agent.session_id);
+    setInspected((open) => (open === id ? null : id));
+  };
   const now = useLiveClock(tiles.length > 0);
   useEffect(() => useWatchWallStore.getState().start(reader, stream), [reader, stream]);
   useSecondScreen(secondScreen, () => { onSecondScreenChange(false); });
@@ -311,7 +317,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
                   key={agent.running.invocation_id}
                   agent={agent}
                   now={now}
-                  onOpen={(): void => { toggleInspected(agent.running.invocation_id); }}
+                  onOpen={(): void => { toggleInspected(agent); }}
                 />
               ))}
             </div>
@@ -324,7 +330,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
                     {...part('row')}
                     type="button"
                     data-testid={`wall-row-${agent.running.invocation_id}`}
-                    onClick={(): void => { toggleInspected(agent.running.invocation_id); }}
+                    onClick={(): void => { toggleInspected(agent); }}
                     className="flex w-full items-center gap-3 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <IdenticonAvatar seed={agent.running.agent_id} name={agent.agent_name} size={16} />
@@ -351,6 +357,10 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
               // While the agent works its record is not written yet: the inspector shows the
               // wall's live picture of it. Once it ended, it reads the record.
               live={inspectedAgent === undefined ? undefined : wallLiveView(inspectedAgent, inspectedLive, now, t)}
+              onOpenSession={inspectedSession === null ? undefined : (): void => {
+                setInspected(null);
+                useNavigationStore.getState().openSession(inspectedSession, 'turn');
+              }}
               onClose={(): void => { setInspected(null); }}
             />
           </Suspense>

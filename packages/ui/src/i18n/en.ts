@@ -2624,6 +2624,7 @@ export const en = {
   'watch.limit.turns': 'Turn limit',
   'watch.looking': 'Looking for agents at work…',
   'watch.more': 'More agents at work',
+  'watch.openSession': 'Open session',
   'watch.secondScreen': 'Second screen',
   'watch.subAgents.one': '{n} sub-agent',
   'watch.subAgents.other': '{n} sub-agents',
