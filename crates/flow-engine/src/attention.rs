@@ -1986,7 +1986,7 @@ mod tests {
         w.add_turn("trn_1", TurnStatus::WaitingForYou).human_gate = true;
         w.add_card("crd_1", BoardColumn::Done);
         w.add_card("crd_2", BoardColumn::Blocked);
-        let why: flow_contracts::FailureInfo = serde_json::from_value(json!({"kind": "cli_exit",
+        let why: FailureInfo = serde_json::from_value(json!({"kind": "cli_exit",
             "summary": "The build failed.", "retryable": true, "at_utc_ms": 30}))?;
         let failures = BTreeMap::from([(CardId::new("crd_2"), why)]);
         w.s().card_failures = Some(Box::new(failures));
