@@ -28,12 +28,14 @@ import {
   useRunTelemetryStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient, PluginHostApiClient } from '@prometheon/domain';
+import type { AttentionResolutionDecision, AttentionRow, LimitsApiClient, PluginHostApiClient, QuestionApiClient } from '@prometheon/domain';
 import { Button, Dialog, DialogContent, DialogHeader, DialogTitle, SectionHeading, formatNumber, formatRelativeTime, part, useI18n } from '@prometheon/ui';
 import { describeFailure } from '@prometheon/contracts';
 const LazyRunBatchCard = lazy(() => import('./LazyRunBatchCard'));
 import { resolveApiBaseUrl } from '../origin';
 import { rememberSession } from '../session/SessionTreeBreadcrumb';
+import type { AnswerScope } from '../session/QuestionAnswerForm';
+import { NeedsYouAnswerRow, answerScopeOf } from './NeedsYouAnswerRow';
 
 const MAX_ROWS = 50;
 
@@ -101,7 +103,8 @@ type RowAction =
   | { readonly kind: 'try-now'; readonly harnessId: HarnessId }
   | { readonly kind: 'open-agent'; readonly projectId: ProjectId | null }
   | { readonly kind: 'open-flows' }
-  | { readonly kind: 'hand-in-picture' };
+  | { readonly kind: 'hand-in-picture' }
+  | { readonly kind: 'answer'; readonly scope: AnswerScope };
 
 /** The place of a row, by its kind; null when it has none (then no button is drawn). */
 function rowAction(item: AttentionRow, gates: readonly OpenGate[], sessions: readonly Session[]): RowAction | null {
@@ -132,7 +135,7 @@ function rowAction(item: AttentionRow, gates: readonly OpenGate[], sessions: rea
       return { kind: 'resolve', decision: item.kind === 'FailedTurn' ? 'retry' : 'continue' };
     }
     case 'BlockedCard':
-      return open('board');
+      return open('board', item.card_id ?? null);
     case 'BreakpointReached':
       return inSession && breakpointId !== null ? { kind: 'inspect-breakpoint', breakpointId } : open();
     case 'BlockedTrigger':
@@ -151,8 +154,12 @@ function rowAction(item: AttentionRow, gates: readonly OpenGate[], sessions: rea
       return { kind: 'open-flows' };
     case 'PictureWanted':
       return inSession ? { kind: 'hand-in-picture' } : null;
-    // Questions are answered in their session; a kind this build does not know opens it too.
-    case 'AgentQuestion':
+    // Questions are answered in the row itself; a row that names no turn opens its session.
+    case 'AgentQuestion': {
+      const scope = answerScopeOf(item);
+      return scope === null ? open() : { kind: 'answer', scope };
+    }
+    // A kind this build does not know opens its session too.
     case 'DeliveryWaiting':
     case 'AppetiteExceeded':
     case null:
@@ -175,6 +182,8 @@ export interface NeedsYouSectionProps {
   readonly pluginHostClient?: PluginHostApiClient | undefined;
   /** Opens the dialog of a wanted picture; without it the row opens its session. */
   readonly onHandInPicture?: ((item: AttentionRow) => Promise<void>) | undefined;
+  /** Reads and answers a row's questions; without it one is made for the daemon's address. */
+  readonly questionClient?: QuestionApiClient | undefined;
 }
 
 interface PendingPluginBatch {
@@ -184,7 +193,7 @@ interface PendingPluginBatch {
 
 /** "Needs you": what waits for the person, in the daemon's order, one button per row. */
 export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
-  const { sessions, onOpenSession, onOpenProject, onResolveAttention, limitsClient, pluginHostClient, onHandInPicture } = props;
+  const { sessions, onOpenSession, onOpenProject, onResolveAttention, limitsClient, pluginHostClient, onHandInPicture, questionClient } = props;
   const items = useAttentionStore((state) => state.items);
   const notices = useAttentionStore((state) => state.notices);
   const count = useAttentionStore(selectAttentionCount);
@@ -352,6 +361,9 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
         if (onHandInPicture === undefined) onOpenSession(sessionId);
         else run(item, () => onHandInPicture(item));
         return;
+      // The row opens its own form (`NeedsYouAnswerRow`).
+      case 'answer':
+        return;
       default:
         return action satisfies never;
     }
@@ -366,6 +378,33 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
     const path = item.session_path_titles ?? [];
     const sessionName = path.length > 0 ? [...path, item.session_title].join(' › ') : item.session_title;
     const where = [item.project_name, sessionName].filter((seg) => seg.length > 0);
+    // The row's dot and words; while its answer form is open the first question is not said twice.
+    const words = (answering: boolean): ReactElement => (
+      <>
+        <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${quiet ? 'bg-status-idle' : dotClass(item.kind)}`} />
+        <div className="min-w-0 flex-1 break-words">
+          <p className={`text-mid ${quiet ? 'text-muted-foreground' : 'font-medium text-card-foreground'}`}>{item.sentence}</p>
+          {item.failure != null ? (
+            <FailedBecause failure={item.failure} testId={`attention-item-reason-${item.id}`} />
+          ) : reason.length > 0 && !answering ? <p className="text-xs text-muted-foreground">{reason}</p> : null}
+          <p className="text-xs text-muted-foreground">
+            {where.map((seg) => `${seg} · `).join('')}
+            <span className="tabular-nums">{formatAge(item.waiting_since_utc_ms, now)}</span>
+          </p>
+          {failure !== undefined ? <p role="alert" className="text-xs text-status-error">{failure}</p> : null}
+        </div>
+      </>
+    );
+    if (action?.kind === 'answer') {
+      const { scope } = action;
+      // The questions past the form's three are answered in the session: a card's on the Board with its panel open.
+      const rest: RowAction = scope.kind === 'card' ? { kind: 'open-session', tab: 'board', cardId: scope.cardId } : { kind: 'open-session', tab: 'turn', cardId: null };
+      return (
+        <NeedsYouAnswerRow key={item.id} item={item} scope={scope} questionClient={questionClient} onOpenSession={(): void => { press(item, rest); }}>
+          {words}
+        </NeedsYouAnswerRow>
+      );
+    }
     return (
       <li
         key={item.id}
@@ -378,18 +417,7 @@ export function NeedsYouSection(props: NeedsYouSectionProps): ReactElement {
           press(item, action);
         }}
       >
-        <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${quiet ? 'bg-status-idle' : dotClass(item.kind)}`} />
-        <div className="min-w-0 flex-1 break-words">
-          <p className={`text-mid ${quiet ? 'text-muted-foreground' : 'font-medium text-card-foreground'}`}>{item.sentence}</p>
-          {item.failure != null ? (
-            <FailedBecause failure={item.failure} testId={`attention-item-reason-${item.id}`} />
-          ) : reason.length > 0 ? <p className="text-xs text-muted-foreground">{reason}</p> : null}
-          <p className="text-xs text-muted-foreground">
-            {where.map((seg) => `${seg} · `).join('')}
-            <span className="tabular-nums">{formatAge(item.waiting_since_utc_ms, now)}</span>
-          </p>
-          {failure !== undefined ? <p role="alert" className="text-xs text-status-error">{failure}</p> : null}
-        </div>
+        {words(false)}
         {action !== null ? (
           <Button
             variant={quiet ? 'link' : 'secondary'}
