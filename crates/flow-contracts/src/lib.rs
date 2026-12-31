@@ -18,6 +18,7 @@ pub mod disclaimer;
 pub mod environment;
 pub mod export;
 pub mod extensions;
+pub mod failures;
 mod flow_context;
 pub mod flow_schema;
 pub mod flow_tree;
@@ -138,6 +139,7 @@ pub use environment::{
     StartupWarning, StartupWarningKind,
 };
 pub use extensions::*;
+pub use failures::*;
 pub use flow_context::*;
 pub use flow_schema::{
     FlowNodeTurnTask, FlowOverviewResponse, FlowOverviewTurnSummary, FlowRouterBindingDef,

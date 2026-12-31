@@ -3,6 +3,7 @@ import type {
 } from '@prometheon/contracts';
 import { expectArray, expectNullableString, expectNumber, expectRecord, expectString, expectStringArray } from './wireHelpers';
 import { parseOpenGate } from './wireParsers';
+import { parseFailureInfo } from './failureWire';
 
 /**
  * A row of "Needs you" as the client holds it: the daemon's item, whose `kind` is null when a
@@ -80,6 +81,9 @@ export function parseAttentionItem(
   // The titles above a session inside, the top first (its path in "Needs you").
   const path = rec['session_path_titles'];
   if (path !== undefined && path !== null) item.session_path_titles = expectStringArray(path, `${field}.session_path_titles`);
+  // Why a failed turn failed, for the row to say it in plain words.
+  const failure = parseFailureInfo(rec['failure']);
+  if (failure !== null) item.failure = failure;
   return item;
 }
 
@@ -112,6 +116,8 @@ export function parseActivityFeedItem(value: unknown, field: string = 'ActivityF
   for (const key of ACTIVITY_OPTIONAL_IDS) {
     if (rec[key] !== undefined) row[key] = expectNullableString(rec[key], `${field}.${key}`);
   }
+  const failure = parseFailureInfo(rec['failure']);
+  if (failure !== null) row.failure = failure;
   return row;
 }
 

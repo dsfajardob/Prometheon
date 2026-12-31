@@ -23,6 +23,7 @@ use flow_contracts::{
     triggers::TriggerId,
 };
 
+use crate::failure_rules::{self, failure_of_session, failure_of_turn};
 use crate::session_engine::{
     appetite::appetite_minutes,
     appetite_plan::{held_to, size_label},
@@ -250,6 +251,7 @@ fn feed_row(
         project_name: name(&source.project_name),
         turn_id,
         at_utc_ms: stored.ts_utc_ms,
+        failure: None,
     })
 }
 
@@ -368,6 +370,7 @@ fn row(id: String, kind: Kind, text: String, act: &str, at: i64) -> AttentionIte
         flow_id: None,
         top_session_id: None,
         session_path_titles: None,
+        failure: None,
     }
 }
 
@@ -461,6 +464,15 @@ fn turn_row(s: &Session, t: &SessionTurn, taken: &BTreeSet<&TurnId>) -> Option<A
     let mut item = row(id, kind, sentence, action, at);
     item.turn_id = Some(t.id.clone());
     item.reason = (check.and_then(|c| c.findings.first())).and_then(|f| reason(&f.message));
+    // A failed turn says why in plain words: its failure's own summary, not the raw finding
+    // (when anything was said of it at all).
+    if failed {
+        item.failure = failure_of_turn(t);
+        let said = t.failure.is_some() || failure_rules::said_anything(t);
+        if let Some(f) = item.failure.as_ref().filter(|_| said) {
+            item.reason = reason(&f.summary);
+        }
+    }
     Some(of_session(item, s))
 }
 
@@ -842,8 +854,39 @@ pub fn derive_attention_snapshot(src: &AttentionSources<'_>) -> AttentionSnapsho
     AttentionSnapshot {
         items: ordered(items, ATTENTION_ITEMS_MAX),
         notices: ordered(notices, ATTENTION_NOTICES_MAX),
-        activity: derive_activity_feed(src.feed),
+        activity: with_session_failures(derive_activity_feed(src.feed), &sessions),
     }
+}
+
+/// The newest `SessionEnded` row of each session that is `Failed` now carries why: the failure
+/// of its first failed turn, which the row then names.
+fn with_session_failures(
+    mut rows: Vec<ActivityFeedItem>,
+    sessions: &BTreeMap<&SessionId, &Session>,
+) -> Vec<ActivityFeedItem> {
+    let mut seen = BTreeSet::new();
+    for row in rows
+        .iter_mut()
+        .filter(|r| r.kind == ActivityKind::SessionEnded)
+    {
+        let Some(id) = row.session_id.clone() else {
+            continue;
+        };
+        let Some(session) = sessions
+            .get(&id)
+            .filter(|s| s.status == SessionStatus::Failed)
+        else {
+            continue;
+        };
+        if !seen.insert(id) {
+            continue;
+        }
+        if let Some((turn_id, failure)) = failure_of_session(session) {
+            row.turn_id = Some(turn_id);
+            row.failure = Some(failure);
+        }
+    }
+    rows
 }
 
 #[cfg(test)]
@@ -1234,6 +1277,7 @@ mod tests {
                 spec_checks: None,
                 spec_unchecked: None,
                 card_progress: None,
+                failure: None,
             });
             let last = turns.len() - 1;
             &mut turns[last]
