@@ -897,21 +897,25 @@ async fn off_round_nodes_never_start_and_shell_less_code_work_is_committed_on_su
     let branch = card_branch_name(&s.id, "K-1").ok_or("no branch")?;
     let ws = root.join("ws");
     assert_eq!(git(&ws, &["show", &format!("{branch}:web.txt")])?, "web");
-    // Committed on submit through the worktree's checkpoint, then the verifier's checkpoint
-    // was taken in the same worktree on top of it (the step's checkpoint reused).
-    let log = git(&ws, &["log", "--format=%an|%s", &branch])?;
+    // Committed on submit through the worktree's checkpoint, with a subject a person reads;
+    // the checkpoints after it (the developer's round, the verifier's in the same worktree)
+    // found nothing left to commit and made no empty commit.
+    let log = git(
+        &ws,
+        &[
+            "log",
+            "--format=%an|%s|%(trailers:key=Prometheon-Checkpoint,valueonly,separator=)",
+            &branch,
+        ],
+    )?;
     let steps: Vec<_> = (log.lines())
-        .filter_map(|l| l.strip_prefix("Prometheon Test|flow checkpoint refs/flows/"))
-        .filter_map(|r| r.split_once('/').map(|(_, rest)| rest))
+        .filter_map(|l| l.strip_prefix("Prometheon Test|"))
+        .filter_map(|l| l.split_once("|refs/flows/"))
+        .filter_map(|(s, r)| r.split_once('/').map(|(_, rest)| (s, rest)))
         .collect();
     assert_eq!(
         steps,
-        [
-            "qa/iter_1",
-            "web_dev/iter_1",
-            "web_dev/submit_1",
-            "n_plan/iter_1"
-        ],
+        [("Checkpoint: the work web_dev handed in", "web_dev/submit_1")],
         "{log}"
     );
     d.shutdown().await;

@@ -23,8 +23,9 @@ use crate::{identity::IdentityEnv, leases::init_worktree_leases_schema};
 
 pub(crate) use refs::validate_branch_ref;
 pub use refs::{
-    GitWorkspaceInfo, ensure_workspace_git_exclude, parse_producer_node_from_ref,
-    probe_git_workspace, validate_hidden_ref,
+    CHECKPOINT_SUBJECT, CHECKPOINT_TRAILER, GitWorkspaceInfo, checkpoint_message, checkpoint_ref,
+    ensure_workspace_git_exclude, parse_producer_node_from_ref, probe_git_workspace,
+    validate_hidden_ref,
 };
 
 /// Default worktree lease time-to-live (1 hour in milliseconds).

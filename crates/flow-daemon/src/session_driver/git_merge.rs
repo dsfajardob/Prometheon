@@ -625,11 +625,13 @@ pub(super) async fn unit_git(
         };
         // In another folder, the node's head there; one it left as it was is no checkpoint.
         let heads = snap.folder_heads.as_ref();
+        // A node that changed nothing stands where the run started: no checkpoint of its own.
         let head = if unit.extra {
-            (heads.and_then(|h| h.get(&unit.folder_id))).filter(|h| **h != unit.base)
+            heads.and_then(|h| h.get(&unit.folder_id))
         } else {
             Some(&snap.commit_sha)
         };
+        let head = head.filter(|h| **h != unit.base);
         if let Some(head) = head.filter(|h| !h.is_empty()) {
             let left = delivery.left_uncommitted(repo, head).await;
             tree_clean &= !left.map_err(|e| e.to_string())?;
