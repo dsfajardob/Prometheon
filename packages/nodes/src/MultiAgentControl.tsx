@@ -1,13 +1,14 @@
 import { createContext, useContext } from 'react';
 import type { Context, ReactElement, ReactNode } from 'react';
-import type { AgentProfile, FlowNode, HarnessOverview, MultiAgentWay, OutputKind } from '@prometheon/contracts';
+import type { AgentProfile, FlowGateRole, FlowNode, HarnessOverview, MultiAgentWay, OutputKind } from '@prometheon/contracts';
 import { getOutputContractKind } from '@prometheon/contracts';
 import { Field, FieldLabel, isMessageKey, joinClassNames, part, useI18n } from '@prometheon/ui';
 
 // The node's Multi-agent switch (UIFIX-NODES, R27): one switch and one muted sentence that says
 // what is added for the node's CLI, worded from the way `GET /api/harnesses` serves for it
 // (`HarnessDescriptor.multi_agent`). A CLI with no way shows the sentence alone. Multi-agent is
-// for workers only (decision U3): a gate or a checker draws nothing, and the run adds no line there.
+// for workers and checkers (decision 4, "checkers too"): a gate draws nothing, and the run adds
+// no line there.
 
 /** The CLIs as the daemon served them, for flow nodes that speak of a CLI by its own name. */
 export const NodeHarnessesContext: Context<readonly HarnessOverview[]> = createContext<readonly HarnessOverview[]>([]);
@@ -38,11 +39,12 @@ export function declaredOutputKind(node: FlowNode, agents: readonly AgentProfile
 }
 
 /**
- * Multi-agent is for workers only (decision U3, the daemon's rule in `apply_multi_agent`): not a
- * gate (any gate role) and not a checker (it returns a Verdict). Pure.
+ * Whether the Multi-agent switch reaches a node with this gate role (the daemon's
+ * `multi_agent_reaches`): a worker or a checker, never a gate (it decides, routes or waits for the
+ * person). Pure.
  */
-export function isMultiAgentWorker(node: FlowNode, agents: readonly AgentProfile[] = []): boolean {
-  return (node.ui_meta?.gate_role ?? null) === null && declaredOutputKind(node, agents) !== 'Verdict';
+export function multiAgentReaches(gateRole: FlowGateRole | null | undefined): boolean {
+  return (gateRole ?? null) === null;
 }
 
 /** What the switch can do for one CLI. */
@@ -69,10 +71,8 @@ export function multiAgentAvailability(
 export interface MultiAgentControlProps {
   /** The node's CLI. */
   readonly harnessId: string | null | undefined;
-  /** The node it belongs to: a gate or a checker draws nothing (`isMultiAgentWorker`). */
+  /** The node it belongs to: a gate draws nothing (`multiAgentReaches`). */
   readonly node?: FlowNode | undefined;
-  /** The roster, for a node whose output is declared only by its agent. */
-  readonly agents?: readonly AgentProfile[] | undefined;
   /** The served CLIs; the provider's when left out. */
   readonly harnesses?: readonly HarnessOverview[] | undefined;
   /** On, as this layer and the ones below resolve it. */
@@ -104,7 +104,7 @@ export function MultiAgentControl(props: MultiAgentControlProps): ReactElement |
   const provided = useNodeHarnesses();
   const availability = multiAgentAvailability(props.harnesses ?? provided, harnessId);
   if (availability.kind === 'unknown') return null;
-  if (props.node !== undefined && !isMultiAgentWorker(props.node, props.agents)) return null;
+  if (props.node !== undefined && !multiAgentReaches(props.node.ui_meta?.gate_role)) return null;
   if (availability.kind === 'none') {
     if (compact) return null;
     // A CLI may carry its own sentence (`nodes.multiAgent.none.<harness id>`); the others share one.
