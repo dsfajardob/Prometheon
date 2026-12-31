@@ -2710,7 +2710,9 @@ function SessionGraphCanvasInner(props: {
       data-testid="session-graph-canvas"
       data-active-consult-edges={activeConsultEdgeIds}
       style={fittedHeight === null ? undefined : { height: fittedHeight }}
-      className={`relative ${fittedHeight === null ? 'h-[clamp(480px,60vh,760px)] min-h-[480px]' : ''} w-full overflow-hidden rounded-lg border border-border ${canvasBgClass}`}
+      // Clipped, not hidden: an overflow-hidden box can still be scrolled (a focused or scrolled-to
+      // card, a tall popover), which pushed the floating HUD out of the canvas (bug 46, bitfire).
+      className={`relative ${fittedHeight === null ? 'h-[clamp(480px,60vh,760px)] min-h-[480px]' : ''} w-full overflow-clip rounded-lg border border-border ${canvasBgClass}`}
     >
       <div
         {...part('hud')}

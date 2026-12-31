@@ -1922,6 +1922,10 @@ describe('the strip under the Graph shows no figure before there is one (SWEEP6,
     view.unmount();
 
     render(strip(one('Done', true)));
+    // The canvas clips without being a scroll box, so nothing can scroll its HUD out of it (bug 46).
+    const canvas = screen.getByTestId('session-graph-canvas');
+    expect(canvas.className).toContain('overflow-clip');
+    expect(canvas.className).not.toContain('overflow-hidden');
     const done = screen.getByTestId('graph-agent-detail-panel');
     expect(within(done).getByTestId('graph-agent-detail-time').textContent).toBe('4 s');
     expect(within(done).getByTestId('graph-agent-detail-tokens').textContent).toContain('1,200');
