@@ -323,6 +323,11 @@ fn unavailable_reason_on_open(err: &DaemonError) -> Option<String> {
             Some(classify_io_reason(io_err))
         }
         DaemonError::Unprocessable(msg) | DaemonError::NewerStore(msg) => Some(msg.clone()),
+        DaemonError::ReadOnlyStore => Some(
+            "its saved data opens only for reading (check that you can write to the folder and \
+             its .prometheon folder)"
+                .to_owned(),
+        ),
         DaemonError::Validation(_)
         | DaemonError::FieldValidation(_)
         | DaemonError::NotFound(_)
@@ -844,7 +849,10 @@ impl WorkspaceStores {
     }
 
     /// Scans all known workspaces in `daemon_db`, opening outdated stores for writing when
-    /// `for_write` is `true`, and returns the first match or all unavailable workspaces.
+    /// `for_write` is `true`, and returns the first match or all unavailable workspaces. With
+    /// `for_write`, the store a match carries can always be written: a match found in a
+    /// read-only store (how every store opens after a start, through a read) is looked up again
+    /// in the store opened for writing, so only the workspace that holds it takes its lock.
     pub(crate) async fn search<T, F, Fut>(
         &self,
         daemon_db: &DaemonDb,
@@ -870,13 +878,29 @@ impl WorkspaceStores {
                         root_path: store.paths().workspace_root.clone(),
                         reason: reason.to_owned(),
                     });
+                    let upgrade = (for_write && !store.is_writable()).then(|| entry.clone());
                     match (newer, for_write) {
                         (Some(newer), true) => unavailable.push(newer),
-                        (newer, _) => match (probe(entry, store).await, newer) {
-                            (Ok(Some(found)), _) => return Ok(WorkspaceSearch::Found(found)),
-                            (Ok(None), _) => {}
-                            (Err(_), Some(newer)) => unavailable.push(newer),
-                            (Err(err), None) => return Err(err),
+                        (newer, _) => match (probe(entry, store).await, newer, upgrade) {
+                            (Ok(Some(found)), _, None) => return Ok(WorkspaceSearch::Found(found)),
+                            (Ok(Some(found)), _, Some(entry)) => {
+                                drop(found);
+                                let root = entry.root_path.clone();
+                                match self.open(&root).await {
+                                    Ok(writable) => {
+                                        if let Some(found) = probe(entry, writable).await? {
+                                            return Ok(WorkspaceSearch::Found(found));
+                                        }
+                                    }
+                                    Err(err) => {
+                                        unavailable
+                                            .push(WorkspaceUnavailable::from_error(&root, &err));
+                                    }
+                                }
+                            }
+                            (Ok(None), _, _) => {}
+                            (Err(_), Some(newer), _) => unavailable.push(newer),
+                            (Err(err), None, _) => return Err(err),
                         },
                     }
                 }
