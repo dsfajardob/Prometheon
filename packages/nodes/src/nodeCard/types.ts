@@ -15,6 +15,20 @@ export type ZoomDetailTier = 'far' | 'middle' | 'near';
 
 export type NodePortsPlace = ThemeSlotValues['node.ports'];
 
+/**
+ * A node card that turns over (`FlipCard`): its back is drawn only while it is turned. The ports
+ * stay outside both faces, so wiring and the node's measured size are untouched by a turn.
+ */
+export interface NodeCardTurn {
+  readonly turned: boolean;
+  readonly onTurnedChange: (turned: boolean) => void;
+  /** What the card is, in the turn button's name ("Turn Market Analyst over"). */
+  readonly label: string;
+  readonly renderBack: () => ReactNode;
+  /** The least height of both faces in px: the front's own least height, so its box never changes. */
+  readonly minHeight: number;
+}
+
 export interface NodeCardShellProps {
   readonly nodeId: NodeId;
   readonly title: string;
@@ -43,6 +57,7 @@ export interface NodeCardShellProps {
   readonly portShape?: ThemePartVariant<'port'> | undefined;
   readonly portsPlace?: NodePortsPlace | undefined;
   readonly dragging?: boolean | undefined;
+  readonly turn?: NodeCardTurn | undefined;
 }
 
 export interface NodeCardFrameProps {
@@ -72,4 +87,5 @@ export interface NodeCardFrameProps {
   readonly footerSlot: ReactNode | undefined;
   readonly zoomTier: ZoomDetailTier;
   readonly middleSlot: ReactNode | undefined;
+  readonly turn: NodeCardTurn | undefined;
 }

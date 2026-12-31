@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type {
   NodeRunStatus,
   NodeRuntimeState,
@@ -6,6 +6,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   Badge,
+  FlipCard,
   QuotaStatusBadge,
   StatusIndicator,
   formatNumber,
@@ -13,7 +14,7 @@ import {
   joinClassNames,
   useI18n,
 } from '@prometheon/ui';
-import type { MessageKey, StatusShape, UiQuotaKind } from '@prometheon/ui';
+import type { FlipCardFaceAttributes, MessageKey, StatusShape, UiQuotaKind } from '@prometheon/ui';
 import {
   extractQuotaUiProps,
   formatBreakReason,
@@ -185,7 +186,7 @@ export function resolveNodeCardBoxClasses(
 export function resolveNodeCardDataProps(
   frame: NodeCardFrameProps,
   variant: ThemePartVariant<'node-card'>,
-): Record<string, string | undefined> {
+): FlipCardFaceAttributes {
   return {
     ...part('node-card', {
       variant,
@@ -207,7 +208,51 @@ export function resolveNodeCardDataProps(
   };
 }
 
-export { NodeCardPorts } from './ports';
+import { NodeCardPorts } from './ports';
+
+export { NodeCardPorts };
+
+/**
+ * The card's surface with its ports. A card that turns over (`frame.turn`) draws the surface on
+ * both faces of a `FlipCard` and keeps the ports outside them, on a root the card's width that
+ * never changes size: wiring, drag-time port feedback and React Flow's measured box stay as they
+ * are, whichever face shows. The front's surface keeps the card's test id; the back's has its own.
+ */
+export function NodeCardSurface(props: {
+  readonly frame: NodeCardFrameProps;
+  readonly attributes: FlipCardFaceAttributes;
+  readonly className: string;
+  readonly children: ReactNode;
+}): ReactElement {
+  const { frame, attributes, className, children } = props;
+  const { turn } = frame;
+  if (turn === undefined) {
+    return (
+      <div {...attributes} className={className}>
+        <NodeCardPorts frame={frame} />
+        {children}
+      </div>
+    );
+  }
+  return (
+    <div data-testid={`node-turn-root-${frame.nodeId}`} className={joinClassNames('relative', frame.widthClass ?? 'w-[212px]')}>
+      <NodeCardPorts frame={frame} />
+      <FlipCard
+        turned={turn.turned}
+        onTurnedChange={turn.onTurnedChange}
+        label={turn.label}
+        corner="top"
+        minHeight={turn.minHeight}
+        faceClassName={className}
+        faceAttributes={attributes}
+        backFaceAttributes={{ ...attributes, 'data-testid': `node-card-back-${frame.nodeId}` }}
+        front={children}
+        renderBack={turn.renderBack}
+        testId={`node-flip-${frame.nodeId}`}
+      />
+    </div>
+  );
+}
 
 export function NodeCardHeaderContent(props: {
   readonly frame: NodeCardFrameProps;
@@ -254,6 +299,8 @@ export function NodeCardHeaderContent(props: {
           shape={statusShape}
           testId={`node-status-dot-${frame.nodeId}`}
         />
+        {/* The turn button sits in this corner, over both faces. */}
+        {frame.turn !== undefined ? <span aria-hidden="true" data-turn-room="" className="w-3.5 shrink-0" /> : null}
       </div>
     </>
   );
