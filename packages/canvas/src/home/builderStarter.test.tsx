@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Project } from '@prometheon/contracts';
-import { createStarterAgents, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { createBuilderApiClient, createStarterAgents, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { NewSessionModal } from '../session/NewSessionModal';
 import { peekNewSessionDraft } from '../session/newSession/newSessionDraft';
 import { BuilderStarter } from './BuilderStarter';
@@ -39,6 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 describe('Home: one line that starts work', () => {
@@ -73,5 +74,21 @@ describe('Home: one line that starts work', () => {
     fireEvent.click(designTeam);
     expect(screen.queryByTestId('new-session-modal')).toBeNull();
     expect(peekNewSessionDraft()).toBeNull();
+  });
+
+  it('stays on Home and says why when the Builder refuses the chat', async () => {
+    const detail = 'Builder chat requires a project workspace';
+    vi.stubGlobal('fetch', (): Promise<Response> => Promise.resolve(new Response(JSON.stringify({ status: 422, detail, fields: [] }), { status: 422 })));
+    const onOpenBuilder = vi.fn();
+    useNavigationStore.getState().setActivePage('home');
+    render(<BuilderStarter activeProjectId={null} builderClient={createBuilderApiClient('http://127.0.0.1:4999')} onOpenBuilder={onOpenBuilder} onOpenNewSession={vi.fn()} />);
+    fireEvent.change(input(), { target: { value: 'A planner and a reviewer' } });
+    fireEvent.click(screen.getByTestId('home-builder-design-team'));
+    expect((await screen.findByTestId('home-builder-refusal')).textContent).toContain(detail);
+    expect(onOpenBuilder).not.toHaveBeenCalled();
+    expect(useNavigationStore.getState().activePage).toBe('home');
+    // Typing again clears the old reason.
+    fireEvent.change(input(), { target: { value: 'A planner' } });
+    await waitFor(() => expect(screen.queryByTestId('home-builder-refusal')).toBeNull());
   });
 });

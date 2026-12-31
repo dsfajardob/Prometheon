@@ -28,6 +28,8 @@ export function BuilderStarter(props: BuilderStarterProps): ReactElement {
   const { t } = useI18n();
   const [builderPrompt, setBuilderPrompt] = useState<string>('');
   const [launchingBuilder, setLaunchingBuilder] = useState<boolean>(false);
+  // Why the Builder refused the chat, in its words; the person stays here to act on it.
+  const [refusal, setRefusal] = useState<string | null>(null);
   const blank = builderPrompt.trim().length === 0;
 
   function handleStarterSubmit(event: FormEvent<HTMLFormElement>): void {
@@ -46,6 +48,7 @@ export function BuilderStarter(props: BuilderStarterProps): ReactElement {
     const trimmed = builderPrompt.trim();
     if (trimmed.length === 0 || launchingBuilder) return;
     setLaunchingBuilder(true);
+    setRefusal(null);
     try {
       const client = builderClient ?? createBuilderApiClient(resolveApiBaseUrl());
       const store = useBuilderStore.getState();
@@ -54,6 +57,11 @@ export function BuilderStarter(props: BuilderStarterProps): ReactElement {
         ...(activeProjectId !== null ? { project_id: activeProjectId } : {}),
         initial_message: trimmed,
       });
+      const refused = created === null ? useBuilderStore.getState().error : null;
+      if (refused !== null) {
+        setRefusal(refused);
+        return;
+      }
       if (created !== null) {
         await store.sendChatMessage(
           client,
@@ -86,7 +94,7 @@ export function BuilderStarter(props: BuilderStarterProps): ReactElement {
           aria-label={t('home.builder.prompt')}
           value={builderPrompt}
           disabled={launchingBuilder}
-          onChange={(e): void => { setBuilderPrompt(e.currentTarget.value); }}
+          onChange={(e): void => { setBuilderPrompt(e.currentTarget.value); setRefusal(null); }}
           placeholder={t('home.builder.placeholder')}
           className={buildInputClassName(false, 'min-w-[240px] flex-1')}
         />
@@ -109,6 +117,9 @@ export function BuilderStarter(props: BuilderStarterProps): ReactElement {
           <span>{t(launchingBuilder ? 'home.builder.opening' : 'home.builder.designTeam')}</span>
         </Button>
       </form>
+      {refusal !== null ? (
+        <p role="alert" data-testid="home-builder-refusal" className="mt-2 pl-6 text-xs text-status-error">{refusal}</p>
+      ) : null}
     </section>
   );
 }
