@@ -28,13 +28,14 @@ function session(provider: string | null): Session {
     id: 'ses_override',
     launch_snapshot: {
       flow: flow(), skipped_step_ids: [], launched_at_utc_ms: 1,
-      node_overrides: provider === null ? [] : [{ node_id: 'worker', changes: { provider } }, { node_id: 'planner', changes: { provider } }],
+      node_overrides: provider === null ? [] : [{ node_id: 'worker', changes: { provider } }, { node_id: 'planner', changes: { provider, model: 'gpt-5.4' } }],
     },
     turns: [makeTurn({
       id: 'trn_1', session_id: 'ses_override', step_id: 'turn_1', title: 'Execute', status: 'Done',
       agents: [
         makeExec({ agent_id: 'agt_cli_claude', agent_name: 'Claude Code', agent_role: 'CLI Harness', model_label: '', status: 'Done' }),
-        makeExec({ agent_id: 'agt_starter_architect', agent_name: 'Architect', agent_role: 'Architect', model_label: '', status: 'Done' }),
+        // The step keeps the agent's own model, which is not Codex's.
+        makeExec({ agent_id: 'agt_starter_architect', agent_name: 'Architect', agent_role: 'Architect', model_label: 'claude-sonnet-4-6', status: 'Done' }),
       ],
     })],
   });
@@ -53,8 +54,8 @@ describe('a run the launch sent to another CLI names the CLI that ran (#37)', ()
 
   it('finds the CLI from the session\'s change on the node, and nothing when the agent kept its own', () => {
     const sent = session('Codex');
-    expect(cliThatRan(sent, 'worker', 'agt_cli_claude', AGENTS, [])).toEqual({ name: 'Codex', agentIsTheCli: true });
-    expect(cliThatRan(sent, 'planner', 'agt_starter_architect', AGENTS, [])).toEqual({ name: 'Codex', agentIsTheCli: false });
+    expect(cliThatRan(sent, 'worker', 'agt_cli_claude', AGENTS, [])).toEqual({ name: 'Codex', agentIsTheCli: true, model: '' });
+    expect(cliThatRan(sent, 'planner', 'agt_starter_architect', AGENTS, [])).toEqual({ name: 'Codex', agentIsTheCli: false, model: 'gpt-5.4' });
     expect(cliThatRan(session('ClaudeCode'), 'worker', 'agt_cli_claude', AGENTS, [])).toBeNull();
     expect(cliThatRan(session(null), 'worker', 'agt_cli_claude', AGENTS, [])).toBeNull();
     // The node: the run's record, else the one binding of the agent in the step.
@@ -70,7 +71,7 @@ describe('a run the launch sent to another CLI names the CLI that ran (#37)', ()
     expect(cli.title).toBe('Claude Code, run on Codex in this session');
     const architect = screen.getByTestId('turn-agent-name-Architect');
     expect(architect.textContent).toBe('Architect');
-    expect(architect.nextElementSibling?.textContent).toBe('Codex');
+    expect(architect.nextElementSibling?.textContent).toBe('Codex · gpt-5.4');
   });
 
   it('the drawer\'s title names the CLI that ran for a CLI agent, and keeps an agent\'s own name', () => {

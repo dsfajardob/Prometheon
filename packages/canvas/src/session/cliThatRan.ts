@@ -7,6 +7,8 @@ export interface CliThatRan {
   readonly name: string;
   /** The agent is a CLI itself ("Claude Code"): it then goes by the CLI that ran. */
   readonly agentIsTheCli: boolean;
+  /** The model the change named; `''`: none (the CLI's own default, never the agent's old model). */
+  readonly model: string;
 }
 
 /**
@@ -49,5 +51,9 @@ export function cliThatRan(
   const profile = agents.find((a) => a.id === agentId);
   const own = profile?.runtime.runtime_kind === 'cli_harness' ? profile.runtime.provider : null;
   if (own === null || ran === own) return null;
-  return { name: cliName(ran, agents, harnesses), agentIsTheCli: profile?.ui_meta?.backing_kind === 'CliHarnessClass' };
+  const snapshot = session.launch_snapshot ?? null;
+  const model = snapshot?.node_overrides?.find((o) => o.node_id === nodeId)?.changes.model
+    ?? snapshot?.flow.agents.find((a) => a.node_id === nodeId)?.overrides?.model
+    ?? '';
+  return { name: cliName(ran, agents, harnesses), agentIsTheCli: profile?.ui_meta?.backing_kind === 'CliHarnessClass', model };
 }

@@ -408,7 +408,8 @@ function TurnAgentRow(props: {
               {ranOn?.agentIsTheCli === true ? ranOn.name : exec.agent_name}
             </span>
             <span className="whitespace-nowrap font-mono text-2xs text-muted-foreground">
-              {ranOn === null || ranOn.agentIsTheCli ? exec.model_label : [ranOn.name, exec.model_label].filter((v) => v.length > 0).join(' · ')}
+              {/* The step keeps the agent's own model, which is not the other CLI's. */}
+              {ranOn === null ? exec.model_label : ranOn.agentIsTheCli ? ranOn.model : [ranOn.name, ranOn.model].filter((v) => v.length > 0).join(' · ')}
             </span>
             {exec.note !== null && exec.note !== undefined ? (
               <span className="truncate text-2xs text-muted-foreground">
