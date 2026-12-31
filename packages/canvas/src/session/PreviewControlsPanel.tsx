@@ -95,6 +95,10 @@ function extractPastedImages(clipboard: DataTransfer | null): File[] {
 
 const errorText = (err: unknown): string => (err instanceof Spec002ApiError ? err.detail : err instanceof Error ? err.message : tr('preview.failed'));
 
+/** The last `count` non-empty lines a preview printed, for the failure note. */
+const lastLines = (text: string, count: number): string =>
+  text.split(/\r?\n/).map((line) => line.trimEnd()).filter((line) => line.length > 0).slice(-count).join('\n');
+
 export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactElement | null {
   useI18n();
   const { folders, defaultFolderId, sessionId, cardId, client, testIdPrefix = 'preview', embedded = false, onFolderUpdated, onSubmitComment, uploadAttachment } = props;
@@ -116,6 +120,10 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
   const folder = baseFolder !== undefined ? (folderOverrides[baseFolder.id] ?? baseFolder) : undefined;
   const isActive = instance !== null && (instance.status === 'starting' || instance.status === 'running');
   const activeInstanceId = instance !== null && instance.mode === 'command' ? instance.id : null;
+  // A command preview is `starting` until the daemon's probe reaches its port; the browser opens
+  // only then, so the panel looks more often while it waits.
+  const isStarting = instance?.status === 'starting';
+  const hasFailed = instance?.status === 'failed';
 
   useEffect(() => {
     const getLogs = client?.getPreviewLogs;
@@ -125,13 +133,15 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
       void getLogs(activeInstanceId).then((res) => {
         if (cancelled) return;
         setLogs(res.logs);
+        // The failure note shows the last lines; the full log stays one click away.
+        if (res.preview.status === 'failed') setLogsOpen(false);
         setInstance((cur) => (cur !== null && cur.id === res.preview.id ? res.preview : cur));
       }).catch(() => undefined);
     };
     poll();
-    const timer = setInterval(poll, 2000);
+    const timer = setInterval(poll, isStarting ? 500 : 2000);
     return (): void => { cancelled = true; clearInterval(timer); };
-  }, [activeInstanceId, isActive, client]);
+  }, [activeInstanceId, isActive, isStarting, client]);
 
   if (folder === undefined) return null;
 
@@ -195,6 +205,13 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
 
   const meta = instance !== null ? statusMeta(instance.status) : null;
   const canOpen = instance !== null && (isActive || instance.mode === 'static_files') && client?.openPreview !== undefined;
+  // Open is offered while the server starts but works only once it answers.
+  const isReady = instance !== null && (instance.mode === 'static_files' || instance.status === 'running');
+  const openInstance = (target: PreviewInstance): void => {
+    const open = client?.openPreview;
+    if (open !== undefined) void runAction(async () => { setInstance(await open(target.id)); });
+  };
+  const failureLines = hasFailed ? lastLines(logs, 6) : '';
   return (
     <div {...part('panel')} data-testid={`${testIdPrefix}-panel`} className={embedded ? 'border-t border-border pt-2 space-y-2 text-xs' : 'rounded-lg border border-border bg-card p-3 space-y-2.5 text-xs'}>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -208,13 +225,15 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
           {meta !== null && instance !== null ? (
             <span data-testid={`${testIdPrefix}-status`} className="inline-flex items-center gap-1.5 text-muted-foreground">
               <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${meta.dot}`} /><span>{meta.label}</span>
-              {instance.port != null ? <span className="font-mono text-2xs tabular-nums">:{String(instance.port)}</span> : null}
             </span>
+          ) : null}
+          {instance !== null && instance.mode === 'command' && instance.status === 'running' ? (
+            <a {...part('link')} data-testid={`${testIdPrefix}-url`} href={instance.url} target="_blank" rel="noreferrer" onClick={(e) => { e.preventDefault(); openInstance(instance); }} className="min-w-0 truncate rounded-sm font-mono text-2xs tabular-nums text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{instance.url}</a>
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-start`} disabled={busy || isActive || needsAccept || client?.startPreview === undefined} onClick={() => { if (previewCmd.length > 0 && !isWarned) { setError(null); setWarningOpen(true); } else { void executeStart(false); } }}><Icon name="play" className="size-3" aria-hidden="true" /><span>{tr('preview.start')}</span></Button>
-          {canOpen ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-open`} disabled={busy} onClick={() => { const open = client.openPreview; if (open !== undefined) void runAction(async () => { setInstance(await open(instance.id)); }); }}><Icon name="external-link" className="size-3" aria-hidden="true" /><span>{openLabel(instance.mode)}</span></Button> : null}
+          {canOpen ? <Button type="button" variant="secondary" size="xs" testId={`${testIdPrefix}-open`} disabled={busy || !isReady} title={isReady ? undefined : tr('preview.openWhenReady')} onClick={() => { openInstance(instance); }}><Icon name="external-link" className="size-3" aria-hidden="true" /><span>{openLabel(instance.mode)}</span></Button> : null}
           {isActive && client?.stopPreview !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-stop`} disabled={busy} onClick={() => { const stop = client.stopPreview; if (stop !== undefined) void runAction(async () => { setInstance(await stop(instance.id)); }); }}><Icon name="square" className="size-3" aria-hidden="true" /><span>{tr('preview.stop')}</span></Button> : null}
           {activeInstanceId !== null && client?.getPreviewLogs !== undefined ? <Button type="button" variant="ghost" size="xs" testId={`${testIdPrefix}-logs-toggle`} onClick={() => { setLogsOpen((p) => !p); }}><Icon name="terminal" className="size-3" aria-hidden="true" /><span>{tr(logsOpen ? 'preview.hideLogs' : 'preview.showLogs')}</span></Button> : null}
         </div>
@@ -234,6 +253,21 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
             : <>{`${tr('preview.directOpen')} `}<code className="font-mono text-foreground">{previewPath || folder.path}</code></>}
         </p>
       )}
+      {isStarting && instance.port != null ? (
+        <p role="status" data-testid={`${testIdPrefix}-waiting`} className="text-2xs tabular-nums text-muted-foreground">{tr('preview.waitingPort', { port: String(instance.port) })}</p>
+      ) : null}
+      {hasFailed ? (
+        <div {...part('alert', { tone: 'danger' })} role="alert" data-testid={`${testIdPrefix}-failure`} className="space-y-1 rounded-md bg-status-error/10 px-2.5 py-2 text-2xs">
+          <p className="font-medium text-status-error">{instance.error ?? tr('preview.failedUnknown')}</p>
+          {failureLines.length > 0 ? (
+            <>
+              <p className="text-muted-foreground">{tr('preview.failedLastLines')}</p>
+              <pre {...part('code')} data-testid={`${testIdPrefix}-failure-lines`} className="max-h-24 overflow-auto font-mono leading-relaxed text-foreground whitespace-pre-wrap break-words">{failureLines}</pre>
+            </>
+          ) : null}
+          <p className="text-muted-foreground">{tr('preview.failedNext')}</p>
+        </div>
+      ) : null}
       {error !== null ? <p role="alert" data-testid={`${testIdPrefix}-error`} className="text-status-error">{error}</p> : null}
       {activeInstanceId !== null && logsOpen ? (
         <pre {...part('code')} data-testid={`${testIdPrefix}-logs`} className="max-h-36 overflow-auto rounded-md bg-muted/60 px-2.5 py-2 font-mono text-2xs leading-relaxed text-foreground whitespace-pre-wrap break-words">{logs.length > 0 ? logs : tr('preview.waitingOutput')}</pre>
