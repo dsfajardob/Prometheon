@@ -26,6 +26,7 @@ import type {
 import {
   NOT_REPORTED,
   invocationTotal,
+  isQuestionPending,
   shownTotal,
   specCheckWaits,
   parseStructuredCardsPayload,
@@ -33,6 +34,7 @@ import {
   selectSessionQuestions,
   singleKeyShortcutsEnabled,
   useAppSettingsStore,
+  useNavigationStore,
   useProjectStore,
   useQuestionStore,
   useSessionStore,
@@ -337,6 +339,17 @@ function lastRecordOf(invocations: readonly InvocationRecord[], agentId: string 
 }
 
 /**
+ * Whether `exec` never ran in its finished step: it spent nothing and the step's stored runs (read,
+ * so not empty) hold none of it. The engine marks every agent of a finished step done with the
+ * step's time, also one that had no work there (a per-card step whose cards went to others). Pure.
+ */
+export function agentNeverRan(turn: SessionTurn, exec: SessionTurn['agents'][number], turnInvocations: readonly InvocationRecord[], lastRecord: InvocationRecord | null): boolean {
+  if (turn.status !== 'Done' || exec.status !== 'Done' || exec.agent_id == null) return false;
+  const spent = exec.tokens.input_tokens + exec.tokens.output_tokens + exec.cached_tokens;
+  return spent === 0 && turnInvocations.length > 0 && lastRecord === null;
+}
+
+/**
  * One agent of the turn: its name, model, time and tokens; in a failed step why it failed (with
  * its log) or that it never ran; and when it started sub-agents a badge ("3 sub-agents · 1
  * running") that opens their lanes under the row. The badge reads only what the store holds; the
@@ -350,9 +363,11 @@ function TurnAgentRow(props: {
   /** Its run going now; `null`: none goes. */
   readonly liveInvocationId: string | null;
   readonly lastRecord: InvocationRecord | null;
+  /** It never ran in its finished step (`agentNeverRan`): it reads "Not run", with no time. */
+  readonly neverRan?: boolean | undefined;
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
 }): ReactElement {
-  const { sessionId, turn, exec, invocations, liveInvocationId, lastRecord, onInspectInvocation } = props;
+  const { sessionId, turn, exec, invocations, liveInvocationId, lastRecord, neverRan = false, onInspectInvocation } = props;
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const invocationId = liveInvocationId ?? lastRecord?.id ?? null;
@@ -364,6 +379,7 @@ function TurnAgentRow(props: {
   const totalTok = shownTotal(exec.tokens.input_tokens + exec.tokens.output_tokens, exec.reported_tokens);
   // In a failed step: the agent whose run failed says why; one that never ran says so.
   const failedAs = agentFailureState(turn, exec);
+  const notRun = failedAs === 'not_run' || neverRan;
   const ownFailure = failedAs === 'failed' ? (exec.failure ?? null) : null;
   const logId = ownFailure === null ? undefined : invocations.findLast((inv) => inv.run_id === ownFailure.run_id && inv.node_id === ownFailure.node_id)?.id;
   const testId = `turn-agent-subagents-${exec.agent_id}`;
@@ -371,6 +387,7 @@ function TurnAgentRow(props: {
     <li
       data-testid={`turn-agent-${exec.agent_name}`}
       data-failure-state={failedAs}
+      data-not-run={notRun ? 'true' : undefined}
       className="border-t border-border py-2.5 text-xs first:border-t-0"
     >
       <div className="flex items-center justify-between gap-4">
@@ -418,14 +435,14 @@ function TurnAgentRow(props: {
         <div className="flex min-w-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
           <LiveActivityLine sessionId={sessionId} invocationId={liveInvocationId} widthClassName="">
             <span>
-              {exec.duration_ms > 0 && failedAs !== 'not_run'
+              {exec.duration_ms > 0 && !notRun
                 ? formatDurationCompact(exec.duration_ms)
                 : '—'}
             </span>
             {/* A model run never totals 0: none were reported, which is never shown as 0. */}
             <span>{totalTok === null ? NOT_REPORTED : totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
           </LiveActivityLine>
-          {failedAs === 'not_run' ? (
+          {notRun ? (
             <span className="text-muted-foreground">{t('failure.agent.notRunLabel')}</span>
           ) : (
             <span className={getStatusPillClass(exec.status)}>
@@ -538,6 +555,14 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const gateNotice = useSessionStore((state) => state.gateNotice);
   const sessionQuestions = useQuestionStore(selectSessionQuestions(session.id));
   const turnQuestions = useMemo(() => sessionQuestions.filter((q) => q.turn_id === turn.id), [sessionQuestions, turn.id]);
+  // A question of the step (or of one of its cards) waiting for its answer holds the step: nothing
+  // here ends it under the agent that asked. Its card's Send answers is the way on.
+  const questionWaits = useMemo(() => turnQuestions.some(isQuestionPending), [turnQuestions]);
+  // While the session's questions are read the first time one may wait: the step is not approved past it.
+  const questionsReading = useQuestionStore((state) => {
+    const read = state.sessions[session.id];
+    return read !== undefined && !read.loaded && read.error === null;
+  });
   useEffect(() => {
     void useSessionStore.getState().loadGates();
     return (): void => { useSessionStore.getState().clearGateNotice(); };
@@ -583,7 +608,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const shownStatus: SessionTurn['status'] = gate !== null || reviewQueue.length > 0 ? 'WaitingForYou' : turn.status;
   // While a gate or its spec check (failed, or could not run) waits on the turn, only its answer moves the turn on.
   const checkFailed = specCheckWaits(turn);
-  const canComplete = !isTerminal && gate === null && !checkFailed;
+  const canComplete = !isTerminal && gate === null && !checkFailed && !questionWaits;
   const canCompleteWithoutOutput =
     canComplete && turn.output_spec.requirement !== 'Required';
   const canCompleteWithOutput =
@@ -714,6 +739,124 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     turn.status === 'Pending' ||
     turn.status === 'WaitingForYou' ||
     turn.status === 'Failed';
+  // A failure the session's banner announces: its Try again is the one filled action on the page.
+  const failureStands = sessionFailure(session) !== null;
+  // Agents do this step: completing it by hand ends it under them, so it is one quiet disclosure.
+  const agentsDoTheWork = turn.agents.length > 0;
+  // While they work they come first: who works, what each does now, and its helpers; after the
+  // step failed, which agent failed and why.
+  const agentsFirst = (turn.status === 'Running' || turn.status === 'Failed') && agentsDoTheWork;
+  const ended = turn.status === 'Done' || turn.status === 'Failed' || turn.status === 'Skipped';
+
+  const outputFields = (submitVariant: 'primary' | 'secondary'): ReactElement => (
+    <div className="grid grid-cols-1 gap-2 md:grid-cols-12">
+      <input
+        type="text"
+        {...part('field')}
+        data-testid="turn-output-label-input"
+        aria-label={t('turn.outputLabel')}
+        value={outputLabel}
+        onChange={(e) => {
+          setOutputLabel(e.target.value);
+        }}
+        placeholder={t('turn.outputLabelPlaceholder')}
+        className={`${FIELD_CLASS} md:col-span-4`}
+      />
+      <select
+        {...part('field')}
+        aria-label={t('turn.outputKind')}
+        value={outputKind}
+        onChange={(e) => {
+          const found = ALL_OUTPUT_KINDS.find(
+            (k) => k === e.target.value,
+          );
+          if (found !== undefined) {
+            setOutputKind(found);
+          }
+        }}
+        className={`${FIELD_CLASS} px-2 md:col-span-2`}
+      >
+        {ALL_OUTPUT_KINDS.map((kind) => (
+          <option key={kind} value={kind}>
+            {kind}
+          </option>
+        ))}
+      </select>
+      <input
+        type="text"
+        {...part('field')}
+        data-testid="turn-output-summary-input"
+        aria-label={t('turn.outputSummary')}
+        value={outputSummary}
+        onChange={(e) => {
+          setOutputSummary(e.target.value);
+        }}
+        placeholder={t('turn.outputSummaryPlaceholder')}
+        className={`${FIELD_CLASS} md:col-span-4`}
+      />
+      <Button
+        type="submit"
+        variant={submitVariant}
+        testId="turn-complete-with-output"
+        className="md:col-span-2"
+      >
+        {t('turn.completeWithOutput')}
+      </Button>
+    </div>
+  );
+
+  const completeNoOutputButton = (
+    <Button
+      variant="secondary"
+      testId="turn-complete-no-output"
+      onClick={() => {
+        handleCompleteTurn(turn.id, null);
+      }}
+    >
+      <Icon name="check" />
+      {t('turn.completeNoOutput')}
+    </Button>
+  );
+
+  // Agents, or for a per-card turn how far its selected cards got.
+  const agentsSection = turn.card_progress != null ? (
+    <section data-testid="turn-agents-section" className="space-y-1">
+      <SectionHeading title={t('palette.kind.card')} />
+      <p data-testid="turn-card-progress" className="text-mid tabular-nums text-foreground">
+        {t(turn.card_progress.selected === 1 ? 'turn.cardProgress.one' : 'turn.cardProgress.other', { moved: turn.card_progress.moved_on, selected: turn.card_progress.selected })}
+      </p>
+    </section>
+  ) : (
+    <section data-testid="turn-agents-section" className="space-y-1">
+      <SectionHeading title={t('shell.page.agents')} count={turn.agents.length} />
+      {turn.agents.length === 0 ? (
+        <p className="text-mid text-muted-foreground">
+          {shownStatus === 'WaitingForYou'
+            ? t('turn.noAgentRunsWaiting')
+            : t('turn.noAgentRuns')}
+        </p>
+      ) : (
+        <ul>
+          {turn.agents.map((exec) => {
+            const lastRecord = lastRecordOf(invocations, exec.agent_id);
+            return (
+              <TurnAgentRow
+                key={`${exec.agent_name}-${exec.model_label}`}
+                sessionId={session.id}
+                turn={turn}
+                exec={exec}
+                invocations={invocations}
+                liveInvocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null}
+                lastRecord={lastRecord}
+                neverRan={agentNeverRan(turn, exec, invocations, lastRecord)}
+                onInspectInvocation={onInspectInvocation}
+              />
+            );
+          })}
+        </ul>
+      )}
+    </section>
+  );
 
   return (
     <div
@@ -765,22 +908,12 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               {t('turn.edit')}
             </Button>
 
-            {canCompleteWithoutOutput ? (
-              <Button
-                variant="secondary"
-                testId="turn-complete-no-output"
-                onClick={() => {
-                  handleCompleteTurn(turn.id, null);
-                }}
-              >
-                <Icon name="check" />
-                {t('turn.completeNoOutput')}
-              </Button>
-            ) : null}
+            {canCompleteWithoutOutput && !agentsDoTheWork ? completeNoOutputButton : null}
 
             {turn.status === 'Pending' ? (
               <Button
-                variant="primary"
+                variant={failureStands ? 'secondary' : 'primary'}
+                testId="turn-start-button"
                 onClick={() => {
                   void onUpdateTurn(turn.id, {
                     status: 'Running',
@@ -795,7 +928,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
             {/* Until the open gates are read once, a gate may be open: the turn is never marked done
                 past it. After that the last good list decides, even when a later read fails. */}
-            {turn.status === 'WaitingForYou' && gatesRead && gate === null && reviewQueue.length === 0 && !checkFailed ? (
+            {/* Never while a question of the step waits (or may, while they are read): approving
+                would end the step under the agent that waits for its answer. */}
+            {turn.status === 'WaitingForYou' && gatesRead && gate === null && reviewQueue.length === 0 && !checkFailed && !questionWaits && !questionsReading ? (
               <Button
                 variant="primary"
                 onClick={() => {
@@ -809,7 +944,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
             {turn.status === 'Failed' ? (
               <Button
-                variant="primary"
+                variant={failureStands ? 'secondary' : 'primary'}
                 testId="turn-retry-button"
                 onClick={() => {
                   setRetryError(null);
@@ -835,6 +970,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {turn.status === 'Failed' && turn.failure != null && sessionFailure(session)?.turn.id !== turn.id ? (
           <FailureNotice failure={turn.failure} testId="turn-failure-notice" />
         ) : null}
+
+        {agentsFirst ? agentsSection : null}
 
         {gatesReadFailed && gate === null && turn.status === 'WaitingForYou' ? (
           <p role="status" data-testid="turn-gates-read-failed" className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -955,68 +1092,33 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         </dl>
       </div>
 
-      {/* Inline output completion form when active & output allowed */}
-      {canCompleteWithOutput ? (
+      {/* The person does the step: the form to record its output and complete it, open. */}
+      {canCompleteWithOutput && !agentsDoTheWork ? (
         <form onSubmit={handleCompleteWithOutput} className="space-y-2">
           <SectionHeading
             title={t('turn.recordOutput')}
             hint={t('newSession.outputRequirement', { requirement: t(`newSession.requirement.${turn.output_spec.requirement}`) })}
           />
-          <div className="grid grid-cols-1 gap-2 md:grid-cols-12">
-            <input
-              type="text"
-              {...part('field')}
-              data-testid="turn-output-label-input"
-              aria-label={t('turn.outputLabel')}
-              value={outputLabel}
-              onChange={(e) => {
-                setOutputLabel(e.target.value);
-              }}
-              placeholder={t('turn.outputLabelPlaceholder')}
-              className={`${FIELD_CLASS} md:col-span-4`}
-            />
-            <select
-              {...part('field')}
-              aria-label={t('turn.outputKind')}
-              value={outputKind}
-              onChange={(e) => {
-                const found = ALL_OUTPUT_KINDS.find(
-                  (k) => k === e.target.value,
-                );
-                if (found !== undefined) {
-                  setOutputKind(found);
-                }
-              }}
-              className={`${FIELD_CLASS} px-2 md:col-span-2`}
-            >
-              {ALL_OUTPUT_KINDS.map((kind) => (
-                <option key={kind} value={kind}>
-                  {kind}
-                </option>
-              ))}
-            </select>
-            <input
-              type="text"
-              {...part('field')}
-              data-testid="turn-output-summary-input"
-              aria-label={t('turn.outputSummary')}
-              value={outputSummary}
-              onChange={(e) => {
-                setOutputSummary(e.target.value);
-              }}
-              placeholder={t('turn.outputSummaryPlaceholder')}
-              className={`${FIELD_CLASS} md:col-span-4`}
-            />
-            <Button
-              type="submit"
-              variant={hasStateAction ? 'secondary' : 'primary'}
-              testId="turn-complete-with-output"
-              className="md:col-span-2"
-            >
-              {t('turn.completeWithOutput')}
-            </Button>
-          </div>
+          {outputFields(hasStateAction || failureStands ? 'secondary' : 'primary')}
         </form>
+      ) : null}
+      {/* Agents do it: completing it by hand is one quiet, closed disclosure. */}
+      {agentsDoTheWork && (canCompleteWithOutput || canCompleteWithoutOutput) ? (
+        <details data-testid="turn-complete-by-hand" className="space-y-2 text-xs">
+          <summary {...part('button', { variant: 'ghost', size: 'xs' })} data-testid="turn-complete-by-hand-toggle" className="w-fit cursor-pointer select-none text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
+            {t('turn.completeByHand')}
+          </summary>
+          <div className="mt-2 space-y-2">
+            <p className="text-2xs text-muted-foreground">
+              {t('turn.completeByHandHint')}{' '}
+              {t('newSession.outputRequirement', { requirement: t(`newSession.requirement.${turn.output_spec.requirement}`) })}
+            </p>
+            {canCompleteWithOutput ? (
+              <form onSubmit={handleCompleteWithOutput}>{outputFields('secondary')}</form>
+            ) : null}
+            {canCompleteWithoutOutput ? completeNoOutputButton : null}
+          </div>
+        </details>
       ) : null}
 
       {/* Structured cards (when turn supports Cards) */}
@@ -1096,8 +1198,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         </section>
       ) : null}
 
-      {/* Outputs */}
-      <section className="space-y-1">
+      {/* Outputs: once there is one, or once the step ended (with none, it says so). */}
+      {turn.outputs.length > 0 || ended ? (
+      <section data-testid="turn-outputs-section" className="space-y-1">
         <SectionHeading title={t('turn.outputs')} count={turn.outputs.length} />
         {turn.outputs.length === 0 ? (
           <p className="text-mid text-muted-foreground">
@@ -1161,6 +1264,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </ul>
         )}
       </section>
+      ) : null}
 
       {/* Test results */}
       {turnTestRuns.length > 0 ? (
@@ -1185,41 +1289,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         </section>
       ) : null}
 
-      {/* Agents, or for a per-card turn how far its selected cards got */}
-      {turn.card_progress != null ? (
-        <section className="space-y-1">
-          <SectionHeading title={t('palette.kind.card')} />
-          <p data-testid="turn-card-progress" className="text-mid tabular-nums text-foreground">
-            {t(turn.card_progress.selected === 1 ? 'turn.cardProgress.one' : 'turn.cardProgress.other', { moved: turn.card_progress.moved_on, selected: turn.card_progress.selected })}
-          </p>
-        </section>
-      ) : (
-      <section className="space-y-1">
-        <SectionHeading title={t('shell.page.agents')} count={turn.agents.length} />
-        {turn.agents.length === 0 ? (
-          <p className="text-mid text-muted-foreground">
-            {shownStatus === 'WaitingForYou'
-              ? t('turn.noAgentRunsWaiting')
-              : t('turn.noAgentRuns')}
-          </p>
-        ) : (
-          <ul>
-            {turn.agents.map((exec) => (
-              <TurnAgentRow
-                key={`${exec.agent_name}-${exec.model_label}`}
-                sessionId={session.id}
-                turn={turn}
-                exec={exec}
-                invocations={invocations}
-                liveInvocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null}
-                lastRecord={lastRecordOf(invocations, exec.agent_id)}
-                onInspectInvocation={onInspectInvocation}
-              />
-            ))}
-          </ul>
-        )}
-      </section>
-      )}
+      {agentsFirst ? null : agentsSection}
 
       <ChildFlowsPanel session={session} turn={turn} />
 
@@ -1412,8 +1482,24 @@ export function InvocationKpis(props: { readonly kpis: readonly CustomAgentKpi[]
   );
 }
 
+/**
+ * The turn the Turn view shows: the shared selection, except that after a step failed, while the
+ * person has picked none, it is the failed step (its agents and why) rather than the step the
+ * session would run next. `picked`: the person chose a turn of this session. Pure.
+ */
+export function turnToShow(session: Session, selectedTurnId: TurnId | null, picked: boolean): SessionTurn | null {
+  const selected = session.turns.find((t) => t.id === selectedTurnId) ?? null;
+  if (picked || selected === null || selected.status !== 'Pending') return selected;
+  // The first failed step in step order, the one the session's banner speaks for (also when the
+  // daemon kept no failure record for it).
+  const failed = session.turns
+    .filter((t) => t.status === 'Failed')
+    .toSorted((a, b) => a.round - b.round || a.order_index - b.order_index);
+  return sessionFailure(session)?.turn ?? failed[0] ?? selected;
+}
+
 export function TurnView(props: TurnViewProps): ReactElement {
-  const { session, agents, selectedTurnId, onOpenView, visibleViewIds, invocations: invocationsProp, loadRunInvocations, onInspectInvocation: onInspectInvocationProp } = props;
+  const { session, agents, selectedTurnId, onSelectTurn, onOpenView, visibleViewIds, invocations: invocationsProp, loadRunInvocations, onInspectInvocation: onInspectInvocationProp } = props;
   const invocationCtx = useContext(SessionInvocationContext);
   const effectiveOnInspectInvocation = onInspectInvocationProp ?? invocationCtx?.onInspectInvocation;
   const sessionClient = useSessionStore((state) => state.client);
@@ -1428,7 +1514,14 @@ export function TurnView(props: TurnViewProps): ReactElement {
     refreshKey: session.updated_at_utc_ms,
   });
   const [editingTurn, setEditingTurn] = useState<SessionTurn | null>(null);
-  const turn = session.turns.find((t) => t.id === selectedTurnId) ?? null;
+  const pickedTurnId = useNavigationStore((state) => state.activeTurnId);
+  const picked = session.turns.some((t) => t.id === pickedTurnId);
+  const turn = turnToShow(session, selectedTurnId, picked);
+  // The other views and the turn line follow the step shown.
+  const shownTurnId = turn?.id ?? null;
+  useEffect(() => {
+    if (shownTurnId !== null && shownTurnId !== selectedTurnId) onSelectTurn(shownTurnId);
+  }, [shownTurnId, selectedTurnId, onSelectTurn]);
   const turnInvocations = useMemo<readonly InvocationRecord[]>(() => (turn === null ? [] : filterInvocationsForTurn(session, turn, allInvocations)), [session, turn, allInvocations]);
   const running = useRunningInvocations(session.id);
   const { t: translateText } = useI18n();
