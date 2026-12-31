@@ -429,13 +429,24 @@ fn gate_row(gate: &OpenGate, s: &Session) -> AttentionItem {
 }
 
 /// Rules 2 and 3: a turn that waits for the person, or that failed. A waiting turn that a
-/// listed gate or a pending question stands for gives no row, unless its check failed.
+/// listed gate or a pending question stands for gives no row, unless its check failed; nor
+/// does a review step the session's cards hold (a card blocked, whose own row says what to
+/// do, or still at work): no gate of it is open, so there is nothing to review yet.
 fn turn_row(s: &Session, t: &SessionTurn, taken: &BTreeSet<&TurnId>) -> Option<AttentionItem> {
     let check = check_failed(t);
+    let held_by_cards = || {
+        (s.cards.iter()).any(|c| {
+            matches!(
+                c.column,
+                BoardColumn::Blocked | BoardColumn::InProgress | BoardColumn::ToTest
+            )
+        })
+    };
     let (kind, what, action) = match t.status {
         TurnStatus::Failed => (Kind::FailedTurn, "failed", "Retry"),
         TurnStatus::WaitingForYou if check.is_some() => (Kind::FailedTurn, "", "Decide"),
         TurnStatus::WaitingForYou if taken.contains(&t.id) => return None,
+        TurnStatus::WaitingForYou if t.human_gate && held_by_cards() => return None,
         TurnStatus::WaitingForYou if t.human_gate => {
             (Kind::HumanReviewGate, "requires human review", "Review")
         }
@@ -1929,6 +1940,23 @@ mod tests {
         );
         assert_eq!(why.chars().count(), REASON_CHARS);
         assert_eq!(snap.items[1].card_code.as_deref(), Some("C-1"));
+        Ok(())
+    }
+
+    /// A review step the session's cards hold (#19: "On hold: cards that cannot go on") has no
+    /// gate open: it gives no "requires human review" row. A blocked card lists only itself,
+    /// and a card still at work lists nothing.
+    #[test]
+    fn a_review_step_its_cards_hold_gives_no_row_of_its_own() -> TestResult {
+        let mut w = World::new()?;
+        w.add_turn("trn_1", TurnStatus::WaitingForYou).human_gate = true;
+        w.add_card("crd_1", BoardColumn::Done);
+        w.add_card("crd_2", BoardColumn::Blocked);
+        let ids =
+            |w: &World| -> Vec<String> { w.derive().items.into_iter().map(|i| i.id).collect() };
+        assert_eq!(ids(&w), ["att_card_blocked_crd_2"]);
+        w.s().cards[1].column = BoardColumn::InProgress;
+        assert!(ids(&w).is_empty(), "{:?}", ids(&w));
         Ok(())
     }
 
