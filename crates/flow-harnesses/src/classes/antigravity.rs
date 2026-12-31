@@ -936,17 +936,12 @@ mod tests {
                 "--prompt=sys\n\n-dash",
             ]
         );
-        let settings: Value = serde_json::from_str(
-            &cmd.scratch_files
-                .iter()
-                .find(|f| f.relative_path == "agy-settings.json")
-                .map(|f| f.contents.clone())
-                .unwrap_or_default(),
-        )
-        .unwrap_or_default();
+        let settings = (cmd.scratch_files.iter())
+            .find(|f| f.relative_path == "agy-settings.json")
+            .and_then(|f| serde_json::from_str::<Value>(&f.contents).ok());
         assert_eq!(
             settings,
-            serde_json::json!({"permissions": {"allow": ["read_file(./.git)"]}})
+            Some(serde_json::json!({"permissions": {"allow": ["read_file(./.git)"]}}))
         );
         // A run that may not read, or a preview with no working folder, gets no settings.
         for (read, dir) in [(false, "."), (true, ""), (true, "/ws/odd (copy)")] {
