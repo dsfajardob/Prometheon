@@ -479,6 +479,29 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
     let tries = std::fs::read_to_string(rec.join("bad.calls.out"))?;
     assert_eq!(tries.lines().count(), 2, "one retry");
 
+    // (11) A stray beside the right output (an extra copy where the brief asked, a working file
+    // at the top) does not fail the run: the file under `art` is kept, each stray is a warning.
+    let strays = [
+        png("art/sheet.png", "k"),
+        png("copy/sheet.png", "k"),
+        file("work.aseprite", json!({ "text": "working file" })),
+    ];
+    calls(&rec, "stray", &strays)?;
+    let (strayed, details) = run(&d, graph(&ws, flow("stray", &maker, None)?, None)).await?;
+    assert_eq!(details["summary"]["status"], "Succeeded", "{details}");
+    let uri = format!("/api/runs/{strayed}/invocations");
+    let told = send(&d, Method::GET, &uri, Value::Null).await?.to_string();
+    for path in ["copy/sheet.png", "work.aseprite"] {
+        let sentence = format!(
+            "'{path}' is outside the output path 'art', so it is not one of the assets. It stays \
+             in this step's changes: remove it if it does not belong there."
+        );
+        assert!(told.contains(&sentence), "{sentence}\n{told}");
+    }
+    assert!(told.contains("\"severity\":\"warning\""), "{told}");
+    let tries = std::fs::read_to_string(rec.join("stray.calls.out"))?;
+    assert_eq!(tries.lines().count(), 1, "no repair try: {tries}");
+
     // (7) In a folder without Git only the file handed in is kept, with its line.
     let given = [
         png("art/self.png", "s"),
@@ -579,6 +602,10 @@ async fn an_asset_workers_files_are_looked_at_checked_and_kept() -> TestResult {
         .collect();
     assert_eq!(changed, [("art/sound.wav", 2)]);
     assert!(rows_of(&db, &refused, "bad").await?.is_empty());
+    let kept_beside: Vec<_> = (rows_of(&db, &strayed, "stray").await?.into_iter())
+        .map(|r| r.relative_path)
+        .collect();
+    assert_eq!(kept_beside, ["art/sheet.png"]);
     assert!(rows_of(&db, &trial, "trial_agent").await?.is_empty());
 
     let plain_db = WorkspaceDb::connect(&WorkspacePaths::of(&plain).store_db).await?;

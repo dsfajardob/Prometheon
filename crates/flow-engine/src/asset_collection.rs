@@ -258,6 +258,55 @@ pub fn judge_asset_files(seen: &[SeenPath], scope: &CollectionScope<'_>) -> Asse
     }
 }
 
+/// The files an asset worker left outside its output path beside what it made there: each a
+/// plain file it did not hand in (a working file, an extra copy where the brief asked). When the
+/// look accepted at least one file they leave its problems and are answered instead, so a stray
+/// never throws away the right output; the person is told about each one
+/// ([`stray_file_findings`]). With nothing accepted they stay problems and fail the check.
+#[must_use]
+pub fn set_strays_aside(
+    evidence: &mut AssetOutputEvidence,
+    seen: &[SeenPath],
+) -> Vec<AssetFileProblem> {
+    if evidence.files.is_empty() {
+        return Vec::new();
+    }
+    let left: BTreeSet<&str> = (seen.iter())
+        .filter(|s| !s.handed_in && matches!(s.entry, SeenEntry::File { .. }))
+        .map(|s| s.path.as_str())
+        .collect();
+    let (strays, problems) = std::mem::take(&mut evidence.problems)
+        .into_iter()
+        .partition(|problem| {
+            matches!(problem, AssetFileProblem::OutsideOutputPath { path, .. }
+                if left.contains(path.as_str()))
+        });
+    evidence.problems = problems;
+    strays
+}
+
+/// A warning for each file [`set_strays_aside`] set aside: it is not one of the assets, and it
+/// stays in the step's changes.
+#[must_use]
+pub fn stray_file_findings(strays: &[AssetFileProblem]) -> Vec<OutputFinding> {
+    (strays.iter())
+        .filter_map(|problem| {
+            let AssetFileProblem::OutsideOutputPath { path, output_path } = problem else {
+                return None;
+            };
+            Some(OutputFinding {
+                severity: FindingSeverity::Warning,
+                message: format!(
+                    "'{path}' is outside the output path '{output_path}', so it is not one of \
+                     the assets. It stays in this step's changes: remove it if it does not \
+                     belong there."
+                ),
+                path: Some(path.clone()),
+            })
+        })
+        .collect()
+}
+
 fn under_output_paths(path: &str, output_paths: &[String]) -> bool {
     output_paths.iter().any(|out| {
         path.strip_prefix(out.trim_end_matches('/'))
@@ -1024,6 +1073,52 @@ mod tests {
         assert!(found.iter().all(|f| f.severity == FindingSeverity::Error));
         assert!(stray_asset_findings(&added, &[]).is_empty());
         assert!(stray_asset_findings(&added[1..3], &asset_paths).is_empty());
+    }
+
+    #[test]
+    fn a_stray_beside_the_right_output_is_a_warning_not_a_failure() {
+        let output_paths = ["assets/maker".to_owned()];
+        let changed = ["README.md", "assets/copy/sheet.png", "work.aseprite"].map(str::to_owned);
+        let scope = CollectionScope {
+            output_paths: &output_paths,
+            hold_to_output_paths: true,
+            file_limit_bytes: 50 * MB,
+            changed_files: &changed,
+        };
+        let mut handed = file("assets/maker/sheet.png", PNG, 10);
+        handed.handed_in = true;
+        let seen_paths = [
+            handed,
+            file("work.aseprite", b"ASEP", 4),
+            file("assets/copy/sheet.png", PNG, 10),
+            seen("README.md", SeenEntry::Gone, false, false),
+            seen("notes/claimed.png", SeenEntry::Gone, false, true),
+        ];
+        let mut evidence = judge_asset_files(&seen_paths, &scope);
+        let strays = set_strays_aside(&mut evidence, &seen_paths);
+        let outside = |p: &str| AssetFileProblem::OutsideOutputPath {
+            path: p.to_owned(),
+            output_path: "assets/maker".to_owned(),
+        };
+        // Plain files left behind are set aside; a deleted file and a handed-in path stay.
+        assert_eq!(strays, [outside("assets/copy/sheet.png"), outside("work.aseprite")]);
+        assert_eq!(
+            evidence.problems,
+            [outside("README.md"), outside("notes/claimed.png")]
+        );
+        let found = stray_file_findings(&strays);
+        assert!(found.iter().all(|f| f.severity == FindingSeverity::Warning));
+        assert_eq!(
+            found[1].message,
+            "'work.aseprite' is outside the output path 'assets/maker', so it is not one of the \
+             assets. It stays in this step's changes: remove it if it does not belong there."
+        );
+
+        // Nothing accepted: every stray stays a problem and fails the check.
+        let alone = &seen_paths[1..3];
+        let mut evidence = judge_asset_files(alone, &scope);
+        assert!(set_strays_aside(&mut evidence, alone).is_empty());
+        assert_eq!(evidence.problems.len(), 3);
     }
 
     #[test]

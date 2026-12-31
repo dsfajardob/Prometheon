@@ -296,7 +296,10 @@ impl InvocationRunner {
                     .records
                     .last()
                     .map_or(&[][..], |r| r.errors.as_slice());
-                let errors: Vec<&str> = last.iter().map(|f| f.message.as_str()).collect();
+                let errors: Vec<&str> = (last.iter())
+                    .filter(|f| f.severity == FindingSeverity::Error)
+                    .map(|f| f.message.as_str())
+                    .collect();
                 format!("Output contract not met: {}", errors.join("; "))
             }),
         };

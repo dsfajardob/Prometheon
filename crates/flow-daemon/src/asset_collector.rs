@@ -21,7 +21,7 @@ use flow_contracts::{
 use flow_engine::{
     asset_collection::{
         CollectionScope, SeenEntry, SeenPath, classify_collected_file, judge_asset_files,
-        scene_file_mime,
+        scene_file_mime, set_strays_aside,
     },
     asset_measures::read_measures,
     asset_paths::{folder_file_limit, output_paths_of},
@@ -63,6 +63,9 @@ pub struct AssetLook {
     pub scope: AssetScope,
     pub evidence: AssetOutputEvidence,
     pub descriptions: BTreeMap<String, String>,
+    /// The plain files it left outside its output path beside what it made there: a warning
+    /// each, never a failure (`set_strays_aside`).
+    pub strays: Vec<AssetFileProblem>,
 }
 
 /// The scope of an asset worker's work invocation, its output path already filled in by the
@@ -99,7 +102,9 @@ async fn start_commit(dir: &Path) -> Option<String> {
 /// Looks at what the worker changed since its start (from Git) and at what it handed in, at
 /// most one file more than a run may hand over: each through `checked`, without following a
 /// link, its first bytes read once. Files above the limit ask whether Git LFS tracks them as
-/// the start commit says, and a text file that holds what looks like a key is refused.
+/// the start commit says, and a text file that holds what looks like a key is refused. Beside
+/// at least one accepted file, the plain files left outside the output path are answered apart
+/// as strays.
 ///
 /// # Errors
 /// When Git cannot say what changed in the checkout.
@@ -107,7 +112,7 @@ pub async fn look(
     dir: &Path,
     scope: &AssetScope,
     handed_in: &[String],
-) -> ContractResult<AssetOutputEvidence> {
+) -> ContractResult<(AssetOutputEvidence, Vec<AssetFileProblem>)> {
     let changed = match &scope.start_commit {
         Some(start) => GitWorktreeDriver::changed_files_since(dir, start).await?,
         None => Vec::new(),
@@ -158,7 +163,8 @@ pub async fn look(
         }
     }
     evidence.files = accepted;
-    Ok(evidence)
+    let strays = set_strays_aside(&mut evidence, &seen);
+    Ok((evidence, strays))
 }
 
 /// What is at `path`, never through a link; for a plain file its size and first bytes.

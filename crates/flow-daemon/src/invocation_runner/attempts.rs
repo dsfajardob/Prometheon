@@ -8,7 +8,7 @@ use flow_contracts::{
     traits::ToolAccess, *,
 };
 use flow_engine::{
-    asset_collection::asset_problem_findings,
+    asset_collection::{asset_problem_findings, stray_file_findings},
     invocation_rules::{
         effective_tool_grants, effective_tool_permissions, may_consult, remaining_timeout,
     },
@@ -126,17 +126,22 @@ async fn final_check(
         };
         let dir = &plan.invocation.working_dir;
         look = match asset_collector::look(dir, scope, paths).await {
-            Ok(evidence) => Some(AssetLook {
+            Ok((evidence, strays)) => Some(AssetLook {
                 scope: scope.clone(),
                 evidence,
                 descriptions: lines,
+                strays,
             }),
             Err(err) => return (failed(err), None),
         };
     }
+    // A file left outside the output path beside the right output is told, never failed.
+    let warnings = (look.as_ref()).map_or_else(Vec::new, |l| stray_file_findings(&l.strays));
     let Some(contract) = contract else {
         let errors = (look.as_ref()).map_or_else(Vec::new, |l| asset_problem_findings(&l.evidence));
-        return (record(errors), look);
+        let mut checked = record(errors);
+        checked.errors.extend(warnings);
+        return (checked, look);
     };
     let expected_files: &[String] = match contract {
         C::Text { expected_files } => expected_files,
@@ -159,7 +164,9 @@ async fn final_check(
         asset_output: look.as_ref().map(|l| l.evidence.clone()),
     };
     let checked = OutputProbeAdapter::check(contract, output, &probe, attempt).await;
-    (checked.unwrap_or_else(failed), look)
+    let mut checked = checked.unwrap_or_else(failed);
+    checked.errors.extend(warnings);
+    (checked, look)
 }
 
 /// Whether `invocation_id` asked the person: at least one `user_questions` row via `ask_user`,
