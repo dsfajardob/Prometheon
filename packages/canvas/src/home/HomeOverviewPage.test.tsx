@@ -235,7 +235,7 @@ describe('HomeOverviewPage & FolderPickerModal Integration', () => {
     );
 
     expect(screen.getByTestId('home-needs-you-empty').textContent).toBe(
-      'Nothing is waiting on you.',
+      'Nothing needs you.',
     );
     expect(screen.queryByTestId('home-needs-you-count')).toBeNull();
 

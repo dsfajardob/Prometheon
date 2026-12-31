@@ -224,7 +224,7 @@ describe('heroWords pure helpers', () => {
     expect(countNone.firstSegments.some((s) => s.kind === 'numeral')).toBe(false);
     expect(countNone.secondKey).toBe('home.hero.waitingCount.none');
     expect(countNone.secondStatus).toBe('idle');
-    expect(countNone.secondText).toBe('Nothing waiting on you');
+    expect(countNone.secondText).toBe('Nothing needs you');
 
     const countManyWait = buildHeroCopy({ running: 4, waiting: 1, failed: 2 }, 'count', 'en');
     expect(countManyWait.firstKey).toBe('home.hero.count.other');
@@ -232,7 +232,7 @@ describe('heroWords pure helpers', () => {
     expect(countManyWait.firstText).toBe('4 running');
     expect(countManyWait.secondKey).toBe('home.hero.waitingCount.one');
     expect(countManyWait.secondStatus).toBe('blocked');
-    expect(countManyWait.secondText).toBe('1 waiting on you');
+    expect(countManyWait.secondText).toBe('1 session needs you');
 
     const countFailed = buildHeroCopy({ running: 1, waiting: 0, failed: 3 }, 'count', 'en');
     expect(countFailed.firstKey).toBe('home.hero.count.one');
@@ -247,12 +247,12 @@ describe('heroWords pure helpers', () => {
     expect(countSentence.firstText).toBe('4 running');
     expect(countSentence.secondKey).toBe('home.hero.waiting.none');
     expect(countSentence.secondStatus).toBe('idle');
-    expect(countSentence.secondText).toBe('Nothing is waiting on you.');
+    expect(countSentence.secondText).toBe('Nothing needs you.');
 
     const countSentenceWait = buildHeroCopy({ running: 2, waiting: 2, failed: 0 }, 'count-sentence', 'en');
     expect(countSentenceWait.secondKey).toBe('home.hero.waiting.other');
     expect(countSentenceWait.secondStatus).toBe('blocked');
-    expect(countSentenceWait.secondText).toBe('2 sessions are waiting on you.');
+    expect(countSentenceWait.secondText).toBe('2 sessions need you.');
 
     const countSentenceFail = buildHeroCopy({ running: 0, waiting: 0, failed: 1 }, 'count-sentence', 'en');
     expect(countSentenceFail.secondKey).toBe('home.hero.failed.one');
@@ -263,18 +263,18 @@ describe('heroWords pure helpers', () => {
     const sentenceNone = buildHeroCopy({ running: 0, waiting: 0, failed: 0 }, 'sentence', 'en');
     expect(sentenceNone.firstKey).toBe('home.hero.running.none');
     expect(sentenceNone.firstText).toBe('Nothing is running.');
-    expect(sentenceNone.secondText).toBe('Nothing is waiting on you.');
+    expect(sentenceNone.secondText).toBe('Nothing needs you.');
 
     const sentenceOne = buildHeroCopy({ running: 1, waiting: 1, failed: 0 }, 'sentence', 'en');
     expect(sentenceOne.firstKey).toBe('home.hero.running.one');
     expect(sentenceOne.firstText).toBe('One session is running.');
     expect(sentenceOne.secondKey).toBe('home.hero.waiting.one');
-    expect(sentenceOne.secondText).toBe('One session is waiting on you.');
+    expect(sentenceOne.secondText).toBe('One session needs you.');
 
     const sentenceFour = buildHeroCopy({ running: 4, waiting: 0, failed: 0 }, 'sentence', 'en');
     expect(sentenceFour.firstKey).toBe('home.hero.running.other');
     expect(sentenceFour.firstText).toBe('Four sessions are running.');
-    expect(sentenceFour.secondText).toBe('Nothing is waiting on you.');
+    expect(sentenceFour.secondText).toBe('Nothing needs you.');
 
     const sentenceFailed = buildHeroCopy({ running: 13, waiting: 0, failed: 2 }, 'sentence', 'en');
     expect(sentenceFailed.firstText).toBe('13 sessions are running.');
@@ -352,7 +352,7 @@ describe('HomeHero component', () => {
     const line = screen.getByTestId('home-hero-line');
     expect(line.getAttribute('data-part')).toBe('hero-line');
     expect(line.getAttribute('data-status')).toBe('idle');
-    expect(line.textContent).toBe('Nothing is waiting on you.');
+    expect(line.textContent).toBe('Nothing needs you.');
     expect(screen.queryByTestId('home-hero-art')).toBeNull();
   });
 
@@ -368,7 +368,7 @@ describe('HomeHero component', () => {
 
     rerender(<HomeHero sessions={[makeRunningSession({ id: 'ses_w', status: 'NeedsYou' })]} />);
     expect(screen.getByTestId('home-hero-line').getAttribute('data-status')).toBe('blocked');
-    expect(screen.getByTestId('home-hero-line').textContent).toBe('1 session is waiting on you.');
+    expect(screen.getByTestId('home-hero-line').textContent).toBe('1 session needs you.');
   });
 
   it('renders hero.home picture and sprite art only when hero.art requests it', () => {
@@ -531,7 +531,7 @@ describe('HomeOverviewPage layout switching and state preservation', () => {
 
     expect(screen.getByTestId('home-overview-page').getAttribute('data-home-layout')).toBe('hero');
     expect(screen.getByTestId('home-hero-value').textContent).toBe('Two sessions are running.');
-    expect(screen.getByTestId('home-hero-line').textContent).toBe('Nothing is waiting on you.');
+    expect(screen.getByTestId('home-hero-line').textContent).toBe('Nothing needs you.');
 
     // Required Home sections remain (AGENTS.md §6.2)
     expect(screen.getByTestId('home-section-needs-you')).toBeTruthy();

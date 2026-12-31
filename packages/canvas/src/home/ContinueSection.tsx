@@ -1,7 +1,7 @@
 import type { ReactElement } from 'react';
 import type { Session, SessionId, SessionViewTab } from '@prometheon/contracts';
 import { Button, Icon, SectionHeading, VirtualList, formatNumber, part, useI18n } from '@prometheon/ui';
-import { formatSessionStand, formatSessionStop } from '../session/sessionFormatters';
+import { formatSessionStand, formatSessionStop, formatTurnStatusLabel } from '../session/sessionFormatters';
 import { getSessionStatusLightClass, getTurnDotClass, isCurrentTurn } from './homeFormat';
 import { FlowStepSegments, SessionsInsideCount } from './SessionsInside';
 import type { SessionsInsideOf } from './SessionsInside';
@@ -64,7 +64,7 @@ export function ContinueRow(props: ContinueRowProps): ReactElement {
               {...part('button', { variant: 'ghost', size: 'icon-sm' })}
               key={turn.id}
               type="button"
-              title={`${turn.title} (${turn.status})`}
+              title={`${turn.title} (${formatTurnStatusLabel(turn.status)})`}
               aria-label={t('home.continue.openTurn', { title: turn.title })}
               data-testid={`continue-turn-dot-${session.id}-${turn.id}`}
               onClick={(): void => {

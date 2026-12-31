@@ -249,11 +249,15 @@ function sessionPriorityRank(status: SessionStatus): number {
   }
 }
 
+/**
+ * The sessions to go on with, those that need you first: a finished or a cancelled session has
+ * nothing left to go on with (it stays in Home's history).
+ */
 export function computeContinueSessions(
   sessions: readonly Session[],
 ): readonly Session[] {
   return sessions
-    .filter((session) => session.status !== 'Completed')
+    .filter((session) => session.status !== 'Completed' && session.status !== 'Cancelled')
     .slice()
     .sort((a, b) => {
       const rankDiff =
