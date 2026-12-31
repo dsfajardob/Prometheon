@@ -17,6 +17,7 @@ import {
   Spec002ApiError,
   cardDeletable,
   createAssetCatalogApiClient,
+  createDeliveryToolsClient,
   createMediaReviewApiClient,
   createPlatformApiClient,
   selectQuestionSession,
@@ -25,7 +26,7 @@ import {
   useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AssetCatalogApiClient, MediaReviewApiClient, PlatformApiClient, QuestionApiClient } from '@prometheon/domain';
+import type { AssetCatalogApiClient, DeliveryToolsClient, MediaReviewApiClient, PlatformApiClient, QuestionApiClient } from '@prometheon/domain';
 import type { SummaryRunInside } from '@prometheon/contracts';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import {
@@ -276,6 +277,8 @@ export interface SummaryViewProps extends SessionViewProps {
   readonly assetCatalogClient?: AssetCatalogApiClient | undefined;
   /** Opens a session folder; by default the daemon's, none without a daemon. */
   readonly platformClient?: Pick<PlatformApiClient, 'open'> | undefined;
+  /** The person's editor and `gh`; by default the daemon's, none without a daemon. */
+  readonly toolsClient?: DeliveryToolsClient | undefined;
   readonly apiBaseUrl?: string | undefined;
 }
 
@@ -367,6 +370,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     mediaReviewClient: mediaReviewClientProp,
     assetCatalogClient: assetCatalogClientProp,
     platformClient: platformClientProp,
+    toolsClient: toolsClientProp,
     apiBaseUrl,
   } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -429,6 +433,10 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
   const platformClient = useMemo<Pick<PlatformApiClient, 'open'> | null>(
     () => platformClientProp ?? (sessionClient !== null ? createPlatformApiClient(baseUrl) : null),
     [platformClientProp, sessionClient, baseUrl],
+  );
+  const toolsClient = useMemo<DeliveryToolsClient | null>(
+    () => toolsClientProp ?? (sessionClient !== null ? createDeliveryToolsClient(baseUrl) : null),
+    [toolsClientProp, sessionClient, baseUrl],
   );
 
   useEffect(() => {
@@ -629,7 +637,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       data-testid="session-view-summary"
       className="mx-auto max-w-4xl space-y-8 px-6 pt-4 pb-12 text-foreground"
     >
-      <SummaryOutcome session={session} report={server?.report ?? null} platformClient={platformClient} />
+      <SummaryOutcome session={session} report={server?.report ?? null} platformClient={platformClient} toolsClient={toolsClient} />
 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1 text-xs text-muted-foreground">

@@ -295,9 +295,13 @@ async fn open_in_editor_uses_a_windowed_editor_and_only_inside_the_session_folde
         let (status, answer) = send(&d, Method::POST, &uri, json!({"path": path})).await?;
         assert_eq!(status, expected, "{path}: {answer}");
     }
-    let unknown = json!({"folder_id": "fld_none"});
-    let (status, _) = send(&d, Method::POST, &uri, unknown).await?;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    for unknown in [
+        json!({"folder_id": "fld_none"}),
+        json!({"card_id": "crd_none", "path": "README.md"}),
+    ] {
+        let (status, _) = send(&d, Method::POST, &uri, unknown).await?;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
     d.shutdown().await;
     Ok(())
 }

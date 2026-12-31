@@ -408,6 +408,9 @@ pub struct OpenInEditorRequest {
     /// A file inside that folder, as a relative path; the folder itself when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub path: Option<String>,
+    /// A card of the session: `path` is read in that card's own checkout while it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
 }
 
 /// What "Open in editor" did.

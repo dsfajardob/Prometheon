@@ -7465,6 +7465,8 @@ export type OpenInEditorRequest = {
 	folder_id?: string | null,
 	/**  A file inside that folder, as a relative path; the folder itself when absent. */
 	path?: string | null,
+	/**  A card of the session: `path` is read in that card's own checkout while it has one. */
+	card_id?: CardId | null,
 };
 
 /**  What "Open in editor" did. */
@@ -13575,6 +13577,8 @@ export type SummaryChanges = {
 
 /**  Where the work was delivered. */
 export type SummaryDelivery = {
+	/**  The delivery, for an action on it (a pull request of it). */
+	delivery_id?: DeliveryId | null,
 	target_branch: string,
 	folder_id?: string | null,
 	delivered_head: string,

@@ -250,7 +250,8 @@ fn readable(text: &str) -> Option<String> {
     Some(format!("{}…", cut.trim_end()))
 }
 
-/// Opens one of the session's folders, or a file inside it, in the person's editor:
+/// Opens one of the session's folders, or a file inside it (inside the card's own checkout
+/// when `card_id` names a card that still has one), in the person's editor:
 /// `$VISUAL`, else `$EDITOR`, when it is an editor with a window of its own ([`GUI_EDITORS`]),
 /// else the computer's default app. Only a path inside one of the session's folders is opened;
 /// anything else answers 403 (outside) or 404 (missing). With opening turned off
@@ -269,11 +270,13 @@ async fn open_in_editor(
                 let Some(session) = store.db().get_session(&sid, project).await? else {
                     return Ok(None);
                 };
-                Ok(Some(session_folders(&store, &session).await?))
+                let folders = session_folders(&store, &session).await?;
+                Ok(Some((session, folders, store.paths().clone())))
             }
         })
         .await?;
-    let folders = found.into_write_result(format!("Session '{sid}' not found"))?;
+    let (session, folders, paths) =
+        found.into_write_result(format!("Session '{sid}' not found"))?;
     let folder = match &req.folder_id {
         Some(id) => folders.iter().find(|f| &f.id == id),
         None => (folders.iter())
@@ -285,7 +288,24 @@ async fn open_in_editor(
             "That folder is not one of the session's folders.",
         ));
     };
-    let target = inside_folder(&folder.path, req.path.as_deref()).await?;
+    // A card's own checkout holds its version of the file while it is there.
+    let card = match &req.card_id {
+        Some(id) => match session.cards.iter().find(|c| &c.id == id) {
+            Some(card) => Some(card),
+            None => {
+                return Err(Spec002ApiError::not_found(
+                    "That card is not in the session.",
+                ));
+            }
+        },
+        None => None,
+    };
+    let checkout = card.and_then(|c| paths.card_worktree(&sid, &folder.id, &c.id));
+    let root = match checkout {
+        Some(dir) if tokio::fs::metadata(&dir).await.is_ok_and(|m| m.is_dir()) => dir,
+        Some(_) | None => folder.path.clone(),
+    };
+    let target = inside_folder(&root, req.path.as_deref()).await?;
     let no_open =
         std::env::var_os(crate::cli::NO_OPEN_ENV).is_some() || !state.previews.opens_apps();
     let shown = target.display().to_string();

@@ -198,6 +198,7 @@ pub fn summarize_session<'a>(sources: &SummarySources<'a>) -> SessionSummaryRepo
         .deliveries
         .iter()
         .map(|d| SummaryDelivery {
+            delivery_id: Some(d.delivery_id.clone()),
             target_branch: d.target_branch.clone(),
             folder_id: d.folder_id.clone(),
             delivered_head: d.delivered_head.chars().take(12).collect(),

@@ -56,6 +56,8 @@ export interface CardDiffViewerProps {
   readonly media?: CardDiffMediaSupport | undefined;
   /** The Keyboard setting, read at each key press: off, `C`, `J` and `K` do nothing. Without it they answer. */
   readonly singleKeysEnabled?: (() => boolean) | undefined;
+  /** Opens the file in the person's editor; without it no Open in editor button. */
+  readonly onOpenFile?: ((path: string) => void) | undefined;
 }
 
 const CHUNK_ROWS = 200;
@@ -240,7 +242,7 @@ function Chunk({ chunkKey, register, children }: ChunkProps): ReactElement {
 
 /** The card review screen's diff: a file tree, unified or split hunks, viewed marks, more lines. */
 export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
-  const { diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey, comments, onCreateComment, onUpdateComment, onDeleteComment, media, singleKeysEnabled } = props;
+  const { diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey, comments, onCreateComment, onUpdateComment, onDeleteComment, media, singleKeysEnabled, onOpenFile } = props;
   const files = useMemo(
     () => [...diff.files].sort((a, b) => dirOf(a.path).localeCompare(dirOf(b.path)) || a.path.localeCompare(b.path)),
     [diff.files],
@@ -719,6 +721,11 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                   <Button variant="ghost" size="icon-sm" ariaLabel={t('cardDiff.copyPath', { path: listed.path })} onClick={(): void => { navigator.clipboard?.writeText(listed.path).catch(() => undefined); }}>
                     <Icon name="copy" />
                   </Button>
+                  {onOpenFile !== undefined && listed.status !== 'deleted' ? (
+                    <Button variant="ghost" size="icon-sm" testId={`card-diff-open-editor-${listed.path}`} ariaLabel={t('cardDiff.openInEditor', { path: listed.path })} title={t('cardDiff.openInEditor', { path: listed.path })} onClick={(): void => { onOpenFile(listed.path); }}>
+                      <Icon name="external-link" />
+                    </Button>
+                  ) : null}
                   <span className="text-2xs">{counts(listed.insertions, listed.deletions)}</span>
                   {!open && fileComments.length > 0 ? (
                     <span data-testid={`collapsed-comment-count-${listed.path}`} className="tabular-nums text-muted-foreground">

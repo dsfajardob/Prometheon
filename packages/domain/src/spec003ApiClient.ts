@@ -2746,7 +2746,9 @@ export function parseSessionSummaryResponse(value: unknown, field: string = 'Ses
     unfinished: listOf(rec['unfinished'], `${at}.unfinished`, parseSummaryCard),
     deliveries: listOf(rec['deliveries'], `${at}.deliveries`, (d, p) => {
       const folder = expectNullableString(d['folder_id'] ?? null, `${p}.folder_id`);
+      const delivery = expectNullableString(d['delivery_id'] ?? null, `${p}.delivery_id`);
       return {
+        ...(delivery === null ? {} : { delivery_id: delivery }),
         target_branch: expectString(d['target_branch'], `${p}.target_branch`),
         ...(folder === null ? {} : { folder_id: folder }),
         delivered_head: expectString(d['delivered_head'], `${p}.delivered_head`),
