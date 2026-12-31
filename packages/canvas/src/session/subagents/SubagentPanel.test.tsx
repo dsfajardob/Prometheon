@@ -75,6 +75,9 @@ describe('the sub-agents panel (UIFIX-SUBAGENTS, 1440x900)', () => {
     const lanes = ['sr_map', 'sr_art', 'sr_snd'].map((id) => screen.getByTestId(`subagents-row-${id}`));
     expect(lanes.map((lane) => within(lane).getAllByText(/Explore|general-purpose/)[0]?.textContent)).toEqual(['Explore', 'general-purpose', 'Explore']);
     expect(within(lanes[2] ?? document.body).getByText('List the sound cues')).toBeTruthy();
+    // A task may wrap to two lines before it is clamped (mono themes cut it at one); it is whole in its title.
+    const task = screen.getByTestId('subagents-task-sr_map');
+    expect([task.getAttribute('title'), task.className.includes('line-clamp-2'), task.className.includes('truncate')]).toEqual(['Map the level files', true, false]);
     expect(['sr_map', 'sr_art', 'sr_snd'].map((id) => screen.getByTestId(`subagents-line-${id}`).textContent)).toEqual(['Done', 'Failed', 'Read src/level.rs']);
     expect(screen.getByTestId('subagents-line-sr_art').className).toContain('text-status-error');
     expect(screen.getByTestId('subagents-meta-sr_map').textContent).toBe('3 tool calls · 8 s');

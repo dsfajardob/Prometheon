@@ -182,7 +182,8 @@ function SubagentLane(props: {
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-baseline gap-2">
           <span className="shrink-0 truncate text-xs font-medium text-foreground">{title}</span>
-          {subRun.task != null ? <span className="min-w-0 truncate text-xs text-muted-foreground">{subRun.task}</span> : null}
+          {/* Its task may take two lines (a mono theme's wider letters cut it at one), then it is clamped; whole in its title. */}
+          {subRun.task != null ? <span data-testid={`${testId}-task-${subRun.id}`} title={subRun.task} className="line-clamp-2 min-w-0 flex-1 break-words text-xs text-muted-foreground">{subRun.task}</span> : null}
           {meta.length > 0 ? <span data-testid={`${testId}-meta-${subRun.id}`} className="ml-auto shrink-0 pl-2 text-2xs tabular-nums text-muted-foreground">{meta.join(' · ')}</span> : null}
         </span>
         {line !== null ? (
