@@ -19,6 +19,45 @@ pub fn loop_body_nodes_map(graph: &FlowGraph) -> BTreeMap<NodeId, BTreeSet<NodeI
     GraphTopology::from_graph(graph).loop_body_nodes
 }
 
+/// The members of a loop of `graph` that take a workspace from another member of each loop they
+/// are in (a reviewer handed the coder's work): every round re-makes their folder from that
+/// member's new work, never from the loop's carried work (`carry_loop_workspace`), so what one
+/// of their tries leaves holds that member's work as well as their own. Their workspace edges
+/// read as the scheduler reads them: the workspace port's, else a workspace on the feedback port.
+#[must_use]
+pub fn loop_members_fed_from_inside(graph: &FlowGraph) -> BTreeSet<NodeId> {
+    let topology = GraphTopology::from_graph(graph);
+    let fed_from = |node: &NodeId, body: &BTreeSet<NodeId>| {
+        let edges = topology
+            .forward_in(node)
+            .iter()
+            .map(|&i| &topology.edges[i]);
+        let at = |port: &'static str| {
+            edges
+                .clone()
+                .filter(move |e| e.target_port.as_str() == port)
+        };
+        if at(ports::HARNESS_IN_WORKSPACE).next().is_some() {
+            at(ports::HARNESS_IN_WORKSPACE).any(|e| body.contains(&e.source_node))
+        } else {
+            at(ports::HARNESS_IN_FEEDBACK).any(|e| {
+                body.contains(&e.source_node)
+                    && e.source_port.as_str() == ports::HARNESS_OUT_WORKSPACE
+            })
+        }
+    };
+    let members: BTreeSet<&NodeId> = topology.loop_body_nodes.values().flatten().collect();
+    members
+        .into_iter()
+        .filter(|node| {
+            (topology.loop_body_nodes.values())
+                .filter(|body| body.contains(*node))
+                .all(|body| fed_from(node, body))
+        })
+        .cloned()
+        .collect()
+}
+
 /// The cut nodes of `checkpoint` that start fresh because they rerun with an unfinished loop
 /// from round 1, so the caller can say so where the person reads it.
 #[must_use]
@@ -264,4 +303,50 @@ fn compute_loop_body_nodes(
         }
     }
     visited.into_iter().cloned().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use flow_contracts::{FlowConfigFile, FlowEngineBackend as _, FlowGraph, NodeId};
+
+    use super::loop_members_fed_from_inside;
+
+    fn shipped(text: &str) -> Result<FlowGraph, String> {
+        let cfg: FlowConfigFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        crate::TurnRoundFlowEngine
+            .compile_config_to_graph(&cfg)
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// The shipped loops' reviewers work on the builder's work of each round; the builders start
+    /// a round from the loop's carried work.
+    #[test]
+    fn a_loop_s_reviewers_are_fed_from_inside_its_builders_are_not() -> Result<(), String> {
+        let cases = [
+            (
+                include_str!("../../../../definitions/flows/tpl_small_fix.json"),
+                &["agent-reviewer"][..],
+            ),
+            (
+                include_str!("../../../../definitions/flows/tpl_code_qa_loop.json"),
+                &["agent-qa"][..],
+            ),
+            (
+                include_str!("../../../../definitions/flows/tpl_software_factory.json"),
+                &[
+                    "agent-breaker",
+                    "agent-frontend-int",
+                    "agent-qa",
+                    "agent-qa-int",
+                ][..],
+            ),
+        ];
+        for (text, fed) in cases {
+            let want: BTreeSet<NodeId> = fed.iter().map(|n| NodeId::from(*n)).collect();
+            assert_eq!(loop_members_fed_from_inside(&shipped(text)?), want);
+        }
+        Ok(())
+    }
 }

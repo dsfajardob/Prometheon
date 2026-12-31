@@ -171,6 +171,12 @@ pub struct RunCheckpoint {
     /// How each cut node continues; it reaches the node's next start as JSON on
     /// [`crate::session_engine::recovery::CONTINUATION_PORT`].
     pub continuations: BTreeMap<NodeId, NodeContinuationMode>,
+    /// The files each node's failed try wrote (a Try again), measured from where that node
+    /// first started in the failed run, so they fit its first start here: they reach that start
+    /// like a continuation, also inside a loop that starts again from round 1 (a cut node's
+    /// work there was made against a later round's base and is dropped). Only its first start
+    /// gets them; its later rounds start from their round's base.
+    pub earlier_tries: BTreeMap<NodeId, NodeContinuationMode>,
 }
 
 /// Whether a node an earlier run left behind counts as finished.

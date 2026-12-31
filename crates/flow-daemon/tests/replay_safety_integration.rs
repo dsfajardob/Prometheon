@@ -450,8 +450,26 @@ impl Chain {
         writes: &[(&str, &str)],
         base: &[(&str, &[u8])],
     ) -> TestResult<Self> {
+        Self::launch_shaped(Shape::Chain { review }, fails, slow, writes, base).await
+    }
+
+    /// A session of the flow `flw_go_on` shaped as `shape`, launched as [`Self::launch_writing`]
+    /// says; a node whose text in `writes` starts with `#each` runs it on every call instead, as
+    /// part of the CLI's script (so it can end the call: `exit 1` fails it), knowing its call
+    /// count as `$i`.
+    async fn launch_shaped(
+        shape: Shape,
+        fails: &[(&str, u32)],
+        slow: Option<&str>,
+        writes: &[(&str, &str)],
+        base: &[(&str, &[u8])],
+    ) -> TestResult<Self> {
         let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
         git(ws.path(), &["init", "-q"])?;
+        if !base.is_empty() {
+            // A first commit without them, for a test to name a start the files do not fit.
+            git(ws.path(), &["commit", "-q", "--allow-empty", "-m", "root"])?;
+        }
         for (path, bytes) in base {
             std::fs::write(ws.path().join(path), bytes)?;
         }
@@ -464,7 +482,9 @@ impl Chain {
             std::fs::write(bin.path().join(format!("{node}.slow")), "")?;
         }
         for (node, text) in writes {
-            let kind = if text.starts_with("#!") {
+            let kind = if text.starts_with("#each") {
+                "each.sh"
+            } else if text.starts_with("#!") {
                 "write.sh"
             } else {
                 "write"
@@ -480,6 +500,7 @@ impl Chain {
              printf '%s\\n' \"$*\" >> \"$b/$n.args\"\n\
              for a in \"$@\"; do case \"$a\" in *'Read it from the file '*) cat \"${{a##*Read it from the file }}\" >> \"$b/$n.args\";; esac; done\n\
              for f in {copied}; do if [ -f \"$f\" ]; then cat \"$f\" >> \"$b/$n.$f\"; fi; done\n\
+             if [ -e \"$b/$n.each.sh\" ]; then i=$(wc -l < \"$b/$n.calls\" | tr -d ' '); . \"$b/$n.each.sh\"; fi\n\
              if [ -e \"$b/$n.write\" ]; then cat \"$b/$n.write\" >> try.txt; rm -f \"$b/$n.write\"; fi\n\
              if [ -e \"$b/$n.write.sh\" ]; then sh \"$b/$n.write.sh\"; rm -f \"$b/$n.write.sh\"; fi\n\
              if [ -e \"$b/$n.slow\" ]; then rm -f \"$b/$n.slow\"; sleep 30 & echo $! > \"$b/pid\"; wait; fi\n\
@@ -497,10 +518,13 @@ impl Chain {
         };
         let detector = Arc::new(FakeHermes(cli));
         let d = start_daemon_with_detector(support::accepted(config), detector).await?;
-        let nodes: Vec<&str> = ["n_a", "n_b", "n_r", "n_c"]
-            .into_iter()
-            .filter(|n| review || *n != "n_r")
-            .collect();
+        let nodes: Vec<&str> = match shape {
+            Shape::Chain { review } => ["n_a", "n_b", "n_r", "n_c"]
+                .into_iter()
+                .filter(|n| review || *n != "n_r")
+                .collect(),
+            Shape::Loop => vec!["n_b", "n_k", "n_c"],
+        };
         let registry = d.state().harness_registry.as_ref();
         for &node in &nodes {
             let aid = format!("agt_{node}");
@@ -522,32 +546,13 @@ impl Chain {
             .await
             .map_err(|e| format!("{e:?}"))?;
         }
-        let link = |id: String, from: (&str, &str), to: (&str, &str)| {
-            json!({"id": id, "from_node": from.0, "from_port": from.1, "to_node": to.0, "to_port": to.1,
-                "kind": "Forward", "interaction": "OutputHandoff"})
+        let (links, agents, loops) = match shape {
+            Shape::Chain { .. } => {
+                let (links, agents) = chain_links(&nodes);
+                (links, agents, json!([]))
+            }
+            Shape::Loop => loop_links(),
         };
-        let mut links = vec![
-            link("e_start".into(), ("start", "out"), ("n_a", "prompt")),
-            link("e_ws".into(), ("ws", "out"), ("n_a", "workspace")),
-        ];
-        let mut agents = Vec::new();
-        for (i, &node) in nodes.iter().enumerate() {
-            let mut agent = json!({"node_id": node, "label": node, "agent_id": format!("agt_{node}"), "turn_id": "work",
-                "position": {"x": i + 1, "y": 0}});
-            if node == "n_r" {
-                agent["gate_role"] = json!("HumanReview");
-            }
-            agents.push(agent);
-            if let Some(&prev) = i.checked_sub(1).and_then(|p| nodes.get(p)) {
-                links.push(link(
-                    format!("e_{node}_text"),
-                    (prev, "text"),
-                    (node, "prompt"),
-                ));
-                let ws = (prev, "workspace");
-                links.push(link(format!("e_{node}_ws"), ws, (node, "workspace")));
-            }
-        }
         let workspace = json!({"Workspace": {"repo_root": ".", "commit_sha": "HEAD", "hidden_ref": "HEAD", "diff_asset": null}});
         let flow: FlowConfigFile = serde_json::from_value(json!({
             "schema_version": 1, "flow_id": "flw_go_on", "name": "go on", "description": "", "is_template": false,
@@ -558,8 +563,19 @@ impl Chain {
                 "gate": {"kind": "approve_output"}}],
             "inputs": [{"node_id": "ws", "label": "Workspace", "media_kind": "Workspace", "value": workspace,
                 "turn_id": null, "position": {"x": 0, "y": 1}}],
-            "loops": [], "agents": agents, "connections": links,
+            "loops": loops, "agents": agents, "connections": links,
         }))?;
+        Self::launched(flow, d, ws, bin, data).await
+    }
+
+    /// The session of `flow` (posted as `flw_go_on`) on the project of `ws`, launched.
+    async fn launched(
+        flow: FlowConfigFile,
+        d: RunningDaemon,
+        ws: TempDir,
+        bin: TempDir,
+        data: TempDir,
+    ) -> TestResult<Self> {
         let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
         let (st, body) = send(&d, Method::POST, "/api/flows", graph).await?;
         assert_eq!(st, StatusCode::CREATED, "{body}");
@@ -749,6 +765,101 @@ impl Chain {
     }
 }
 
+/// What [`Chain`] runs.
+#[derive(Clone, Copy)]
+enum Shape {
+    /// `n_a`, `n_b`, the review node `n_r` (when `review`) and `n_c` one after the other.
+    Chain { review: bool },
+    /// The builder `n_b` and the checker `n_k` in the loop `rounds` (up to three rounds, until
+    /// `n_k` approves), then `n_c` on the loop's work.
+    Loop,
+}
+
+/// An edge of `kind` from `from` to `to` (node, port).
+fn link(id: &str, from: (&str, &str), to: (&str, &str), kind: &str) -> Value {
+    json!({"id": id, "from_node": from.0, "from_port": from.1, "to_node": to.0, "to_port": to.1,
+        "kind": kind, "interaction": "OutputHandoff"})
+}
+
+/// The links and agents of [`Shape::Chain`] over `nodes`: Start and the workspace feed the
+/// first, each hands its text and its workspace to the next.
+fn chain_links(nodes: &[&str]) -> (Vec<Value>, Vec<Value>) {
+    let mut links = vec![
+        link("e_start", ("start", "out"), (nodes[0], "prompt"), "Forward"),
+        link("e_ws", ("ws", "out"), (nodes[0], "workspace"), "Forward"),
+    ];
+    let mut agents = Vec::new();
+    for (i, &node) in nodes.iter().enumerate() {
+        let mut agent = json!({"node_id": node, "label": node, "agent_id": format!("agt_{node}"), "turn_id": "work",
+            "position": {"x": i + 1, "y": 0}});
+        if node == "n_r" {
+            agent["gate_role"] = json!("HumanReview");
+        }
+        agents.push(agent);
+        if let Some(&prev) = i.checked_sub(1).and_then(|p| nodes.get(p)) {
+            let text = format!("e_{node}_text");
+            links.push(link(&text, (prev, "text"), (node, "prompt"), "Forward"));
+            let ws = format!("e_{node}_ws");
+            links.push(link(
+                &ws,
+                (prev, "workspace"),
+                (node, "workspace"),
+                "Forward",
+            ));
+        }
+    }
+    (links, agents)
+}
+
+/// The links, agents and loop of [`Shape::Loop`] (shaped like the shipped Small fix's rounds).
+fn loop_links() -> (Vec<Value>, Vec<Value>, Value) {
+    let links = vec![
+        link("e_start", ("start", "out"), ("n_b", "prompt"), "Forward"),
+        link("e_ws", ("ws", "out"), ("n_b", "workspace"), "Forward"),
+        link("e_in", ("start", "out"), ("rounds", "in"), "Forward"),
+        link(
+            "e_cont",
+            ("rounds", "continue"),
+            ("n_b", "feedback"),
+            "Forward",
+        ),
+        link("e_k_text", ("n_b", "text"), ("n_k", "prompt"), "Forward"),
+        link(
+            "e_k_ws",
+            ("n_b", "workspace"),
+            ("n_k", "workspace"),
+            "Forward",
+        ),
+        link(
+            "e_back",
+            ("n_k", "text"),
+            ("rounds", "feedback"),
+            "LoopBack",
+        ),
+        link("e_exit", ("rounds", "exit"), ("n_c", "feedback"), "Forward"),
+        link(
+            "e_c_ws",
+            ("n_k", "workspace"),
+            ("n_c", "workspace"),
+            "Forward",
+        ),
+    ];
+    let agent = |node: &str, x: u32, parent: Option<&str>| {
+        json!({"node_id": node, "label": node, "agent_id": format!("agt_{node}"), "turn_id": "work",
+            "parent_loop_id": parent, "position": {"x": x, "y": 0}})
+    };
+    let agents = vec![
+        agent("n_b", 1, Some("rounds")),
+        agent("n_k", 2, Some("rounds")),
+        agent("n_c", 3, None),
+    ];
+    let policy = json!({"max_iterations": 3, "max_duration_ms": null, "max_loop_tokens": null, "max_run_tokens": null,
+        "break_on_quota_warning": false, "until_data": [], "exit_when": "approved == true"});
+    let loops = json!([{"node_id": "rounds", "label": "rounds", "turn_id": "work", "member_node_ids": ["n_b", "n_k"],
+        "policy": policy, "position": {"x": 2, "y": 1}}]);
+    (links, agents, loops)
+}
+
 const KEPT: &str = "Kept the finished work of";
 
 fn kept(names: &str) -> String {
@@ -867,6 +978,147 @@ async fn try_again_brings_back_the_failed_try_s_files_byte_for_byte() -> TestRes
     // And the retry's work hands them on unchanged.
     let found = ["notes.txt", "crlf.txt", "latin1.txt"].map(|f| c.found("n_c", f));
     assert_eq!(found, [CHANGED, CRLF, LATIN1].map(<[u8]>::to_vec));
+    c.d.shutdown().await;
+    Ok(())
+}
+
+/// Decision 2, loops too: a builder inside a loop keeps its failed try's files. `n_b` writes in
+/// round 1, `n_k` sends it back, and in round 2 `n_b` writes a CRLF file and fails. Its Try
+/// again starts the loop again from round 1 with every file its failed try had, byte for byte,
+/// and its brief says so; its next round starts from that round's work (the files are not put
+/// there twice), and the loop's work hands them on to `n_c`.
+#[tokio::test]
+async fn a_builder_inside_a_loop_continues_from_the_files_of_its_failed_round() -> TestResult {
+    const CRLF: &[u8] = b"a\r\nb\r\n";
+    const LINE: &str = "were put in your folder when this loop started again from round 1";
+    let builder = "#each\nprintf 'r%s\\n' \"$i\" >> try.txt\n\
+                   if [ \"$i\" = 2 ]; then printf 'a\\r\\nb\\r\\n' > crlf.txt; echo broken; exit 1; fi\n";
+    let checker = "#each\nif [ \"$i\" -ge 3 ]; then echo approved; else printf 'rejected\\nfix it\\n'; fi\nexit 0\n";
+    let writes = [("n_b", builder), ("n_k", checker)];
+    let c = Chain::launch_shaped(Shape::Loop, &[], None, &writes, &[]).await?;
+    assert!(
+        c.keeps_files("n_b").await?,
+        "its failure says Try again continues from its files"
+    );
+    c.retry(1).await?;
+    let step = c.gate(&mut Vec::new()).await?;
+    assert_eq!(step["kind"], json!("approve_output"), "{step}");
+    // Rounds 1 and 2 (failed), then the retry's round 1 with both rounds' files, and its
+    // round 2 from its round 1's work.
+    assert_eq!(c.seen("n_b"), ["none", "r1", "r1 r2", "r1 r2 r3"]);
+    assert_eq!(c.found("n_b", "crlf.txt"), [CRLF, CRLF].concat());
+    assert_eq!(c.seen("n_c"), ["r1 r2 r3 r4"], "the loop's work keeps them");
+    assert_eq!(c.found("n_c", "crlf.txt"), CRLF);
+    let b = c.prompts("n_b");
+    assert_eq!(b.matches(LINE).count(), 2, "both rounds of its retry: {b}");
+    let said: Vec<String> = (c.notes().await?.into_iter())
+        .filter(|n| n.contains("continues from the files"))
+        .collect();
+    assert_eq!(
+        said,
+        ["n_b continues from the files its earlier try wrote; its loop starts again from round 1"]
+    );
+    c.d.shutdown().await;
+    Ok(())
+}
+
+/// Decision 2, loops too, review: a reviewer is handed the builder's work each round, so what
+/// its failed try left holds the builder's round too; it carries nothing (dev's behaviour) and
+/// its Try again reaches the gate, the loop starting again from round 1 as before.
+#[tokio::test]
+async fn a_reviewer_inside_a_loop_that_fails_in_round_2_retries_as_before() -> TestResult {
+    let builder = "#each\nprintf 'r%s\\n' \"$i\" >> try.txt\n";
+    let checker = "#each\nprintf 'review %s\\n' \"$i\" >> review.md\n\
+                   case \"$i\" in 1) printf 'rejected\\nfix it\\n'; exit 0;; 2) echo broken; exit 1;; esac\n\
+                   echo approved\nexit 0\n";
+    let writes = [("n_b", builder), ("n_k", checker)];
+    let c = Chain::launch_shaped(Shape::Loop, &[], None, &writes, &[]).await?;
+    assert!(
+        !c.keeps_files("n_k").await?,
+        "a reviewer's try holds the builder's round: nothing is promised"
+    );
+    c.retry(1).await?;
+    let step = c.gate(&mut Vec::new()).await?;
+    assert_eq!(step["kind"], json!("approve_output"), "{step}");
+    assert_eq!(
+        c.seen("n_b"),
+        ["none", "r1", "none"],
+        "the loop starts again"
+    );
+    assert_eq!(c.seen("n_c"), ["r3"]);
+    let k = c.prompts("n_k");
+    assert!(!k.contains("You continue from your earlier try"), "{k}");
+    let notes = c.notes().await?;
+    assert!(
+        !notes.iter().any(|n| n.contains("continues from the files")),
+        "{notes:?}"
+    );
+    c.d.shutdown().await;
+    Ok(())
+}
+
+/// Review of decision 2: a saved try whose files no longer fit the retry's folder fails that
+/// start in plain words, and is spent: the next Try again starts the agent from the beginning,
+/// as it was told.
+#[tokio::test]
+async fn a_saved_try_that_no_longer_fits_is_spent_and_the_next_try_again_starts_clean() -> TestResult
+{
+    const NOTES: &[u8] = b"one\n";
+    let script = "#!/bin/sh\nprintf 'TWO\\n' > notes.txt\n";
+    let writes = [("n_b", script)];
+    let base = [("notes.txt", NOTES)];
+    let c = Chain::launch_writing(false, &[("n_b", 1)], None, &writes, &base).await?;
+    c.failed(1).await?;
+    // Its saved try now reads as made from a start without the file: it no longer fits.
+    let ws = c.ws.path();
+    let refs = git(ws, &["for-each-ref", "--format=%(refname)", "refs/flows/"])?;
+    let from = (refs.lines())
+        .find(|r| r.ends_with("/n_b/failed_1_from"))
+        .ok_or_else(|| format!("no saved try: {refs}"))?;
+    let root = git(ws, &["rev-list", "--max-parents=0", "HEAD"])?;
+    git(ws, &["update-ref", from, &root])?;
+    c.retry(1).await?;
+    c.failed(2).await?;
+    let uri = format!("/api/sessions/{}", c.s.id);
+    let said = |b: &Value| {
+        b["turns"][0]["failure"]
+            .to_string()
+            .contains("no longer fit")
+    };
+    wait_for(&c.d, &uri, said).await?;
+    c.retry(2).await?;
+    let step = c.gate(&mut Vec::new()).await?;
+    assert_eq!(step["kind"], json!("approve_output"), "{step}");
+    // Its first call and the clean one each found the file as committed.
+    assert_eq!(c.found("n_b", "notes.txt"), [NOTES, NOTES].concat());
+    let b = c.prompts("n_b");
+    assert!(!b.contains("You continue from your earlier try"), "{b}");
+    c.d.shutdown().await;
+    Ok(())
+}
+
+/// Decision 2, loops too: a loop's member whose failed try wrote nothing keeps nothing, and its
+/// Try again runs as before, told nothing.
+#[tokio::test]
+async fn a_loop_member_whose_failed_try_wrote_nothing_retries_as_before() -> TestResult {
+    let checker = "#each\necho approved\nexit 0\n";
+    let writes = [("n_k", checker)];
+    let c = Chain::launch_shaped(Shape::Loop, &[("n_b", 1)], None, &writes, &[]).await?;
+    assert!(
+        !c.keeps_files("n_b").await?,
+        "a try that wrote nothing keeps nothing"
+    );
+    c.retry(1).await?;
+    let step = c.gate(&mut Vec::new()).await?;
+    assert_eq!(step["kind"], json!("approve_output"), "{step}");
+    assert_eq!(c.seen("n_b"), ["none", "none"]);
+    let b = c.prompts("n_b");
+    assert!(!b.contains("You continue from your earlier try"), "{b}");
+    let notes = c.notes().await?;
+    assert!(
+        !notes.iter().any(|n| n.contains("continues from the files")),
+        "{notes:?}"
+    );
     c.d.shutdown().await;
     Ok(())
 }

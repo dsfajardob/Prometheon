@@ -156,7 +156,7 @@ pub use consultations::{
 pub use coordinator::{
     CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, NoopEventSink,
     RunExecutionReport, compute_folder_result_branches, compute_result_branches,
-    loop_body_nodes_map,
+    loop_body_nodes_map, loop_members_fed_from_inside,
 };
 pub use custom_program::{
     CustomProgramUsage, ParsedCustomProgramOutput, ParsedPythonAgentDeclaration,

@@ -1170,6 +1170,8 @@ pub fn apply_session_context_with_media(
     } = *input;
     let has_prompt_in = prompt_in_targets(flow);
     let names = agent_names(planned, answer_only_peers);
+    let bodies = flow_engine::loop_body_nodes_map(flow);
+    let looped = |id: &NodeId| bodies.values().any(|body| body.contains(id));
     let repair = ctx.repair.as_deref().map(|message| ComposedPromptPart {
         origin: PromptPartOrigin::RuntimeFooter,
         source: Some("repair".to_owned()),
@@ -1294,16 +1296,17 @@ pub fn apply_session_context_with_media(
         );
         extra.extend(ctx.handed_in.get(&origin).and_then(|r| handed_in_part(r)));
         // A run's own earlier try (a conversation turn's copy keeps its own saved try).
-        extra.extend(
-            ctx.earlier_tries
-                .contains(&node.id)
-                .then(|| ComposedPromptPart {
-                    origin: PromptPartOrigin::RuntimeFooter,
-                    source: Some("earlier try".to_owned()),
-                    content: crate::recovery::earlier_try_line(!ctx.folder_bases.is_empty())
-                        .to_owned(),
-                }),
-        );
+        extra.extend(ctx.earlier_tries.contains(&node.id).then(|| {
+            ComposedPromptPart {
+                origin: PromptPartOrigin::RuntimeFooter,
+                source: Some("earlier try".to_owned()),
+                content: crate::recovery::earlier_try_line(
+                    !ctx.folder_bases.is_empty(),
+                    looped(&node.id),
+                )
+                .to_owned(),
+            }
+        }));
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
@@ -1371,6 +1374,12 @@ pub struct InvocationBridge {
     folders: Vec<RunFolder>,
     /// Per-node resolved `supports_vision` (`Some(false)` skips reviewer media materialization).
     supports_vision: BTreeMap<NodeId, Option<bool>>,
+    /// Where each session agent of the run first started (a loop's member: its round 1), so a
+    /// try that fails in a later round keeps all it wrote since, to fit the loop's restart.
+    first_starts: Mutex<BTreeMap<NodeId, String>>,
+    /// The loop members handed another member's work each round: each of their tries notes
+    /// where it started itself ([`flow_engine::loop_members_fed_from_inside`]).
+    fed_in_loops: BTreeSet<NodeId>,
 }
 
 impl InvocationBridge {
@@ -1393,7 +1402,17 @@ impl InvocationBridge {
             event_sink: None,
             folders: Vec::new(),
             supports_vision: BTreeMap::new(),
+            first_starts: Mutex::new(BTreeMap::new()),
+            fed_in_loops: BTreeSet::new(),
         }
+    }
+
+    /// Sets the loop members handed another member's work each round (the run's graph's
+    /// [`flow_engine::loop_members_fed_from_inside`]): their failed tries note their own start.
+    #[must_use]
+    pub fn with_loop_members_fed_from_inside(mut self, nodes: BTreeSet<NodeId>) -> Self {
+        self.fed_in_loops = nodes;
+        self
     }
 
     /// Sets per-node model vision capabilities for reviewer media materialization.
@@ -2007,11 +2026,11 @@ impl HarnessAdapter for InvocationBridge {
         let (workdir, node_id, iteration) =
             (req.workdir.clone(), req.node_id.clone(), req.iteration);
         let run_id = req.run_id.clone();
-        // Where a session agent's try starts, so a failed one keeps what it wrote.
+        // Where a session agent's try starts, so a failed one keeps what it wrote: a loop's
+        // member, since it first started in this run (its loop starts again from round 1).
         let start = if self.submit_commits && self.session.is_some() {
-            flow_git_cas::GitWorktreeDriver::head_rev(&workdir)
-                .await
-                .ok()
+            let head = flow_git_cas::GitWorktreeDriver::head_rev(&workdir).await;
+            head.ok().map(|head| self.first_start(&node_id, head))
         } else {
             None
         };
@@ -2062,9 +2081,22 @@ impl HarnessAdapter for InvocationBridge {
 }
 
 impl InvocationBridge {
+    /// Where `node` first started in this run: `head` (where this try starts) on its first try,
+    /// else what its first try noted; a loop's member handed another member's work, `head`.
+    fn first_start(&self, node: &NodeId, head: String) -> String {
+        if self.fed_in_loops.contains(node) {
+            return head;
+        }
+        match self.first_starts.lock() {
+            Ok(mut firsts) => firsts.entry(node.clone()).or_insert(head).clone(),
+            Err(_) => head,
+        }
+    }
+
     /// A session agent whose try failed keeps what it wrote for its step's Try again: all of
     /// its folder under the hidden ref `failed_<n>` (its commits and the files it left
-    /// uncommitted), beside the commit `start` it started from. Best effort.
+    /// uncommitted), beside the commit `start` it first started from in this run (a loop's
+    /// member: its round 1, so the patch holds its earlier rounds' work too). Best effort.
     async fn keep_failed_work(
         &self,
         (run_id, node_id, workdir, iteration): (&RunId, &NodeId, &Path, u32),

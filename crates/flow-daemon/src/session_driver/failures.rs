@@ -30,16 +30,27 @@ const TAIL_LINES: usize = 60;
 /// How many failed attempts back a Try again looks for an agent's saved try.
 const EARLIER_TRIES_LOOKED_AT: u32 = 4;
 
-/// The nodes of `graph` whose failed try's files a Try again carries: its agents outside loops
-/// (a loop's agents start again with their loop).
+/// The nodes of `graph` whose failed try's files a Try again carries: its agents, a loop's
+/// members too when they start each round from the loop's carried work (their loop starts
+/// again from round 1, and their try's files, kept since they first started in the failed run,
+/// are where that round starts: see `first_starts` in
+/// [`crate::agent_executor::InvocationBridge`]). A member handed another member's work each
+/// round (a reviewer of the builder's) carries nothing: its try's folder holds that member's
+/// work of a round the retry does again.
 fn carried_agents(graph: &FlowGraph) -> BTreeSet<NodeId> {
-    let bodies = loop_body_nodes_map(graph);
-    let looped: BTreeSet<&NodeId> = bodies.keys().chain(bodies.values().flatten()).collect();
+    let fed = flow_engine::loop_members_fed_from_inside(graph);
     (graph.nodes.iter())
         .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
-        .map(|n| &n.id)
-        .filter(|id| !looped.contains(id))
-        .cloned()
+        .map(|n| n.id.clone())
+        .filter(|id| !fed.contains(id))
+        .collect()
+}
+
+/// The members of a loop of `graph` among `nodes`.
+pub(super) fn loop_members<'a>(graph: &FlowGraph, nodes: &'a BTreeSet<NodeId>) -> Vec<&'a NodeId> {
+    let bodies = loop_body_nodes_map(graph);
+    (nodes.iter())
+        .filter(|id| bodies.values().any(|body| body.contains(*id)))
         .collect()
 }
 
@@ -49,8 +60,10 @@ impl Driver {
     /// (an agent stopped because another one failed saves none, so its try before that one
     /// counts), kept in the workspace's CAS and replayed at the top of its new folder
     /// ([`crate::recovery::continue_cut_work`]). Only the workspace's own folder, on the unit's
-    /// branch `branch`; a node in a loop starts again with its loop, so it carries nothing; a
-    /// node with no saved try is not listed and its retry runs as before.
+    /// branch `branch`; a loop's member gets its files at its first start, in round 1 of its
+    /// loop (which starts again), and its later rounds start from their round's base as ever (a
+    /// member handed another member's work gets none, [`carried_agents`]); a node with no saved
+    /// try, or whose saved try no longer fitted, is not listed and its retry runs as before.
     pub(super) async fn earlier_try_work(
         &self,
         of: &SessionCheckpoint,
@@ -110,11 +123,12 @@ impl Driver {
     }
 
     /// Whether Try again continues from files the failed try of `node` in `run` wrote (in the
-    /// repository `repo`): it saved some, and the node does not start again with a loop.
+    /// repository `repo`): it is an agent whose files are carried ([`carried_agents`]; a
+    /// conversation's later turn as its speaker) and its try saved some.
     async fn keeps_files(&self, repo: &Path, run: &RunId, node: &NodeId) -> bool {
-        let agents = carried_agents(&self.graph);
-        let one: BTreeSet<NodeId> = agents.into_iter().filter(|a| a == node).collect();
-        !one.is_empty()
+        let origin = flow_engine::session_engine::conversation::origin_of(node);
+        let one = BTreeSet::from([node.clone()]);
+        carried_agents(&self.graph).contains(&origin)
             && !crate::recovery::earlier_try_patches(repo, run, &one)
                 .await
                 .0

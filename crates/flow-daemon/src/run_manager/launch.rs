@@ -1937,7 +1937,10 @@ impl RunManager {
             .with_supports_vision(std::mem::take(&mut runtime.supports_vision))
             .with_submit_commits(bound.is_git_workspace, bound.run_folders.clone())
             .with_plugin_servers(std::mem::take(&mut wiring.injection.plugin_servers))
-            .with_event_sink(Arc::clone(&runtime.sink)),
+            .with_event_sink(Arc::clone(&runtime.sink))
+            .with_loop_members_fed_from_inside(
+                flow_engine::loop_members_fed_from_inside(&bound.flow),
+            ),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
         let queue_waits = Arc::new(QueueWaits::default());
@@ -2114,7 +2117,8 @@ impl RunManager {
                     || (None, Vec::new()),
                     |(checkpoint, kept)| (Some(checkpoint), kept),
                 );
-                // A node taken from its records does not run, so it carries no earlier files.
+                // A node taken from its records does not run, so it carries no earlier files; a
+                // loop's member carries them into its loop's round 1, where it first starts.
                 let carried = (earlier.into_iter())
                     .filter(|(node, _)| {
                         checkpoint
@@ -2124,7 +2128,7 @@ impl RunManager {
                     .collect::<BTreeMap<_, _>>();
                 if !carried.is_empty() {
                     let cp = checkpoint.get_or_insert_with(RunCheckpoint::default);
-                    cp.continuations.extend(carried);
+                    cp.earlier_tries.extend(carried);
                 }
                 (checkpoint, kept)
             }
