@@ -20,6 +20,7 @@ import type {
 import { useFlowGraphStore } from '@prometheon/domain';
 import {
   Button,
+  DrawerLayer,
   DrawerShell,
   Field,
   FieldDescription,
@@ -467,7 +468,7 @@ export function FlowRepeatDrawer(props: FlowRepeatDrawerProps): ReactElement {
         {summary !== null ? <span className="tabular-nums text-foreground">{summary}</span> : null}
       </button>
       {isOpen ? (
-        <div className="fixed inset-y-0 right-0 z-50 flex">
+        <DrawerLayer>
           <DrawerShell title={t('flowRepeat.title')} testId="flow-repeat-drawer" defaultWidth={400} onClose={close}>
             {perCard ? (
               <p data-testid="flow-repeat-cards" className="text-xs leading-5 text-muted-foreground">
@@ -477,7 +478,7 @@ export function FlowRepeatDrawer(props: FlowRepeatDrawerProps): ReactElement {
               <RepeatForm agents={props.agents} onClose={close} />
             )}
           </DrawerShell>
-        </div>
+        </DrawerLayer>
       ) : null}
     </>
   );

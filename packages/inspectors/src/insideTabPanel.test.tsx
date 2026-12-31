@@ -41,9 +41,11 @@ const detail = (id = 'inv_1'): InvocationDetailResponse => ({
   kind: 'work', session_agent_names: { agt_dev: 'Builder' },
 });
 
+const insideToggle = (): HTMLElement => screen.getByRole('button', { name: /^Inside the run/ });
+
 function openInside(source: InsideTabSource, extra: { readonly onInspectInvocation?: (id: string) => void; readonly id?: string } = {}): ReturnType<typeof render> {
   const view = render(<InvocationInspectorDrawer invocationId={extra.id ?? 'inv_1'} detail={detail(extra.id)} inside={source} apiBaseUrl="" onInspectInvocation={extra.onInspectInvocation} onClose={vi.fn()} />);
-  fireEvent.click(screen.getByRole('tab', { name: 'Inside' }));
+  fireEvent.click(insideToggle());
   return view;
 }
 
@@ -175,42 +177,39 @@ describe('Inside tab of the run inspector (1440x900)', () => {
     expect(onInspectInvocation).toHaveBeenCalledWith('inv_q1');
   });
 
-  it('is a real tab strip that returns to "Run" for another run, and opens on Inside when asked', () => {
+  it('is a section of the one inspector that opens on demand, closed again for another run, and open when asked', () => {
     const source = makeSource();
     const { rerender } = openInside(source);
-    expect(screen.getByRole('tab', { name: 'Inside' }).getAttribute('aria-selected')).toBe('true');
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'Inside' }), { key: 'ArrowLeft' });
-    expect(screen.getByRole('tab', { name: 'Run' }).getAttribute('aria-selected')).toBe('true');
-    fireEvent.keyDown(screen.getByRole('tab', { name: 'Run' }), { key: 'ArrowRight' });
+    expect(insideToggle().getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByTestId('inside-tab-panel')).toBeTruthy();
-    rerender(<InvocationInspectorDrawer invocationId="inv_2" detail={detail('inv_2')} inside={source} apiBaseUrl="" onClose={vi.fn()} />);
-    expect(screen.getByRole('tab', { name: 'Run' }).getAttribute('aria-selected')).toBe('true');
     expect(screen.getByTestId('invocation-snapshot-panel')).toBeTruthy();
+    rerender(<InvocationInspectorDrawer invocationId="inv_2" detail={detail('inv_2')} inside={source} apiBaseUrl="" onClose={vi.fn()} />);
+    expect(insideToggle().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByTestId('inside-tab-panel')).toBeNull();
     cleanup();
     render(<InvocationInspectorDrawer invocationId="inv_1" detail={detail()} inside={source} initialTab="inside" apiBaseUrl="" onClose={vi.fn()} />);
     expect(screen.getByTestId('inside-tab-panel')).toBeTruthy();
   });
 
-  it('watches only while the tab is shown: hiding it or closing the drawer stops the watch', () => {
+  it('watches only while the section is open: closing it or closing the drawer stops the watch', () => {
     const source = makeSource();
     const { unmount } = openInside(source);
     expect(source.watch).toHaveBeenCalledWith('inv_1');
-    fireEvent.click(screen.getByRole('tab', { name: 'Run' }));
+    fireEvent.click(insideToggle());
     expect(source.release).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole('tab', { name: 'Inside' }));
+    fireEvent.click(insideToggle());
     unmount();
     expect(source.watch).toHaveBeenCalledTimes(2);
     expect(source.release).toHaveBeenCalledTimes(2);
   });
 
-  it('says a failed read in one sentence with a way to try again, and "Run" still works', () => {
+  it('says a failed read in one sentence with a way to try again, and the rest of the run still shows', () => {
     const source = makeSource({ read: { status: 'failed', message: 'HTTP 500' } });
     openInside(source);
     expect(screen.getByTestId('inside-error').textContent).toContain('What happened inside this run could not be read.');
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
     expect(source.release).toHaveBeenCalledTimes(1);
     expect(source.watch).toHaveBeenCalledTimes(2);
-    fireEvent.click(screen.getByRole('tab', { name: 'Run' }));
     expect(screen.getByTestId('invocation-snapshot-panel')).toBeTruthy();
   });
 
@@ -236,7 +235,7 @@ describe('Inside tab of the run inspector (1440x900)', () => {
       const source = makeSource({ read: inside({ processes: [going] }) });
       const live = { stateLabel: 'Working', elapsedLabel: '9 s', tokens: null, lastAction: null, text: '', reasoning: '', toolCalls: [], toolCallsTotal: null, incomplete: false };
       render(<InvocationInspectorDrawer invocationId="inv_1" detail={detail()} live={live} inside={source} apiBaseUrl="" onClose={vi.fn()} />);
-      fireEvent.click(screen.getByRole('tab', { name: 'Inside' }));
+      fireEvent.click(insideToggle());
       fireEvent.click(screen.getByTestId('inside-processes-toggle'));
       expect(screen.getByTestId('inside-process-14').textContent).toContain('9 s');
       act(() => { vi.advanceTimersByTime(3_000); });

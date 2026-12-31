@@ -909,6 +909,8 @@ export function NodeInspectorDrawer(
       onClose={onClose}
       headerActions={headerActions}
       testId="node-inspector-drawer"
+      // The same remembered width as the editor's other node drawers (LazyInspectorHost).
+      storageKey="prometheon.node-inspector.drawer-width.v1"
     >
       <div className="space-y-4">
         {treePath !== undefined && treePath.length > 0 ? (
