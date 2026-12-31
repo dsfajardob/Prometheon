@@ -2,12 +2,13 @@ import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FolderDeliveryStatus, LinkedFolder, Project, Session, SessionStatus, SessionSummaryReport, SessionViewTab, SummaryDelivery } from '@prometheon/contracts';
+import type { FailureInfo, FolderDeliveryStatus, LinkedFolder, Project, Session, SessionStatus, SessionSummaryReport, SessionTurn, SessionViewTab, SummaryDelivery } from '@prometheon/contracts';
 import { computeContinueSessions, createSpec003ApiClient, createStarterAgents, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { HomeOverviewPage } from '../home/HomeOverviewPage';
 import { ProjectSessionsTab } from '../workspace/ProjectSessionsTab';
 import { SessionWorkspace } from './index';
+import { TurnView } from './TurnView';
 
 // One state, one word and one colour on every screen; one delivery, the same answer in the header
 // and on the Summary (1440x900 baseline).
@@ -42,6 +43,23 @@ function showHome(sessions: readonly Session[]): void {
   );
 }
 
+/** The session `sessionId` of the store, opened on `tab`. */
+function WorkspaceOf(props: { readonly sessionId: string; readonly tab: SessionViewTab }): ReactElement | null {
+  const [tab, setTab] = useState<SessionViewTab>(props.tab);
+  const session = useSessionStore((s) => s.sessions.find((x) => x.id === props.sessionId));
+  if (session === undefined) return null;
+  return <SessionWorkspace session={session} activeTab={tab} agents={createStarterAgents(NOW)} onChangeTab={setTab} onBackToHome={() => {}} />;
+}
+
+/** Home's history dot of each session, by status. */
+function homeDotsOf(sessions: readonly Session[]): ReadonlyMap<SessionStatus, string> {
+  showHome(sessions);
+  fireEvent.click(screen.getByTestId('home-history-show'));
+  const dots = new Map(sessions.map((session) => [session.status, screen.getByTestId(`home-history-row-${session.id}`).querySelector('span.rounded-full')?.getAttribute('class') ?? ''] as const));
+  cleanup();
+  return dots;
+}
+
 /** The status colour a class list draws (`bg-status-running` reads `running`); null when it draws none. */
 function statusColour(className: string): string | null {
   return /\bstatus-(idle|running|success|warning|error|accent)\b/u.exec(className)?.[1] ?? null;
@@ -57,13 +75,7 @@ afterEach(() => {
 describe('a session state is said and coloured one way', () => {
   it("Home's dot and the Sessions tab's badge give each state the same colour, and only a running session pulses", () => {
     const sessions = STATUSES.map((status, i) => inProject(`ses_${status}`, status, i + 1));
-    showHome(sessions);
-    fireEvent.click(screen.getByTestId('home-history-show'));
-    const homeDots = new Map(STATUSES.map((status) => {
-      const dot = screen.getByTestId(`home-history-row-ses_${status}`).querySelector('span.rounded-full');
-      return [status, dot?.getAttribute('class') ?? ''] as const;
-    }));
-    cleanup();
+    const homeDots = homeDotsOf(sessions);
 
     render(<ProjectSessionsTab project={PROJECT} sessions={sessions} agents={[]} />);
     for (const status of STATUSES) {
@@ -74,6 +86,33 @@ describe('a session state is said and coloured one way', () => {
       expect(home.includes('animate-pulse'), status).toBe(status === 'Running');
     }
     expect(statusColour(homeDots.get('Running') ?? '')).toBe('running');
+  });
+
+  it("the session header's dot has Home's colour, pulses only while running, and its tooltip is the list's word", () => {
+    const sessions = STATUSES.map((status, i) => inProject(`ses_${status}`, status, i + 1));
+    const homeDots = homeDotsOf(sessions);
+    render(<ProjectSessionsTab project={PROJECT} sessions={sessions} agents={[]} />);
+    const words = new Map(STATUSES.map((status) => [status, screen.getByTestId(`project-session-status-ses_${status}`).textContent ?? ''] as const));
+    cleanup();
+    for (const session of sessions) {
+      useSessionStore.getState().setSessions([session]);
+      render(<WorkspaceOf sessionId={session.id} tab="summary" />);
+      const dot = screen.getByTestId('session-status-dot');
+      const classes = dot.getAttribute('class') ?? '';
+      expect(statusColour(classes), session.status).toBe(statusColour(homeDots.get(session.status) ?? ''));
+      expect(classes.includes('animate-pulse'), session.status).toBe(session.status === 'Running');
+      expect(dot.getAttribute('title'), session.status).toBe(words.get(session.status));
+      cleanup();
+    }
+    expect(words.get('NeedsYou')).toBe('Needs you');
+  });
+
+  it('a stand line with no step to name says the state in words, and counts one turn as one', () => {
+    const between = inProject('ses_between', 'BetweenRounds', 1, { turns: [makeTurn({ id: 'trn_a', title: 'Build', status: 'Done' })] });
+    const done = inProject('ses_done', 'Completed', 2, { turns: [makeTurn({ id: 'trn_a', title: 'Build', status: 'Done' })] });
+    render(<ProjectSessionsTab project={PROJECT} sessions={[between, done]} agents={[]} />);
+    expect(screen.getByTestId('project-session-stand-ses_between').textContent).toBe('Turn 1 of 1 · Between rounds');
+    expect(screen.getByTestId('project-session-stand-ses_done').textContent).toBe('Turn 1 of 1 · Finished 1 turn');
   });
 
   it('the lists say Finished, Needs you and Stopped at a limit, never the engine value', () => {
@@ -171,5 +210,45 @@ describe("the header's delivery chip and the Summary agree", () => {
     expect(summaryLine).toBe(delivered ? 'Delivered to main' : null);
     // The two never disagree: the header says delivered exactly when the Summary names a branch.
     expect(!header.includes('Not delivered')).toBe(summaryLine !== null);
+  });
+});
+
+describe('a failed step offers Try again once', () => {
+  const FAILURE: FailureInfo = { kind: 'cli_exit', summary: 'The CLI exited with status 1.', retryable: true, at_utc_ms: 5 };
+  const failed = (id: string, order: number, failure: FailureInfo | null): SessionTurn =>
+    makeTurn({ id, session_id: 'ses_fail', order_index: order, title: id === 'trn_a' ? 'Build' : 'Check', status: 'Failed', failure });
+  const failedSession = (turns: readonly SessionTurn[]): Session =>
+    inProject('ses_fail', 'Failed', 1, { turns: [...turns], active_turn_id: turns[0]?.id ?? null });
+  const tryAgain = (): HTMLElement[] => screen.queryAllByRole('button', { name: 'Try again' });
+
+  beforeEach(() => {
+    useSessionStore.setState({ client: null, gates: [], gatesReadFailed: false });
+  });
+
+  it('under the banner that names the step, the Turn view draws no second Try again', async () => {
+    useSessionStore.getState().setSessions([failedSession([failed('trn_a', 0, FAILURE)])]);
+    render(<WorkspaceOf sessionId="ses_fail" tab="turn" />);
+    // The view loads lazily: its heading names the failed step.
+    expect(await screen.findByRole('heading', { name: 'Build' })).toBeTruthy();
+    expect(screen.getByTestId('session-failure-banner')).toBeTruthy();
+    expect(screen.queryByTestId('turn-retry-button')).toBeNull();
+    expect(tryAgain().map((b) => b.getAttribute('data-testid'))).toEqual(['session-failure-retry']);
+  });
+
+  it('with no failure record (no banner), the Turn view draws Try again, filled', async () => {
+    useSessionStore.getState().setSessions([failedSession([failed('trn_a', 0, null)])]);
+    render(<WorkspaceOf sessionId="ses_fail" tab="turn" />);
+    // The view loads lazily: its heading names the failed step.
+    expect(await screen.findByRole('heading', { name: 'Build' })).toBeTruthy();
+    expect(screen.queryByTestId('session-failure-banner')).toBeNull();
+    expect(screen.getByTestId('turn-retry-button').getAttribute('data-variant')).toBe('primary');
+    expect(tryAgain()).toHaveLength(1);
+  });
+
+  it('on a second failed step, which the banner does not name, the Turn view draws it', () => {
+    const session = failedSession([failed('trn_a', 0, FAILURE), failed('trn_b', 1, FAILURE)]);
+    render(<TurnView session={session} selectedTurnId="trn_b" onSelectTurn={vi.fn()} agents={[]} flows={[]} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />);
+    expect(screen.getByRole('heading', { name: 'Check' })).toBeTruthy();
+    expect(screen.getByTestId('turn-retry-button')).toBeTruthy();
   });
 });

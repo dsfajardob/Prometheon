@@ -943,7 +943,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
               </Button>
             ) : null}
 
-            {turn.status === 'Failed' ? (
+            {/* The failure banner above already offers Try again for the step it names: not twice. */}
+            {turn.status === 'Failed' && sessionFailure(session)?.turn.id !== turn.id ? (
               <Button
                 variant={failureStands ? 'secondary' : 'primary'}
                 testId="turn-retry-button"

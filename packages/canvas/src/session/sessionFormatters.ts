@@ -418,7 +418,12 @@ export function formatSessionStop(session: Session): string | null {
 
 /** Where a session stands ("Round 2 · 3 of 5 cards done"), in the language in force. */
 export function formatSessionStand(session: Session): string {
-  return sessionStandParts(session).map((p) => tr(`session.stand.${p.code}`, p.params)).join(' · ');
+  return sessionStandParts(session).map((p) =>
+    // The status in words, never the engine's value ("Needs you", not "NeedsYou").
+    p.code === 'status' ? formatSessionStatusLabel(session.status)
+      : p.code === 'completedTurns' ? tr(p.params['count'] === 1 ? 'session.stand.completedTurns.one' : 'session.stand.completedTurns.other', p.params)
+        : tr(`session.stand.${p.code}`, p.params),
+  ).join(' · ');
 }
 
 /** Why a loop stopped, in words; a CLI's own quota message is shown as it wrote it. */
