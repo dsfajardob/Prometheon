@@ -87,8 +87,11 @@ export interface StepCardBackProps extends StepBackFromTurn {
   readonly testId?: string | undefined;
 }
 
-/** What the Graph knows of an agent beyond its row of the turn: from its run and its definition. */
-export type StepBackAgentFacts = Partial<Pick<StepBackAgent, 'cli' | 'model' | 'effort' | 'tries' | 'costUsd' | 'invocationId' | 'running' | 'subAgents'>>;
+/**
+ * What the Graph knows of an agent beyond its row of the turn: from its runs and its definition.
+ * Its time and tokens, when given, are its own runs' (the turn's row carries the step's time).
+ */
+export type StepBackAgentFacts = Partial<Pick<StepBackAgent, 'cli' | 'model' | 'effort' | 'tries' | 'costUsd' | 'invocationId' | 'running' | 'subAgents' | 'tokensIn' | 'tokensOut' | 'durationMs'>>;
 
 /**
  * The back's props from a session turn, with what the Graph knows of each agent (`factsOf`, by
@@ -111,9 +114,9 @@ export function stepCardBackFromTurn(
       name: exec.agent_name,
       model,
       status: failedAs === 'not_run' ? 'Pending' : exec.status,
-      tokensIn: exec.tokens.input_tokens,
-      tokensOut: exec.tokens.output_tokens,
-      durationMs: exec.duration_ms,
+      tokensIn: facts.tokensIn ?? exec.tokens.input_tokens,
+      tokensOut: facts.tokensOut ?? exec.tokens.output_tokens,
+      durationMs: facts.durationMs ?? exec.duration_ms,
       failure: failedAs === 'failed' ? (exec.failure ?? null) : null,
       notRun: failedAs === 'not_run',
     };

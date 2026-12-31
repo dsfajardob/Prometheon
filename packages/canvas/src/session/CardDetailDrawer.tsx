@@ -15,7 +15,7 @@ import type {
   TestRunReport,
 } from '@prometheon/contracts';
 import { buildSubRunTree, invocationTotal, useSessionStore } from '@prometheon/domain';
-import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
+import type { ArtifactsApiClient, ConversationsListing, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
 import { Button, DrawerLayer, DrawerShell, Icon, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
@@ -23,6 +23,7 @@ import { buildConversationLabeler, conversationAgentOf, groupConversationThreads
 import { AgentFace } from './talk/AgentFace';
 import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
 import { ScreenshotGallery } from './ScreenshotGallery';
+import { consultRunWords } from './inspectorFacts';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 
 export { CardDetailContext } from './cardDetailContext';
@@ -318,8 +319,24 @@ function ConversationTab(props: { readonly session: Session; readonly card: Sess
   );
 }
 
-function InvocationsTab(props: { readonly runs: readonly InvocationRecord[]; readonly onInspect: (id: string) => void }): ReactElement {
-  const { runs, onInspect } = props;
+/** Whose question each consultation answered: the recipient of the answer that run wrote, by its id. */
+function consultAskers(listing: ConversationsListing | null, session: Session): ReadonlyMap<string, string> {
+  const askers = new Map<string, string>();
+  if (listing === null) return askers;
+  const labelFor = buildConversationLabeler(session.turns.flatMap((t) => t.agents));
+  const conversations = new Map(listing.conversations.map((c) => [c.id, c]));
+  for (const message of listing.messages) {
+    const conversation = conversations.get(message.conversation_id);
+    if (message.kind === 'answer' && message.invocation_id != null && conversation !== undefined) askers.set(message.invocation_id, labelFor(conversation, message.recipient));
+  }
+  return askers;
+}
+
+function InvocationsTab(props: { readonly session: Session; readonly card: SessionCard; readonly runs: readonly InvocationRecord[]; readonly onInspect: (id: string) => void }): ReactElement {
+  const { session, card, runs, onInspect } = props;
+  // The talk is read only when a consultation is listed, to name whose question it answered.
+  const listing = useConversations(runs.some((run) => run.kind === 'consult') ? { sessionId: session.id, cardId: card.id } : null, session.status === 'Running');
+  const askers = consultAskers(listing, session);
   if (runs.length === 0) return <p className="text-xs text-muted-foreground">{tr('cardDetail.noRuns')}</p>;
   return (
     <ul {...part('panel')} className="divide-y divide-border rounded-lg border border-border bg-card text-xs">
@@ -328,7 +345,7 @@ function InvocationsTab(props: { readonly runs: readonly InvocationRecord[]; rea
           <button {...part('row')} type="button" data-testid={`card-detail-invocation-${run.id}`} onClick={() => { onInspect(run.id); }}
             className="grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-3 px-3 py-2 text-left transition-colors hover:bg-muted/50">
             <span aria-hidden="true" className={`size-2 rounded-full ${run.succeeded ? 'bg-status-success' : 'bg-status-error'}`} />
-            <span className="min-w-0 truncate text-foreground">{`${run.agent_id} · ${tr('cardDetail.iteration', { n: run.iteration })}`}</span>
+            <span className="min-w-0 truncate text-foreground">{`${run.agent_id} · ${consultRunWords(run, askers.get(run.id) ?? null, tr) ?? tr('cardDetail.iteration', { n: run.iteration })}`}</span>
             <span className="tabular-nums text-muted-foreground">
               {`${formatClockTime(run.started_at_utc_ms, false)} · ${formatDurationCompact(run.duration_ms)} · ${runTokens(invocationTotal(run))}`}
             </span>
@@ -373,7 +390,7 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
             )}
           </TabsContent>
           <TabsContent value="conversation" testId="card-detail-panel-conversation"><ConversationTab session={session} card={card} /></TabsContent>
-          <TabsContent value="invocations" testId="card-detail-panel-invocations"><InvocationsTab runs={runs} onInspect={onInspectInvocation} /></TabsContent>
+          <TabsContent value="invocations" testId="card-detail-panel-invocations"><InvocationsTab session={session} card={card} runs={runs} onInspect={onInspectInvocation} /></TabsContent>
         </Tabs>
       </DrawerShell>
     </DrawerLayer>

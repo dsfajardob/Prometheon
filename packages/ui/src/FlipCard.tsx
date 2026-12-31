@@ -30,6 +30,26 @@ export interface FlipCardProps {
 
 /** The leaving face's half turn (150 ms) and the arriving one's (170 ms), with margin: then the back is unmounted. */
 const BACK_UNMOUNT_MS = 400;
+/** The room a one-line tip needs above its button. */
+const TIP_ROOM = 32;
+
+/**
+ * Where the turn button's tip goes: above it while the area that clips the card (a graph canvas, a
+ * scroll area) has room there, else below it, so the tip stays inside that area and never sits on
+ * what is above it (a tab bar). Pure.
+ */
+export function flipTipSide(buttonTop: number, clipTop: number): 'top' | 'bottom' {
+  return buttonTop - clipTop >= TIP_ROOM ? 'top' : 'bottom';
+}
+
+/** The top edge of the nearest ancestor that clips `el`; the window's top when none does. */
+function clipTopOf(el: HTMLElement): number {
+  for (let node = el.parentElement; node !== null; node = node.parentElement) {
+    const { overflowY } = getComputedStyle(node);
+    if (overflowY === 'hidden' || overflowY === 'clip' || overflowY === 'auto' || overflowY === 'scroll') return node.getBoundingClientRect().top;
+  }
+  return 0;
+}
 
 /**
  * A card with a front and a back that turns over on its button (`styles.css`, "Flip card").
@@ -53,6 +73,11 @@ export function FlipCard(props: FlipCardProps): ReactElement {
   const [seen, setSeen] = useState(turned);
   const [moved, setMoved] = useState(false);
   const [backMounted, setBackMounted] = useState(turned);
+  const [tipSide, setTipSide] = useState<'top' | 'bottom'>('top');
+  const placeTip = (): void => {
+    const button = buttonRef.current;
+    if (button !== null) setTipSide(flipTipSide(button.getBoundingClientRect().top, clipTopOf(button)));
+  };
   if (seen !== turned) {
     setSeen(turned);
     setMoved(true);
@@ -115,7 +140,7 @@ export function FlipCard(props: FlipCardProps): ReactElement {
           </div>
         </div>
       ) : null}
-      <span className="absolute right-1 bottom-1 z-[1] inline-flex">
+      <span className="absolute right-1 bottom-1 z-[1] inline-flex" onPointerEnter={placeTip} onFocus={placeTip}>
         <Tooltip>
           <button
             ref={buttonRef}
@@ -131,7 +156,7 @@ export function FlipCard(props: FlipCardProps): ReactElement {
           >
             <Icon name="rotate-cw" aria-hidden="true" className="size-3" />
           </button>
-          <TooltipContent side="top">{t(turned ? 'flip.back' : 'flip.over')}</TooltipContent>
+          <TooltipContent side={tipSide}>{t(turned ? 'flip.back' : 'flip.over')}</TooltipContent>
         </Tooltip>
       </span>
     </div>
