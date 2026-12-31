@@ -732,6 +732,9 @@ impl Driver {
             });
         }
         let external_talk = external_talk_peers(&slice.graph, &self.graph, &self.overrides);
+        // A flow step's work is its child's, delivered from the child's own base.
+        let flow_step =
+            (slice.graph.nodes.iter()).any(|n| matches!(n.kind, NodeKind::SubFlow { .. }));
         let root = Some(self.store.paths().workspace_root.clone());
         let launch = RunLaunch::Graph {
             flow: Box::new(slice.graph),
@@ -739,12 +742,18 @@ impl Driver {
             session: Some(Box::new(context)),
         };
         let base = branch.as_ref().map(|b| b.base.clone());
+        // A cut run picked up, or a retry that keeps finished nodes, hands nodes an earlier
+        // run's work; any other run with no flow step starts every node at the branch's tip.
+        let seeded = flow_step || matches!(pick_up, PickUp::Cut(_));
         let start = self
             .runs
             .start_run_picking_up_boxed(launch, pick_up, base, external_talk);
         let started = start.await.map_err(|e| DaemonError::from(e).to_string());
-        if started.is_ok() {
-            self.branches.insert(key.clone(), branch);
+        if let Ok((_, kept)) = &started {
+            let fresh = !seeded && kept.is_empty();
+            let mark = |b: UnitBranch| UnitBranch { fresh, ..b };
+            self.branches.insert(key.clone(), branch.map(mark));
+            let others = others.into_iter().map(mark).collect();
             self.folder_branches.insert(key.clone(), others);
         }
         Ok(started)
@@ -1115,6 +1124,7 @@ impl Driver {
                         worktree: Some(wt.path),
                         folder_id: folder.id.clone(),
                         extra: false,
+                        fresh: false,
                     }
                 }
                 None => UnitBranch {
@@ -1124,6 +1134,7 @@ impl Driver {
                     worktree: None,
                     folder_id: folder.id.clone(),
                     extra: false,
+                    fresh: false,
                 },
             };
             let here = tokio::fs::canonicalize(repo).await;
