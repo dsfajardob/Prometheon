@@ -983,7 +983,7 @@ async fn take_back_reverts_target_and_session_once_for_a_squash_or_a_merge() -> 
         assert_eq!(paths, ["a.txt", "b.txt", "build.log"], "{target}");
         // A squash delivers one new commit; the session's own commits never come along.
         let delivered = &req.record.delivered_head;
-        assert_eq!(preview.commits, [delivered.clone()], "{target}");
+        assert_eq!(preview.commits, std::slice::from_ref(delivered), "{target}");
         assert_eq!(preview.cards.len(), 1);
 
         let TakeBackOutcome::TakenBack { revert_commit } = fx.driver.take_back(&req).await? else {

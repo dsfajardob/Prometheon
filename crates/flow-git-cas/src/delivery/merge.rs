@@ -186,13 +186,13 @@ pub async fn squashed_card_head(
 
 /// The message of a delivery's squash commit: the request's message, then its trailers.
 fn squash_message(req: &DeliverRequest, session_head: &str) -> String {
-    let mut message = req.message.trim_end().to_owned();
-    message.push_str("\n\n");
-    if let Some(id) = &req.session_id {
-        message.push_str(&format!("{SESSION_TRAILER}: {}\n", id.as_str()));
-    }
-    message.push_str(&format!("{SESSION_HEAD_TRAILER}: {session_head}"));
-    message
+    let session = (req.session_id.as_ref()).map_or_else(String::new, |id| {
+        format!("{SESSION_TRAILER}: {}\n", id.as_str())
+    });
+    format!(
+        "{}\n\n{session}{SESSION_HEAD_TRAILER}: {session_head}",
+        req.message.trim_end()
+    )
 }
 
 /// The session tips the delivery squashes in the history of `tip` recorded (their

@@ -48,6 +48,10 @@ pub trait PreviewOpener: Send + Sync {
     fn recorded_paths(&self) -> Vec<PathBuf> {
         Vec::new()
     }
+    /// Whether an open reaches the computer's apps (`false` when it is only recorded).
+    fn opens_apps(&self) -> bool {
+        true
+    }
 }
 
 pub(crate) fn nf(k: &str, id: &dyn std::fmt::Display) -> Spec002ApiError {
@@ -140,6 +144,9 @@ impl PreviewOpener for RecordingPreviewOpener {
     fn recorded_paths(&self) -> Vec<PathBuf> {
         lock(&self.0).1.clone()
     }
+    fn opens_apps(&self) -> bool {
+        false
+    }
 }
 
 struct PreviewEntry {
@@ -180,6 +187,16 @@ impl PreviewManager {
     }
     pub fn opened_paths(&self) -> Vec<PathBuf> {
         self.opener.recorded_paths()
+    }
+    /// Whether opening reaches the computer's apps: `false` with `FLOW_DISABLE_OS_OPEN` set or
+    /// in a test daemon, where every open is only recorded.
+    #[must_use]
+    pub fn opens_apps(&self) -> bool {
+        self.opener.opens_apps()
+    }
+    /// Opens a local file or folder with the computer's default app (or records it).
+    pub(crate) async fn open_local_path(&self, path: PathBuf) -> Result<(), Spec002ApiError> {
+        self.open_path_blocking(path).await
     }
     async fn open_url_blocking(&self, url: String) -> Result<(), Spec002ApiError> {
         let opener = Arc::clone(&self.opener);

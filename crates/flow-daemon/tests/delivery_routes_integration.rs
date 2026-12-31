@@ -1167,7 +1167,8 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     let sid = SessionId::new(session["id"].as_str().ok_or("no id")?);
     let uri = format!("/api/sessions/{sid}");
     let branch = flow_contracts::session_branch_name(&sid);
-    // The user commits on `main` once the session branch exists: K-1's delivery is a merge.
+    // The user commits on `main` once the session branch exists: K-1's delivery merges it in,
+    // as one squash commit on `main`.
     let full = format!("refs/heads/{branch}");
     for _ in 0..300 {
         if shown(&ws, &full)?.is_some() {
@@ -1200,7 +1201,17 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let parents = git(&ws, &["log", "-1", "--format=%P", &merge])?;
-    assert_eq!(parents.split(' ').count(), 2, "a merge delivery: {parents}");
+    assert_eq!(
+        parents.split(' ').count(),
+        1,
+        "a squash delivery: {parents}"
+    );
+    let message = git(&ws, &["log", "-1", "--format=%B", &merge])?;
+    assert!(
+        message.contains(&format!("Prometheon-Session: {sid}")),
+        "{message}"
+    );
+    assert!(!message.contains("Checkpoint:"), "{message}");
     let taken = format!("{uri}/deliveries/{d1}/take-back");
     let snapshot = || -> TestResult<String> {
         let refs = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;

@@ -123,9 +123,10 @@ pub use delivery::{
     DeliveryWaitInfo, DiffFileStat, DiffFileStatus, DiffHunk, DiffLinesResponse, DiffSummary,
     DocumentSyncDirection, FolderDeliveryResult, FolderDeliveryStatus, FolderIdentity, GitIdentity,
     GitIdentityReading, GitIdentitySource, IdentityOverview, MergeCardRequest, MergeOutcome,
-    MissingGitIdentity, ProjectDocumentsSettings, RequeueTakenBackRequest, SessionBranch,
-    SessionDocumentItem, SessionDocumentKind, TakeBackBlocked, TakeBackOutcome, TakeBackPreview,
-    TakeBackRequest, TakenBackMark, UpdateViewedFilesRequest, ViewedFile, card_branch_name,
+    MissingGitIdentity, OpenInEditorRequest, OpenInEditorResponse, ProjectDocumentsSettings,
+    PullRequestOutcome, RequeueTakenBackRequest, SessionBranch, SessionDocumentItem,
+    SessionDocumentKind, TakeBackBlocked, TakeBackOutcome, TakeBackPreview, TakeBackRequest,
+    TakenBackMark, UpdateViewedFilesRequest, ViewedFile, card_branch_name,
     documents_of_record_paths, session_branch_name, session_short_hash,
 };
 pub use disclaimer::{

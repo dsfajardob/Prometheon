@@ -385,6 +385,43 @@ pub struct DeliverRequest {
     pub session_id: Option<SessionId>,
 }
 
+/// What asking the person's own GitHub CLI (`gh`) for a pull request of a delivery gave
+/// (decision 9). Probed and asked once per click, never on a read, never stored; no token is
+/// read or kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PullRequestOutcome {
+    /// `gh` opened the pull request at this address.
+    Opened { url: String },
+    /// `gh` is not installed or not signed in: the action is not offered, for `reason`.
+    Unavailable { reason: String },
+    /// `gh` refused; `reason` is its own words.
+    Failed { reason: String },
+}
+
+/// Opens one of the session's folders, or one file inside it, in the person's editor.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OpenInEditorRequest {
+    /// The session's folder; its first Git folder the session writes to when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    /// A file inside that folder, as a relative path; the folder itself when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// What "Open in editor" did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OpenInEditorResponse {
+    pub outcome: crate::OpenOutcome,
+    /// The editor it opened with (`code`, `zed`…), or `None` for the computer's default app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+    /// What was started, or, with opening turned off (`FLOW_DISABLE_OS_OPEN`), what would have
+    /// been: the program, then the path.
+    pub command: Vec<String>,
+}
+
 /// How taking a delivery back ended. Only `TakenBack` changed anything.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "outcome", rename_all = "snake_case")]

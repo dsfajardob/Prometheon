@@ -1571,7 +1571,7 @@ fn one_line(text: &str, max: usize) -> String {
 /// then what it did in words: its finished steps with their agents (latest round of each) and
 /// the folder's finished cards. Never an engine checkpoint or a hidden ref; the driver adds the
 /// trailers.
-pub(super) fn delivery_message(session: &Session, folder_id: &str) -> String {
+pub(crate) fn delivery_message(session: &Session, folder_id: &str) -> String {
     const MAX_LINES: usize = 40;
     let title = one_line(&session.title, 72);
     let mut message = if title.is_empty() {
@@ -1606,12 +1606,17 @@ pub(super) fn delivery_message(session: &Session, folder_id: &str) -> String {
         if lines.is_empty() {
             return;
         }
-        message.push_str(&format!("\n\n{heading}"));
+        message.push_str("\n\n");
+        message.push_str(heading);
         for line in lines.iter().take(MAX_LINES) {
-            message.push_str(&format!("\n- {line}"));
+            message.push_str("\n- ");
+            message.push_str(line);
         }
         if lines.len() > MAX_LINES {
-            message.push_str(&format!("\n- and {} more", lines.len() - MAX_LINES));
+            let more = lines.len() - MAX_LINES;
+            message.push_str("\n- and ");
+            message.push_str(&more.to_string());
+            message.push_str(" more");
         }
     };
     let steps = (steps.into_iter())
