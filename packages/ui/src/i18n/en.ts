@@ -2626,6 +2626,8 @@ export const en = {
   'assets.kind.binary': 'Binary',
   'assets.kind.code': 'Code',
   'assets.kind.data': 'Data',
+  'assets.kind.file': 'File',
+  'assets.kind.fileOfType': '{type} file',
   'assets.kind.font': 'Font',
   'assets.kind.image': 'Image',
   'assets.kind.log': 'Log',
