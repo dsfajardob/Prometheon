@@ -629,7 +629,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       data-testid="session-view-summary"
       className="mx-auto max-w-4xl space-y-8 px-6 pt-4 pb-12 text-foreground"
     >
-      <SummaryOutcome session={session} report={server?.report ?? null} platformClient={platformClient} failureShown={false} />
+      <SummaryOutcome session={session} report={server?.report ?? null} platformClient={platformClient} />
 
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1 text-xs text-muted-foreground">

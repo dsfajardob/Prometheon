@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DeliveryWaitInfo, FolderDeliveryStatus, LinkedFolder, OpenOutcome, OpenRequest, Project, Session, SessionSummaryReport, SessionViewProps } from '@prometheon/contracts';
+import type { DeliveryWaitInfo, FailureInfo, FolderDeliveryStatus, LinkedFolder, OpenOutcome, OpenRequest, Project, Session, SessionSummaryReport, SessionViewProps } from '@prometheon/contracts';
 import { Spec002ApiError, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { DeliveryActionResult } from '@prometheon/domain';
 import { makeCard, makeSession, makeTurn } from '@prometheon/domain/testing';
@@ -48,9 +48,9 @@ function setDelivery(folders: readonly FolderDeliveryStatus[] | null): void {
 type Open = (request: OpenRequest) => Promise<OpenOutcome>;
 const opened: Open = () => Promise.resolve({ outcome: 'opened' });
 
-function show(s: Session, options: { readonly report?: SessionSummaryReport | null; readonly open?: Open | null; readonly failureShown?: boolean } = {}): void {
+function show(s: Session, options: { readonly report?: SessionSummaryReport | null; readonly open?: Open | null } = {}): void {
   const open = options.open === undefined ? opened : options.open;
-  render(<SummaryOutcome session={s} report={options.report ?? null} platformClient={open === null ? null : { open }} failureShown={options.failureShown ?? false} />);
+  render(<SummaryOutcome session={s} report={options.report ?? null} platformClient={open === null ? null : { open }} />);
 }
 
 const stateText = (): string | null => screen.queryByTestId('summary-outcome-state')?.textContent ?? null;
@@ -103,9 +103,12 @@ describe('SummaryOutcome: the state in words (1440x900)', () => {
 
   it('draws no reason for a failure: nothing at all under the failure banner, the step alone without one', () => {
     const turns = [makeTurn({ id: 'trn_b', title: 'Build', status: 'Failed', activity: [{ id: 'a', text: 'harness node agent-build exited with status 1', timestamp_utc_ms: START }] })];
-    show(session({ status: 'Failed', turns }), { failureShown: true });
+    // The step's failure record is what the session's failure banner shows, with its reason and Try again.
+    const failure: FailureInfo = { kind: 'cli_exit', summary: 'The CLI exited with status 1.', retryable: true, at_utc_ms: START };
+    show(session({ status: 'Failed', turns: turns.map((turn) => ({ ...turn, failure })) }));
     expect(stateText()).toBeNull();
-    expect(screen.getByTestId('summary-outcome').textContent).not.toContain('exited');
+    expect(screen.getByTestId('summary-outcome').textContent).not.toContain('status 1');
+    expect(screen.queryByTestId('summary-deliver-now')).toBeNull();
     cleanup();
     show(session({ status: 'Failed', turns }));
     expect(stateText()).toBe('Failed at Build');
@@ -197,7 +200,7 @@ describe('SummaryOutcome: Deliver now', () => {
     expect(screen.queryByTestId('summary-deliver-now')).toBeNull();
     cleanup();
     setDelivery([waitingFor({ wait: 'you' })]);
-    show(session({ status: 'Failed' }), { failureShown: true });
+    show(session({ status: 'Failed' }));
     expect(screen.queryByTestId('summary-deliver-now')).toBeNull();
   });
 });

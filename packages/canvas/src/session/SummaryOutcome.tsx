@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
+import { sessionFailure } from '@prometheon/contracts';
 import type { FolderDeliveryStatus, LimitKind, LinkedFolder, Session, SessionSummaryReport, SessionTurn, TurnStatus } from '@prometheon/contracts';
 import { Spec002ApiError, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { PlatformApiClient } from '@prometheon/domain';
@@ -204,8 +205,6 @@ export interface SummaryOutcomeProps {
   readonly report: SessionSummaryReport | null;
   /** Opens a folder with the person's own apps; null where there is no daemon. */
   readonly platformClient: Pick<PlatformApiClient, 'open'> | null;
-  /** A failure banner already says the session failed. */
-  readonly failureShown: boolean;
 }
 
 const NONE: ReadonlySet<string> = new Set();
@@ -213,10 +212,11 @@ const NONE: ReadonlySet<string> = new Set();
 /**
  * The Summary's first block: the state in words, where the work is (each folder with `Open
  * folder`, the branch with a copy button, where it was delivered) and the one filled action,
- * `Deliver now`, while finished work waits to be delivered.
+ * `Deliver now`, while finished work waits to be delivered. A failure the session's failure
+ * banner announces (its record of a failed step, with Try again) is not said again here.
  */
 export function SummaryOutcome(props: SummaryOutcomeProps): ReactElement | null {
-  const { session, report, platformClient, failureShown } = props;
+  const { session, report, platformClient } = props;
   const { t } = useI18n();
   const projects = useProjectStore((s) => s.projects);
   const delivery = useSessionStore((s) => s.deliveries[session.id]);
@@ -243,7 +243,7 @@ export function SummaryOutcome(props: SummaryOutcomeProps): ReactElement | null 
     return (): void => { clearTimeout(timer); };
   }, [copied]);
 
-  const state = outcomeState(session, failureShown, t);
+  const state = outcomeState(session, sessionFailure(session) !== null, t);
   const due = deliveryDue(session, delivery?.folders ?? null);
   const busy = delivery?.busy === true;
   if (state === null && !due && folders.length === 0) return null;
