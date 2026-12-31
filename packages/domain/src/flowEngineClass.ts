@@ -47,6 +47,7 @@ import {
 import { validateFlowGraph } from './validation';
 import {
   detectLoopExecutionGroups,
+  ESTIMATED_NODE_CARD_HEIGHT,
   ESTIMATED_NODE_CARD_WIDTH,
   LOOP_PACKAGE_HEADER_HEIGHT,
   LOOP_PACKAGE_MIN_HEIGHT,
@@ -208,7 +209,8 @@ const INPUT_CARD_HEIGHT = 84;
 const LOOP_CARD_WIDTH = 240;
 const LOOP_CARD_HEIGHT = 112;
 const AGENT_CARD_WIDTH = 212;
-const AGENT_CARD_HEIGHT = 96;
+// The tallest agent card: with its footer (input chips, or while selected) it measures 117-118 px.
+const AGENT_CARD_HEIGHT = ESTIMATED_NODE_CARD_HEIGHT;
 const CARD_OVERLAP_TOLERANCE_PX = 16;
 const LAYOUT_GRID_PX = 20;
 const LAYOUT_START_X = 20;

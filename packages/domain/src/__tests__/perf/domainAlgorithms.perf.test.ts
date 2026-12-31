@@ -16,6 +16,7 @@ import type {
   StepId,
   ValidateFlowResponse,
 } from '@prometheon/contracts';
+import { ESTIMATED_NODE_CARD_HEIGHT } from '../../loopGroups';
 import {
   getNodeCardDimensions,
   hasNodeCardOverlap,
@@ -595,7 +596,7 @@ describe('P10-DOMAIN-ALGORITHMS: PERF-004 validation index & 2-witness stepLastN
 
 describe('P10-DOMAIN-ALGORITHMS: PERF-014 sweep-line overlap & turn container layout', () => {
   it('matches O(N^2) brute-force overlap oracle across 40 seeded random layouts and boundary tolerances', () => {
-    // Exact boundary cases around CARD_OVERLAP_TOLERANCE_PX = 16 (agent card width 212, height 96).
+    // Exact boundary cases around CARD_OVERLAP_TOLERANCE_PX = 16 (agent card width 212, height ESTIMATED_NODE_CARD_HEIGHT).
     const boundaryJustTouching = makeOverlapGraph([
       makeAgentNode('a', 'step_1', 100, 100),
       makeAgentNode('b', 'step_1', 100 + 212 - 16, 100),
@@ -610,10 +611,10 @@ describe('P10-DOMAIN-ALGORITHMS: PERF-014 sweep-line overlap & turn container la
     expect(hasNodeCardOverlap(boundaryOverlappingBy1px)).toBe(true);
     expect(hasNodeCardOverlap(boundaryOverlappingBy1px)).toBe(bruteForceNodeCardOverlap(boundaryOverlappingBy1px));
 
-    // Exact Y-axis boundary (height 96, tolerance 16).
+    // Exact Y-axis boundary (an agent card's height, tolerance 16).
     const boundaryYJustTouching = makeOverlapGraph([
       makeAgentNode('a', 'step_1', 100, 100),
-      makeAgentNode('b', 'step_1', 100, 100 + 96 - 16),
+      makeAgentNode('b', 'step_1', 100, 100 + ESTIMATED_NODE_CARD_HEIGHT - 16),
     ]);
     expect(hasNodeCardOverlap(boundaryYJustTouching)).toBe(false);
     expect(hasNodeCardOverlap(boundaryYJustTouching)).toBe(bruteForceNodeCardOverlap(boundaryYJustTouching));
