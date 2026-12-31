@@ -38,7 +38,8 @@ import type { LiveTalk, SettledTalk, TalkPeer } from './talk/TalkingLine';
 import { AgentRowFacts, formatAgentRowIds } from './graph/AgentRowFacts';
 import { agentRowFactsOf, canTalkNamesOf, multiAgentSentenceOf, stepOutputLabelOf, triesOf } from './graph/agentSnapshot';
 import type { AgentRowFactsData, MultiAgentSentence } from './graph/agentSnapshot';
-import { StepCardBack, stepCardBackFromTurn } from './graph/StepCardBack';
+import { STEP_CARD_MIN_HEIGHT, StepCardBack, stepCardBackFromTurn } from './graph/StepCardBack';
+import { stepPersonCue } from './graph/stepPersonCue';
 import type { StepBackTalkLine } from './graph/StepCardBack';
 import { agentRunTotalsOf } from './graph/agentRunTotals';
 import type { AgentRunTotals } from './graph/agentRunTotals';
@@ -314,6 +315,8 @@ export type GraphTurnNodeData = {
   readonly needsYou: boolean;
   /** YOLO decides this turn's gate by itself. */
   readonly autoGate?: boolean | undefined;
+  /** One of this turn's agents works now (its row says so, a work run of the turn runs, or it holds cards). */
+  readonly agentsRunning?: boolean | undefined;
   /** The session paused while this turn ran; it goes on when the session resumes. */
   readonly waitingToResume: boolean;
   /** Agents of this turn waiting for a place to run: how many wait before each, by agent key. */
@@ -380,7 +383,13 @@ export const GRAPH_ORIGIN_X = 160;
 export const GRAPH_ORIGIN_Y = 48;
 export const GRAPH_FIT_MIN_ZOOM = 0.3;
 export const GRAPH_FIT_MAX_ZOOM = 1.2;
-export const GRAPH_FIT_PADDING = 0.1;
+/**
+ * The room a fit leaves around the cards: a tenth of the canvas on three sides, and at the top
+ * enough to clear the floating HUD (its 12 px inset and 38 px height, plus a gap), so a fitted
+ * card's title and status never sit under the HUD on a short canvas (under a failure banner, or
+ * in a look with a tall header).
+ */
+export const GRAPH_FIT_PADDING: NonNullable<FitViewOptions['padding']> = { top: '60px', right: '10%', bottom: '10%', left: '10%' };
 
 const GRAPH_FIT_VIEW_OPTIONS: FitViewOptions = {
   padding: GRAPH_FIT_PADDING,
@@ -390,7 +399,7 @@ const GRAPH_FIT_VIEW_OPTIONS: FitViewOptions = {
 
 const TURNS_PER_ROW = 4;
 const HUD_BUTTON_CLASS =
-  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
+  'inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-muted-foreground';
 const HUD_ICON_BUTTON_CLASS =
   'inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 const SEGMENT_ACTIVE_CLASS =
@@ -868,9 +877,13 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       verdictAgentKeys,
     );
     // The well replaces the agents only while the step waits for the person (an open gate, or the
-    // step itself waiting at a gate YOLO does not decide); a step that has a gate and runs shows
-    // its agents, with the gate as one line under them.
-    const waitsForPerson = data.needsYou || (turn.human_gate && turn.status === 'WaitingForYou' && data.autoGate !== true);
+    // step itself waiting at a gate YOLO does not decide) and nothing in it runs; a step whose agent
+    // still works shows that agent, with the gate as one line under them (FINDINGS #20).
+    const personCue = stepPersonCue({
+      needsYou: data.needsYou, humanGate: turn.human_gate, status: turn.status,
+      autoGate: data.autoGate === true, agentsRunning: data.agentsRunning === true,
+    });
+    const waitsForPerson = personCue === 'waits';
     const renderedChipTargetsInTurn = new Set<string>();
 
     const isSharedAgentAppearance = (exec: TurnAgentExecution): boolean => {
@@ -912,6 +925,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       // In a failed step: the agent whose run failed says why; one that never ran says so.
       const failedAs = agentFailureState(turn, exec);
       const ownFailure = failedAs === 'failed' ? (exec.failure ?? null) : null;
+      // A step's only agent failed for the step's own reason: the card's reason line says it once.
+      const saidByStep = ownFailure !== null && turn.agents.length === 1 && turn.status === 'Failed' && turn.failure != null
+        && turn.failure.kind === ownFailure.kind && turn.failure.summary === ownFailure.summary;
       const facts = data.agentFacts?.[agentKey] ?? plainAgentFacts(exec, failedAs !== 'not_run');
       const inspectButton = agentInvocationId !== undefined && data.onInspectInvocation !== undefined ? (
         <button type="button" {...part('button', { variant: 'secondary', size: 'xs' })} data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} aria-pressed={inspectedInvocationId === agentInvocationId} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} className="inline-flex shrink-0 cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-4xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">{t('graph.inspect')}</button>
@@ -977,7 +993,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             testId={`graph-agent-facts-${turn.id}-${agentKey}`}
           />
           {ownFailure !== null ? (
-            <FailureReasonLine failure={ownFailure} testId={`graph-agent-reason-${turn.id}-${agentKey}`} className="mt-0.5 text-4xs" />
+            saidByStep ? null : <FailureReasonLine failure={ownFailure} testId={`graph-agent-reason-${turn.id}-${agentKey}`} className="mt-0.5 text-4xs" />
           ) : failedAs === 'not_run' ? (
             <span data-testid={`graph-agent-reason-${turn.id}-${agentKey}`} title={t('failure.agent.notRun')} className="mt-0.5 block truncate text-4xs text-current/70">
               {t('failure.agent.notRunLabel')}
@@ -1116,9 +1132,11 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           className="!h-2 !w-2 !border-status-accent/60 !bg-status-accent/40"
         />
         {/* The whole card turns over on its button; the handles stay outside both faces, and the
-            back takes the front's height, so nothing on the canvas moves. */}
+            back takes the front's height (at least the least step card height, so a one-agent
+            step's back has room), so nothing on the canvas moves. */}
         <FlipCard
           turned={turnedCards?.ids.has(turn.id) === true}
+          minHeight={STEP_CARD_MIN_HEIGHT}
           onTurnedChange={(next) => { turnedCards?.setTurned(turn.id, next); }}
           label={turn.title}
           faceClassName={`prometheon-node-card rounded-xl border p-3 text-card-foreground ${getTurnHeatBorder(turn, heatMode, heatRatio, highlighted)}`}
@@ -1242,12 +1260,17 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           </div>
         )}
         {/* A gate the step has but does not wait at yet follows its agents: one line. */}
-        {waitsForPerson ? null : data.autoGate === true ? (
+        {personCue === 'needs-line' ? (
+          <div data-testid={`graph-needs-you-note-${turn.id}`} className="mt-2 flex items-center gap-1.5 text-3xs text-status-warning">
+            <Icon name="user" aria-hidden="true" className="h-3 w-3 shrink-0" />
+            <span className="truncate">{t('palette.needsYou')}</span>
+          </div>
+        ) : personCue === 'auto-gate' ? (
           <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2 flex items-center gap-1.5 text-3xs text-status-warning">
             <Icon name="diamond" aria-hidden="true" className="h-3 w-3 shrink-0 fill-status-warning/25" />
             <span className="truncate">{t('graph.autoGate')}</span>
           </div>
-        ) : turn.human_gate ? (
+        ) : personCue === 'asks-line' ? (
           <div data-testid={`graph-gate-note-${turn.id}`} className="mt-2 flex items-center gap-1.5 text-3xs text-muted-foreground">
             <Icon name="user" aria-hidden="true" className="h-3 w-3 shrink-0" />
             <span className="truncate">{t('graph.asksYou')}</span>
@@ -2152,6 +2175,7 @@ export function buildSessionGraphTopology(params: {
       const names = canTalkNamesOf(session, turn, exec, agents ?? []);
       if (names.length > 0) canTalk[agentKey] = names;
     }
+    const activeCards = computeActiveCards(session, turn);
     nodes.push({
       id: turnNodeId,
       type: 'graph-turn',
@@ -2168,10 +2192,13 @@ export function buildSessionGraphTopology(params: {
         showTalkLines,
         needsYou: needsYouTurnIds.has(turn.id),
         autoGate: isAutoGate(turnGateKind(session, turn), yolo),
+        agentsRunning: turn.agents.some((exec) => exec.status === 'Running')
+          || running.some((r) => r.kind !== 'consult' && r.turnId === turn.id)
+          || activeCards !== undefined,
         waitingToResume: isWaitingToResume(session, turn),
         queueAhead: computeQueueAhead(session, turn, queued),
         offRoundAgentKeys: computeOffRoundAgentKeys(session, turn, choosingCards),
-        activeCards: computeActiveCards(session, turn),
+        activeCards,
         selectedAgentKey: activeAgentKeyForTurn,
         globalSelectedAgentKey,
         globalSelectedAgentName,
@@ -2647,6 +2674,9 @@ function SessionGraphCanvasInner(props: {
 
   const { t } = useI18n();
   const activeConsultEdgeIds = topology.edges.filter((e) => e.id.startsWith('talk-') && e.animated === true).map((e) => e.id).join(',');
+  // Talk lines to show or hide: a talk edge, or an agent with peers it may ask (its card's "Can talk").
+  const hasTalkLines = topology.edges.some((e) => e.id.startsWith('talk-'))
+    || topology.nodes.some((n) => n.type === 'graph-turn' && Object.keys(n.data.canTalk ?? {}).length > 0);
   const canvasRef = useRef<HTMLDivElement>(null);
   const fittedHeight = useFittedCanvasHeight(canvasRef);
   const nodesInitialized = useNodesInitialized();
@@ -2702,11 +2732,13 @@ function SessionGraphCanvasInner(props: {
         >
           {t('graph.follow')}
         </button>
+        {/* Tidy puts cards moved by hand back: with none moved it has nothing to do, and says so. */}
         <button
           type="button"
           {...part('button', { variant: 'ghost', size: 'xs' })}
           data-testid="session-graph-reset-layout"
-          title={t('graph.tidyTitle')}
+          disabled={customPositions.size === 0}
+          title={t(customPositions.size === 0 ? 'graph.tidyNothingMoved' : 'graph.tidyTitle')}
           onClick={handleResetLayout}
           className={HUD_BUTTON_CLASS}
         >
@@ -2811,13 +2843,16 @@ function SessionGraphCanvasInner(props: {
                   <option value="duration">{t('graph.heat.duration')}</option>
                 </select>
               </label>
+              {/* With no agent that may talk to another, hiding talk lines would hide nothing: said, not offered. */}
               <button
                 type="button"
                 {...part('button', { variant: 'ghost', size: 'sm', state: { pressed: !showTalkLines } })}
                 data-testid="graph-toggle-talk-lines"
                 aria-pressed={!showTalkLines}
+                disabled={showTalkLines && !hasTalkLines}
+                title={showTalkLines && !hasTalkLines ? t('graph.noTalkLines') : undefined}
                 onClick={onToggleTalkLines}
-                className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-popover-foreground"
               >
                 {t(showTalkLines ? 'flowGraph.toolbar.talkLinesHide' : 'flowGraph.toolbar.talkLinesShow')}
               </button>

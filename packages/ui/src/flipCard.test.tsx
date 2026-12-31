@@ -16,6 +16,7 @@ interface HarnessProps {
   readonly renderBack?: () => ReactElement;
   readonly onParentClick?: () => void;
   readonly onParentKey?: (key: string) => void;
+  readonly minHeight?: number;
 }
 
 const backAction = (): ReactElement => <button type="button">Back action</button>;
@@ -34,6 +35,7 @@ function Harness(props: HarnessProps): ReactElement {
           faceAttributes={{ 'data-part': 'node-card', 'data-selected': 'false' }}
           front={<button type="button">Front action</button>}
           renderBack={props.renderBack ?? backAction}
+          minHeight={props.minHeight}
         />
       </div>
     </div>
@@ -42,6 +44,11 @@ function Harness(props: HarnessProps): ReactElement {
 
 const face = (name: 'front' | 'back'): HTMLElement => screen.getByTestId(`flip-card-${name}`);
 const turnButton = (): HTMLElement => screen.getByTestId('flip-card-turn');
+const surface = (name: 'front' | 'back'): HTMLElement => {
+  const el = face(name).firstElementChild;
+  if (!(el instanceof HTMLElement)) throw new Error(`no ${name} surface`);
+  return el;
+};
 
 describe('FlipCard', () => {
   it('builds no back until it is turned, then hides the front from focus, pointers and readers', () => {
@@ -121,6 +128,21 @@ describe('FlipCard', () => {
     expect(screen.queryByText('Back action')).not.toBeNull();
     act(() => { vi.advanceTimersByTime(400); });
     expect(screen.queryByTestId('flip-card-back')).toBeNull();
+  });
+
+  it('gives a short card one least height on both faces, so its back has room and nothing moves on a turn (m6)', () => {
+    render(<Harness minHeight={216} />);
+    // The front's surface sets the card's height: at least the least height.
+    expect(surface('front').style.minHeight).toBe('216px');
+    fireEvent.click(turnButton());
+    // The back fills the same box (the root's), so the turn changes no size.
+    expect(face('back').className).toContain('absolute inset-0');
+    expect(surface('back').className).toContain('h-full');
+    expect(surface('front').style.minHeight).toBe('216px');
+    cleanup();
+    // Without one, the front keeps its own height.
+    render(<Harness />);
+    expect(surface('front').style.minHeight).toBe('');
   });
 
   it('draws a card that is turned from the start on its back, with no animation', () => {

@@ -2738,6 +2738,8 @@ export const en = {
   'graph.sentBack.one': ', sent back once',
   'graph.sentBack.other': ', sent back {n} times',
   'graph.tidyTitle': 'Reset layout',
+  'graph.tidyNothingMoved': 'No card was moved: each sits where the Graph put it',
+  'graph.noTalkLines': 'No agent in this session may talk with another, so there are no talk lines',
   'handover.allBoards': 'All boards',
   'handover.attempt': 'Attempt {n}',
   'handover.byAgent': 'Written by an agent',

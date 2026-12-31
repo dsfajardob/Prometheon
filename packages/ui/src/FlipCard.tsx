@@ -24,6 +24,11 @@ export interface FlipCardProps {
   /** The surface both faces wear (the card's border, fill and padding): what turns is the whole card. */
   readonly faceClassName?: string | undefined;
   readonly faceAttributes?: FlipCardFaceAttributes | undefined;
+  /**
+   * The least height of the card in px, on both faces: a short front still gives its back room,
+   * and the card keeps one height whichever face shows, so nothing around it moves on a turn.
+   */
+  readonly minHeight?: number | undefined;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
 }
@@ -60,13 +65,14 @@ function clipTopOf(el: HTMLElement): number {
  * mirrored. Reduced motion and `data-effects='reduced'` swap the faces at once.
  *
  * The hidden face is `visibility: hidden`, `inert` and `aria-hidden`. The root never changes
- * height: the back takes the front's height and scrolls inside (`nowheel nodrag`, for a graph).
+ * height: the back takes the front's height (at least `minHeight`) and scrolls inside
+ * (`nowheel nodrag`, for a graph).
  * The button sits outside both faces, in the lower right corner, so it never moves; it keeps its
  * clicks and keys to itself, so a node or a row around the card does not open or get selected.
  * Esc on a turned card turns it back. Controlled: the parent keeps which cards are turned.
  */
 export function FlipCard(props: FlipCardProps): ReactElement {
-  const { front, renderBack, turned, onTurnedChange, label, faceClassName, faceAttributes, className, testId = 'flip-card' } = props;
+  const { front, renderBack, turned, onTurnedChange, label, faceClassName, faceAttributes, minHeight, className, testId = 'flip-card' } = props;
   const { t } = useI18n();
   const buttonRef = useRef<HTMLButtonElement>(null);
   // Turned since this card was drawn: only then do the faces animate (a card drawn turned does not).
@@ -126,7 +132,7 @@ export function FlipCard(props: FlipCardProps): ReactElement {
       className={cn('prometheon-flip-card relative', className)}
     >
       <div data-flip-face="front" data-testid={`${testId}-front`} aria-hidden={turned ? true : undefined} inert={turned}>
-        <div {...faceAttributes} className={faceClassName}>
+        <div {...faceAttributes} className={faceClassName} style={minHeight === undefined ? undefined : { minHeight }}>
           {front}
           {gutter}
         </div>

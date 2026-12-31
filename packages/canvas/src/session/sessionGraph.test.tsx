@@ -47,6 +47,7 @@ import {
   makeTurn,
 } from '@prometheon/domain/testing';
 import { BoardView, lastMoveAddsSomething, moveReasonWords } from './BoardView';
+import { STEP_CARD_MIN_HEIGHT } from './graph/StepCardBack';
 import {
   GRAPH_CANVAS_MAX_HEIGHT,
   GRAPH_CANVAS_MIN_HEIGHT,
@@ -517,7 +518,9 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
 
     const tidyBtn = screen.getByTestId('session-graph-reset-layout');
     expect(tidyBtn.textContent).toContain('Tidy');
-    fireEvent.click(tidyBtn);
+    // No card moved by hand yet: Tidy has nothing to put back, and says why instead of doing nothing.
+    expect(tidyBtn.hasAttribute('disabled')).toBe(true);
+    expect(tidyBtn.getAttribute('title')).toBe('No card was moved: each sits where the Graph put it');
     fireEvent.click(screen.getByTestId('session-graph-fit'));
 
     // Graph | List toggle
@@ -1797,13 +1800,14 @@ describe('a step with a gate follows its agents (UIFIX-TURN, finding #20, 1440x9
     useSessionStore.getState().reset();
   });
 
-  const planning = (status: 'Running' | 'WaitingForYou' | 'Pending'): Session => makeSession({
+  const planning = (status: 'Running' | 'WaitingForYou' | 'Pending', agentStatus?: 'Running'): Session => makeSession({
     id: 'ses_gated_graph', status: 'Running',
     turns: [
       makeTurn({ id: 'trn_spec', session_id: 'ses_gated_graph', order_index: 0, title: '1 Spec', status: 'Done', agents: [makeExec({ agent_id: 'agt_arch', agent_name: 'Architect' })] }),
       makeTurn({
         id: 'trn_plan', session_id: 'ses_gated_graph', order_index: 1, title: '2 Planning', human_gate: true, status,
-        agents: [makeExec({ agent_id: 'agt_pm', agent_name: 'PM', status: status === 'Pending' ? 'Pending' : 'Running' })],
+        // As the daemon does: a step waiting at its gate moves its agents to waiting too.
+        agents: [makeExec({ agent_id: 'agt_pm', agent_name: 'PM', status: agentStatus ?? (status === 'Running' ? 'Running' : status) })],
       }),
     ],
   });
@@ -1832,11 +1836,59 @@ describe('a step with a gate follows its agents (UIFIX-TURN, finding #20, 1440x9
     expect(screen.getByTestId('graph-turn-status-trn_plan').getAttribute('data-shape')).toBe('blocked');
     cleanup();
 
+    // Waiting at its gate while its agent still works: the agent stays, and "Waits for you" is not said.
+    render(graph(planning('WaitingForYou', 'Running')));
+    expect(screen.getByTestId('graph-turn-agent-trn_plan-agt_pm').textContent).toContain('PM');
+    expect(screen.queryByTestId('graph-gate-trn_plan')).toBeNull();
+    expect(screen.getByTestId('graph-gate-note-trn_plan').textContent).toBe('Asks you at this step');
+    cleanup();
+
     // An open gate on a step not yet started: Needs you.
     useSessionStore.setState({ gates: [{ gate_id: 'gate_p', session_id: 'ses_gated_graph', kind: 'pre_turn_wait_for_me', version: 1, prompt: 'Planning waits for you', turn_id: 'trn_plan', card_id: null, opened_at_utc_ms: 1 }] });
-    render(graph(planning('Pending')));
+    const pending = render(graph(planning('Pending')));
     expect(screen.getByTestId('graph-gate-trn_plan').textContent).toContain('Needs you');
     expect(screen.queryByTestId('graph-gate-note-trn_plan')).toBeNull();
+    pending.unmount();
+
+    // The same open gate while the step's agent runs (FINDINGS #20): the agent, then one line.
+    render(graph(planning('Running')));
+    expect(screen.getByTestId('graph-turn-agent-trn_plan-agt_pm').textContent).toContain('PM');
+    expect(screen.queryByTestId('graph-gate-trn_plan')).toBeNull();
+    expect(screen.getByTestId('graph-needs-you-note-trn_plan').textContent).toBe('Needs you');
+  });
+});
+
+describe('a failed step says its reason once (SWEEP5, 1440x900)', () => {
+  afterEach(() => {
+    cleanup();
+    useSessionStore.getState().reset();
+  });
+
+  it('leaves out the lone agent\'s line when it is the step\'s own reason, and keeps it where it names who failed', () => {
+    const failure = { kind: 'cli_exit', summary: 'The CLI exited with status 1.', retryable: true, at_utc_ms: 5 } as const;
+    const session = makeSession({
+      id: 'ses_failed_once', status: 'Failed',
+      turns: [
+        makeTurn({ id: 'trn_one', session_id: 'ses_failed_once', order_index: 0, title: 'Write', status: 'Failed', failure, agents: [makeExec({ agent_id: 'agt_w', agent_name: 'Writer', status: 'Failed', failure })] }),
+        makeTurn({
+          id: 'trn_two', session_id: 'ses_failed_once', order_index: 1, title: 'Build', status: 'Failed', failure,
+          agents: [makeExec({ agent_id: 'agt_a', agent_name: 'Coder', status: 'Failed', failure }), makeExec({ agent_id: 'agt_b', agent_name: 'Tester', status: 'Done' })],
+        }),
+      ],
+    });
+    render(<SessionGraphView session={session} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    expect(screen.getByTestId('graph-turn-reason-trn_one').textContent).toContain('The CLI exited with status 1.');
+    expect(screen.queryByTestId('graph-agent-reason-trn_one-agt_w')).toBeNull();
+    // Two agents: the row of the one that failed still says why.
+    expect(screen.getByTestId('graph-agent-reason-trn_two-agt_a').textContent).toContain('The CLI exited with status 1.');
+  });
+
+  it('says there are no talk lines instead of offering to hide them when no agent may talk', () => {
+    render(<SessionGraphView session={makeSession({ id: 'ses_quiet', turns: [makeTurn({ id: 'trn_q', session_id: 'ses_quiet', order_index: 0, title: 'Write', agents: [makeExec({ agent_id: 'agt_w', agent_name: 'Writer' })] })] })} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('session-graph-view-options'));
+    const toggle = screen.getByTestId('graph-toggle-talk-lines');
+    expect(toggle.hasAttribute('disabled')).toBe(true);
+    expect(toggle.getAttribute('title')).toBe('No agent in this session may talk with another, so there are no talk lines');
   });
 });
 
@@ -1972,8 +2024,12 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
     const handles = (): number => root.querySelectorAll(':scope > .react-flow__handle').length;
     expect(handles()).toBe(6);
     expect(screen.queryByTestId('graph-back-trn_spec')).toBeNull();
+    // A short card keeps the least step card height on its front, which its back fills (m6).
+    const frontSurface = screen.getByTestId('graph-card-trn_spec-front').firstElementChild;
+    expect(frontSurface instanceof HTMLElement ? frontSurface.style.minHeight : null).toBe(`${String(STEP_CARD_MIN_HEIGHT)}px`);
 
     fireEvent.click(screen.getByTestId('graph-card-trn_spec-turn'));
+    expect(screen.getByTestId('graph-card-trn_spec-back').className).toContain('absolute inset-0');
     expect(onSelectTurn).not.toHaveBeenCalled();
     expect(screen.getByTestId('graph-card-trn_spec').getAttribute('data-turned')).toBe('true');
     // The back says, per agent, what the front's row says: its CLI, model and effort, and its tries.

@@ -17,6 +17,13 @@ import { formatDurationCompact, formatTokensCompact, formatTurnOutputExpectation
 // back of a `FlipCard`, which builds it only while the card is turned, so it starts no read of
 // its own until a sub-agents line is opened.
 
+/**
+ * The least height of a step card, on both faces (px, layout units): room on the back of a
+ * one-agent step for that agent with its sub-agents and one output with its summary, measured in
+ * all 16 looks (WAVE4-REVIEW m6). A taller front sets its own height, and the back scrolls in it.
+ */
+export const STEP_CARD_MIN_HEIGHT = 192;
+
 /** One agent of the step, as the back draws it. */
 export interface StepBackAgent {
   /** Unique in the step (the Graph's agent key). */

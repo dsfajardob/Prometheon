@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { FlipCard, StatusIndicator, part } from '@prometheon/ui';
-import { StepCardBack } from '../../session/graph/StepCardBack';
+import { STEP_CARD_MIN_HEIGHT, StepCardBack } from '../../session/graph/StepCardBack';
 import type { StepCardBackProps } from '../../session/graph/StepCardBack';
 import type { SpecimenEntry } from '../specimenContext';
 
@@ -60,6 +60,7 @@ function SpecimenFlipCard(props: { readonly initiallyTurned: boolean; readonly t
       onTurnedChange={setTurned}
       label={BACK.title}
       faceClassName={SURFACE}
+      minHeight={STEP_CARD_MIN_HEIGHT}
       testId={props.testId}
       className="w-[336px] max-w-full"
       front={<StepCardFront />}
