@@ -881,10 +881,20 @@ impl V<'_> {
                 {
                     self.err_node("model_of_other_cli", reason, n);
                 }
-                // The effort asked for, before the run drops one its model does not take.
+                // The effort asked for, before the run drops one its model does not take. One
+                // asked before a layer changed the CLI was the other CLI's: the run leaves it
+                // out and the new CLI's own default applies, so it refuses nothing.
+                let (mut cli, mut cli_changed_at) = (provider, OverrideLayer::Agent);
+                for (layer, ov) in &layers {
+                    if let Some(p) = ov.provider.as_ref().filter(|p| *p != cli) {
+                        (cli, cli_changed_at) = (p, *layer);
+                    }
+                }
                 let asked_effort = (layers.iter().rev())
-                    .find_map(|(_, ov)| ov.effort.as_ref())
-                    .or(effort.as_ref())
+                    .find_map(|(layer, ov)| ov.effort.as_ref().map(|e| (*layer, e)))
+                    .or_else(|| effort.as_ref().map(|e| (OverrideLayer::Agent, e)))
+                    .filter(|(layer, _)| *layer >= cli_changed_at)
+                    .map(|(_, e)| e)
                     .filter(|e| !e.as_str().trim().is_empty());
                 // An empty model (`None`) means "use the CLI's own live default model".
                 if let Some(mid) = res.model.as_deref()
