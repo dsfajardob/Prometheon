@@ -913,7 +913,7 @@ async fn antigravity_run_refused_a_permission_fails_and_is_told_to_leave_git_alo
     let args = std::fs::read_to_string(&seen)?;
     assert!(!args.contains("--settings"), "{args}");
     assert!(
-        args.contains("do not run git or open `.git`; just edit the files"),
+        args.contains("do not run git or open `.git`, even where the instructions below ask"),
         "{args}"
     );
     Ok(())
