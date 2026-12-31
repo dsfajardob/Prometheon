@@ -1739,6 +1739,29 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);
   });
 
+  it('keeps a run\'s sub-agent badge from its end until its record counts them: no blink', () => {
+    const session = makeLiveSession();
+    const record: InvocationRecord = {
+      id: 'inv_arch', run_id: 'run_live', node_id: 'agt_arch', agent_id: 'agt_arch', iteration: 1, is_demo: false, succeeded: true,
+      started_at_utc_ms: 1, duration_ms: 1_000, input_tokens: 9, output_tokens: 1, incomplete_metrics: false, turn_id: 'trn_live', sub_agent_count: 2,
+    };
+    const Graph = (p: { readonly invocations: readonly InvocationRecord[] }): ReactElement => (
+      <SessionGraphView session={session} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} invocations={p.invocations} />
+    );
+    const view = render(<Graph invocations={[]} />);
+    const count = (): string | null => screen.queryByTestId('graph-inside-trn_live-agt_arch-open-count')?.textContent ?? null;
+    act(() => { sessionSocket().open(); });
+    send(started(1, 'inv_arch', 'agt_arch'));
+    act(() => { useRunTelemetryStore.setState({ liveInsideByInvocationId: { inv_arch: { active_subagents: 2, total_subagents: 2, working: [] } } }); });
+    expect(count()).toBe('2 sub-agents · 2 running');
+    // Its end drops the live count before the record comes: the last count stays, none at work.
+    send(durable(2, 'inv_arch', { type: 'invocation_finished', run_id: 'run_live', node_id: 'agt_arch', succeeded: true, duration_ms: 1_000 }));
+    expect(useRunTelemetryStore.getState().liveInsideByInvocationId['inv_arch']).toBeUndefined();
+    expect(count()).toBe('2 sub-agents');
+    view.rerender(<Graph invocations={[record]} />);
+    expect(count()).toBe('2 sub-agents');
+  });
+
   it('writes the card code once on a node: the live badge leaves it out when the node\'s card chip shows that card', () => {
     const flow: FlowConfigFile = {
       schema_version: 1, flow_id: 'flw_live', name: 'Live', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
