@@ -126,7 +126,8 @@ describe('worker questions on the session screen', () => {
       answers: [{ question_id: 'qst_1', mode: 'choice', answer: 'Right' }, { question_id: 'qst_2', mode: 'free_text', answer: 'Use Postgres' }],
       ask_more: true,
     });
-    expect(screen.getByTestId('session-questions-banner').textContent).toContain('1 question waits for your answer');
+    // The card question still waits: the header's chip is the one announcement of it.
+    expect(screen.getByTestId('session-answer-chip').textContent).toBe('Answer 1 question');
   });
 
   it('moves the focus to the next question after a send, and You decide the rest names the turn own questions', async () => {
@@ -192,19 +193,25 @@ describe('worker questions on the session screen', () => {
     expect(panel().querySelector('b, i, a')).toBeNull();
   });
 
-  it('counts the waiting questions in one line and jumps to the first, a turn one then a card one', async () => {
-    harness([q('qst_1', { turn_id: 'trn_2' }), ON_CARD], 'summary');
-    const banner = await screen.findByTestId('session-questions-banner');
-    expect(banner.textContent).toContain('2 questions wait for your answer');
-    expect(within(banner).getByText('2 questions wait for your answer').className).toContain('tabular-nums');
-    fireEvent.click(screen.getByTestId('session-questions-go-first'));
-    await waitFor(() => { expect(block('qst_1').contains(document.activeElement)).toBe(true); });
+  it('counts the waiting questions in one header chip that jumps to the first, a turn one then a card one', async () => {
+    harness([q('qst_1', { turn_id: 'trn_2' }), ON_CARD], 'usage');
+    const chip = await screen.findByTestId('session-answer-chip');
+    expect(chip.textContent).toBe('Answer 2 questions');
+    expect(chip.className).toContain('tabular-nums');
+    expect(chip.getAttribute('data-part')).toBe('chip');
+    // Away from the question the chip is the one announcement: no banner, no "waits" line.
+    expect(screen.queryByTestId('session-questions-banner')).toBeNull();
+    expect(document.body.textContent).not.toMatch(/questions? waits?/);
+    fireEvent.click(chip);
+    // The chip lands on the Turn view with the first choice of the first question focused.
+    await waitFor(() => { expect(document.activeElement).toBe(within(block('qst_1')).getAllByRole('radio')[0]); });
     expect(screen.getByTestId('session-tab-turn').getAttribute('aria-current')).toBe('page');
     expect(within(screen.getByTestId('session-view-turn')).getByRole('heading', { name: 'Build' })).toBeTruthy();
+    expect(document.body.textContent?.match(/questions? waits? for your answer/g)).toHaveLength(1);
     choose('qst_1', /^Right/);
     fireEvent.click(screen.getByTestId('answer-send'));
-    await waitFor(() => { expect(banner.textContent).toContain('1 question waits for your answer'); });
-    fireEvent.click(screen.getByTestId('session-questions-go-first'));
+    await waitFor(() => { expect(chip.textContent).toBe('Answer 1 question'); });
+    fireEvent.click(chip);
     await waitFor(() => { expect(block('qst_3').contains(document.activeElement)).toBe(true); });
     expect(screen.getByTestId('session-tab-board').getAttribute('aria-current')).toBe('page');
     expect(screen.getByTestId('card-diff-drawer')).toBeTruthy();

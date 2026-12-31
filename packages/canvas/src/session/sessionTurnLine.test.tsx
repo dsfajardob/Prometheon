@@ -67,7 +67,7 @@ describe('Session turn line (1440x900)', () => {
     }
   });
 
-  it('shows the server progress, facts and gate action, and Back to live returns to the live turn', async () => {
+  it('shows the server progress, the facts on hover and a quiet gate action, and Back to live returns to the live turn', async () => {
     const client = { getTurnLine: vi.fn(() => Promise.resolve(lineOf())) };
     const onSelectTurn = vi.fn();
     const onOpenGate = vi.fn();
@@ -76,7 +76,14 @@ describe('Session turn line (1440x900)', () => {
       expect(screen.getByTestId('turn-line-progress-trn_b2').getAttribute('data-progress')).toBe('2/5');
     });
     expect(client.getTurnLine).toHaveBeenCalledWith('ses_t');
+    // The figures are no caption under the circle: they show in its hover card and stay in its name for a screen reader.
     expect(screen.getByTestId('turn-line-facts-trn_b2').textContent).toContain('5 cards');
+    expect(screen.getByTestId('turn-line-facts-trn_b2').className).toBe('sr-only');
+    expect(screen.queryByTestId('turn-line-facts-tip-trn_b2')).toBeNull();
+    fireEvent.mouseEnter(screen.getByTestId('turn-line-node-trn_b2'));
+    expect(screen.getByTestId('turn-line-facts-tip-trn_b2').textContent).toContain('5 cards');
+    // The gate's button is not filled: the one filled action is where the decision is made.
+    expect(screen.getByTestId('turn-line-gate-action').getAttribute('data-variant')).toBe('secondary');
     fireEvent.click(screen.getByTestId('turn-line-gate-action'));
     expect(onOpenGate).toHaveBeenCalledWith('trn_b2');
     fireEvent.click(screen.getByTestId('turn-line-back-to-live'));
