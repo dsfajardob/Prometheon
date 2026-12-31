@@ -1,19 +1,30 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ReactElement } from 'react';
-import type { ReplayFrame, SessionTimelineResponse, SessionViewProps, SubRunRecord } from '@prometheon/contracts';
-import { createSpec003ApiClient, replayStateAt, useSessionStore } from '@prometheon/domain';
-import { makeCard, makeSession } from '@prometheon/domain/testing';
-import { ReplayView } from './ReplayView';
+import type { FlowConfigFile, ReplayFrame, SessionTimelineResponse, SessionViewProps, SubRunRecord } from '@prometheon/contracts';
+import { COORDINATOR_NODE_ID, createSpec003ApiClient, replayStateAt, useSessionStore } from '@prometheon/domain';
+import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { ReplayView, replayOutputWords } from './ReplayView';
 import {
-  formatLeftRunning, formatMoreProcesses, formatProcessKind, formatStartedSubAgents, formatSubAgentTokens, formatSubRunMode, formatSubRunStartedBy, formatSubRunTitle,
+  formatClockTime, formatLeftRunning, formatMoreProcesses, formatProcessKind, formatStartedSubAgents, formatSubAgentTokens, formatSubRunMode, formatSubRunStartedBy,
+  formatSubRunTitle, setDateTimeFormat, timeAxisTicks,
 } from './sessionFormatters';
 import { SessionInvocationContext } from './SessionWorkspace';
 import { TimelineView } from './TimelineView';
 
 const FORBIDDEN_TOKEN_RE = /\b(?:bg|text|border|ring)-(?:zinc|slate|gray|neutral|black|white)-|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
 const T0 = 1_760_000_000_000;
-const session = makeSession({ id: 'ses_tl', created_at_utc_ms: T0, updated_at_utc_ms: T0 + 10_000, cards: [makeCard({ id: 'crd_1', code: 'C-1', session_id: 'ses_tl' })] });
+/** The flow a session launched: a node is named by its label, in its step. */
+const flowOf = (agents: FlowConfigFile['agents']): FlowConfigFile => ({
+  schema_version: 1, flow_id: 'flw_one', name: 'One', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+  start_node: { node_id: 'node-start', label: 'Start', position: { x: 0, y: 0 } }, end_node: { node_id: 'node-end', label: 'End', position: { x: 1, y: 0 } },
+  turns: [{ id: 'step_1', order_index: 1, title: 'Build', description: '' }],
+  inputs: [], loops: [], connections: [], agents,
+});
+const session = makeSession({
+  id: 'ses_tl', created_at_utc_ms: T0, updated_at_utc_ms: T0 + 10_000, cards: [makeCard({ id: 'crd_1', code: 'C-1', session_id: 'ses_tl' })],
+  launch_snapshot: { flow: flowOf([{ node_id: 'node_dev', label: 'Developer', turn_id: 'step_1', position: { x: 0, y: 0 } }]), skipped_step_ids: [], launched_at_utc_ms: T0 },
+});
 
 const TIMELINE: SessionTimelineResponse = {
   lanes: [
@@ -127,7 +138,7 @@ describe('Timeline and Replay (1440x900)', () => {
 
     await waitFor(() => { expect(screen.getByTestId('replay-node-node_dev').getAttribute('data-status')).toBe('Succeeded'); });
     expect(screen.getByTestId('replay-card-crd_1').getAttribute('data-column')).toBe('ToTest');
-    expect(screen.getByTestId('replay-value-4').textContent).toBe('code: 3 files');
+    expect(screen.getByTestId('replay-value-4').textContent).toBe('Developer · code: 3 files');
     // Zero executions: the replay only reads; nothing was sent to the daemon besides reads.
     expect(fetchMock.mock.calls.filter(([, init]) => (init?.method ?? 'GET') !== 'GET')).toEqual([]);
   });
@@ -174,6 +185,140 @@ describe('Timeline and Replay (1440x900)', () => {
   it('keeps every node, card and value of the frames up to a moment', () => {
     const at = replayStateAt(FRAMES, T0 + 5_000);
     expect([at.shown, at.nodes.get('node_dev'), at.cards.get('crd_1'), at.values.length, at.roundLines.length]).toEqual([3, 'Running', 'ToTest', 0, 1]);
+  });
+
+  it('labels the time axis at round moments, never twice the same, with seconds only for a short session', () => {
+    setDateTimeFormat({ hourCycle: 'h24', dateStyle: 'month_day_year' });
+    const labels = (from: number, to: number): readonly string[] => timeAxisTicks(from, to).map((tick) => tick.label);
+    // A 17 s session: every 5 s, with seconds.
+    const short = timeAxisTicks(Date.UTC(2026, 11, 30, 19, 0, 41), Date.UTC(2026, 11, 30, 19, 0, 58));
+    expect(short.map((tick) => tick.label)).toEqual(['19:00:45', '19:00:50', '19:00:55'].map((at) => formatClockTime(Date.parse(`2026-12-30T${at}Z`))));
+    // An hour: no seconds; several days: the day on every label.
+    expect(labels(T0, T0 + 3_600_000).every((label) => !/\d+:\d+:\d+/u.test(label))).toBe(true);
+    expect(labels(T0, T0 + 3 * 86_400_000).every((label) => /[A-Z][a-z]+ \d+/u.test(label))).toBe(true);
+    for (const span of [700, 17_000, 59_000, 61_000, 119_000, 3_599_000, 7_200_000, 86_399_000, 90_000_000, 3 * 86_400_000, 40 * 86_400_000, 800 * 86_400_000]) {
+      const ticks = timeAxisTicks(T0 + 123, T0 + 123 + span);
+      expect(ticks.length).toBeLessThanOrEqual(7);
+      expect(new Set(ticks.map((tick) => tick.label)).size).toBe(ticks.length);
+      expect(ticks.every((tick) => tick.atMs >= T0 + 123 && tick.atMs <= T0 + 123 + span)).toBe(true);
+    }
+    expect(timeAxisTicks(T0, T0)).toEqual([]);
+  });
+
+  it('lists in the legend only the kinds on screen, none for one kind, and keeps a short run in sight', async () => {
+    installClient();
+    render(<TimelineView {...viewProps} />);
+    await screen.findByTestId('timeline-arrow-th_1');
+    const legend = screen.getByTestId('timeline-legend');
+    expect(within(legend).getAllByTestId(/^timeline-legend-/u).map((item) => item.getAttribute('data-testid'))).toEqual(
+      ['timeline-legend-Work', 'timeline-legend-QuestionAnswer', 'timeline-legend-GateWait'],
+    );
+    const ticks = screen.getAllByTestId('timeline-tick').map((tick) => tick.textContent);
+    expect(new Set(ticks).size).toBe(ticks.length);
+    // 500 ms on a 10 s axis: true to its length, and never under 6 px.
+    const answer = screen.getByTestId('timeline-span-Tester:0');
+    expect([answer.style.width, answer.style.minWidth]).toEqual(['5.00%', '6px']);
+
+    cleanup();
+    useSessionStore.setState({
+      client: { ...createSpec003ApiClient('http://daemon.test'), getSessionTimeline: vi.fn(() => Promise.resolve({ ...TIMELINE, lanes: TIMELINE.lanes.slice(0, 1), arrows: [] })) },
+    });
+    render(<TimelineView {...viewProps} />);
+    await screen.findByTestId('timeline-span-Developer:0');
+    expect(screen.queryByTestId('timeline-legend')).toBeNull();
+  });
+
+  it('draws one line per agent: a node label and the agent it runs are the same line', async () => {
+    const flow = flowOf([{ node_id: 'agent-worker', label: 'Worker Agent', agent_id: 'agt_claude', turn_id: 'step_1', position: { x: 0, y: 0 } }]);
+    const ran = makeSession({
+      ...session,
+      launch_snapshot: { flow, skipped_step_ids: [], launched_at_utc_ms: T0 },
+      turns: [makeTurn({ step_id: 'step_1', agents: [makeExec({ agent_id: 'agt_claude', agent_name: 'Claude Code' }), makeExec({ agent_id: 'agt_rev', agent_name: 'Reviewer' })] })],
+    });
+    const lanes: SessionTimelineResponse = {
+      ...TIMELINE,
+      arrows: [{ thread_id: 'th_o', from_lane: 'Worker Agent', to_lane: COORDINATOR_NODE_ID, asked_at_utc_ms: T0 + 2_000, answered_at_utc_ms: T0 + 2_200, preview: 'Which colour?' }],
+      lanes: [
+        { name: 'Worker Agent', spans: [{ kind: 'Work', label: 'Run', start_utc_ms: T0 + 1_000, end_utc_ms: T0 + 4_000, open: false }] },
+        { name: COORDINATOR_NODE_ID, spans: [{ kind: 'QuestionAnswer', label: 'Answered', start_utc_ms: T0 + 2_000, end_utc_ms: T0 + 2_200, open: false }] },
+      ],
+    };
+    useSessionStore.setState({ client: { ...createSpec003ApiClient('http://daemon.test'), getSessionTimeline: vi.fn(() => Promise.resolve(lanes)) } });
+    render(<TimelineView {...viewProps} session={ran} />);
+    await screen.findByTestId('timeline-span-Worker Agent:0');
+    const rows = within(screen.getByTestId('timeline-table')).getAllByRole('rowheader').map((th) => th.textContent);
+    // The orchestrator's runs carry an engine id; its lane is named in words.
+    expect(rows).toEqual(['Worker Agent', 'Orchestrator']);
+    expect(screen.queryByText('Claude Code')).toBeNull();
+    expect(screen.getByTestId('timeline-arrow-th_o').getAttribute('aria-label')).toBe('Worker Agent asked Orchestrator: Which colour?');
+    expect(screen.getByTestId('session-view-timeline').textContent).not.toContain(COORDINATOR_NODE_ID);
+    // An agent that has not worked yet keeps its empty line.
+    expect(screen.getByText('Reviewer')).toBeTruthy();
+  });
+
+  it('names the agents and words their outputs: no engine id and no raw data in the replay', async () => {
+    const painted = makeSession({
+      ...session,
+      launch_snapshot: { flow: flowOf([{ node_id: 'agent-paint', label: 'Pixel Painter', turn_id: 'step_1', position: { x: 0, y: 0 } }]), skipped_step_ids: [], launched_at_utc_ms: T0 },
+    });
+    const frames = [
+      frame(1, 0, { node_id: 'node-start', node_status: 'Succeeded' }),
+      frame(2, 0, { kind: 'ValueEmitted', node_id: 'node-start', label: 'start' }),
+      frame(3, 1, { node_id: 'entry__agent-paint__workspace', node_status: 'Succeeded' }),
+      frame(4, 1, { kind: 'ValueEmitted', node_id: 'entry__agent-paint__workspace', label: 'workspace' }),
+      frame(5, 2, { node_id: 'agent-paint', node_status: 'Succeeded' }),
+      frame(6, 3, { kind: 'ValueEmitted', node_id: 'agent-paint', label: 'Painted the launch banner.\nIn orange.' }),
+      frame(7, 4, { kind: 'ValueEmitted', node_id: 'agent-paint', label: '{"deliverable":"agent-output.md","effort":null,"is_error":false,"model":"fake-1","res' }),
+    ];
+    useSessionStore.setState({ client: { ...createSpec003ApiClient('http://daemon.test'), getSessionReplay: vi.fn(() => Promise.resolve({ frames })) } });
+    render(<ReplayView {...viewProps} session={painted} />);
+    const stored = await screen.findByTestId('replay-stored');
+    expect(within(stored).getByRole('heading', { name: /Agents/u })).toBeTruthy();
+    expect(screen.getByTestId('replay-node-agent-paint').textContent).toBe('Pixel PainterBuild');
+    expect([screen.queryByTestId('replay-node-node-start'), screen.queryByTestId('replay-node-entry__agent-paint__workspace')]).toEqual([null, null]);
+    expect([screen.getByTestId('replay-value-7').textContent, screen.getByTestId('replay-value-6').textContent]).toEqual(['Pixel Painter · Data', 'Pixel Painter · Painted the launch banner.']);
+    const text = stored.textContent;
+    expect([/node-|entry__/u.test(text), [...stored.querySelectorAll('li')].some((li) => /^\s*\{/u.test(li.textContent))]).toEqual([false, false]);
+    // One list of agents on the page: the record's list is for a replay without stored frames.
+    expect(screen.queryByTestId('replay-agents-record')).toBeNull();
+  });
+
+  it('words an output by its text, its summary field or what it holds', () => {
+    expect([
+      replayOutputWords('  First line\nsecond'),
+      replayOutputWords('{"summary":"Made the page","n":1}'),
+      replayOutputWords('{"a":1,"b":2,"c":3}'),
+      replayOutputWords('{"only":true}'),
+      replayOutputWords('{"deliverable":"agent-output.md","effort":null,"is_error":false,"mo'),
+      replayOutputWords('{"model":"m","result":"Painted \\"it\\" well","usage":{"inp'),
+      replayOutputWords('[1,2]'),
+      replayOutputWords('workspace'),
+      replayOutputWords('skipped'),
+    ]).toEqual(['First line', 'Made the page', 'Data · 3 fields', 'Data · 1 field', 'Data', 'Painted "it" well', 'List · 2 items', 'Its work in the project folder', 'Skipped']);
+  });
+
+  it('plays and pauses with Space only while the focus is in the replay and not on a control', async () => {
+    installClient();
+    render(<ReplayView {...viewProps} />);
+    await screen.findByTestId('replay-stored');
+    const view = screen.getByTestId('session-view-replay');
+    const toggle = screen.getByTestId('replay-play-toggle');
+    const playing = (): boolean => toggle.textContent.includes('Pause');
+    vi.useFakeTimers();
+    // Outside the replay nothing happens.
+    fireEvent.keyDown(document.body, { key: ' ' });
+    expect(playing()).toBe(false);
+    view.focus();
+    fireEvent.keyDown(view, { key: ' ' });
+    expect(playing()).toBe(true);
+    fireEvent.keyDown(screen.getByTestId('replay-stored'), { key: ' ' });
+    expect(playing()).toBe(false);
+    // On a button or a field Space keeps its own meaning.
+    fireEvent.keyDown(toggle, { key: ' ' });
+    fireEvent.keyDown(screen.getByTestId('replay-scrubber'), { key: ' ' });
+    fireEvent.keyDown(view, { key: ' ', ctrlKey: true });
+    expect(playing()).toBe(false);
+    vi.useRealTimers();
   });
 
   it('words the sub-agent and process codes in English', () => {

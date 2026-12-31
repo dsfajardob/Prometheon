@@ -1,12 +1,12 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { ReactElement } from 'react';
-import type { InvocationRecord, NodeRunStatus, ReplayFrame, SessionViewProps, SubRunState } from '@prometheon/contracts';
+import type { KeyboardEvent as ReactKeyboardEvent, ReactElement } from 'react';
+import type { InvocationRecord, NodeRunStatus, ReplayFrame, Session, SessionViewProps, SubRunState } from '@prometheon/contracts';
 import {
   REPLAY_SPEEDS, advanceReplayClock, computeReplaySnapshot, isActiveSubRunState, replayRange, replayStateAt,
   useSessionStore,
 } from '@prometheon/domain';
 import type { ReplayAgentState, ReplayTurnState, SubRunRead } from '@prometheon/domain';
-import { Button, Icon, SectionHeading, part, useI18n } from '@prometheon/ui';
+import { Button, Icon, SectionHeading, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import { ReplayFlowFrames } from './NestedFlowSteps';
 import { useLiveNestedPipeline } from './useLiveNestedPipeline';
 import { formatBoardColumnLabel, formatClockTime, formatSubRunState, formatSubRunTitle } from './sessionFormatters';
@@ -154,6 +154,70 @@ const HUD_BUTTON_CLASS =
 const HUD_ICON_BUTTON_CLASS =
   'inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 
+/** A flow node as the replay names it: its label (an agent, a code or router step, a flow step) and the step it is in. */
+interface ReplayNodeName {
+  readonly name: string;
+  readonly step: string | null;
+}
+
+/**
+ * The nodes worth listing, by node id: the working nodes of the flow the session launched, then
+ * any other node a run was recorded for, by its agent. The start, the inputs and the end are
+ * plumbing and get no name, so they are not listed.
+ */
+function replayNodeNames(session: Session, runs: readonly InvocationRecord[]): ReadonlyMap<string, ReplayNodeName> {
+  const names = new Map<string, ReplayNodeName>();
+  const flow = session.launch_snapshot?.flow;
+  const stepTitle = (turnId: string | null | undefined): string | null =>
+    flow?.turns.find((turn) => turn.id === turnId)?.title.trim() || null;
+  for (const node of [...(flow?.agents ?? []), ...(flow?.code_nodes ?? []), ...(flow?.routers ?? []), ...(flow?.subflow_nodes ?? [])]) {
+    const name = node.label.trim();
+    if (name !== '') names.set(node.node_id, { name, step: stepTitle(node.turn_id) });
+  }
+  for (const run of runs) {
+    if (names.has(run.node_id)) continue;
+    const turn = session.turns.find((t) => t.agents.some((a) => a.agent_id === run.agent_id));
+    const agent = turn?.agents.find((a) => a.agent_id === run.agent_id);
+    if (agent !== undefined) names.set(run.node_id, { name: agent.agent_name, step: turn?.title ?? null });
+  }
+  return names;
+}
+
+/** Fields whose text says what an output is, in the order they are looked for. */
+const OUTPUT_SUMMARY_FIELDS: readonly string[] = ['summary', 'result', 'text', 'message', 'title', 'output', 'content'];
+const SUMMARY_FIELD_RE = new RegExp(`"(?:${OUTPUT_SUMMARY_FIELDS.join('|')})"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`, 'u');
+
+/**
+ * An output in words: the first line of a text, and for data its summary field, else what it
+ * holds. The stored preview of data is cut at 80 characters, so it may not read as JSON.
+ */
+export function replayOutputWords(preview: string): string {
+  const firstLine = (text: string): string => text.trim().split(/\r?\n/u)[0] ?? '';
+  const trimmed = preview.trim();
+  // The daemon's words for an output that is not text: the project folder, or nothing.
+  if (trimmed === 'workspace') return translate(getLocale(), 'replay.outputWorkspace');
+  if (trimmed === 'skipped') return translate(getLocale(), 'replay.outputSkipped');
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return firstLine(trimmed);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    const field = SUMMARY_FIELD_RE.exec(trimmed)?.[1];
+    return field !== undefined && field.trim() !== '' ? firstLine(field.replace(/\\(["\\/])/gu, '$1').replace(/\\n/gu, '\n')) : translate(getLocale(), 'replay.data');
+  }
+  if (Array.isArray(parsed)) return translate(getLocale(), `replay.dataItems.${parsed.length === 1 ? 'one' : 'other'}`, { n: parsed.length });
+  if (typeof parsed !== 'object' || parsed === null) return firstLine(trimmed);
+  const record = new Map(Object.entries(parsed));
+  for (const key of OUTPUT_SUMMARY_FIELDS) {
+    const value = record.get(key);
+    if (typeof value === 'string' && value.trim() !== '') return firstLine(value);
+  }
+  return translate(getLocale(), `replay.dataFields.${record.size === 1 ? 'one' : 'other'}`, { n: record.size });
+}
+
+/** Space on these keeps its own meaning: it presses a button, ticks a box, types a space. */
+const SPACE_OWNERS = 'button, a[href], input, select, textarea, summary, [contenteditable=""], [contenteditable="true"], [role="button"], [role="checkbox"], [role="radio"], [role="switch"], [role="slider"], [role="tab"], [role="menuitem"], [role="option"]';
+
 function getReplayTurnBoxClass(state: ReplayTurnState): string {
   switch (state) {
     case 'done':
@@ -210,8 +274,20 @@ export function ReplayView(props: SessionViewProps): ReactElement {
   const atMs = range.startMs + (rangeMs * progressPercent) / 100;
   const stored = useMemo(() => (frames === null ? null : replayStateAt(frames, atMs)), [frames, atMs]);
   const litSubAgents = useMemo(() => subAgentsAt(moments, atMs), [moments, atMs]);
+  const nodeNames = useMemo(() => replayNodeNames(session, invocationCtx?.invocations ?? []), [session, invocationCtx]);
   const agentNameOf = (run: InvocationRecord): string =>
-    session.turns.flatMap((t) => t.agents).find((a) => a.agent_id === run.agent_id)?.agent_name ?? run.node_id;
+    session.turns.flatMap((t) => t.agents).find((a) => a.agent_id === run.agent_id)?.agent_name
+      ?? nodeNames.get(run.node_id)?.name
+      ?? run.node_id;
+  // Only the working nodes are listed, by name; their outputs in words.
+  const namedNodes = stored === null ? [] : [...stored.nodes].flatMap(([nodeId, status]) => {
+    const named = nodeNames.get(nodeId);
+    return named === undefined ? [] : [{ nodeId, status, ...named }];
+  });
+  const outputs = stored === null ? [] : stored.values.flatMap((frame) => {
+    const named = frame.node_id == null ? undefined : nodeNames.get(frame.node_id);
+    return named === undefined ? [] : [{ frame, name: named.name, words: replayOutputWords(frame.label) }];
+  });
 
   useEffect(() => {
     if (!isPlaying) {
@@ -238,13 +314,23 @@ export function ReplayView(props: SessionViewProps): ReactElement {
     }
     setIsPlaying((prev) => !prev);
   };
+  // Space plays and pauses while the focus is in the replay, unless it is on something Space already works.
+  const onReplayKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
+    if (event.key !== ' ' || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.target instanceof Element && event.target.closest(SPACE_OWNERS) !== null) return;
+    event.preventDefault();
+    if (!event.repeat) handleTogglePlay();
+  };
   // The flows its flow steps ran, from the tree's one read, unfold under their turns on this clock.
   const nestedPipeline = useLiveNestedPipeline(session);
 
   return (
+    // Focusable from a click inside it (never from Tab), so Space reaches it there.
     <div
       data-testid="session-view-replay"
-      className="mx-auto max-w-6xl space-y-4 px-6 pt-4 pb-12 text-foreground"
+      tabIndex={-1}
+      onKeyDown={onReplayKeyDown}
+      className="mx-auto max-w-6xl space-y-4 px-6 pt-4 pb-12 text-foreground outline-none"
     >
       {/* Controls row */}
       <div
@@ -316,12 +402,13 @@ export function ReplayView(props: SessionViewProps): ReactElement {
       {stored !== null ? (
         <section {...part('panel')} data-testid="replay-stored" aria-label={tr('replay.stored')} className="grid grid-cols-1 gap-4 rounded-lg border border-border bg-card p-3 text-2xs md:grid-cols-3">
           <div>
-            <SectionHeading title={tr('flowGraph.toolbar.nodes')} count={stored.nodes.size} className="mb-1" />
+            <SectionHeading title={tr('replay.agents')} count={namedNodes.length} className="mb-1" />
             <ul className="space-y-1">
-              {[...stored.nodes].map(([nodeId, status]) => (
+              {namedNodes.map(({ nodeId, status, name, step }) => (
                 <li key={nodeId} data-testid={`replay-node-${nodeId}`} data-status={status} className="flex items-center gap-2 text-secondary-foreground">
                   <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${nodeLightClass(status)}`} />
-                  <span className="truncate">{nodeId}</span>
+                  <span className="truncate">{name}</span>
+                  {step !== null ? <span className="ml-auto shrink-0 truncate text-muted-foreground">{step}</span> : null}
                 </li>
               ))}
             </ul>
@@ -338,10 +425,13 @@ export function ReplayView(props: SessionViewProps): ReactElement {
             </ul>
           </div>
           <div>
-            <SectionHeading title={tr('replay.values')} count={stored.values.length} className="mb-1" />
+            <SectionHeading title={tr('replay.outputsSoFar')} count={outputs.length} className="mb-1" />
             <ul className="space-y-1">
-              {stored.values.slice(0, 6).map((frame) => (
-                <li key={frame.seq} data-testid={`replay-value-${String(frame.seq)}`} className="truncate text-secondary-foreground">{frame.label}</li>
+              {outputs.slice(0, 6).map(({ frame, name, words }) => (
+                <li key={frame.seq} data-testid={`replay-value-${String(frame.seq)}`} title={frame.label} className="truncate text-secondary-foreground">
+                  <span className="text-muted-foreground">{`${name} · `}</span>
+                  {words}
+                </li>
               ))}
             </ul>
           </div>
@@ -524,35 +614,38 @@ export function ReplayView(props: SessionViewProps): ReactElement {
 
         {/* Right: Review runs + cards status feed */}
         <div className="space-y-4 lg:col-span-4">
-          <div>
-            <SectionHeading title={tr('replay.reviewRuns')} />
-            <ul className="mt-1 space-y-1.5 text-xs">
-              {snapshot.agents.length === 0 ? (
-                <li className="text-muted-foreground">
-                  {tr('replay.noRuns')}
-                </li>
-              ) : (
-                snapshot.agents.map((agent) => (
-                  <li
-                    key={agent.agentName}
-                    className="flex items-center justify-between gap-2 text-foreground"
-                  >
-                    <span className="flex items-center gap-2">
-                      <span
-                        className={`h-2 w-2 rounded-full ${getReplayAgentDotClass(agent.status)}`}
-                      />
-                      <span>{agent.agentName}</span>
-                    </span>
-                    {agent.currentLabel !== null ? (
-                      <span className="truncate text-3xs text-muted-foreground">
-                        {agent.currentLabel}
+          {/* The agents from the session's record, while no stored frames list them above. */}
+          {stored === null ? (
+            <div data-testid="replay-agents-record">
+              <SectionHeading title={tr('replay.agents')} />
+              <ul className="mt-1 space-y-1.5 text-xs">
+                {snapshot.agents.length === 0 ? (
+                  <li className="text-muted-foreground">
+                    {tr('replay.noRuns')}
+                  </li>
+                ) : (
+                  snapshot.agents.map((agent) => (
+                    <li
+                      key={agent.agentName}
+                      className="flex items-center justify-between gap-2 text-foreground"
+                    >
+                      <span className="flex items-center gap-2">
+                        <span
+                          className={`h-2 w-2 rounded-full ${getReplayAgentDotClass(agent.status)}`}
+                        />
+                        <span>{agent.agentName}</span>
                       </span>
+                      {agent.currentLabel !== null ? (
+                        <span className="truncate text-3xs text-muted-foreground">
+                          {agent.currentLabel}
+                        </span>
                     ) : null}
                   </li>
                 ))
               )}
             </ul>
           </div>
+          ) : null}
 
           <div>
             <SectionHeading
