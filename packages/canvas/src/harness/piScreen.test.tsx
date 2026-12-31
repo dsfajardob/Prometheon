@@ -101,16 +101,22 @@ describe('Pi harness definition, agent defaults, and PiScreen plugin', () => {
     expect(piDef?.commands.map((c) => c.command)).toEqual([
       '/login',
       '/models',
-      '/status',
-      '/usage',
+      '/list',
       '/model',
+      '/thinking',
       '/session',
       '/tree',
+      '/fork',
+      '/compact',
+      '/mcp',
     ]);
     expect(piDef?.commands[0]?.args).toEqual(['auth', 'check', '--json', '--no-refresh']);
     expect(piDef?.commands[0]?.output_parser).toBe('auth');
     expect(piDef?.commands[1]?.args).toEqual(['--list-models']);
     expect(piDef?.commands[1]?.output_parser).toBe('models');
+    // `pi list` printed "No packages installed." on Pi 1.8.0 with stdin closed: shown as printed.
+    expect(piDef?.commands[2]?.args).toEqual(['list']);
+    expect(piDef?.commands[2]?.output_parser).toBeUndefined();
     expect(piDef?.models).toEqual([]);
     expect(piDef?.default_model).toBeUndefined();
 
@@ -154,13 +160,18 @@ describe('Pi harness definition, agent defaults, and PiScreen plugin', () => {
     const permNotice = screen.getByTestId('pi-notice-no-permission-rules');
     expect(permNotice.textContent).toContain('No declarative permission rules');
 
-    // Interactive commands summary + runnable /login
-    const interactiveSummary = screen.getByTestId('pi-interactive-commands');
-    for (const cmd of ['/status', '/usage', '/model', '/session', '/tree']) {
-      expect(interactiveSummary.textContent).toContain(cmd);
+    // One list of what lives inside Pi, in the shell: no second box of the same commands. /login
+    // names no provider, so the daemon would refuse it here: it is listed inside, with no Run.
+    expect(screen.queryByTestId('pi-interactive-commands')).toBeNull();
+    const inside = screen.getByTestId('harness-inside-cli');
+    for (const cmd of ['/login', '/model', '/session', '/tree']) {
+      expect(inside.textContent).toContain(cmd);
     }
-    expect(screen.getByTestId('harness-command-run-/login')).toBeTruthy();
-    expect(within(screen.getByTestId('harness-command-/status')).queryByRole('button')).toBeNull();
+    expect(screen.queryByTestId('harness-command-run-/login')).toBeNull();
+    expect(within(screen.getByTestId('harness-command-/login')).queryByRole('button')).toBeNull();
+    expect(screen.getByTestId('harness-command-run-/models')).toBeTruthy();
+    expect(screen.getByTestId('harness-command-run-/list')).toBeTruthy();
+    expect(screen.getByTestId('harness-several-agents').textContent).toContain('Pi has no sub-agents of its own.');
 
     // Without a provider in /login's arguments the screen runs nothing and billing stays unknown
     expect(screen.queryByTestId('pi-check-billing-button')).toBeNull();
@@ -233,6 +244,9 @@ describe('Pi harness definition, agent defaults, and PiScreen plugin', () => {
     await waitFor(() => {
       expect(screen.getByTestId('pi-check-billing-button')).toBeTruthy();
     });
+    // With a provider named, /login answers here as well.
+    expect(screen.getByTestId('harness-command-run-/login')).toBeTruthy();
+    expect(within(screen.getByTestId('harness-inside-cli')).queryByText('/login')).toBeNull();
 
     // 1. Plan billing
     fireEvent.click(screen.getByTestId('pi-check-billing-button'));

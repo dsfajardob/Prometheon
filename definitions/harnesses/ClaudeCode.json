@@ -28,14 +28,9 @@
   ],
   "commands": [
     {
-      "command": "/status",
-      "label": "Session & Auth Status",
-      "description": "Inspect active Claude Code session, model, and subscription status"
-    },
-    {
       "command": "/usage",
-      "label": "Usage & Rate Windows",
-      "description": "Show current Claude subscription usage and rolling limits",
+      "label": "Usage",
+      "description": "How much of your Claude plan is used, per rolling window",
       "args": [
         "--print",
         "--input-format",
@@ -52,9 +47,9 @@
       "output_parser": "usage"
     },
     {
-      "command": "/models",
-      "label": "Available Models",
-      "description": "List models reported live by the installed Claude Code CLI",
+      "command": "/model",
+      "label": "Models",
+      "description": "The models this Claude Code offers, as it reports them; /model inside the CLI picks one",
       "args": [
         "--print",
         "--input-format",
@@ -71,24 +66,51 @@
       "output_parser": "models"
     },
     {
-      "command": "/cost",
-      "label": "Session Token Cost",
-      "description": "Display token usage breakdown for the active session"
+      "command": "/doctor",
+      "label": "Health check",
+      "description": "claude doctor: install, updates, sign-in and connection checks",
+      "args": ["doctor"]
     },
     {
-      "command": "/doctor",
-      "label": "Environment Doctor",
-      "description": "Run Claude Code host environment and CLI health diagnostics"
+      "command": "/status",
+      "label": "Sign-in",
+      "description": "claude auth status: the account Claude Code is signed in with, and until when",
+      "args": ["auth", "status"]
+    },
+    {
+      "command": "/context",
+      "label": "Context",
+      "description": "How full the conversation's context window is"
     },
     {
       "command": "/compact",
-      "label": "Compact Context",
-      "description": "Summarize and compact the active conversation window"
+      "label": "Compact",
+      "description": "Summarize the conversation so far to free context"
+    },
+    {
+      "command": "/agents",
+      "label": "Sub-agents",
+      "description": "List, create and edit the sub-agents Claude Code can start"
     },
     {
       "command": "/mcp",
-      "label": "MCP Servers",
-      "description": "Inspect connected Model Context Protocol servers"
+      "label": "MCP servers",
+      "description": "See the connected MCP servers and sign in to them"
+    },
+    {
+      "command": "/memory",
+      "label": "Memory",
+      "description": "Edit the CLAUDE.md files Claude Code reads"
+    },
+    {
+      "command": "/permissions",
+      "label": "Permissions",
+      "description": "Allow or deny tools for this project"
+    },
+    {
+      "command": "/review",
+      "label": "Review",
+      "description": "Review a pull request or the current changes"
     }
   ],
   "models": []
