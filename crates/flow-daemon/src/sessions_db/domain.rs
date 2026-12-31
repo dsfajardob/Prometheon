@@ -232,7 +232,8 @@ pub fn build_session_turn(
 }
 
 /// Applies a [`TurnStatus`] transition to a [`SessionTurn`], updating timestamps, elapsed
-/// duration, and per-agent statuses consistently.
+/// duration, and per-agent statuses consistently. A turn or agent that is not `Failed` after it
+/// keeps no failure: one that runs again, or succeeded on a retry, carries no earlier one.
 pub fn apply_turn_status_transition(turn: &mut SessionTurn, new_status: TurnStatus, now_ms: i64) {
     turn.status = new_status;
 
@@ -277,6 +278,14 @@ pub fn apply_turn_status_transition(turn: &mut SessionTurn, new_status: TurnStat
                     agent.duration_ms = turn.duration_ms;
                 }
             }
+        }
+    }
+    if new_status != TurnStatus::Failed {
+        turn.failure = None;
+    }
+    for agent in &mut turn.agents {
+        if agent.status != TurnStatus::Failed {
+            agent.failure = None;
         }
     }
 }

@@ -185,6 +185,7 @@ mod tests {
             run_id: None,
             output_validation: Vec::new(),
             error: None,
+            failure: None,
             verdict_approved: None,
             ended_by: None,
             round: Some(round),
