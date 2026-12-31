@@ -275,6 +275,7 @@ fn asker(
                 sub_agents: None,
                 multi_agent: None,
                 template: None,
+                own_main_prompt: false,
             },
         );
     }

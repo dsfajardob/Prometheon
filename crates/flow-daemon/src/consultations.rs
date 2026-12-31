@@ -4,9 +4,10 @@
 //! because of a failure or a cancel. At most [`MAX_CONCURRENT_CONSULTS`] consults run at once per
 //! session; consults never hold a lock while they run, so two agents may consult each other.
 //! A consult runs in its asker's folder, with edit and shell off and the read-only folders set.
-//! The peer answers as its node in the flow: its prompt opens with the node's own words (what
-//! the flow tells it to know and say, through the same override layers as its work run), and
-//! the question closes it as the task.
+//! The peer answers as its node in the flow: its prompt opens with the node's own words (the main
+//! prompt the flow node or the session set for it, what the flow tells it to know and say), and
+//! the question closes it as the task. The agent's own task template is its work, never told in a
+//! consult: its system prompt already carries its role.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -385,13 +386,18 @@ impl Drop for Claim {
 /// with its static values, as its work run renders them, and every slot a run fills left empty
 /// (its inputs, the brief, the session's context, the peers it may ask, the Multi-agent line),
 /// since the question is the consult's task, never the node's work. `None` when no words are
-/// left. A peer without a planned template (an answer-only peer) has its resolved main prompt.
+/// left, and when no flow node or session set the main prompt: the agent's own task template is
+/// work to do, not what to answer. A peer without a planned template (an answer-only peer) has
+/// its resolved main prompt.
 fn standing_instructions(
     peer: &PlannedNode,
     workdir: &Path,
     run_id: &RunId,
     node_id: &NodeId,
 ) -> Option<String> {
+    if !peer.own_main_prompt {
+        return None;
+    }
     let joined: String;
     let (template, statics) = if let Some(planned) = &peer.template {
         (planned.template.as_str(), Some(&planned.vars))
