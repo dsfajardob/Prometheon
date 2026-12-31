@@ -38,6 +38,7 @@ use crate::{
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
         apply_turn_status_transition, make_turn_activity_item, unstarted_agents_not_failed,
+        unstarted_agents_skipped,
     },
     sessions_routes::load_probed_project_folders,
     trial_runs::step_value,
@@ -533,8 +534,13 @@ impl Driver {
             turn_id: turn_id.clone(),
         })?;
         let status = TurnStatus::Done;
+        // An agent the step never ran reads Skipped, not Done with the step's time.
+        let started = self.agents_started(turn_id).await.ok().flatten();
         self.edit_turn(turn_id, |t, now| {
             apply_turn_status_transition(t, status, now);
+            if let Some(started) = &started {
+                unstarted_agents_skipped(t, started);
+            }
             if !closing.is_empty() {
                 t.activity
                     .push(make_turn_activity_item(WAIT_CLOSED.to_owned(), now));
@@ -596,7 +602,9 @@ impl Driver {
         // When that cannot be read, every agent keeps the turn's status: the turn is still
         // marked Failed.
         let started = match status {
-            Some(TurnStatus::Failed) => self.agents_started(turn_id).await.ok().flatten(),
+            Some(TurnStatus::Failed | TurnStatus::Done) => {
+                self.agents_started(turn_id).await.ok().flatten()
+            }
             Some(_) | None => None,
         };
         self.edit_turn(turn_id, |t, now| {
@@ -604,6 +612,7 @@ impl Driver {
                 apply_turn_status_transition(t, status, now);
                 if let Some(started) = &started {
                     unstarted_agents_not_failed(t, started);
+                    unstarted_agents_skipped(t, started);
                 }
             }
             t.activity

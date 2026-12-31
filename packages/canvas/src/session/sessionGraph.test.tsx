@@ -8,6 +8,7 @@ import type {
   AttemptEnd,
   CardMoveReason,
   FlowConfigFile,
+  HarnessOverview,
   InvocationDetailResponse,
   InvocationRecord,
   Session,
@@ -47,6 +48,8 @@ import {
 } from '@prometheon/domain/testing';
 import { BoardView, lastMoveAddsSomething, moveReasonWords } from './BoardView';
 import {
+  GRAPH_CANVAS_MAX_HEIGHT,
+  GRAPH_CANVAS_MIN_HEIGHT,
   GRAPH_COLUMN_SPACING,
   GRAPH_FIT_MAX_ZOOM,
   GRAPH_FIT_MIN_ZOOM,
@@ -58,6 +61,7 @@ import {
   SessionGraphView,
   buildSessionGraphTopology,
   consultsAskedNow,
+  fittedCanvasHeight,
   keepMeasuredSizes,
   withKeptLayout,
 } from './SessionGraphView';
@@ -492,7 +496,8 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     fireEvent.change(screen.getByLabelText('Graph heat overlay'), {
       target: { value: 'tokens' },
     });
-    expect(screen.getByTestId('graph-node-trn_calc_r2').className).toContain(
+    // The heat colours the card's face (the surface that turns over).
+    expect(screen.getByTestId('graph-card-trn_calc_r2-front').firstElementChild?.className).toContain(
       'border-status-warning/60',
     );
 
@@ -983,7 +988,7 @@ describe('the Graph keeps its nodes and its talk lines (LIVE browser check)', ()
     const consult = { invocationId: 'inv_be_1', turnId: 't1', cardId: null, agentId: null, nodeId: 'agt_starter_backend', kind: 'consult' as const };
     expect(consultsAskedNow([question], [consult])).toEqual([{
       key: 'conv_1', conversationId: 'talk_1', threadId: 'conv_1', fromNode: 'agt_starter_architect', toNode: 'agt_starter_backend',
-      consultInvocationId: 'inv_be_1', turnId: 't1', fromInvocationId: 'inv_arch_1',
+      consultInvocationId: 'inv_be_1', turnId: 't1', fromInvocationId: 'inv_arch_1', preview: 'API shape?',
     }]);
     // Answered, or no consult runs for the recipient (its work run does not count): no line.
     expect(consultsAskedNow([question, answer], [consult])).toEqual([]);
@@ -1275,7 +1280,7 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     };
   }
 
-  it('animates the talk line on consult_asked, stops on consult_answered, and renders deduplicated tabular-nums counters', async () => {
+  it('animates the talk line on consult_asked, stops on consult_answered, and says on each row who talks with whom', async () => {
     Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1440 });
     Object.defineProperty(window, 'innerHeight', { configurable: true, writable: true, value: 900 });
     const session = makeStarterCalcSession();
@@ -1303,16 +1308,24 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
       })),
     };
     const onInspectInvocation = vi.fn<(id: string) => void>();
+    const onOpenTurnTab = vi.fn<(id: string) => void>();
+    const onSelectTurn = vi.fn();
     const graph = (invocations: readonly InvocationRecord[]): ReactElement => (
       <ConversationsClientContext value={convClient}>
         <SessionGraphView
           session={session} selectedTurnId="trn_calc_2" eventStreamClient={stream.client} invocations={invocations}
-          onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} onInspectInvocation={onInspectInvocation}
+          onSelectTurn={onSelectTurn} onOpenTurnTab={onOpenTurnTab} onOpenAddTurn={vi.fn()} onInspectInvocation={onInspectInvocation}
         />
       </ConversationsClientContext>
     );
     const { container, rerender } = render(graph([]));
-    await waitFor(() => { expect(screen.getByTestId('graph-agent-asked-count-trn_calc_2-agt_starter_architect').textContent).toBe('Asked 2'); });
+    const archTalk = (): HTMLElement => screen.getByTestId('graph-agent-talk-trn_calc_2-agt_starter_architect');
+    // At rest the row names the peer it talked with last (Frontend Dev answered "Grid.") and how many questions.
+    await waitFor(() => { expect(archTalk().textContent).toContain('Frontend Dev · 1 question'); });
+    expect(archTalk().getAttribute('title')).toContain('Grid.');
+    expect(archTalk().getAttribute('title')).toContain('Backend Dev · 1 question');
+    expect(archTalk().getAttribute('data-talk-live')).toBeNull();
+    expect(screen.queryByTestId('graph-agent-consult-counts-trn_calc_2-agt_starter_architect')).toBeNull();
     expect(screen.getByTestId('session-graph-canvas').getAttribute('data-active-consult-edges')).toBe('');
 
     stream.emit('consult_asked', {
@@ -1323,6 +1336,13 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     expect(screen.getByTestId('graph-turn-agent-trn_calc_2-agt_starter_architect').getAttribute('data-consult-active')).toBe('true');
     expect(screen.getByTestId('graph-turn-agent-trn_calc_r1-agt_starter_backend').getAttribute('data-consult-active')).toBe('true');
     expect(screen.getByTestId('graph-turn-consult-chip-trn_calc_2-Backend Dev').getAttribute('data-consult-active')).toBe('true');
+    // While it runs: who asks whom, with the first words of the question.
+    expect(archTalk().getAttribute('data-talk-live')).toBe('asks');
+    expect(archTalk().textContent).toContain('asks Backend Dev');
+    expect(archTalk().getAttribute('title')).toContain('API shape?');
+    const backendTalk = screen.getByTestId('graph-agent-talk-trn_calc_r1-agt_starter_backend');
+    expect(backendTalk.getAttribute('data-talk-live')).toBe('answers');
+    expect(backendTalk.textContent).toContain('answers Architect');
 
     stream.emit('consult_answered', {
       conversation_id: 'talk_1', thread_id: 'conv_live_1', from_node: 'agt_starter_backend', to_node: 'agt_starter_architect',
@@ -1332,11 +1352,17 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     expect(screen.getByTestId('graph-turn-agent-trn_calc_2-agt_starter_architect').getAttribute('data-consult-active')).toBeNull();
     expect(screen.getByTestId('graph-turn-consult-chip-trn_calc_2-Backend Dev').getAttribute('data-consult-active')).toBeNull();
 
-    const archCounts = screen.getByTestId('graph-agent-consult-counts-trn_calc_2-agt_starter_architect');
-    expect(archCounts.className).toContain('tabular-nums');
-    expect(archCounts.textContent).toBe('Asked 2·Answered 0');
-    expect(screen.getByTestId('graph-agent-consult-counts-trn_calc_r1-agt_starter_backend').textContent).toBe('Asked 0·Answered 1');
-    expect(screen.getByTestId('graph-agent-consult-counts-trn_calc_r1-agt_starter_frontend').textContent).toBe('Asked 0·Answered 1');
+    // Ended: the latest peer first, counted once though the stored question and its live event both came.
+    expect(archTalk().getAttribute('data-talk-live')).toBeNull();
+    expect(archTalk().textContent).toContain('Backend Dev · 1 question');
+    expect(archTalk().getAttribute('title')).toContain('Use v2.');
+    expect(screen.getByTestId('graph-agent-talk-trn_calc_r1-agt_starter_backend').textContent).toContain('Architect · 1 question');
+    expect(screen.getByTestId('graph-agent-talk-trn_calc_r1-agt_starter_frontend').textContent).toContain('Architect · 1 question');
+    // Its click opens the step's talk, and does not also select the card.
+    onSelectTurn.mockClear();
+    fireEvent.click(archTalk());
+    expect(onOpenTurnTab).toHaveBeenCalledWith('trn_calc_2');
+    expect(onSelectTurn).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByTestId('graph-agent-inspect-trn_calc_2-agt_starter_architect'));
     expect(onInspectInvocation).toHaveBeenCalledWith('inv_arch_1');
@@ -1579,10 +1605,14 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
 
     send(progress('inv_arch', {
       state: { kind: 'tool_call', tool_name: 'Bash' }, elapsed_ms: 61_000, tightest_limit_ratio: 0.85, tightest_limit: 'turns',
-      active_card_id: 'crd_C-7', telemetry: 'unreported',
+      active_card_id: 'crd_C-7', telemetry: 'unreported', last_action: 'Edit {"file_path":"src/hero.css"}',
     }));
     send(progress('inv_be', { state: { kind: 'thinking' }, elapsed_ms: 5_000 }));
     expect(screen.getByTestId('graph-live-badge-inv_arch').className).toContain('tabular-nums');
+    // A third line while it runs: what it did last. The model stays on the line above it.
+    expect(screen.getByTestId('graph-live-action-inv_arch').textContent).toBe('Edit src/hero.css');
+    expect(screen.queryByTestId('graph-live-action-inv_be')).toBeNull();
+    expect(screen.getByTestId('graph-agent-facts-trn_live-agt_arch-ids').textContent).toBe('test-model');
     expect(screen.getByTestId('graph-live-state-inv_arch').textContent).toBe('Using Bash');
     expect(screen.getByTestId('graph-live-card-inv_arch').textContent).toBe('C-7');
     expect(screen.getByTestId('graph-live-ring-inv_arch').getAttribute('data-limit-tone')).toBe('warning');
@@ -1807,5 +1837,150 @@ describe('a step with a gate follows its agents (UIFIX-TURN, finding #20, 1440x9
     render(graph(planning('Pending')));
     expect(screen.getByTestId('graph-gate-trn_plan').textContent).toContain('Needs you');
     expect(screen.queryByTestId('graph-gate-note-trn_plan')).toBeNull();
+  });
+});
+
+describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-CARDSA, 1440x900)', () => {
+  afterEach(() => {
+    cleanup();
+    useAgentRosterStore.setState({ agents: [], harnesses: [] });
+  });
+  const profile = (id: string, name: string): AgentProfile => {
+    const base = createStarterAgents(1)[0];
+    if (base === undefined) throw new Error('no starter agent');
+    if (base.runtime.runtime_kind !== 'cli_harness') throw new Error('starter agent runs no CLI');
+    return { ...base, id, name, runtime: { ...base.runtime, provider: 'ClaudeCode', model: 'sonnet', effort: 'low' } };
+  };
+  const claudeCode = (multiAgent: boolean): HarnessOverview => ({
+    descriptor: {
+      harness_id: 'ClaudeCode', harness_class: 'ClaudeCodeHarness', display_name: 'Claude Code', binary_name: 'claude',
+      capabilities: {},
+      commands: [], models: [],
+      ...(multiAgent ? { multi_agent: { prompt_line: 'Use multiple agents for this.' } } : {}),
+    },
+    detection: { harness_id: 'ClaudeCode', installed: true, version: '2.1.0', resolved_path: '/usr/local/bin/claude', login: 'unknown' },
+  });
+  const FLOW: FlowConfigFile = {
+    schema_version: 1, flow_id: 'flw_cards', name: 'Cards', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+    start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } }, end_node: { node_id: 'end', label: 'End', position: { x: 0, y: 0 } },
+    turns: [
+      { id: 'step_spec', order_index: 0, title: 'Spec', description: '', output_name: 'spec', output_kind: 'Text' },
+      { id: 'step_build', order_index: 1, title: 'Build', description: '', output_name: 'site', output_kind: 'Code' },
+    ],
+    inputs: [], loops: [], connections: [],
+    agents: [
+      { node_id: 'n_pm', label: 'PM', agent_id: 'agt_pm', turn_id: 'step_spec', position: { x: 0, y: 0 }, overrides: { model: 'opus', effort: 'high', multi_agent: false } },
+      { node_id: 'n_rev', label: 'Reviewer', agent_id: 'agt_rev', turn_id: 'step_spec', position: { x: 0, y: 0 } },
+      { node_id: 'n_dev', label: 'Dev', agent_id: 'agt_dev', turn_id: 'step_build', position: { x: 0, y: 0 } },
+    ],
+    talk_lines: [
+      { id: 'tl_pm_rev', from_node: 'n_pm', to_node: 'n_rev', direction: 'one_way' },
+      // Bound to the spec step: the Dev of the build step may not use it.
+      { id: 'tl_dev_pm', from_node: 'n_dev', to_node: 'n_pm', turn_id: 'step_spec' },
+    ],
+  };
+  const session = (): Session => makeSession({
+    id: 'ses_cards', status: 'Running', active_turn_id: 'trn_spec',
+    launch_snapshot: { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1, node_overrides: [{ node_id: 'n_pm', changes: { multi_agent: true } }] },
+    turns: [
+      makeTurn({
+        id: 'trn_spec', session_id: 'ses_cards', step_id: 'step_spec', order_index: 0, round: 0, title: 'Spec', status: 'Done',
+        agents: [
+          makeExec({ agent_id: 'agt_pm', agent_name: 'PM', model_label: 'sonnet', duration_ms: 192_000, tokens: { input_tokens: 40_000, output_tokens: 8_000 } }),
+          makeExec({ agent_id: 'agt_rev', agent_name: 'Reviewer', model_label: 'sonnet' }),
+        ],
+      }),
+      makeTurn({
+        id: 'trn_build', session_id: 'ses_cards', step_id: 'step_build', order_index: 1, round: 2, title: 'Build', status: 'Running',
+        agents: [makeExec({ agent_id: 'agt_dev', agent_name: 'Dev', status: 'Running' })],
+      }),
+    ],
+  });
+  const work = (id: string, startedAt: number): InvocationRecord => ({
+    id, run_id: 'run_cards', node_id: 'n_pm', agent_id: 'agt_pm', iteration: 1, succeeded: true, started_at_utc_ms: startedAt,
+    duration_ms: 1, input_tokens: 0, output_tokens: 0, is_demo: false, incomplete_metrics: false, turn_id: 'trn_spec', kind: 'work',
+  });
+
+  it('writes the CLI, model and effort in mono with the time, tokens and tries, the step\'s output on its line and its spine arrow, and the talk lines\' peers', () => {
+    useAgentRosterStore.setState({ agents: [profile('agt_pm', 'PM'), profile('agt_rev', 'Reviewer'), profile('agt_dev', 'Dev')], harnesses: [claudeCode(true)] });
+    render(<SessionGraphView session={session()} selectedTurnId="trn_spec" invocations={[work('inv_1', 1), work('inv_2', 2)]} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    // The session's layer and the flow node's own changes win over the agent's settings.
+    expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_pm-ids').textContent).toBe('Claude Code · opus · high');
+    expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_pm-figures').textContent).toBe('3 min 12 s · 48k tok · Try 2');
+    expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_pm-figures').className).toContain('tabular-nums');
+    expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_rev-ids').textContent).toBe('Claude Code · sonnet · low');
+    expect(screen.getByTestId('graph-agent-face-trn_spec-agt_pm')).toBeTruthy();
+    expect(screen.getByTestId('graph-inspector-agent-face-agt_pm')).toBeTruthy();
+    // The step line: its output on the right, and its round only past the first.
+    expect(screen.getByTestId('graph-turn-output-trn_spec').textContent).toBe('→ spec · Text');
+    expect(screen.getByTestId('graph-turn-output-trn_build').textContent).toBe('→ site · Code');
+    expect(screen.getByTestId('graph-turn-figures-trn_build').textContent).toContain('Round 2');
+    expect(screen.getByTestId('graph-turn-figures-trn_spec').textContent).not.toContain('Round');
+    // Can talk: from the session's talk lines, one way, and a line bound to another step is not one.
+    expect(screen.getByTestId('graph-turn-consult-chip-trn_spec-Reviewer')).toBeTruthy();
+    expect(screen.queryByTestId('graph-agent-can-talk-trn_spec-agt_rev')).toBeNull();
+    expect(screen.queryByTestId('graph-agent-can-talk-trn_build-agt_dev')).toBeNull();
+    // No output is written again on each row.
+    expect(screen.getByTestId('graph-turn-agent-trn_spec-agt_pm').textContent).not.toContain('spec · Text');
+
+    const topology = buildSessionGraphTopology({
+      session: session(), filterMode: 'ALL', selectedTurnId: null, heatMode: 'none', showTalkLines: true, onInspect: () => {}, onInspectAgent: () => {},
+    });
+    const spine = topology.edges.find((e) => e.target === 'graph-turn-trn_build' && e.source === 'graph-turn-trn_spec');
+    expect(spine?.label).toBe('spec · Text');
+    expect(topology.edges.find((e) => e.target === 'graph-turn-trn_spec')?.label).toBeUndefined();
+  });
+
+  it('shows the Multi-agent switch read-only in the agent panel, in the words of its CLI', () => {
+    useAgentRosterStore.setState({ agents: [profile('agt_pm', 'PM'), profile('agt_rev', 'Reviewer')], harnesses: [claudeCode(true)] });
+    const view = render(<SessionGraphView session={session()} selectedTurnId="trn_spec" onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_pm'));
+    const panel = screen.getByTestId('graph-agent-detail-panel');
+    expect(within(panel).getByTestId('graph-agent-detail-ids').textContent).toBe('Claude Code · opus · high');
+    expect(within(panel).getByTestId('graph-agent-multi-agent').textContent).toBe('Multi-agent · on · Claude Code is asked to split the work between sub-agents.');
+    expect(within(panel).getByTestId('graph-consult-target-Reviewer')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_rev'));
+    expect(screen.queryByTestId('graph-agent-multi-agent')).toBeNull();
+
+    act(() => { useAgentRosterStore.setState({ harnesses: [claudeCode(false)] }); });
+    fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_pm'));
+    expect(screen.getByTestId('graph-agent-multi-agent').textContent).toBe('Multi-agent · on · Claude Code has no sub-agents of its own, so nothing is added.');
+    view.unmount();
+  });
+
+  it('turns a step card over on its button to what the step did, keeps it turned through live frames, and moves nothing', () => {
+    useAgentRosterStore.setState({ agents: [profile('agt_pm', 'PM'), profile('agt_rev', 'Reviewer')], harnesses: [claudeCode(true)] });
+    const onSelectTurn = vi.fn();
+    const onOpenTurnTab = vi.fn<(id: string) => void>();
+    const graph = (s: Session): ReactElement => <SessionGraphView session={s} selectedTurnId={null} invocations={[work('inv_1', 1), work('inv_2', 2)]} onSelectTurn={onSelectTurn} onOpenTurnTab={onOpenTurnTab} onOpenAddTurn={vi.fn()} />;
+    const view = render(graph(session()));
+    const root = screen.getByTestId('graph-node-trn_spec');
+    const handles = (): number => root.querySelectorAll(':scope > .react-flow__handle').length;
+    expect(handles()).toBe(6);
+    expect(screen.queryByTestId('graph-back-trn_spec')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('graph-card-trn_spec-turn'));
+    expect(onSelectTurn).not.toHaveBeenCalled();
+    expect(screen.getByTestId('graph-card-trn_spec').getAttribute('data-turned')).toBe('true');
+    // The back says, per agent, what the front's row says: its CLI, model and effort, and its tries.
+    expect(screen.getByTestId('graph-back-trn_spec-agent-agt_pm-runs').textContent).toBe('Claude Code · opus · high');
+    expect(screen.getByTestId('graph-back-trn_spec-agent-agt_pm-spent').textContent).toContain('2 tries');
+    expect(handles()).toBe(6);
+
+    // A live frame rebuilds every node: the card stays turned.
+    view.rerender(graph({ ...session(), updated_at_utc_ms: 99 }));
+    expect(screen.getByTestId('graph-card-trn_spec').getAttribute('data-turned')).toBe('true');
+    expect(screen.getByTestId('graph-card-trn_build').getAttribute('data-turned')).toBe('false');
+    fireEvent.click(screen.getByTestId('graph-card-trn_spec-turn'));
+    expect(screen.getByTestId('graph-card-trn_spec').getAttribute('data-turned')).toBe('false');
+    view.unmount();
+  });
+
+  it('fits the canvas into the room its scroll area leaves, between its least and largest heights', () => {
+    expect(fittedCanvasHeight(0, 0)).toBeNull();
+    expect(fittedCanvasHeight(607, 48)).toBe(535);
+    // A tall banner above: the Graph keeps a usable height, and the area scrolls to the rest.
+    expect(fittedCanvasHeight(607, 520)).toBe(GRAPH_CANVAS_MIN_HEIGHT);
+    expect(fittedCanvasHeight(1400, 40)).toBe(GRAPH_CANVAS_MAX_HEIGHT);
   });
 });

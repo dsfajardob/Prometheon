@@ -26,6 +26,9 @@ pub use verdict_data::{
     verdict_approval,
 };
 
+/// The finding of a code output whose agent made no commit since its run started.
+pub const NO_COMMIT_FINDING: &str = "The agent made no commit.";
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct AnyOutputCheck;
 #[derive(Clone, Copy, Debug, Default)]

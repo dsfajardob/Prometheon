@@ -54,30 +54,41 @@ export interface LiveNodeBadgeProps {
   readonly cards: readonly SessionCard[];
   /** The cards the node's own chips show: their code is not written a second time. */
   readonly shownCardIds?: readonly string[] | undefined;
-  /** What the row shows while there is no live picture (no frame yet, not followed, or ended). */
-  readonly fallback: ReactNode;
+  /** What the row shows while there is no live picture (no frame yet, not followed, or ended); nothing by default. */
+  readonly fallback?: ReactNode;
 }
 
-/** One quiet row on an agent of a graph node: the tightest-limit ring, its state, the elapsed time and the card it is on. */
-export function LiveNodeBadge(props: LiveNodeBadgeProps): ReactElement {
-  const { sessionId, invocationId, cards, shownCardIds, fallback } = props;
+const DOT = <span aria-hidden="true">·</span>;
+
+/**
+ * One quiet line on a running agent of a graph node: the tightest-limit ring, its state, the
+ * elapsed time, what it did last ("Edit src/hero.css") and the card it is on. It exists only while
+ * the agent runs and a live picture came: at rest the row keeps its two lines.
+ */
+export function LiveNodeBadge(props: LiveNodeBadgeProps): ReactElement | null {
+  const { sessionId, invocationId, cards, shownCardIds, fallback = null } = props;
   const nodeId = useNodeId();
   const onScreen = useStore(nodeOnScreen(nodeId));
   const view = useLiveView(sessionId, invocationId, onScreen, false);
   const nowMs = useLiveClock(view !== undefined);
   const { t } = useI18n();
-  if (view === undefined) return <>{fallback}</>;
+  if (view === undefined) return fallback === null ? null : <>{fallback}</>;
   const cardId = view.activeCardId;
   const cardCode = cardId === null || shownCardIds?.includes(cardId) === true ? undefined : cards.find((card) => card.id === cardId)?.code;
+  const state = view.state === null ? null : formatLiveStateLabel(view.state);
+  const action = view.lastAction === null ? null : formatLastAction(view.lastAction);
   return (
-    <span data-testid={`graph-live-badge-${invocationId}`} className="inline-flex max-w-full min-w-0 items-center gap-1 align-top tabular-nums">
+    <div data-testid={`graph-live-badge-${invocationId}`} className="mt-0.5 flex min-w-0 max-w-full items-center gap-1 text-4xs text-current/70 tabular-nums">
       {view.limitRatio !== null ? (
         <LimitRing ratio={view.limitRatio} label={t(view.limitKind === null ? 'watch.limit' : LIMIT_WORDS[view.limitKind])} testId={`graph-live-ring-${invocationId}`} />
       ) : null}
-      {view.state !== null ? <span data-testid={`graph-live-state-${invocationId}`} className="min-w-0 truncate">{formatLiveStateLabel(view.state)}</span> : null}
+      {state !== null ? <span data-testid={`graph-live-state-${invocationId}`} className="shrink-0">{state}</span> : null}
+      {state !== null ? DOT : null}
       <span data-testid={`graph-live-elapsed-${invocationId}`} className="shrink-0">{formatLiveElapsed(liveElapsedMs(view, nowMs))}</span>
-      {cardCode !== undefined ? <span data-testid={`graph-live-card-${invocationId}`} className="shrink-0 font-mono">{cardCode}</span> : null}
-    </span>
+      {action !== null ? DOT : null}
+      {action !== null ? <span data-testid={`graph-live-action-${invocationId}`} title={action} className="min-w-0 flex-1 truncate">{action}</span> : null}
+      {cardCode !== undefined ? <span data-testid={`graph-live-card-${invocationId}`} className="ml-auto shrink-0 font-mono">{cardCode}</span> : null}
+    </div>
   );
 }
 
