@@ -3289,8 +3289,9 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             </div>
           </div>
 
-          {inspectedTurn.agents.length > 0 ? (
-            <div className="flex flex-wrap items-center gap-1">
+          {/* A picker between the step's agents; one agent is named by the panel below, so no chip that does nothing. */}
+          {inspectedTurn.agents.length > 1 ? (
+            <div role="group" aria-label={tr('shell.page.agents')} className="flex flex-wrap items-center gap-1">
               {inspectedTurn.agents.map((exec) => {
                 const agentKey = resolveTurnAgentKey(exec);
                 const isSelected =
