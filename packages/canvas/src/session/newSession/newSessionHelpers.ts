@@ -95,6 +95,47 @@ export function seedYoloEnabled(project: boolean | null | undefined, flowDefault
   return project ?? (flowDefault || isYoloOn(useAppSettingsStore.getState().settings.default_yolo ?? {}));
 }
 
+/** The longest title taken from a brief, ellipsis included. */
+export const DERIVED_TITLE_MAX_CHARS = 60;
+
+export interface SessionTitleSources {
+  /** What the person typed as the title; blank means "make one". */
+  readonly typed: string;
+  readonly brief: string;
+  readonly specTitle?: string | undefined;
+  /** The chosen flow's name, or the chosen template's. */
+  readonly flowOrTemplateName?: string | undefined;
+  /** Used only when every other source is blank, so the title is never empty. */
+  readonly fallback: string;
+}
+
+function clipTitle(line: string): string {
+  const chars = Array.from(line);
+  if (chars.length <= DERIVED_TITLE_MAX_CHARS) return line;
+  const cut = chars.slice(0, DERIVED_TITLE_MAX_CHARS - 1).join('');
+  // The cut keeps a whole word when the next letter is a space; else it ends at the last space it holds.
+  const endsOnWord = /\s/u.test(chars[DERIVED_TITLE_MAX_CHARS - 1] ?? '');
+  const space = cut.lastIndexOf(' ');
+  return `${(endsOnWord || space < DERIVED_TITLE_MAX_CHARS / 2 ? cut : cut.slice(0, space)).trimEnd()}…`;
+}
+
+/**
+ * The session's title: the typed one, else the first nonblank line of the brief (cut at 60
+ * characters, on a word when it can), else the linked spec's name, else the flow's or template's
+ * name, else `fallback`. Never empty while `fallback` is not.
+ */
+export function deriveSessionTitle(sources: SessionTitleSources): string {
+  const typed = sources.typed.trim();
+  if (typed.length > 0) return typed;
+  const line = sources.brief.split(/\r?\n/u).map((l) => l.trim()).find((l) => l.length > 0);
+  if (line !== undefined) return clipTitle(line);
+  for (const name of [sources.specTitle, sources.flowOrTemplateName]) {
+    const trimmed = name?.trim() ?? '';
+    if (trimmed.length > 0) return trimmed;
+  }
+  return sources.fallback.trim();
+}
+
 export function isWritableGitFolder(f: LinkedFolder): boolean {
   return f.access === 'ReadWrite' && f.is_git_repo !== false && f.link_status !== 'NonGit' && f.link_status !== 'NotFound' && f.link_status !== 'NotWritable';
 }
