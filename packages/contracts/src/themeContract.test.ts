@@ -617,9 +617,9 @@ describe('the theme contract', () => {
     }
     // The status words: refused under the signal floor, the floor of their status color, and advised
     // under the text floor, on the three surfaces a status is drawn on (contract 1.3).
-    const statuses = ['idle', 'running', 'success', 'warning', 'error', 'accent'];
-    expect(advised.filter((pair) => pair['text'] !== undefined)).toHaveLength(statuses.length * 3);
-    for (const status of statuses) {
+    const wordStatuses = ['idle', 'running', 'success', 'warning', 'error', 'accent'];
+    expect(advised.filter((pair) => pair['text'] !== undefined)).toHaveLength(wordStatuses.length * 3);
+    for (const status of wordStatuses) {
       const word = `status-${status}-text`;
       expect(colorTokens).toContain(word);
       for (const surface of ['background', 'card', 'popover']) {
