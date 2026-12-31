@@ -274,6 +274,7 @@ fn asker(
                 mcp_servers: Vec::new(),
                 sub_agents: None,
                 template: None,
+                own_main_prompt: false,
             },
         );
     }
