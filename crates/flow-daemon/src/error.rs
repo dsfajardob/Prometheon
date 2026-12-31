@@ -89,7 +89,7 @@ pub const READ_ONLY_STORE_TEXT: &str = "The change was not saved: Prometheon cou
 pub(crate) fn is_read_only_refusal(err: &sqlx::Error) -> bool {
     const SQLITE_READONLY: i32 = 8;
     err.as_database_error()
-        .and_then(|db| db.code())
+        .and_then(sqlx::error::DatabaseError::code)
         .and_then(|code| code.parse::<i32>().ok())
         .is_some_and(|code| code & 0xff == SQLITE_READONLY)
 }

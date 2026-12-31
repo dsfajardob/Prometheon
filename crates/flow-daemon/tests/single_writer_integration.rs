@@ -279,7 +279,7 @@ fn http(
     let host = origin.trim_start_matches("http://");
     let mut stream = std::net::TcpStream::connect(host)?;
     stream.set_read_timeout(Some(Duration::from_secs(60)))?;
-    let body = body.map(serde_json::Value::to_string).unwrap_or_default();
+    let body = body.map_or_default(serde_json::Value::to_string);
     write!(
         stream,
         "{method} {path} HTTP/1.1\r\nHost: {host}\r\nOrigin: {origin}\r\n\

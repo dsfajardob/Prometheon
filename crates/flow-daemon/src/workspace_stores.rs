@@ -878,29 +878,21 @@ impl WorkspaceStores {
                         root_path: store.paths().workspace_root.clone(),
                         reason: reason.to_owned(),
                     });
-                    let upgrade = (for_write && !store.is_writable()).then(|| entry.clone());
                     match (newer, for_write) {
                         (Some(newer), true) => unavailable.push(newer),
-                        (newer, _) => match (probe(entry, store).await, newer, upgrade) {
-                            (Ok(Some(found)), _, None) => return Ok(WorkspaceSearch::Found(found)),
-                            (Ok(Some(found)), _, Some(entry)) => {
-                                drop(found);
-                                let root = entry.root_path.clone();
-                                match self.open(&root).await {
-                                    Ok(writable) => {
-                                        if let Some(found) = probe(entry, writable).await? {
-                                            return Ok(WorkspaceSearch::Found(found));
-                                        }
-                                    }
-                                    Err(err) => {
-                                        unavailable
-                                            .push(WorkspaceUnavailable::from_error(&root, &err));
-                                    }
-                                }
+                        (None, true) if !store.is_writable() => {
+                            let upgraded = self.probe_writable(entry, store, &mut probe);
+                            match Box::pin(upgraded).await? {
+                                Ok(Some(found)) => return Ok(WorkspaceSearch::Found(found)),
+                                Ok(None) => {}
+                                Err(reason) => unavailable.push(reason),
                             }
-                            (Ok(None), _, _) => {}
-                            (Err(_), Some(newer), _) => unavailable.push(newer),
-                            (Err(err), None, _) => return Err(err),
+                        }
+                        (newer, _) => match (probe(entry, store).await, newer) {
+                            (Ok(Some(found)), _) => return Ok(WorkspaceSearch::Found(found)),
+                            (Ok(None), _) => {}
+                            (Err(_), Some(newer)) => unavailable.push(newer),
+                            (Err(err), None) => return Err(err),
                         },
                     }
                 }
@@ -916,6 +908,29 @@ impl WorkspaceStores {
         } else {
             WorkspaceSearch::Unavailable(unavailable)
         })
+    }
+
+    /// A write search's probe of `entry`, whose `store` is read-only: a match is looked up again
+    /// in the store opened for writing (taking its folder lock), so the match carries a store a
+    /// write can go through. `Err` names why the workspace could not be opened for writing.
+    async fn probe_writable<T, F, Fut>(
+        &self,
+        entry: WorkspaceListEntry,
+        store: Arc<WorkspaceStore>,
+        probe: &mut F,
+    ) -> Result<Result<Option<T>, WorkspaceUnavailable>, Spec002ApiError>
+    where
+        F: FnMut(WorkspaceListEntry, Arc<WorkspaceStore>) -> Fut,
+        Fut: Future<Output = Result<Option<T>, Spec002ApiError>>,
+    {
+        let root = entry.root_path.clone();
+        if probe(entry.clone(), store).await?.is_none() {
+            return Ok(Ok(None));
+        }
+        match self.open(&root).await {
+            Ok(writable) => probe(entry, writable).await.map(Ok),
+            Err(err) => Ok(Err(WorkspaceUnavailable::from_error(&root, &err))),
+        }
     }
 
     fn build_store(
