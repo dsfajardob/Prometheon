@@ -143,6 +143,9 @@ describe('SkipToContentLink', () => {
     expect(focusablesIn(document.body)[0]).toBe(link);
     // Focused: a solid row with its own padding and the header's width, never a chip over half the wordmark.
     expect(link.className.split(/\s+/)).toEqual(expect.arrayContaining(['sr-only', 'focus-visible:not-sr-only', 'bg-popover', 'focus-visible:min-w-56', 'focus-visible:px-3!']));
+    // Its focus ring is an outline, never a box-shadow ring that the popover shadow would erase.
+    expect(link.className.split(/\s+/)).toEqual(expect.arrayContaining(['focus-visible:outline-2', 'focus-visible:outline-ring']));
+    expect(link.className).not.toMatch(/focus-visible:(?:ring-|outline-none)/);
     link.focus();
     fireEvent.click(link);
     const main = document.getElementById('main-content');

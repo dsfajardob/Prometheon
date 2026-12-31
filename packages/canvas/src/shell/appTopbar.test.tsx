@@ -285,6 +285,8 @@ describe('AppContextBar', () => {
     expect(screen.getByTestId('app-context-bar').getAttribute('data-part')).toBe('context-bar');
     expect(screen.getByTestId('app-context-bar').querySelector('[data-testid="brand-mark-default"] svg')?.getAttribute('data-brand-flame')).toBe('prometheon');
     expect(screen.getByTestId('context-bar-title').textContent).toBe('Home');
+    // The title takes the bar's ink, which a theme may set on the part `context-bar`.
+    expect(screen.getByTestId('context-bar-title').className).not.toMatch(/(^|\s)text-[a-z-]*foreground(\s|$)/);
 
     act(() => { useNavigationStore.getState().setActivePage('projects'); });
     expect(screen.getByTestId('context-bar-title').textContent).toBe('Hop');

@@ -78,7 +78,8 @@ export function AppContextBar(props: AppContextBarProps): ReactElement {
             <NavBrand orientation="horizontal" compact />
           </span>
         ) : null}
-        <span data-testid="context-bar-title" className="min-w-16 flex-1 truncate text-mid font-semibold tracking-tight text-foreground">
+        {/* The title takes the bar's ink, which a theme may set on the part. */}
+        <span data-testid="context-bar-title" className="min-w-16 flex-1 truncate text-mid font-semibold tracking-tight">
           {screenTitle}
         </span>
 

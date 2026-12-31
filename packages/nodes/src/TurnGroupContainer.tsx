@@ -302,7 +302,7 @@ export function TurnGroupContainer(
             onSelectTurn?.(turn.id);
           }
         }}
-        {...(isLegend ? { 'data-group-header': 'legend', style: { maxHeight: '54px' } } : {})}
+        {...(isLegend ? { 'data-group-header': 'legend' } : {})}
         className={joinClassNames(
           'turn-group-drag-handle group/turn pointer-events-auto flex items-center justify-between gap-2',
           isLegend ? 'absolute inset-x-3 top-0 -translate-y-1/2 overflow-hidden' : '',
@@ -371,7 +371,9 @@ export function TurnGroupContainer(
                     beginEditing();
                   }
                 }}
-                className="truncate"
+                // The font's own line height, so a theme's display size (up to the contract's 54px)
+                // is not cut to the row's 16px line; the legend grows with it.
+                className="truncate leading-[normal]"
               >
                 {cleanTitle}
               </span>

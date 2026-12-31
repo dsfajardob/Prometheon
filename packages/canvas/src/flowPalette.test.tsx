@@ -216,6 +216,8 @@ describe('ALTS-07: palette models (column, drawer, floating)', () => {
     expect(palette.getAttribute('data-side')).toBe('left');
     expect(palette.className).toContain('order-1');
     expect(palette.className).toContain('border-r');
+    // Hints, counts and section labels are quiet text at the floor, never a faded muted ink.
+    expect(palette.innerHTML).not.toMatch(/text-muted-foreground\/(?:[1-9]\d)\b/);
 
     expect(screen.queryByTestId('flow-palette-floating-nodes')).toBeNull();
     expect(screen.queryByTestId('flow-palette-floating-agents')).toBeNull();

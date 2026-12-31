@@ -536,7 +536,7 @@ export function FlowPaletteNodesSection(
       {!hideHeader ? (
         <div className="flex items-center justify-between px-2">
           <h2 className="text-xs font-medium text-muted-foreground">{t('palette.nodes')}</h2>
-          <span className="text-2xs text-muted-foreground/70">
+          <span className="text-2xs text-muted-foreground">
             {t('palette.dragOrClick')}
           </span>
         </div>
@@ -659,7 +659,7 @@ function PaletteAgentRow(props: {
             <div className="flex items-center justify-between gap-1.5">
               <p
                 title={runtimeSummary}
-                className="min-w-0 truncate font-mono text-3xs text-muted-foreground/85"
+                className="min-w-0 truncate font-mono text-3xs text-muted-foreground"
               >
                 {runtimeSummary}
               </p>
@@ -774,7 +774,7 @@ export function FlowPaletteAgentsSection(
       {!hideHeader ? (
         <div className="flex items-baseline gap-2 px-2">
           <h2 className="text-xs font-medium text-muted-foreground">{t('palette.agents')}</h2>
-          <span className="text-2xs tabular-nums text-muted-foreground/70">
+          <span className="text-2xs tabular-nums text-muted-foreground">
             {String(availableAgents.length)}
           </span>
         </div>
@@ -794,7 +794,7 @@ export function FlowPaletteAgentsSection(
       >
         {cliHarnesses.length > 0 ? (
           <div className={cn(isHorizontal ? 'flex shrink-0 flex-col gap-1' : 'space-y-0.5')}>
-            <div className="px-2 pt-1 text-2xs text-muted-foreground/80">
+            <div className="px-2 pt-1 text-2xs text-muted-foreground">
               {t('palette.cliHarnesses')}
             </div>
             <div className={cn(isHorizontal ? 'flex items-start gap-1.5' : undefined)}>
@@ -805,7 +805,7 @@ export function FlowPaletteAgentsSection(
 
         {roleAndCustomAgents.length > 0 ? (
           <div className={cn(isHorizontal ? 'flex shrink-0 flex-col gap-1' : 'space-y-0.5')}>
-            <div className="px-2 pt-1 text-2xs text-muted-foreground/80">
+            <div className="px-2 pt-1 text-2xs text-muted-foreground">
               {t('palette.roleAgents')}
             </div>
             <div className={cn(isHorizontal ? 'flex items-start gap-1.5' : undefined)}>
@@ -820,7 +820,7 @@ export function FlowPaletteAgentsSection(
             data-testid={`palette-plugin-group-${group.pluginId}`}
             className={cn(isHorizontal ? 'flex shrink-0 flex-col gap-1' : 'space-y-0.5')}
           >
-            <div className="truncate px-2 pt-1 text-2xs text-muted-foreground/80">
+            <div className="truncate px-2 pt-1 text-2xs text-muted-foreground">
               {group.title}
             </div>
             <div className={cn(isHorizontal ? 'flex items-start gap-1.5' : undefined)}>

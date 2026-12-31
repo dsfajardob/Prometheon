@@ -235,6 +235,13 @@
 }
 
 @layer host {
+  /* A field's placeholder is a softer share of the field's own ink, whatever ink a theme gives
+     the part `field`, so a recoloured field never keeps a placeholder drawn for another surface.
+     Above the utilities, so it outweighs each field's own placeholder colour. */
+  [data-part='field']::placeholder {
+    color: color-mix(in oklab, currentColor 72%, transparent);
+  }
+
   /* Ambient signal wash: one soft single-hue light behind page content. Applied to the
      non-scrolling page frame so content scrolls over it. */
   .prometheon-ambient {

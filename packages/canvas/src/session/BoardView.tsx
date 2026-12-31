@@ -1036,10 +1036,12 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
                         if (control === null || control === e.currentTarget) openDetail?.(card.id);
                       }}
-                      className={`relative rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}${focusedCode === card.code ? ' ring-2 ring-primary/50' : ''}`}
+                      // The card owns the ink (a theme may set the part's `color`): its texts inherit
+                      // it, the quiet ones as a softer share of it, so a recoloured card keeps them.
+                      className={`relative rounded-lg bg-card p-3 text-xs text-card-foreground shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}${focusedCode === card.code ? ' ring-2 ring-primary/50' : ''}`}
                     >
                       <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 font-mono text-2xs tabular-nums text-muted-foreground">
+                        <span className="flex items-center gap-1.5 font-mono text-2xs tabular-nums text-current/72">
                           {selectGate !== null && card.column === 'Backlog' && card.chat_draft !== true ? (
                             <input
                               {...part('checkbox', { state: { checked: isChosen } })}
@@ -1058,7 +1060,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                         <span data-testid={`board-card-light-${card.code}`} data-tone={light.tone} role="img" aria-label={t(light.label)} title={t(light.label)} className={`size-2 rounded-full ${LIGHT_CLASS[light.tone]}`} />
                       </div>
 
-                      <h4 className="mt-1.5 text-xs font-medium leading-snug text-card-foreground">
+                      <h4 className="mt-1.5 text-xs font-medium leading-snug">
                         {openDetail === null ? card.title : (
                           <button {...part('link')} type="button" data-testid={`board-card-open-${card.code}`} onClick={() => { openDetail(card.id); }} className="cursor-pointer text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                             {card.title}
@@ -1069,7 +1071,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                       {card.acceptance_criteria !== null &&
                       card.acceptance_criteria !== undefined &&
                       card.acceptance_criteria.trim().length > 0 ? (
-                        <details className="mt-1.5 text-2xs leading-snug text-muted-foreground">
+                        <details className="mt-1.5 text-2xs leading-snug text-current/72">
                           <summary {...part('button', { variant: 'ghost', size: 'xs' })} className="cursor-pointer tabular-nums">{acceptanceCount(card.acceptance_criteria)}</summary>
                           <p data-testid={`board-card-ac-${card.code}`} className="mt-1 whitespace-pre-line">{card.acceptance_criteria}</p>
                         </details>
@@ -1083,7 +1085,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           {reason === 'merge_blocked' ? <p className="text-muted-foreground">{t('board.mergeRetried')}</p> : null}
                         </div>
                       ) : reason !== null && lastMoveAddsSomething(reason, move?.comment ?? null) ? (
-                        <p data-testid={`board-card-last-move-${card.code}`} className="mt-1.5 text-2xs leading-snug text-muted-foreground">
+                        <p data-testid={`board-card-last-move-${card.code}`} className="mt-1.5 text-2xs leading-snug text-current/72">
                           {moveReasonWords(reason)}{move?.comment != null ? ` · ${move.comment}` : ''}
                         </p>
                       ) : null}

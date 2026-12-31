@@ -25,10 +25,14 @@
 //! - `Preview`: the same rules under `[data-theme-preview="<id>"]`, a subtree that says its
 //!   mode by carrying the class `dark` itself. Its font families are named after the pack, so a
 //!   preview never changes the fonts of the pack the app wears.
-//! - `Builtin`: the built-in theme, on `:root` and `.dark`, whose token rules also hold on
+//! - `Builtin`: the built-in theme, on `:root` and `:root.dark`, whose token rules also hold on
 //!   every locked subtree (`[data-protected="locked"]`), so a locked surface always wears it;
 //!   and a guarded subtree gets back every token outside the groups `guarded.token_groups`
-//!   opens to a theme (colors and radius as decided).
+//!   opens to a theme (colors and radius as decided). Dark is the root's class, never a bare
+//!   `.dark`: xyflow puts `dark` on its own `.react-flow` element, and a bare `.dark` rule would
+//!   set the built-in tokens there and hide the pack's from the whole graph canvas. The dark
+//!   token rule also holds on an element that declares its own mode (`.dark[data-theme]`, a
+//!   theme preview subtree), so a preview of the built-in theme in dark still wears it.
 //!
 //! Every token is written in every mode of the pack, as the theme lies over the built-in
 //! pack, so the rules of a pack never depend on the order of other stylesheets. Inside the
@@ -301,7 +305,7 @@ impl Scope {
                 }
             }
             CompileScope::Builtin => match (dark, light) {
-                (true, _) => ".dark".to_owned(),
+                (true, _) => ":root.dark".to_owned(),
                 (false, true) => ":root:not(.dark)".to_owned(),
                 (false, false) => ":root".to_owned(),
             },
@@ -309,7 +313,8 @@ impl Scope {
     }
 
     /// The selector of the token rule of a mode. The built-in theme also holds on every
-    /// locked subtree; a light rule is written first and is outweighed by the dark one.
+    /// locked subtree, and its dark rule on a preview subtree that declares dark
+    /// (`.dark[data-theme]`); a light rule is written first and is outweighed by the dark one.
     fn tokens(&self, mode: Option<&str>) -> String {
         let dark = mode == Some("dark") && self.two_modes;
         match self.kind {
@@ -320,7 +325,9 @@ impl Scope {
                     self.root(None)
                 }
             }
-            CompileScope::Builtin if dark => ".dark, .dark [data-protected=\"locked\"]".to_owned(),
+            CompileScope::Builtin if dark => {
+                ":root.dark, :root.dark [data-protected=\"locked\"], .dark[data-theme]".to_owned()
+            }
             CompileScope::Builtin => ":root, [data-protected=\"locked\"]".to_owned(),
         }
     }

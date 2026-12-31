@@ -171,7 +171,8 @@ describe('group.header: legend (ALTS-08)', () => {
     expect(header?.getAttribute('data-group-header')).toBe('legend');
     expect(header?.className).toContain('absolute');
     expect(header?.className).toContain('-translate-y-1/2');
-    expect(header?.style.maxHeight).toBe('54px');
+    // The legend grows with the step title's type (display sizes up to 54px) instead of clipping it.
+    expect(header?.style.maxHeight).toBe('');
 
     const legend = frame.querySelector('[data-part="legend"]');
     expect(legend?.className).toContain('bg-card');
@@ -179,6 +180,7 @@ describe('group.header: legend (ALTS-08)', () => {
     const title = frame.querySelector('[data-part="step-title"]');
     expect(title?.textContent).toBe('Plan');
     expect(title?.getAttribute('data-status')).toBe('running');
+    expect(title?.className.split(' ')).toContain('leading-[normal]');
     expect(screen.getByTestId('turn-group-add-agent-step-1').parentElement?.className).toContain('bg-card');
     expect(screen.getByTestId('turn-group-rename-btn-step-1')).toBeTruthy();
   });

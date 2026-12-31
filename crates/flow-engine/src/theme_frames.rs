@@ -751,6 +751,10 @@ fn apply_mark_geometry(rule: &mut Rule, kind: SketchKind, drawn: &Sketch) {
 // 3. Tape (::before behind label text; straight color or generated torn SVG)
 // ---------------------------------------------------------------------------
 
+/// How far the tape reaches past the label's text box: none above and below, a fifth of the
+/// label's own type size at each side.
+const TAPE_INSET: &str = "0 -0.2em";
+
 fn under_pseudo(selector: String) -> Rule {
     let mut rule = Rule::new(selector);
     rule.set("content", "\"\"");
@@ -780,7 +784,10 @@ fn tape(call: &EffectCall<'_>) -> Option<EffectOutput> {
         .unwrap_or("straight");
 
     let mut rule = under_pseudo(format!("{}::before", call.pseudo));
-    rule.set("inset", "0");
+    // The tape bleeds past the text box on both sides: a tilt, a torn edge and a glyph that
+    // overhangs its advance (a script face's first "I") would otherwise leave the first and
+    // last glyphs half off the tape, drawn in tape ink on the surface below.
+    rule.set("inset", TAPE_INSET);
     if tilt == Decimal::ZERO {
         rule.set("transform", "none");
     } else {
@@ -1890,6 +1897,8 @@ mod tests {
         assert!(css.contains("transform: rotate(-0.7deg);"));
         assert!(css.contains("transform: rotate(1.2deg);"));
         assert!(css.contains("background-color: var(--x-tape);"));
+        // Both tapes bleed past the text box at the sides, so no glyph sits half off them.
+        assert_eq!(css.matches("inset: 0 -0.2em;").count(), 2);
         for part in ["panel", "card", "page-header", "edge-label", "pill"] {
             assert!(
                 css.contains(&format!(":where([data-part=\"{part}\"])")),

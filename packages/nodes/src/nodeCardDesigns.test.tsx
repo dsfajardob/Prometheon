@@ -112,6 +112,9 @@ describe('NodeCardShell slot-driven designs (GRAPH-04 / ALTS-03)', () => {
     expect(header?.className).toContain('border-b-status-running');
     expect(header?.className).toContain('rounded-t-xl');
     expect(header?.className).toContain('min-h-[24px]');
+    // The band owns the title's ink, so a theme's `color` on `node-header` reaches the title.
+    expect(header?.className.split(' ')).toContain('text-foreground');
+    expect(header?.querySelector('span[title]')?.className).not.toMatch(/(^|\s)text-[a-z-]*foreground(\s|$)/);
   });
 
   it('lets an explicit cardVariant prop override the theme slot', () => {

@@ -53,6 +53,20 @@ describe('Session turn line (1440x900)', () => {
     expect(container.innerHTML).not.toMatch(FORBIDDEN_CLASSES);
   });
 
+  it('draws each status as a ring around a number in the page ink, never a number on a solid status fill', () => {
+    const statuses = ['Done', 'Running', 'WaitingForYou', 'Failed'] as const;
+    const ringed = statuses.map((status, i) => makeTurn({ id: `trn_${status}`, session_id: 'ses_c', title: `Step ${String(i)}`, round: 0, status }));
+    render(<SessionTurnLine session={makeSession({ id: 'ses_c', turns: ringed })} selectedTurnId={null} onSelectTurn={vi.fn()} client={null} />);
+    for (const turn of ringed) {
+      const circle = screen.getByTestId(`turn-line-node-${turn.id}`).querySelector('span.rounded-full');
+      const classes = (circle?.className ?? '').split(' ');
+      expect(classes).toContain('text-foreground');
+      expect(classes).toContain('border-2');
+      expect(classes.some((c) => /^border-status-/.test(c))).toBe(true);
+      expect(classes.some((c) => /^bg-status-[a-z]+$/.test(c))).toBe(false);
+    }
+  });
+
   it('shows the server progress, facts and gate action, and Back to live returns to the live turn', async () => {
     const client = { getTurnLine: vi.fn(() => Promise.resolve(lineOf())) };
     const onSelectTurn = vi.fn();
