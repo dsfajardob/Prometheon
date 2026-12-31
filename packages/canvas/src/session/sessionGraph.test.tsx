@@ -1723,6 +1723,13 @@ describe('live activity on graph nodes and in the invocation inspector (LIVE-04B
     expect(screen.getByTestId('live-activity-tokens').getAttribute('title')).toContain('900');
     expect(screen.getByTestId('live-activity-incomplete').textContent).toBe('Incomplete');
 
+    // #44 in the drawer too: while its helpers work and it only thinks, its header and "Now" say so, as the Graph row does.
+    act(() => { useRunTelemetryStore.setState({ liveInsideByInvocationId: { inv_arch: { active_subagents: 2, total_subagents: 2 } } }); });
+    send(progress('inv_arch', { state: { kind: 'thinking' }, telemetry: 'incomplete', elapsed_ms: 1_700 }));
+    expect([screen.getByTestId('live-activity-state').textContent, screen.getByTestId('inspect-now').textContent]).toEqual(['Working with 2 helpers', 'Working with 2 helpers']);
+    send(progress('inv_arch', { state: { kind: 'waiting_answer' }, telemetry: 'incomplete', elapsed_ms: 1_750 }));
+    expect(screen.getByTestId('live-activity-state').textContent).toBe('Waiting for an answer');
+
     send(durable(2, 'inv_arch', { type: 'invocation_finished', run_id: 'run_live', node_id: 'agt_arch', succeeded: false, error_class: 'cancelled', duration_ms: 1_800 }));
     expect(await screen.findByTestId('invocation-incomplete-badge')).toBeTruthy();
     expect(screen.queryByTestId('live-activity-section')).toBeNull();

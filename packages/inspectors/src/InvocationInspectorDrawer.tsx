@@ -601,7 +601,8 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
     const newest = calls.at(-1);
     const onTool = live.state?.kind === 'tool_call';
     const current = newest === undefined ? null : { name: newest.name, input: newest.summary ?? null };
-    const now = nowSentence(live.state, onTool ? current : null, live.stateLabel);
+    // While its helpers work and it only starts or thinks, "Now" says so, as the header does; a tool call keeps its sentence.
+    const now = live.withHelpers === true && !onTool && live.stateLabel !== null ? live.stateLabel : nowSentence(live.state, onTool ? current : null, live.stateLabel);
     const rows = calls.map((call): ToolCallRowView => ({
       key: String(call.seq), testId: `live-tool-call-${String(call.seq)}`, seq: call.seq, name: call.name,
       arg: toolKeyArgument(call.summary), durationMs: null, input: call.summary ?? null,

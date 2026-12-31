@@ -13,7 +13,7 @@ import { useRunningInvocations } from './LiveActivityLine';
 import { useSubagentCounts } from './subagents/useSubagents';
 import { formatNumber, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { formatLastAction, formatLiveElapsed, formatLiveStateLabel } from './sessionFormatters';
+import { formatLastAction, formatLiveElapsed, formatLiveStateWords, isQuietLiveState } from './sessionFormatters';
 import { useLiveClock } from './useLiveClock';
 
 type LiveActivityView = NonNullable<InvocationInspectorDrawerProps['live']>;
@@ -79,10 +79,7 @@ export function LiveNodeBadge(props: LiveNodeBadgeProps): ReactElement | null {
   const cardCode = cardId === null || shownCardIds?.includes(cardId) === true ? undefined : cards.find((card) => card.id === cardId)?.code;
   // While its sub-agents work, a CLI that says nothing of its own reads "Working with 2 helpers", not
   // "Starting" (#44); a state that says more (stuck, waiting for an answer, writing) keeps its words.
-  const quiet = view.state === null || view.state.kind === 'starting' || view.state.kind === 'thinking' || view.state.kind === 'tool_call';
-  const state = helpers > 0 && quiet
-    ? t(helpers === 1 ? 'subagents.workingWith.one' : 'subagents.workingWith.other', { n: helpers })
-    : view.state === null ? null : formatLiveStateLabel(view.state);
+  const state = formatLiveStateWords(view.state, helpers);
   const action = view.lastAction === null ? null : formatLastAction(view.lastAction);
   return (
     <div data-testid={`graph-live-badge-${invocationId}`} className="mt-0.5 flex min-w-0 max-w-full items-center gap-1 text-4xs text-current/70 tabular-nums">
@@ -123,10 +120,13 @@ function useLiveActivity(
   const view = useLiveView(session.id, watched, true, true);
   const texts = useRunTelemetryStore(selectLiveText(watched ?? ''));
   const nowMs = useLiveClock(view !== undefined);
+  const helpers = useSubagentCounts(watched)?.running ?? 0;
   if (view === undefined || entry === undefined) return undefined;
   const cardId = view.activeCardId ?? entry.cardId;
   return {
-    stateLabel: view.state === null ? null : formatLiveStateLabel(view.state), state: view.state,
+    // The header says what the Graph row says: "Working with 2 helpers" while they work and it is quiet.
+    stateLabel: formatLiveStateWords(view.state, helpers), state: view.state,
+    withHelpers: helpers > 0 && isQuietLiveState(view.state),
     elapsedLabel: formatLiveElapsed(liveElapsedMs(view, nowMs)),
     tokens: view.tokens, lastAction: view.lastAction === null ? null : formatLastAction(view.lastAction), text: texts?.text ?? '', reasoning: texts?.reasoning ?? '',
     toolCalls: view.toolCalls, toolCallsTotal: view.toolCallsTotal, incomplete: view.telemetry === 'incomplete',
