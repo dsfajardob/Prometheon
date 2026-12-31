@@ -2,8 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InvocationInsideResponse, SubRunDetailResponse, SubRunLive, SubRunRecord, SubRunTokens } from '@prometheon/contracts';
 import { parseEphemeralPayload } from './eventStreamClient';
 import {
-  applyInsideChange, buildSubRunTree, insideNotices, runTokensWithSubAgents, subAgentTokensPart, subRunDoing, subRunName, subRunStarter,
-  subRunStatus, subRunTokensTotal,
+  applyInsideChange, buildSubRunTree, insideNotices, runTokensWithSubAgents, subAgentCounts, subAgentTokensPart, subRunDoing, subRunName,
+  subRunStarter, subRunStatus, subRunTokensTotal,
 } from './insideRun';
 import type { InvocationInsideRead, RunProcessRead, SubAgentUsageRead, SubRunRead, SubRunTreeNode } from './insideRun';
 import { createSpec003ApiClient, parseInvocationInsideResponse, parseSubRunDetailResponse } from './spec003ApiClient';
@@ -97,6 +97,17 @@ describe('the inside of a run: client and parsers', () => {
     expect(parseEphemeralPayload({ type: 'inside_changed', active_subagents: 2 })).toEqual({ type: 'inside_changed', active_subagents: 2 });
     expect(() => parseEphemeralPayload({ type: 'inside_changed', active_subagents: 1, working: [{ state: { kind: 'thinking' } }] })).toThrow(/working\[0\]\.sub_run_id/);
   });
+
+  it('reads who works and the counts a newer frame carries', () => {
+    expect(parseEphemeralPayload({
+      type: 'inside_changed', active_subagents: 1, total_subagents: 3, failed_subagents: 1,
+      working: [{ sub_run_id: 'sr_1', state: { kind: 'thinking' }, label: 'Explore', task: 'Map the files', started_at_utc_ms: 5, tool_calls: 2 }],
+    })).toEqual({
+      type: 'inside_changed', active_subagents: 1, total_subagents: 3, failed_subagents: 1,
+      working: [{ sub_run_id: 'sr_1', state: { kind: 'thinking' }, label: 'Explore', task: 'Map the files', started_at_utc_ms: 5, tool_calls: 2 }],
+    });
+    expect(() => parseEphemeralPayload({ type: 'inside_changed', active_subagents: 1, total_subagents: 'three' })).toThrow(/total_subagents/);
+  });
 });
 
 describe('the inside of a run: tree, words and tokens', () => {
@@ -185,5 +196,22 @@ describe('the inside of a run: tree, words and tokens', () => {
     ];
     expect(steps.map((s) => s.sub_runs?.map((r) => `${r.id}:${String(r.state)}`))).toEqual([['a:done'], ['a:done', 'b:working'], ['a:failed'], ['a:done']]);
     expect(steps[3]?.processes).toEqual([{ ...process, left_running: true }]);
+  });
+});
+
+describe('the inside of a run: how many sub-agents a view says', () => {
+  const read = (runs: SubRunRead[]): { status: 'ready'; inside: InvocationInsideRead } => ({
+    status: 'ready', inside: { invocation_id: 'inv_1', recorded: true, cli_reports_sub_agents: true, started_while_off: false, sub_runs: runs, processes_more: 0 },
+  });
+  it('counts a read first, then the live frames, then the record, and says nothing at none', () => {
+    const runs: SubRunRead[] = [subRun('a', null), subRun('b', null, { state: 'failed' }), subRun('c', null, { state: 'done' })];
+    expect(subAgentCounts(read(runs), { active_subagents: 0, working: [] }, { count: 9 })).toEqual({ total: 3, running: 1, failed: 1 });
+    expect(subAgentCounts(undefined, { active_subagents: 2, working: [], total_subagents: 4, failed_subagents: 1 }, { count: 9 })).toEqual({ total: 4, running: 2, failed: 1 });
+    // An older daemon's frame counts only those at work.
+    expect(subAgentCounts(undefined, { active_subagents: 2, working: [] }, null)).toEqual({ total: 2, running: 2, failed: 0 });
+    expect(subAgentCounts(undefined, undefined, { count: 3, failed: 1 })).toEqual({ total: 3, running: 0, failed: 1 });
+    expect(subAgentCounts(read([]), undefined, { count: 3 })).toBeNull();
+    expect(subAgentCounts({ status: 'loading' }, undefined, null)).toBeNull();
+    expect(subAgentCounts(undefined, { active_subagents: 0, working: [] }, null)).toBeNull();
   });
 });
