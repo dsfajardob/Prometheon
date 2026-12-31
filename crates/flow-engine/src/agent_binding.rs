@@ -5,15 +5,15 @@ use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
 
 use flow_contracts::{
     AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
-    AgentRuntimeConfig, ContextMode, ConversationMode, EdgeKind, FlowEdge, FlowGraph, FlowNode,
-    FlowValue, HarnessDetection, HarnessId, HarnessRegistry, NodeId, NodeKind, OutputKind,
-    OverrideLayer, PortDataType, PortSpec, ResolvedAgent, SettingOrigins, ToolPermissions,
-    ValidationError, is_safe_relative_path, ports,
+    AgentRuntimeConfig, ContextMode, ConversationMode, EdgeKind, FieldValidationError, FlowEdge,
+    FlowGraph, FlowNode, FlowValue, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessRegistry, NodeId, NodeKind, OutputKind, OverrideLayer, PortDataType, PortSpec,
+    ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError, is_safe_relative_path, ports,
 };
 use serde::Deserialize;
 
 use crate::{
-    overrides::RunAgentChanges,
+    overrides::{RunAgentChanges, model_of_other_cli_reason, resolve_cli_choice},
     project_rules::{HANDED_BACK_SLOT, render_template_with_lookup},
 };
 
@@ -42,6 +42,65 @@ fn detected_path(detection: &HarnessDetection) -> Option<PathBuf> {
     (detection.resolved_path.clone()).filter(|path| detection.installed && path.is_absolute())
 }
 
+/// Every registered CLI's descriptor by id: what [`resolve_agent`] reads a CLI's models from.
+#[must_use]
+pub fn descriptors_by_id(registry: &dyn HarnessRegistry) -> BTreeMap<HarnessId, HarnessDescriptor> {
+    (registry.descriptors().into_iter())
+        .map(|d| (d.harness_id.clone(), d))
+        .collect()
+}
+
+/// The agent nodes of a bound `flow` that would send their CLI a model of another CLI
+/// ([`crate::overrides::CliChoice::model_of_other_cli`]), each layered by `layers_of` (node,
+/// agent) as the run lays it: such a run does not start, and each refusal names the node and
+/// says what to change. Refused rather than swapped for the CLI's default so that nothing runs,
+/// or is billed, on a model nobody chose.
+#[must_use]
+pub fn models_of_other_clis<'a>(
+    flow: &FlowGraph,
+    agents: &BTreeMap<AgentId, AgentProfile>,
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
+    layers_of: impl Fn(&NodeId, &AgentId) -> Vec<(OverrideLayer, &'a AgentOverride)>,
+) -> Vec<FieldValidationError> {
+    (flow.nodes.iter())
+        .filter_map(|node| {
+            let (NodeKind::Harness {
+                agent_id: Some(aid),
+                ..
+            }
+            | NodeKind::Agent {
+                agent_id: Some(aid),
+                ..
+            }) = &node.kind
+            else {
+                return None;
+            };
+            let profile = agents.get(aid)?;
+            let AgentRuntimeConfig::CliHarness {
+                provider,
+                model,
+                effort,
+                ..
+            } = &profile.runtime
+            else {
+                return None;
+            };
+            let base = (provider, Some(model.as_str()), effort.as_ref());
+            let choice = resolve_cli_choice(base, &layers_of(&node.id, aid), harnesses);
+            let reason = model_of_other_cli_reason(&choice, harnesses)?;
+            let who = [node.label.trim(), profile.name.trim()]
+                .into_iter()
+                .find(|n| !n.is_empty())
+                .unwrap_or(node.id.as_str());
+            Some(FieldValidationError {
+                field: format!("nodes.{}.model", node.id),
+                code: "model_of_other_cli".to_owned(),
+                message: format!("{who}: {reason}"),
+            })
+        })
+        .collect()
+}
+
 /// The agent's switch for its CLI's own sub-agents as a run's request carries it
 /// ([`AgentInvocation::sub_agents`]): what its merged override layers say when its CLI offers
 /// the switch (`HarnessCapabilities::sub_agents`), else `None`: its CLI offers no switch, so
@@ -57,11 +116,14 @@ pub const fn invocation_sub_agents(
 
 /// Folds scoped [`AgentOverride`] layers over an [`AgentProfile`] into a [`ResolvedAgent`],
 /// recording in [`SettingOrigins`] which [`OverrideLayer`] each field came from. Later layers win
-/// field by field.
+/// field by field. The CLI, model and effort come from [`resolve_cli_choice`] over `harnesses`
+/// (the CLIs' descriptors), as in [`crate::resolve_agent_settings`]: a layer may move the agent
+/// to another CLI, and then the model and effort are the ones that CLI takes.
 #[must_use]
 pub fn resolve_agent(
     profile: &AgentProfile,
     layers: &[(OverrideLayer, &AgentOverride)],
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
 ) -> ResolvedAgent {
     let empty_tools = ToolPermissions {
         read: false,
@@ -70,7 +132,7 @@ pub fn resolve_agent(
         web: false,
         library_item_ids: Vec::new(),
     };
-    let (harness_id, mut model, mut effort, mut system_prompt, mut main_prompt, mut tools) =
+    let (harness_id, model, effort, mut system_prompt, mut main_prompt, mut tools) =
         match &profile.runtime {
             AgentRuntimeConfig::CliHarness {
                 provider,
@@ -118,15 +180,10 @@ pub fn resolve_agent(
         env_names: OverrideLayer::Agent,
     };
 
+    let choice = resolve_cli_choice((&harness_id, model, effort), layers, harnesses);
+    (origins.model, origins.effort) = (choice.model_layer, choice.effort_layer);
+
     for &(layer, ov) in layers {
-        if let Some(m) = &ov.model {
-            model = (!m.trim().is_empty()).then_some(m.as_str());
-            origins.model = layer;
-        }
-        if let Some(e) = &ov.effort {
-            effort = (!e.as_str().trim().is_empty()).then_some(e);
-            origins.effort = layer;
-        }
         if let Some(sp) = &ov.system_prompt {
             system_prompt = sp.as_str();
             origins.system_prompt = layer;
@@ -159,10 +216,10 @@ pub fn resolve_agent(
 
     ResolvedAgent {
         agent_id: profile.id.clone(),
-        harness_id,
+        harness_id: choice.provider,
         name: profile.name.clone(),
-        model: model.map(str::to_owned),
-        effort: effort.cloned(),
+        model: choice.model,
+        effort: choice.effort,
         system_prompt: system_prompt.to_owned(),
         main_prompt: main_prompt.to_owned(),
         output_contract: profile.output_contract.clone(),
@@ -428,6 +485,7 @@ pub(crate) fn bind_agent_nodes_with_lookup<'a>(
     let has_brief = static_vars
         .get("brief")
         .is_some_and(|b| !b.trim().is_empty());
+    let harnesses = descriptors_by_id(registry);
 
     let mut loop_max_by_id: BTreeMap<&NodeId, u32> = BTreeMap::new();
     let mut loop_max_by_member: BTreeMap<&NodeId, u32> = BTreeMap::new();
@@ -479,7 +537,7 @@ pub(crate) fn bind_agent_nodes_with_lookup<'a>(
                 }
 
                 let layers = changes.layers(&node.id, Some(chosen_id), overrides.as_ref());
-                let resolved = resolve_agent(profile, &layers);
+                let resolved = resolve_agent(profile, &layers, &harnesses);
 
                 let Some(harness) = registry.get(&resolved.harness_id) else {
                     errors.push(ValidationError::AgentNotRunnable {
@@ -934,6 +992,239 @@ mod tests {
         }
     }
 
+    /// A CLI named by its id, whose command line names its model and effort.
+    struct Cli(&'static str);
+
+    impl CliHarnessBackend for Cli {
+        fn harness_id(&self) -> HarnessId {
+            HarnessId::new(self.0)
+        }
+
+        fn class_name(&self) -> &'static str {
+            "Cli"
+        }
+
+        fn display_name(&self) -> &'static str {
+            self.0
+        }
+
+        fn binary_name(&self) -> &'static str {
+            self.0
+        }
+
+        fn capabilities(&self) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn build_agent_invocation_args(
+            &self,
+            _model: &str,
+            _effort: Option<EffortId>,
+            _system_prompt: &str,
+            _rendered_main_prompt: &str,
+            _capabilities: &[String],
+        ) -> Vec<String> {
+            Vec::new()
+        }
+
+        fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
+            let effort = invocation.effort.as_ref().map(EffortId::as_str);
+            HarnessCommandLine {
+                program: self.0.to_owned(),
+                args: vec![
+                    format!("--model={}", invocation.model.as_deref().unwrap_or("")),
+                    format!("--effort={}", effort.unwrap_or("")),
+                ],
+                ..HarnessCommandLine::default()
+            }
+        }
+    }
+
+    /// Two CLIs, `Claude` and `Codex`, each with its own model catalogue.
+    struct TwoClis;
+
+    impl HarnessRegistry for TwoClis {
+        fn get(&self, id: &HarnessId) -> Option<Arc<dyn CliHarnessBackend>> {
+            self.all().into_iter().find(|h| h.harness_id() == *id)
+        }
+
+        fn all(&self) -> Vec<Arc<dyn CliHarnessBackend>> {
+            vec![Arc::new(Cli("Claude")), Arc::new(Cli("Codex"))]
+        }
+
+        fn descriptor(&self, id: &HarnessId) -> Option<HarnessDescriptor> {
+            let model = |id: &str, efforts: &[&str]| flow_contracts::HarnessModelDef {
+                id: id.to_owned(),
+                label: id.to_owned(),
+                efforts: efforts.iter().map(|e| EffortId::new(*e)).collect(),
+                default_effort: None,
+                price_per_mtok: None,
+                supports_vision: None,
+                local: None,
+                tokenizer: None,
+            };
+            let (models, default) = match id.as_str() {
+                "Claude" => (vec![model("opus", &["high", "max"])], "opus"),
+                "Codex" => (vec![model("gpt-6", &["low", "high"])], "gpt-6"),
+                _ => return None,
+            };
+            Some(HarnessDescriptor {
+                harness_id: id.clone(),
+                harness_class: "Cli".to_owned(),
+                display_name: format!("{id} CLI"),
+                binary_name: id.as_str().to_owned(),
+                capabilities: HarnessCapabilities::default(),
+                commands: Vec::new(),
+                models,
+                default_model: Some(default.to_owned()),
+                install_hint: None,
+                checked_versions: None,
+                polling_tools: Vec::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn a_session_change_of_cli_runs_that_cli_with_its_own_model_and_refuses_a_foreign_one() {
+        let mut profile = base_profile("agt_1", "Claude");
+        if let AgentRuntimeConfig::CliHarness { model, effort, .. } = &mut profile.runtime {
+            *model = "opus".to_owned();
+            *effort = Some(EffortId::new("max"));
+        }
+        let agents = BTreeMap::from([(profile.id.clone(), profile)]);
+        let binaries = BTreeMap::from([
+            (HarnessId::new("Claude"), PathBuf::from("/opt/claude")),
+            (HarnessId::new("Codex"), PathBuf::from("/opt/codex")),
+        ]);
+        let kind = NodeKind::Agent {
+            agent_id: Some(AgentId::new("agt_1")),
+            overrides: None,
+            output_globs: Vec::new(),
+            required_output: None,
+        };
+        let (inputs, outputs) = default_ports_for_kind(&kind);
+        let graph = FlowGraph {
+            id: FlowId::from("flw_cli"),
+            name: "Cli".to_owned(),
+            description: String::new(),
+            nodes: vec![FlowNode {
+                id: NodeId::from("worker"),
+                label: "Worker".to_owned(),
+                position: NodePosition::default(),
+                kind,
+                inputs,
+                outputs,
+                ui_meta: None,
+            }],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let session = |change: AgentOverride| BTreeMap::from([(NodeId::from("worker"), change)]);
+        let bind = |by_node: &BTreeMap<NodeId, AgentOverride>| {
+            let changes = RunAgentChanges {
+                session: Some(by_node),
+                ..RunAgentChanges::default()
+            };
+            let vars = BTreeMap::new();
+            let bound =
+                bind_agent_nodes_under(&graph, &agents, &TwoClis, &binaries, None, &vars, changes);
+            match bound.map(|g| g.nodes.into_iter().next().map(|n| n.kind)) {
+                Ok(Some(NodeKind::Harness {
+                    cli_bin,
+                    args_template,
+                    harness_id,
+                    ..
+                })) => (cli_bin, args_template, harness_id),
+                other => panic!("expected one bound node, got {other:?}"),
+            }
+        };
+        let to_codex = AgentOverride {
+            provider: Some(HarnessId::new("Codex")),
+            ..AgentOverride::default()
+        };
+        // The session's CLI runs, with that CLI's default model; Claude's effort `max` is not
+        // one Codex's model takes, so none is sent.
+        let (bin, args, harness) = bind(&session(to_codex.clone()));
+        assert_eq!(bin, "/opt/codex");
+        assert_eq!(harness, Some(HarnessId::new("Codex")));
+        assert_eq!(args, ["--model=gpt-6", "--effort="]);
+        // An effort the new CLI's model takes goes with it.
+        let with_effort = AgentOverride {
+            effort: Some(EffortId::new("high")),
+            ..to_codex.clone()
+        };
+        assert_eq!(
+            bind(&session(with_effort)).1,
+            ["--model=gpt-6", "--effort=high"]
+        );
+        // What the app says the node uses is what it runs.
+        let harnesses = descriptors_by_id(&TwoClis);
+        let installed: std::collections::BTreeSet<HarnessId> = binaries.keys().cloned().collect();
+        let (agent, layers) = (
+            &agents[&AgentId::new("agt_1")],
+            [(OverrideLayer::Session, &to_codex)],
+        );
+        let said = crate::resolve_agent_settings(agent, &layers, &harnesses, &installed);
+        assert_eq!(
+            (said.provider.as_str(), said.model.as_deref()),
+            ("Codex", Some("gpt-6"))
+        );
+        assert!(said.runnable);
+
+        // A model of the other CLI is refused, with the node and what to change.
+        let foreign = AgentOverride {
+            model: Some("opus".to_owned()),
+            ..to_codex
+        };
+        let by_node = session(foreign.clone());
+        let refused = models_of_other_clis(&graph, &agents, &harnesses, |nid, _| {
+            by_node
+                .get(nid)
+                .map(|ov| (OverrideLayer::Session, ov))
+                .into_iter()
+                .collect()
+        });
+        let messages: Vec<&str> = refused.iter().map(|f| f.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "Worker: The model 'opus' is a Claude CLI model, and Codex CLI cannot run it. \
+              Choose a Codex CLI model, or leave the model empty to use Codex CLI's default."
+            ]
+        );
+        assert_eq!(
+            refused.first().map(|f| f.code.as_str()),
+            Some("model_of_other_cli")
+        );
+        let said = crate::resolve_agent_settings(
+            agent,
+            &[(OverrideLayer::Session, &foreign)],
+            &harnesses,
+            &installed,
+        );
+        assert!(!said.runnable);
+        assert_eq!(
+            said.not_runnable_reason.as_deref(),
+            messages.first().and_then(|m| m.strip_prefix("Worker: "))
+        );
+        // The agent's own CLI and model are no refusal, nor a model no catalogue knows.
+        let unknown = AgentOverride {
+            model: Some("gpt-7-preview".to_owned()),
+            provider: Some(HarnessId::new("Codex")),
+            ..AgentOverride::default()
+        };
+        for by_node in [BTreeMap::new(), session(unknown)] {
+            let none = models_of_other_clis(&graph, &agents, &harnesses, |nid, _| {
+                by_node
+                    .get(nid)
+                    .map(|ov| (OverrideLayer::Session, ov))
+                    .into_iter()
+                    .collect()
+            });
+            assert!(none.is_empty(), "{none:?}");
+        }
+    }
+
     #[test]
     fn resolve_agent_applies_layers_in_order_and_tracks_field_origins() {
         let profile = base_profile("agt_1", "FakeCli");
@@ -1008,7 +1299,7 @@ mod tests {
             orig_prompt,
         } in cases
         {
-            let resolved = resolve_agent(&profile, layers);
+            let resolved = resolve_agent(&profile, layers, &BTreeMap::new());
             assert_eq!(resolved.model.as_deref(), exp_model);
             assert_eq!(resolved.effort.as_ref().map(EffortId::as_str), exp_effort);
             assert_eq!(resolved.main_prompt, exp_prompt);

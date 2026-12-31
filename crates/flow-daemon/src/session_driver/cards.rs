@@ -6,12 +6,13 @@ use flow_contracts::{
     Actor, BoardColumn, BreakReason, CardExecutionState as Cp, CardId, CardKind, CardMoveReason,
     CardSize, CardWorktree, DeliveryDriver, EventPayload, EventStore, FlowEngineBackend, FlowGraph,
     FlowValue, GateKind, MergeOutcome, NewEvent, NodeId, NodeKind, OutputKind, RunDetailsResponse,
-    RunId, RunStatus, Session, SessionCard, SessionCommand, SessionEvent, StepId,
+    RunId, RunStatus, Session, SessionCard, SessionCommand, SessionEvent, SessionStatus, StepId,
     StructuredCardDraft, TurnId, TurnStatus, UpdateSessionCardRequest, now_utc_ms,
     session_runtime::{CardDependencyEdit, GateDecision},
 };
 use flow_engine::{
     TurnRoundFlowEngine,
+    attention::check_failed,
     session_engine::{
         card_loop::{LoopOutcome, card_loop, left_line_move, loop_outcome},
         cards::{
@@ -20,6 +21,7 @@ use flow_engine::{
         decide::EngineCommand,
         delivery::DeliveryTrigger,
         first_version::guard_card_delete,
+        gates::EngineGate,
         integration::{
             FollowUp, IntegrationEnd, MAX_FOLLOW_UPS, follow_up_blocks_duplicate, follow_up_card,
             follow_ups, integration_card, integration_due, integration_end, regression_of,
@@ -37,7 +39,9 @@ use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     session_estimates,
-    sessions_db::{apply_turn_status_transition, make_turn_activity_item, next_card_code},
+    sessions_db::{
+        apply_turn_status_transition, finished_by_user, make_turn_activity_item, next_card_code,
+    },
     sessions_routes::{
         CardDraftsApply, apply_card_drafts, card_refused, card_routing,
         load_probed_project_folders, locked_code, update_session_card_once,
@@ -998,6 +1002,7 @@ impl Driver {
         };
         let (sid, mut outcome) = (&self.sid, None);
         let anyway = along.gate.is_some() || !along.events.is_empty();
+        let freed = Box::pin(self.turns_only_its_review_held(card_id)).await?;
         let written = edit_session_logged(
             self.store.db(),
             &self.sid,
@@ -1037,6 +1042,24 @@ impl Driver {
                 }
                 card.updated_at_utc_ms = now;
                 also(s);
+                // Out of Human review: a turn its review gate alone held waits no more (no
+                // "requires human review" while no gate is open). A paused session's waits.
+                if from == BoardColumn::HumanReview && to != BoardColumn::HumanReview {
+                    let driving = s.pause_reason.is_none()
+                        && s.status != SessionStatus::Pausing
+                        && !finished_by_user(s);
+                    let back = if driving {
+                        TurnStatus::Running
+                    } else {
+                        TurnStatus::Pending
+                    };
+                    let waiting = s.turns.iter_mut().filter(|t| {
+                        freed.contains(&t.id)
+                            && t.status == TurnStatus::WaitingForYou
+                            && check_failed(t).is_none()
+                    });
+                    waiting.for_each(|t| apply_turn_status_transition(t, back, now));
+                }
                 let event = SessionEvent::CardMoved {
                     card_id: card_id.clone(),
                     from,
@@ -1066,6 +1089,37 @@ impl Driver {
             }
         }
         Ok(moved.map(|_| from))
+    }
+
+    /// The turns whose review gate of `card_id` was all that held them: no other gate of
+    /// theirs waits for a decision, and no question or picture request of theirs for an answer.
+    async fn turns_only_its_review_held(
+        &self,
+        card_id: &CardId,
+    ) -> Result<BTreeSet<TurnId>, DaemonError> {
+        let of_card = |g: &&EngineGate| {
+            g.gate.kind == GateKind::ApproveCard && g.gate.card_id.as_ref() == Some(card_id)
+        };
+        let held: BTreeSet<&TurnId> = (self.state.gates.iter())
+            .filter(of_card)
+            .filter_map(|g| g.gate.turn_id.as_ref())
+            .collect();
+        if held.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let open: BTreeSet<&TurnId> = (self.state.gates.iter())
+            .filter(|g| g.decision.is_none() && !of_card(g) && !self.gone.contains(&g.gate.gate_id))
+            .filter_map(|g| g.gate.turn_id.as_ref())
+            .collect();
+        let db = self.store.db();
+        let asked = db.list_pending_questions(Some(&self.sid)).await?;
+        let pictures = db.list_pending_picture_requests(Some(&self.sid)).await?;
+        let waits = |t: &TurnId| {
+            open.contains(t)
+                || asked.iter().any(|q| &q.turn_id == t)
+                || pictures.iter().any(|p| &p.turn_id == t)
+        };
+        Ok(held.into_iter().filter(|t| !waits(t)).cloned().collect())
     }
 
     pub(super) async fn ensure_integration_card(

@@ -19,8 +19,8 @@ use super::{
     GitWorktreeDriver,
     checkout::{check_submodules_clean, ensure_ignored_unstaged},
     refs::{
-        combine_diff_output, parse_producer_node_from_ref, resolve_base_ref, resolve_git_workspace,
-        validate_hidden_ref,
+        checkpoint_message, checkpoint_ref, combine_diff_output, parse_producer_node_from_ref,
+        resolve_base_ref, resolve_git_workspace, validate_hidden_ref,
     },
 };
 
@@ -146,11 +146,12 @@ impl GitWorktreeDriver {
         let Some((node_prefix, _)) = hidden_ref.rsplit_once('/') else {
             return Ok(None);
         };
-        let Ok(subject) = run_git_stdout_trimmed(toplevel, ["log", "-1", "--format=%s"]).await
+        let Ok(message) = run_git_stdout_trimmed(toplevel, ["log", "-1", "--format=%B"]).await
         else {
             return Ok(None);
         };
-        if !subject.starts_with(&format!("flow checkpoint {node_prefix}/submit_")) {
+        let submit = format!("{node_prefix}/submit_");
+        if !checkpoint_ref(&message).is_some_and(|r| r.starts_with(&submit)) {
             return Ok(None);
         }
         let (Ok(stat), Ok(patch)) = (
@@ -226,9 +227,17 @@ impl GitWorktreeDriver {
             None => self.submit_diff(toplevel, hidden_ref).await?,
         };
 
-        let commit_msg = format!("flow checkpoint {hidden_ref}");
-        let env = &self.identity_env;
-        commit_with_options(toplevel, &commit_msg, options.hooks_enabled, env).await?;
+        // Nothing staged: no commit is made, so no empty one reaches the user's history on
+        // delivery; the ref names the commit the worktree stands at (its node's own commit, a
+        // submit checkpoint or where it started). A worktree with no commit yet still gets one.
+        let blank = |out: &[u8]| out.iter().all(u8::is_ascii_whitespace);
+        let staged = !blank(&stat_out) || !blank(&patch_out);
+        let born = run_git_stdout_trimmed(toplevel, ["rev-parse", "--verify", "HEAD"]).await;
+        if staged || born.is_err() {
+            let commit_msg = checkpoint_message(hidden_ref);
+            let env = &self.identity_env;
+            commit_with_options(toplevel, &commit_msg, options.hooks_enabled, env).await?;
+        }
 
         let commit_sha = run_git_stdout_trimmed(toplevel, ["rev-parse", "HEAD"]).await?;
 

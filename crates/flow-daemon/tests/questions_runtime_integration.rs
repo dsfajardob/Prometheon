@@ -1982,3 +1982,198 @@ async fn a_failed_step_after_an_answer_retries_onto_the_session_branch() -> Test
     d.shutdown().await;
     Ok(())
 }
+
+/// One step whose agents (`nodes`, `(node id, label)`) all start side by side from the start
+/// and the workspace Input, each one deciding what it does from `dispatch` (the scripted fake
+/// CLI's `decide`). Returns the daemon, the session and the workspace once the session waits
+/// for an answer.
+async fn side_by_side_session(
+    root: &Path,
+    dispatch: &str,
+    nodes: &[(&str, &str)],
+) -> TestResult<(RunningDaemon, Session, PathBuf)> {
+    let (data_dir, bin_dir, rec_dir, ws_dir) = (
+        root.join("data"),
+        root.join("bin"),
+        root.join("rec"),
+        root.join("ws"),
+    );
+    for d in [&data_dir, &bin_dir, &rec_dir] {
+        std::fs::create_dir_all(d)?;
+    }
+    init_git_repo(&ws_dir)?;
+    let dispatch_js = root.join("dispatch.mjs");
+    std::fs::write(&dispatch_js, dispatch)?;
+    install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
+    let d = boot_daemon(&data_dir, &bin_dir).await?;
+    let text = json!({ "kind": "text", "expected_files": [] });
+    let edge = |id: String, from: (&str, &str), to: (&str, &str)| {
+        json!({ "id": id, "from_node": from.0, "from_port": from.1, "to_node": to.0,
+            "to_port": to.1, "kind": "Forward", "interaction": "OutputHandoff" })
+    };
+    let (mut agents, mut connections) = (Vec::new(), Vec::new());
+    for (at, (node, label)) in nodes.iter().enumerate() {
+        let id = create_worker_agent(&d, label, text.clone()).await?;
+        let y = 200.0 * f64::from(u32::try_from(at)?);
+        agents.push(json!({ "node_id": node, "label": label, "agent_id": id,
+            "turn_id": "stp_spec", "output_kind": "Text", "position": { "x": 200.0, "y": y } }));
+        connections.push(edge(
+            format!("p_{node}"),
+            ("start", "out"),
+            (node, "prompt"),
+        ));
+        connections.push(edge(
+            format!("w_{node}"),
+            ("input-workspace", "out"),
+            (node, "workspace"),
+        ));
+    }
+    let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1,
+        "flow_id": "flw_side_by_side",
+        "name": "Side By Side Flow",
+        "description": "",
+        "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "question_policy": "when_unclear",
+        "start_node": { "node_id": "start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+        "end_node": { "node_id": "end", "label": "End", "position": { "x": 600.0, "y": 0.0 } },
+        "turns": [{ "id": "stp_spec", "order_index": 1, "title": "Specification",
+            "description": "", "output_kind": "Text", "output_name": "spec" }],
+        "inputs": [{
+            "node_id": "input-workspace",
+            "label": "Workspace",
+            "media_kind": "Workspace",
+            "value": { "Workspace": { "repo_root": ".", "commit_sha": "HEAD", "hidden_ref": "HEAD",
+                "diff_asset": null } },
+            "turn_id": null,
+            "position": { "x": 0.0, "y": 120.0 }
+        }],
+        "agents": agents,
+        "loops": [],
+        "connections": connections
+    }))?;
+    let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+    let graph = Some(serde_json::to_value(graph)?);
+    let _: Value = send_json(&d, Method::POST, "/api/flows", graph).await?;
+    let project: Value = send_json(
+        &d,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "SideBySideProj", "description": "", "root_path": ws_dir })),
+    )
+    .await?;
+    let session: Session = send_json(
+        &d,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project["id"],
+            "flow_id": "flw_side_by_side",
+            "title": "Side By Side Session",
+            "brief": "Make a small web page.",
+            "yolo_enabled": false,
+            "turns": []
+        })),
+    )
+    .await?;
+    let sid = session.id.as_str().to_owned();
+    let (session, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        s.status == SessionStatus::NeedsYou
+            && s.turns
+                .first()
+                .is_some_and(|t| t.status == TurnStatus::WaitingForYou)
+    })
+    .await?;
+    Ok((d, session, ws_dir))
+}
+
+/// What a writer node does: asks once (after writing `pre-ask-notes.txt` when `pre_ask`),
+/// then, answered, writes `spec.md`. A node named `node_a_reader` only reads.
+fn asking_writer(pre_ask: bool) -> String {
+    let pre = if pre_ask {
+        "FAKE_CLI_SLEEP_MS: '5000', FAKE_CLI_PRE_ASK_FILE: 'pre-ask-notes.txt',
+      FAKE_CLI_PRE_ASK_CONTENT: 'draft before asking\\n',"
+    } else {
+        ""
+    };
+    format!(
+        r"export function decide({{ nodeId, stdin }}) {{
+  const answered = stdin.includes('## Answers to your questions');
+  if (nodeId === 'node_a_reader') {{
+    return {{ env: {{ FAKE_CLI_NO_DELIVERABLE: '1', FAKE_CLI_RESULT_TEXT: 'Read it.' }} }};
+  }}
+  if (!answered) {{
+    return {{ env: {{
+      {pre}
+      FAKE_CLI_NO_DELIVERABLE: '1',
+      FAKE_CLI_ASK_USER_JSON: JSON.stringify({{ questions: [{{
+        question: 'Which page should the site open on?',
+        why: 'The specification depends on it.',
+        choices: ['Landing page', 'Shop'],
+        default_answer: 'Landing page',
+      }}] }}),
+    }} }};
+  }}
+  return {{ env: {{ FAKE_CLI_DELIVERABLE: 'spec.md', FAKE_CLI_DELIVERABLE_CONTENT: '# Spec\n',
+    FAKE_CLI_RESULT_TEXT: 'Spec written.' }} }};
+}}
+"
+    )
+}
+
+/// An agent that asks before writing anything leaves the session branch where it was; once
+/// answered, its work goes on the branch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ask_that_wrote_nothing_leaves_the_session_branch_as_it_was() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let nodes = [("node_c_writer", "Writer")];
+    let (d, session, ws_dir) = side_by_side_session(&root, &asking_writer(false), &nodes).await?;
+    let branch = flow_contracts::session_branch_name(&session.id);
+    assert_eq!(
+        git_read(&ws_dir, &["rev-parse", &branch])?,
+        git_read(&ws_dir, &["rev-parse", "main"])?,
+        "nothing was put on the branch before the answer"
+    );
+    let sid = session.id.as_str().to_owned();
+    answer_the_question(&d, &sid).await?;
+    let (done, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        s.status == SessionStatus::Completed || s.status == SessionStatus::Failed
+    })
+    .await?;
+    assert_eq!(done.status, SessionStatus::Completed, "{:?}", done.turns);
+    let spec = git_read(&ws_dir, &["show", &format!("{branch}:spec.md")])?;
+    d.shutdown().await;
+    assert_eq!(spec, "# Spec");
+    Ok(())
+}
+
+/// A reader that changes no file runs beside a writer that writes `pre-ask-notes.txt` and
+/// asks; after the answer the writer writes `spec.md`. Both files are on the session branch
+/// (the review's probe: the reader's snapshot from before the ask once removed the first).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reader_beside_an_asking_writer_keeps_the_work_before_the_question() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let nodes = [("node_a_reader", "Reader"), ("node_c_writer", "Writer")];
+    let (d, session, ws_dir) = side_by_side_session(&root, &asking_writer(true), &nodes).await?;
+    let branch = flow_contracts::session_branch_name(&session.id);
+    let before = git_read(&ws_dir, &["show", &format!("{branch}:pre-ask-notes.txt")])?;
+    assert_eq!(before, "draft before asking");
+    let sid = session.id.as_str().to_owned();
+    answer_the_question(&d, &sid).await?;
+    let (done, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        s.status == SessionStatus::Completed || s.status == SessionStatus::Failed
+    })
+    .await?;
+    assert_eq!(done.status, SessionStatus::Completed, "{:?}", done.turns);
+    let kept = git_read(&ws_dir, &["ls-tree", "--name-only", &branch])?;
+    d.shutdown().await;
+    assert!(
+        kept.contains("pre-ask-notes.txt"),
+        "the work before the question: {kept}"
+    );
+    assert!(kept.contains("spec.md"), "{kept}");
+    Ok(())
+}

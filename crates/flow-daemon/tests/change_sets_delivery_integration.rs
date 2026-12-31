@@ -301,6 +301,11 @@ async fn the_default_timing_delivers_a_step_without_cards_with_its_change_set() 
         (status.waiting, status.undelivered_change_sets),
         (None, None)
     );
+    // FINDINGS #2: the folder says what reached its target, though no card took the work.
+    assert_eq!(
+        status.delivered_change_sets,
+        Some(vec![change.record.id.clone()])
+    );
     assert_eq!(git(&env.ws, &["remote"])?, "");
     env.d.shutdown().await;
     Ok(())

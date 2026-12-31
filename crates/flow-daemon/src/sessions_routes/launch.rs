@@ -1984,6 +1984,7 @@ async fn launch_settings(
     // The project's agent changes as each run of the session reads them (OVERRIDES-02).
     let (project_all, project_rows) =
         crate::run_manager::read_project_agent_changes(&store.paths().settings_file).await;
+    let harnesses = flow_engine::descriptors_by_id(state.harness_registry.as_ref());
     let choices = flow_engine::session_compare::LaunchChoices {
         delivery,
         commit_author,
@@ -1992,6 +1993,7 @@ async fn launch_settings(
             all_agents: project_all.as_ref(),
             by_agent: &project_rows,
         },
+        harnesses: &harnesses,
     };
     Ok(flow_engine::session_compare::settings_snapshot(
         launch, &agents, &choices,

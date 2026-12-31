@@ -6,9 +6,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
     AgentId, AgentOverride, AgentProfile, AgentSettingsSnapshot, BoardColumn, CommitAuthorMode,
-    CompareSessionSide, CompareTurnSide, ComparedTurn, DeliveryPolicy, FlowNode, NodeId, NodeKind,
-    OutputKind, OverrideLayer, ProjectFlowBinding, Session, SessionCompareResponse,
-    SessionLaunchSnapshot, SessionSettingsSnapshot, SessionTurn, SettingDifference,
+    CompareSessionSide, CompareTurnSide, ComparedTurn, DeliveryPolicy, FlowNode, HarnessDescriptor,
+    HarnessId, NodeId, NodeKind, OutputKind, OverrideLayer, ProjectFlowBinding, Session,
+    SessionCompareResponse, SessionLaunchSnapshot, SessionSettingsSnapshot, SessionTurn,
+    SettingDifference,
 };
 
 use crate::agent_binding::resolve_agent;
@@ -263,6 +264,8 @@ pub struct LaunchChoices<'a> {
     pub bindings: &'a [ProjectFlowBinding],
     /// What the project changes in its agents (`settings.json`), as a run of the session reads it.
     pub project: ProjectAgentChanges<'a>,
+    /// The CLIs' descriptors, which a run resolves each agent's CLI, model and effort with.
+    pub harnesses: &'a BTreeMap<HarnessId, HarnessDescriptor>,
 }
 
 fn value_text<T: serde::Serialize>(value: &T) -> Option<String> {
@@ -311,7 +314,12 @@ pub fn settings_snapshot(
         };
         let profile = agent_id.as_ref().and_then(|id| by_id.get(id).copied());
         let layers = run_changes.layers(&node.id, agent_id.as_ref(), overrides.as_ref());
-        snapshot_agents.push(agent_settings(node, agent_id.as_ref(), &layers, profile));
+        snapshot_agents.push(agent_settings(
+            node,
+            agent_id.as_ref(),
+            &layers,
+            (profile, choices.harnesses),
+        ));
     }
     let flow = &launch.flow;
     let (repeat, max_rounds) = crate::session_engine::rounds::planned_rounds(
@@ -358,7 +366,10 @@ fn agent_settings(
     node: &FlowNode,
     agent_id: Option<&AgentId>,
     layers: &[(OverrideLayer, &AgentOverride)],
-    profile: Option<&AgentProfile>,
+    (profile, harnesses): (
+        Option<&AgentProfile>,
+        &BTreeMap<HarnessId, HarnessDescriptor>,
+    ),
 ) -> AgentSettingsSnapshot {
     let label = if node.label.trim().is_empty() {
         profile.map_or_else(|| node.id.as_str().to_owned(), |p| p.name.clone())
@@ -376,7 +387,7 @@ fn agent_settings(
             prompt: None,
         };
     };
-    let resolved = resolve_agent(profile, layers);
+    let resolved = resolve_agent(profile, layers, harnesses);
     let prompt = [resolved.system_prompt.trim(), resolved.main_prompt.trim()]
         .into_iter()
         .filter(|p| !p.is_empty())

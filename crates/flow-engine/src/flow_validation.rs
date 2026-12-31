@@ -853,11 +853,15 @@ impl V<'_> {
         if let Some(p) = n.ui_meta.as_ref().and_then(|m| m.override_patch.as_ref()) {
             layers.push((OverrideLayer::FlowNode, p));
         }
-        let res = resolve_agent(prof, &layers);
-        let ov_p = layers.iter().rev().find_map(|(_, ov)| ov.provider.as_ref());
+        let res = resolve_agent(prof, &layers, self.ctx.harnesses);
         match &prof.runtime {
-            AgentRuntimeConfig::CliHarness { provider, .. } => {
-                let eff = ov_p.unwrap_or(provider);
+            AgentRuntimeConfig::CliHarness {
+                provider,
+                model,
+                effort,
+                ..
+            } => {
+                let eff = &res.harness_id;
                 let Some(desc) = self.ctx.harnesses.get(eff) else {
                     self.err_node("unknown_harness", format!("Unknown '{eff}'"), n);
                     return;
@@ -869,10 +873,33 @@ impl V<'_> {
                         n,
                     );
                 }
+                let base = (provider, Some(model.as_str()), effort.as_ref());
+                let choice =
+                    crate::overrides::resolve_cli_choice(base, &layers, self.ctx.harnesses);
+                if let Some(reason) =
+                    crate::overrides::model_of_other_cli_reason(&choice, self.ctx.harnesses)
+                {
+                    self.err_node("model_of_other_cli", reason, n);
+                }
+                // The effort asked for, before the run drops one its model does not take. One
+                // asked before a layer changed the CLI was the other CLI's: the run leaves it
+                // out and the new CLI's own default applies, so it refuses nothing.
+                let (mut cli, mut cli_changed_at) = (provider, OverrideLayer::Agent);
+                for (layer, ov) in &layers {
+                    if let Some(p) = ov.provider.as_ref().filter(|p| *p != cli) {
+                        (cli, cli_changed_at) = (p, *layer);
+                    }
+                }
+                let asked_effort = (layers.iter().rev())
+                    .find_map(|(layer, ov)| ov.effort.as_ref().map(|e| (*layer, e)))
+                    .or_else(|| effort.as_ref().map(|e| (OverrideLayer::Agent, e)))
+                    .filter(|(layer, _)| *layer >= cli_changed_at)
+                    .map(|(_, e)| e)
+                    .filter(|e| !e.as_str().trim().is_empty());
                 // An empty model (`None`) means "use the CLI's own live default model".
                 if let Some(mid) = res.model.as_deref()
                     && let Some(cat) = desc.models.iter().find(|m| m.id == mid)
-                    && let Some(ef) = &res.effort
+                    && let Some(ef) = asked_effort
                     && (cat.efforts.is_empty() || !cat.efforts.contains(ef))
                 {
                     self.err_node("unsupported_effort", format!("Unsupported '{ef}'"), n);

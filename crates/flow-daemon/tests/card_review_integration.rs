@@ -31,13 +31,16 @@ use flow_contracts::{
     BoardColumn, CardMoveReason, CardReviewEntry, CliProviderDetector, DeliveryOutcome,
     EventFilter, EventPayload, EventStore, FlowConfigFile, FlowEngineBackend as _, GateDecision,
     GateKind, HarnessDetection, HarnessId, LoginState, MergeOutcome, Session, SessionCard,
-    SessionEvent, SessionStatus, card_branch_name, session_branch_name, session_runtime::OpenGate,
+    SessionEvent, SessionStatus, TurnStatus, card_branch_name, session_branch_name,
+    session_runtime::OpenGate,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+/// What a test waits for in the session and its open gates.
+type Until<'a> = Box<dyn FnMut(&Session, &[OpenGate]) -> bool + 'a>;
 
 const WAIT: Duration = Duration::from_secs(90);
 /// The fake's texts (see its header).
@@ -1832,6 +1835,139 @@ async fn a_spec_revision_is_refused_while_a_card_runs_and_another_waits_at_its_g
         let (st, body) = send_raw(&b.d, Method::POST, &rev, revise.clone()).await?;
         assert_eq!(st, StatusCode::OK, "{body}");
         assert_eq!(versions().await?, stored + 1);
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// FINDINGS #19: card A is approved at its Review gate, and card B, which waits for A, is
+/// built. Nothing waits for the person then: the Review step no longer waits, the session reads
+/// Running and Home lists nothing of it (no "requires human review" with no gate open). B
+/// reaching its own gate asks for the person again.
+#[tokio::test]
+async fn approving_one_card_while_another_is_built_leaves_nothing_waiting() -> TestResult {
+    let review_gate_only = |f: &mut Value| {
+        if let Some(build) = f["turns"][2].as_object_mut() {
+            build.remove("gate");
+        }
+    };
+    let b = bench(review_gate_only, &[]).await?;
+    let outcome = async {
+        let (bin, prompts) = (b.root.join("bin"), b.root.join("prompts"));
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+        let fake = std::fs::canonicalize(fixtures.join("fake-standard-team.mjs"))?;
+        let hold_b = b.root.join("hold_b");
+        std::fs::write(&hold_b, "")?;
+        // The run of a card whose criteria name SLOW-B-2 waits while hold_b is there; a prompt
+        // that names A's criteria too does not.
+        for binary in ["claude", "codex"] {
+            let script = format!(
+                "#!/bin/sh\ninput=$(cat)\nf=$(mktemp '{p}/p.XXXXXX')\nprintf '%s\\n%s' \"$*\" \"$input\" > \"$f\"\n\
+                 case \"$*$input\" in\n\
+                 *FAST-A-1*) ;;\n\
+                 *SLOW-B-2*) n=0; while [ -f '{hb}' ] && [ $n -lt 700 ]; do sleep 0.1; n=$((n+1)); done ;;\n\
+                 esac\n\
+                 printf '%s' \"$input\" | exec node '{fake}' \"$@\"\n",
+                p = prompts.display(),
+                hb = hold_b.display(),
+                fake = fake.display()
+            );
+            let tmp = bin.join(format!("{binary}.new"));
+            std::fs::write(&tmp, script)?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?;
+            std::fs::rename(&tmp, bin.join(binary))?;
+        }
+        let first = format!("/api/sessions/{}", b.sid);
+        let first: Session =
+            serde_json::from_value(send(&b.d, Method::GET, &first, Value::Null).await?)?;
+        let req = json!({"project_id": first.project_id, "flow_id": "flw_team_copy",
+            "title": "Two cards", "brief": "A notes app.", "yolo_enabled": false, "turns": [],
+            "cards_by": "user", "delivery_policy": "AfterEachCard"});
+        let sid = send(&b.d, Method::POST, "/api/sessions", req).await?["id"]
+            .as_str()
+            .ok_or("no session id")?
+            .to_owned();
+        for (code, criteria, deps) in [
+            ("A", "It works. FAST-A-1", json!([])),
+            ("B", "It works. SLOW-B-2", json!(["A"])),
+        ] {
+            let card = json!({"code": code, "title": format!("Card {code}"), "brief": "A card.",
+                "acceptance_criteria": criteria, "column": "Backlog", "tags": ["backend"],
+                "depends_on_codes": deps});
+            send(&b.d, Method::POST, &format!("/api/sessions/{sid}/cards"), card).await?;
+        }
+        let uri = format!("/api/sessions/{sid}");
+        let read = || async {
+            let s: Session =
+                serde_json::from_value(send(&b.d, Method::GET, &uri, Value::Null).await?)?;
+            let WorkspaceLookup::Open(store) = b.d.state().workspaces.lookup(&b.ws).await? else {
+                return Err::<_, Box<dyn std::error::Error>>("store".into());
+            };
+            let gates = store.db().list_gates(Some(&s.id)).await?;
+            let open: Vec<OpenGate> =
+                (gates.into_iter()).filter_map(|(g, o)| o.then_some(g)).collect();
+            Ok((s, open))
+        };
+        let col = |s: &Session, code: &str| s.cards.iter().find(|c| c.code == code).map(|c| c.column);
+        let at_work =
+            |c: Option<BoardColumn>| matches!(c, Some(BoardColumn::InProgress | BoardColumn::ToTest));
+        let shape = |s: &Session| {
+            let cards: Vec<_> = s.cards.iter().map(|c| (c.code.clone(), c.column)).collect();
+            let turns: Vec<_> = s.turns.iter().map(|t| (t.title.clone(), t.status)).collect();
+            let said: Vec<_> = (s.turns.iter().flat_map(|t| t.activity.iter().rev().take(3)))
+                .map(|a| a.text.clone())
+                .collect();
+            (s.status, cards, turns, said)
+        };
+        let attention = async || -> TestResult<Vec<Value>> {
+            let all = send(&b.d, Method::GET, "/api/attention", Value::Null).await?;
+            let items = all["items"].as_array().cloned().unwrap_or_default();
+            Ok(items.into_iter().filter(|i| i["session_id"] == sid.as_str()).collect())
+        };
+        let until = async |what: &str, mut done: Until<'_>| {
+            let start = Instant::now();
+            loop {
+                let (s, g) = read().await?;
+                if done(&s, &g) {
+                    return Ok::<_, Box<dyn std::error::Error>>((s, g));
+                }
+                assert!(start.elapsed() < WAIT, "never {what}: {:?}", shape(&s));
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+        // A waits at its Review gate; B waits for A.
+        let a_waits =
+            Box::new(|s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some()));
+        let (s, gates) = until("A at its gate", a_waits).await?;
+        assert_eq!(s.status, SessionStatus::NeedsYou, "{:?}", shape(&s));
+        let a = card(&s, "A")?.clone();
+        let gate = gate_of(&gates, &a).ok_or("A's gate")?.clone();
+        let uri = format!("/api/sessions/{sid}/gates/{}/decide", gate.gate_id);
+        let body = json!({"expected_version": gate.version, "decision": GateDecision::Approve});
+        send(&b.d, Method::POST, &uri, body).await?;
+        let built = Box::new(|s: &Session, _: &[OpenGate]| {
+            col(s, "A") == Some(BoardColumn::Done) && at_work(col(s, "B"))
+        });
+        let (s, gates) = until("A done and B built", built).await?;
+        assert!(gates.is_empty(), "no gate is open: {gates:?}");
+        let review = (s.turns.iter()).find(|t| t.title.contains("Review"));
+        let review = review.ok_or("no Review turn")?;
+        assert_ne!(review.status, TurnStatus::WaitingForYou, "{:?}", shape(&s));
+        assert_eq!(s.status, SessionStatus::Running, "{:?}", shape(&s));
+        let items = attention().await?;
+        assert!(items.is_empty(), "nothing waits for the person: {items:?}");
+
+        // B's run ends and B waits at its own gate: the session asks again, for B.
+        std::fs::remove_file(&hold_b)?;
+        let b_waits =
+            Box::new(|s: &Session, g: &[OpenGate]| card(s, "B").is_ok_and(|c| gate_of(g, c).is_some()));
+        let (s, _) = until("B at its gate", b_waits).await?;
+        assert_eq!(s.status, SessionStatus::NeedsYou, "{:?}", shape(&s));
+        let items = attention().await?;
+        let codes: Vec<_> = items.iter().map(|i| i["card_code"].clone()).collect();
+        assert_eq!(codes, [json!("B")], "{items:?}");
         Ok(())
     }
     .await;

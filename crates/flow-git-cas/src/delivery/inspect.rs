@@ -23,7 +23,7 @@ use crate::{
         GitBytes, SAFE_GIT_LEAD, git, git_bytes, git_paths, git_raw, git_raw_env, is_full_hex,
         read_only_git, safe_git_env,
     },
-    worktree::validate_branch_ref,
+    worktree::{checkpoint_ref, validate_branch_ref},
 };
 
 /// The columns of a commit's subject or author's name [`GitDeliveryDriver::commits_between`]
@@ -99,12 +99,21 @@ pub async fn branch_changed_paths(
 }
 
 impl GitDeliveryDriver {
-    /// Whether a node's checkpoint `commit` holds changes its agent left uncommitted: its tree
-    /// differs from its parent's (the agent's own last commit). Reads only.
+    /// Whether a node's snapshot `commit` holds changes its agent left uncommitted: it is the
+    /// checkpoint of a node's round (not a submit's, which commits what a shell-less agent
+    /// handed in, nor the agent's own commit or where it started) and its tree differs from its
+    /// parent's (an older, empty checkpoint holds nothing). Reads only.
     ///
     /// # Errors
     /// When Git cannot read the commit or its parent.
     pub async fn left_uncommitted(&self, repo: &Path, commit: &str) -> ContractResult<bool> {
+        let message = git(repo, ["log", "-1", "--format=%B", commit, "--"]).await?;
+        let round = checkpoint_ref(&message)
+            .and_then(|r| r.rsplit_once('/'))
+            .is_some_and(|(_, last)| last.starts_with("iter_"));
+        if !round {
+            return Ok(false);
+        }
         let tree = git(repo, ["rev-parse", &format!("{commit}^{{tree}}")]).await?;
         Ok(git(repo, ["rev-parse", &format!("{commit}^^{{tree}}")]).await? != tree)
     }
