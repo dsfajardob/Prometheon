@@ -607,13 +607,27 @@ describe('the theme contract', () => {
     const pairs = list(contract['contrast_pairs'], 'contrast_pairs');
     const advised = list(advisories['pairs'], 'advisories').map((pair) => record(pair, 'advisory'));
     for (const pair of advised) {
-      expect(Object.keys(pair)).toEqual(['signal', 'surface', 'floor']);
-      expect(colorTokens).toContain(pair['signal']);
+      const isText = pair['text'] !== undefined;
+      expect(Object.keys(pair)).toEqual([isText ? 'text' : 'signal', 'surface', 'floor']);
+      expect(colorTokens).toContain(pair['text'] ?? pair['signal']);
       expect(colorTokens).toContain(pair['surface']);
-      expect(pair['floor']).toBe('signal');
+      expect(pair['floor']).toBe(isText ? 'text' : 'signal');
       // One pair is never both: a warning here, a refusal there.
       expect(pairs).not.toContainEqual(pair);
     }
+    // The status words: refused under the signal floor, the floor of their status color, and advised
+    // under the text floor, on the three surfaces a status is drawn on (contract 1.3).
+    const statuses = ['idle', 'running', 'success', 'warning', 'error', 'accent'];
+    expect(advised.filter((pair) => pair['text'] !== undefined)).toHaveLength(statuses.length * 3);
+    for (const status of statuses) {
+      const word = `status-${status}-text`;
+      expect(colorTokens).toContain(word);
+      for (const surface of ['background', 'card', 'popover']) {
+        expect(advised).toContainEqual({ text: word, surface, floor: 'text' });
+        expect(pairs).toContainEqual({ signal: word, surface, floor: 'signal' });
+      }
+    }
+    expect(text(advisories['status_text'], 'status_text')).toContain('signal floor');
     // The terminal's own colors (orchestrator ruling): all sixteen, on its background.
     const ansi = colorTokens.filter((token) => token.startsWith('term-ansi-'));
     expect(ansi).toHaveLength(16);

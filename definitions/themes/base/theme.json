@@ -4,6 +4,12 @@
       "color": {
         "canvas-foreground": "{color.foreground}",
         "canvas-muted-foreground": "{color.muted-foreground}",
+        "status-idle-text": "{color.status-idle}",
+        "status-running-text": "{color.status-running}",
+        "status-success-text": "{color.status-success}",
+        "status-warning-text": "{color.status-warning}",
+        "status-error-text": "{color.status-error}",
+        "status-accent-text": "{color.status-accent}",
         "selection": "{color.primary} / 0.32",
         "scrollbar": "{color.border-strong}",
         "avatar-0": "oklch(0.585 0.145 238)",

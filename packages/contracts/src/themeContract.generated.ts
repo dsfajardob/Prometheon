@@ -83,35 +83,36 @@ export type ThemeTokenName =
   | 'color.border-strong' | 'color.input' | 'color.field' | 'color.scrim' | 'color.primary'
   | 'color.primary-foreground' | 'color.primary-solid' | 'color.primary-solid-foreground' | 'color.ring'
   | 'color.status-idle' | 'color.status-running' | 'color.status-success' | 'color.status-warning'
-  | 'color.status-error' | 'color.status-accent' | 'color.destructive' | 'color.destructive-foreground'
-  | 'color.edge-default' | 'color.edge-hover' | 'color.edge-active' | 'color.edge-internal' | 'color.port-bg'
-  | 'color.port-border' | 'color.selection' | 'color.scrollbar' | 'color.minimap-mask' | 'color.minimap-node'
-  | 'color.avatar-0' | 'color.avatar-1' | 'color.avatar-2' | 'color.avatar-3' | 'color.avatar-4' | 'color.avatar-5'
-  | 'color.avatar-6' | 'color.avatar-7' | 'color.avatar-8' | 'color.avatar-9' | 'color.avatar-foreground'
-  | 'color.term-background' | 'color.term-foreground' | 'color.term-cursor' | 'color.term-selection'
-  | 'color.term-ansi-0' | 'color.term-ansi-1' | 'color.term-ansi-2' | 'color.term-ansi-3' | 'color.term-ansi-4'
-  | 'color.term-ansi-5' | 'color.term-ansi-6' | 'color.term-ansi-7' | 'color.term-ansi-8' | 'color.term-ansi-9'
-  | 'color.term-ansi-10' | 'color.term-ansi-11' | 'color.term-ansi-12' | 'color.term-ansi-13' | 'color.term-ansi-14'
-  | 'color.term-ansi-15' | 'font.sans' | 'font.mono' | 'font.heading' | 'font.display' | 'font.note'
-  | 'font-weight.sans-normal' | 'font-weight.sans-medium' | 'font-weight.sans-semibold' | 'font-weight.sans-bold'
-  | 'font-weight.mono-normal' | 'font-weight.mono-medium' | 'font-weight.mono-semibold' | 'font-weight.mono-bold'
-  | 'font-weight.heading-normal' | 'font-weight.heading-medium' | 'font-weight.heading-semibold'
-  | 'font-weight.heading-bold' | 'font-weight.display-normal' | 'font-weight.display-medium'
-  | 'font-weight.display-semibold' | 'font-weight.display-bold' | 'font-weight.note-normal' | 'font-weight.note-medium'
-  | 'font-weight.note-semibold' | 'font-weight.note-bold' | 'font-variation.sans' | 'font-variation.mono'
-  | 'font-variation.heading' | 'font-variation.display' | 'font-variation.note' | 'font-tracking.sans'
-  | 'font-tracking.mono' | 'font-tracking.heading' | 'font-tracking.display' | 'font-tracking.note'
-  | 'font-min.heading' | 'font-min.note' | 'text.4xs' | 'text.3xs' | 'text.2xs' | 'text.xs' | 'text.mid' | 'text.sm'
-  | 'text.base' | 'text.lg' | 'text.xl' | 'text.2xl' | 'text.3xl' | 'text.display-1' | 'text.display-2'
-  | 'text.display-3' | 'text.display-4' | 'text.heading-1' | 'text.heading-2' | 'text.heading-3' | 'text.note'
-  | 'radius.xs' | 'radius.sm' | 'radius.md' | 'radius.lg' | 'radius.xl' | 'radius.2xl' | 'radius.pill'
-  | 'density.comfortable' | 'density.compact' | 'control.height-xs' | 'control.height-sm' | 'control.height-md'
-  | 'elevation.2xs' | 'elevation.xs' | 'elevation.sm' | 'elevation.md' | 'elevation.card' | 'elevation.raised'
-  | 'elevation.pop' | 'elevation.primary' | 'elevation.node' | 'elevation.node-selected' | 'elevation.port'
-  | 'motion.fast' | 'motion.slow' | 'motion.enter' | 'motion.exit' | 'motion.ease' | 'motion.ease-emphasized'
-  | 'motion.ease-exit' | 'effect.blur-xs' | 'effect.blur-sm' | 'effect.blur-md' | 'effect.saturate-glass'
-  | 'effect.ambient' | 'shell.nav-rail-width' | 'shell.nav-bar-height' | 'shell.dock-clearance'
-  | 'shell.command-line-height' | 'terminal.scheme';
+  | 'color.status-error' | 'color.status-accent' | 'color.status-idle-text' | 'color.status-running-text'
+  | 'color.status-success-text' | 'color.status-warning-text' | 'color.status-error-text' | 'color.status-accent-text'
+  | 'color.destructive' | 'color.destructive-foreground' | 'color.edge-default' | 'color.edge-hover'
+  | 'color.edge-active' | 'color.edge-internal' | 'color.port-bg' | 'color.port-border' | 'color.selection'
+  | 'color.scrollbar' | 'color.minimap-mask' | 'color.minimap-node' | 'color.avatar-0' | 'color.avatar-1'
+  | 'color.avatar-2' | 'color.avatar-3' | 'color.avatar-4' | 'color.avatar-5' | 'color.avatar-6' | 'color.avatar-7'
+  | 'color.avatar-8' | 'color.avatar-9' | 'color.avatar-foreground' | 'color.term-background' | 'color.term-foreground'
+  | 'color.term-cursor' | 'color.term-selection' | 'color.term-ansi-0' | 'color.term-ansi-1' | 'color.term-ansi-2'
+  | 'color.term-ansi-3' | 'color.term-ansi-4' | 'color.term-ansi-5' | 'color.term-ansi-6' | 'color.term-ansi-7'
+  | 'color.term-ansi-8' | 'color.term-ansi-9' | 'color.term-ansi-10' | 'color.term-ansi-11' | 'color.term-ansi-12'
+  | 'color.term-ansi-13' | 'color.term-ansi-14' | 'color.term-ansi-15' | 'font.sans' | 'font.mono' | 'font.heading'
+  | 'font.display' | 'font.note' | 'font-weight.sans-normal' | 'font-weight.sans-medium' | 'font-weight.sans-semibold'
+  | 'font-weight.sans-bold' | 'font-weight.mono-normal' | 'font-weight.mono-medium' | 'font-weight.mono-semibold'
+  | 'font-weight.mono-bold' | 'font-weight.heading-normal' | 'font-weight.heading-medium'
+  | 'font-weight.heading-semibold' | 'font-weight.heading-bold' | 'font-weight.display-normal'
+  | 'font-weight.display-medium' | 'font-weight.display-semibold' | 'font-weight.display-bold'
+  | 'font-weight.note-normal' | 'font-weight.note-medium' | 'font-weight.note-semibold' | 'font-weight.note-bold'
+  | 'font-variation.sans' | 'font-variation.mono' | 'font-variation.heading' | 'font-variation.display'
+  | 'font-variation.note' | 'font-tracking.sans' | 'font-tracking.mono' | 'font-tracking.heading'
+  | 'font-tracking.display' | 'font-tracking.note' | 'font-min.heading' | 'font-min.note' | 'text.4xs' | 'text.3xs'
+  | 'text.2xs' | 'text.xs' | 'text.mid' | 'text.sm' | 'text.base' | 'text.lg' | 'text.xl' | 'text.2xl' | 'text.3xl'
+  | 'text.display-1' | 'text.display-2' | 'text.display-3' | 'text.display-4' | 'text.heading-1' | 'text.heading-2'
+  | 'text.heading-3' | 'text.note' | 'radius.xs' | 'radius.sm' | 'radius.md' | 'radius.lg' | 'radius.xl' | 'radius.2xl'
+  | 'radius.pill' | 'density.comfortable' | 'density.compact' | 'control.height-xs' | 'control.height-sm'
+  | 'control.height-md' | 'elevation.2xs' | 'elevation.xs' | 'elevation.sm' | 'elevation.md' | 'elevation.card'
+  | 'elevation.raised' | 'elevation.pop' | 'elevation.primary' | 'elevation.node' | 'elevation.node-selected'
+  | 'elevation.port' | 'motion.fast' | 'motion.slow' | 'motion.enter' | 'motion.exit' | 'motion.ease'
+  | 'motion.ease-emphasized' | 'motion.ease-exit' | 'effect.blur-xs' | 'effect.blur-sm' | 'effect.blur-md'
+  | 'effect.saturate-glass' | 'effect.ambient' | 'shell.nav-rail-width' | 'shell.nav-bar-height'
+  | 'shell.dock-clearance' | 'shell.command-line-height' | 'terminal.scheme';
 
 /** Every token of the contract. */
 export const THEME_TOKEN_NAMES: readonly ThemeTokenName[] = [
@@ -122,28 +123,29 @@ export const THEME_TOKEN_NAMES: readonly ThemeTokenName[] = [
   'color.muted-foreground', 'color.accent', 'color.accent-foreground', 'color.border', 'color.border-strong',
   'color.input', 'color.field', 'color.scrim', 'color.primary', 'color.primary-foreground', 'color.primary-solid',
   'color.primary-solid-foreground', 'color.ring', 'color.status-idle', 'color.status-running', 'color.status-success',
-  'color.status-warning', 'color.status-error', 'color.status-accent', 'color.destructive',
-  'color.destructive-foreground', 'color.edge-default', 'color.edge-hover', 'color.edge-active', 'color.edge-internal',
-  'color.port-bg', 'color.port-border', 'color.selection', 'color.scrollbar', 'color.minimap-mask',
-  'color.minimap-node', 'color.avatar-0', 'color.avatar-1', 'color.avatar-2', 'color.avatar-3', 'color.avatar-4',
-  'color.avatar-5', 'color.avatar-6', 'color.avatar-7', 'color.avatar-8', 'color.avatar-9', 'color.avatar-foreground',
-  'color.term-background', 'color.term-foreground', 'color.term-cursor', 'color.term-selection', 'color.term-ansi-0',
-  'color.term-ansi-1', 'color.term-ansi-2', 'color.term-ansi-3', 'color.term-ansi-4', 'color.term-ansi-5',
-  'color.term-ansi-6', 'color.term-ansi-7', 'color.term-ansi-8', 'color.term-ansi-9', 'color.term-ansi-10',
-  'color.term-ansi-11', 'color.term-ansi-12', 'color.term-ansi-13', 'color.term-ansi-14', 'color.term-ansi-15',
-  'font.sans', 'font.mono', 'font.heading', 'font.display', 'font.note', 'font-weight.sans-normal',
-  'font-weight.sans-medium', 'font-weight.sans-semibold', 'font-weight.sans-bold', 'font-weight.mono-normal',
-  'font-weight.mono-medium', 'font-weight.mono-semibold', 'font-weight.mono-bold', 'font-weight.heading-normal',
-  'font-weight.heading-medium', 'font-weight.heading-semibold', 'font-weight.heading-bold',
-  'font-weight.display-normal', 'font-weight.display-medium', 'font-weight.display-semibold',
-  'font-weight.display-bold', 'font-weight.note-normal', 'font-weight.note-medium', 'font-weight.note-semibold',
-  'font-weight.note-bold', 'font-variation.sans', 'font-variation.mono', 'font-variation.heading',
-  'font-variation.display', 'font-variation.note', 'font-tracking.sans', 'font-tracking.mono', 'font-tracking.heading',
-  'font-tracking.display', 'font-tracking.note', 'font-min.heading', 'font-min.note', 'text.4xs', 'text.3xs',
-  'text.2xs', 'text.xs', 'text.mid', 'text.sm', 'text.base', 'text.lg', 'text.xl', 'text.2xl', 'text.3xl',
-  'text.display-1', 'text.display-2', 'text.display-3', 'text.display-4', 'text.heading-1', 'text.heading-2',
-  'text.heading-3', 'text.note', 'radius.xs', 'radius.sm', 'radius.md', 'radius.lg', 'radius.xl', 'radius.2xl',
-  'radius.pill', 'density.comfortable', 'density.compact', 'control.height-xs', 'control.height-sm',
+  'color.status-warning', 'color.status-error', 'color.status-accent', 'color.status-idle-text',
+  'color.status-running-text', 'color.status-success-text', 'color.status-warning-text', 'color.status-error-text',
+  'color.status-accent-text', 'color.destructive', 'color.destructive-foreground', 'color.edge-default',
+  'color.edge-hover', 'color.edge-active', 'color.edge-internal', 'color.port-bg', 'color.port-border',
+  'color.selection', 'color.scrollbar', 'color.minimap-mask', 'color.minimap-node', 'color.avatar-0', 'color.avatar-1',
+  'color.avatar-2', 'color.avatar-3', 'color.avatar-4', 'color.avatar-5', 'color.avatar-6', 'color.avatar-7',
+  'color.avatar-8', 'color.avatar-9', 'color.avatar-foreground', 'color.term-background', 'color.term-foreground',
+  'color.term-cursor', 'color.term-selection', 'color.term-ansi-0', 'color.term-ansi-1', 'color.term-ansi-2',
+  'color.term-ansi-3', 'color.term-ansi-4', 'color.term-ansi-5', 'color.term-ansi-6', 'color.term-ansi-7',
+  'color.term-ansi-8', 'color.term-ansi-9', 'color.term-ansi-10', 'color.term-ansi-11', 'color.term-ansi-12',
+  'color.term-ansi-13', 'color.term-ansi-14', 'color.term-ansi-15', 'font.sans', 'font.mono', 'font.heading',
+  'font.display', 'font.note', 'font-weight.sans-normal', 'font-weight.sans-medium', 'font-weight.sans-semibold',
+  'font-weight.sans-bold', 'font-weight.mono-normal', 'font-weight.mono-medium', 'font-weight.mono-semibold',
+  'font-weight.mono-bold', 'font-weight.heading-normal', 'font-weight.heading-medium', 'font-weight.heading-semibold',
+  'font-weight.heading-bold', 'font-weight.display-normal', 'font-weight.display-medium',
+  'font-weight.display-semibold', 'font-weight.display-bold', 'font-weight.note-normal', 'font-weight.note-medium',
+  'font-weight.note-semibold', 'font-weight.note-bold', 'font-variation.sans', 'font-variation.mono',
+  'font-variation.heading', 'font-variation.display', 'font-variation.note', 'font-tracking.sans', 'font-tracking.mono',
+  'font-tracking.heading', 'font-tracking.display', 'font-tracking.note', 'font-min.heading', 'font-min.note',
+  'text.4xs', 'text.3xs', 'text.2xs', 'text.xs', 'text.mid', 'text.sm', 'text.base', 'text.lg', 'text.xl', 'text.2xl',
+  'text.3xl', 'text.display-1', 'text.display-2', 'text.display-3', 'text.display-4', 'text.heading-1',
+  'text.heading-2', 'text.heading-3', 'text.note', 'radius.xs', 'radius.sm', 'radius.md', 'radius.lg', 'radius.xl',
+  'radius.2xl', 'radius.pill', 'density.comfortable', 'density.compact', 'control.height-xs', 'control.height-sm',
   'control.height-md', 'elevation.2xs', 'elevation.xs', 'elevation.sm', 'elevation.md', 'elevation.card',
   'elevation.raised', 'elevation.pop', 'elevation.primary', 'elevation.node', 'elevation.node-selected',
   'elevation.port', 'motion.fast', 'motion.slow', 'motion.enter', 'motion.exit', 'motion.ease',
@@ -191,6 +193,12 @@ export const THEME_TOKEN_VARS: Readonly<Record<ThemeTokenName, string>> = {
   'color.status-warning': '--status-warning',
   'color.status-error': '--status-error',
   'color.status-accent': '--status-accent',
+  'color.status-idle-text': '--status-idle-text',
+  'color.status-running-text': '--status-running-text',
+  'color.status-success-text': '--status-success-text',
+  'color.status-warning-text': '--status-warning-text',
+  'color.status-error-text': '--status-error-text',
+  'color.status-accent-text': '--status-accent-text',
   'color.destructive': '--destructive',
   'color.destructive-foreground': '--destructive-foreground',
   'color.edge-default': '--edge-default',
@@ -339,13 +347,15 @@ export type ThemeColorToken =
   | 'sidebar-accent' | 'sidebar-accent-foreground' | 'secondary' | 'secondary-foreground' | 'muted'
   | 'muted-foreground' | 'accent' | 'accent-foreground' | 'border' | 'border-strong' | 'input' | 'field' | 'scrim'
   | 'primary' | 'primary-foreground' | 'primary-solid' | 'primary-solid-foreground' | 'ring' | 'status-idle'
-  | 'status-running' | 'status-success' | 'status-warning' | 'status-error' | 'status-accent' | 'destructive'
-  | 'destructive-foreground' | 'edge-default' | 'edge-hover' | 'edge-active' | 'edge-internal' | 'port-bg'
-  | 'port-border' | 'selection' | 'scrollbar' | 'minimap-mask' | 'minimap-node' | 'avatar-0' | 'avatar-1' | 'avatar-2'
-  | 'avatar-3' | 'avatar-4' | 'avatar-5' | 'avatar-6' | 'avatar-7' | 'avatar-8' | 'avatar-9' | 'avatar-foreground'
-  | 'term-background' | 'term-foreground' | 'term-cursor' | 'term-selection' | 'term-ansi-0' | 'term-ansi-1'
-  | 'term-ansi-2' | 'term-ansi-3' | 'term-ansi-4' | 'term-ansi-5' | 'term-ansi-6' | 'term-ansi-7' | 'term-ansi-8'
-  | 'term-ansi-9' | 'term-ansi-10' | 'term-ansi-11' | 'term-ansi-12' | 'term-ansi-13' | 'term-ansi-14' | 'term-ansi-15';
+  | 'status-running' | 'status-success' | 'status-warning' | 'status-error' | 'status-accent' | 'status-idle-text'
+  | 'status-running-text' | 'status-success-text' | 'status-warning-text' | 'status-error-text' | 'status-accent-text'
+  | 'destructive' | 'destructive-foreground' | 'edge-default' | 'edge-hover' | 'edge-active' | 'edge-internal'
+  | 'port-bg' | 'port-border' | 'selection' | 'scrollbar' | 'minimap-mask' | 'minimap-node' | 'avatar-0' | 'avatar-1'
+  | 'avatar-2' | 'avatar-3' | 'avatar-4' | 'avatar-5' | 'avatar-6' | 'avatar-7' | 'avatar-8' | 'avatar-9'
+  | 'avatar-foreground' | 'term-background' | 'term-foreground' | 'term-cursor' | 'term-selection' | 'term-ansi-0'
+  | 'term-ansi-1' | 'term-ansi-2' | 'term-ansi-3' | 'term-ansi-4' | 'term-ansi-5' | 'term-ansi-6' | 'term-ansi-7'
+  | 'term-ansi-8' | 'term-ansi-9' | 'term-ansi-10' | 'term-ansi-11' | 'term-ansi-12' | 'term-ansi-13' | 'term-ansi-14'
+  | 'term-ansi-15';
 
 /** A font role. */
 export type ThemeFontRole = 'sans' | 'mono' | 'heading' | 'display' | 'note';

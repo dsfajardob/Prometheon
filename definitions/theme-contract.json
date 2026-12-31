@@ -3,7 +3,8 @@
   "about": "What a theme pack may name and set (EPC-025). Inside one version names are only added; a renamed name keeps an entry in aliases; removing a name raises version. A name this file lacks is reported and ignored, never an error. The history of additions inside this version is in changes. A pack tunes its values to meet a floor; no floor is lowered for a pack. After an edit: node scripts/export-theme-contract.mjs --format, then node scripts/export-theme-contract.mjs",
   "changes": {
     "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; six edge kinds (next-round, internal, router-on, router-back, step-order, conditional-default), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories, with an edge measured at its opacity; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral; switch; tones on status-glyph; port.lit; the gauge parts and the unit of a meter (meter-unit); the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; a font that refers to a role; what touches counts; the opacity of a vector color. Widened: heading steps from 14 to 48 px (16 to 40); page-title to 128 px (96), meter-numeral to 128 px (96). step-title stays at 54 px, the header of a Step. Nothing was renamed or removed.",
-    "1.2": "CONTRACT-04. Added: the art section of theme.json (assets.art) and the json line of sounds (assets.sounds); the keys of theme.json (theme_file); the value type sprite and the id of a sprite; the grammar of a pack id (naming.pack_id); the texts of the manifest, a description of up to 500 characters; what pack_bytes counts; the tests of touches as data (touches.found_by), where annotations that name their anchors count as layout; at_most and at_least, which order the meter zones; follows, by which heading, display and note are set in sans and the terminal in mono when nothing sets them; the arcs of a path and the text a path is measured as, written back; how aliases are written and that a reference follows them; the parts command, command-input, menu-label, dialog-header and resize-handle, and a pair for each of the four that set text; the state open on button; the parts a dragged card may tilt (or_state_parts: card, board-card and node-card); what happens to an art that holds two forms, none, or one its slot does not take (assets.art.outcomes). A scroll area is no part: its scrollbar is the browser's, in the token scrollbar. The destructive confirmation is now marked in packages/ui/src/overlays/Dialog.tsx, the file that renders its <Protected>. Nothing was renamed or removed."
+    "1.2": "CONTRACT-04. Added: the art section of theme.json (assets.art) and the json line of sounds (assets.sounds); the keys of theme.json (theme_file); the value type sprite and the id of a sprite; the grammar of a pack id (naming.pack_id); the texts of the manifest, a description of up to 500 characters; what pack_bytes counts; the tests of touches as data (touches.found_by), where annotations that name their anchors count as layout; at_most and at_least, which order the meter zones; follows, by which heading, display and note are set in sans and the terminal in mono when nothing sets them; the arcs of a path and the text a path is measured as, written back; how aliases are written and that a reference follows them; the parts command, command-input, menu-label, dialog-header and resize-handle, and a pair for each of the four that set text; the state open on button; the parts a dragged card may tilt (or_state_parts: card, board-card and node-card); what happens to an art that holds two forms, none, or one its slot does not take (assets.art.outcomes). A scroll area is no part: its scrollbar is the browser's, in the token scrollbar. The destructive confirmation is now marked in packages/ui/src/overlays/Dialog.tsx, the file that renders its <Protected>. Nothing was renamed or removed.",
+    "1.3": "UIFIX-TOKENS. Added: a text color for each status, status-idle-text, status-running-text, status-success-text, status-warning-text, status-error-text and status-accent-text, for the words drawn in a status color (labels, the text of chips and badges, the headline of a banner); base gives each the value of its status color, so a pack that leaves them out looks as before. The status colors stay the color of dots, strokes, bars and edges. A pair for each on background, card and popover at the signal floor, the floor of the status colors, and an advisory for each at the text floor (contrast_advisories.status_text). Nothing was renamed or removed."
   },
   "naming": {
     "names": "Lowercase kebab-case. Slot, anchor and asset slot names are kebab-case words joined by dots; a token is <group>.<key>.",
@@ -509,6 +510,36 @@
         "css": "--status-accent",
         "type": "color",
         "role": "Signal: agents that can talk, and other highlights"
+      },
+      "status-idle-text": {
+        "css": "--status-idle-text",
+        "type": "color",
+        "role": "Status words in the color of status-idle (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-idle: dots, strokes, bars and edges keep status-idle."
+      },
+      "status-running-text": {
+        "css": "--status-running-text",
+        "type": "color",
+        "role": "Status words in the color of status-running (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-running: dots, strokes, bars and edges keep status-running."
+      },
+      "status-success-text": {
+        "css": "--status-success-text",
+        "type": "color",
+        "role": "Status words in the color of status-success (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-success: dots, strokes, bars and edges keep status-success."
+      },
+      "status-warning-text": {
+        "css": "--status-warning-text",
+        "type": "color",
+        "role": "Status words in the color of status-warning (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-warning: dots, strokes, bars and edges keep status-warning."
+      },
+      "status-error-text": {
+        "css": "--status-error-text",
+        "type": "color",
+        "role": "Status words in the color of status-error (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-error: dots, strokes, bars and edges keep status-error."
+      },
+      "status-accent-text": {
+        "css": "--status-accent-text",
+        "type": "color",
+        "role": "Status words in the color of status-accent (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-accent: dots, strokes, bars and edges keep status-accent."
       },
       "destructive": { "css": "--destructive", "type": "color", "role": "Destructive actions" },
       "destructive-foreground": { "css": "--destructive-foreground", "type": "color", "role": "Text on destructive" },
@@ -2515,6 +2546,24 @@
     { "signal": "status-accent", "surface": "background", "floor": "signal" },
     { "signal": "status-accent", "surface": "card", "floor": "signal" },
     { "signal": "status-accent", "surface": "popover", "floor": "signal" },
+    { "signal": "status-idle-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-idle-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-idle-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-running-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-running-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-running-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-success-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-success-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-success-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-warning-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-warning-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-warning-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-error-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-error-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-error-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-accent-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-accent-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-accent-text", "surface": "popover", "floor": "signal" },
     { "signal": "ring", "surface": "background", "floor": "signal" },
     { "signal": "ring", "surface": "card", "floor": "signal" },
     { "signal": "ring", "surface": "popover", "floor": "signal" }
@@ -2552,11 +2601,30 @@
       { "signal": "status-success", "surface": "canvas", "floor": "signal" },
       { "signal": "status-error", "surface": "canvas", "floor": "signal" },
       { "signal": "status-accent", "surface": "canvas", "floor": "signal" },
+      { "text": "status-idle-text", "surface": "background", "floor": "text" },
+      { "text": "status-idle-text", "surface": "card", "floor": "text" },
+      { "text": "status-idle-text", "surface": "popover", "floor": "text" },
+      { "text": "status-running-text", "surface": "background", "floor": "text" },
+      { "text": "status-running-text", "surface": "card", "floor": "text" },
+      { "text": "status-running-text", "surface": "popover", "floor": "text" },
+      { "text": "status-success-text", "surface": "background", "floor": "text" },
+      { "text": "status-success-text", "surface": "card", "floor": "text" },
+      { "text": "status-success-text", "surface": "popover", "floor": "text" },
+      { "text": "status-warning-text", "surface": "background", "floor": "text" },
+      { "text": "status-warning-text", "surface": "card", "floor": "text" },
+      { "text": "status-warning-text", "surface": "popover", "floor": "text" },
+      { "text": "status-error-text", "surface": "background", "floor": "text" },
+      { "text": "status-error-text", "surface": "card", "floor": "text" },
+      { "text": "status-error-text", "surface": "popover", "floor": "text" },
+      { "text": "status-accent-text", "surface": "background", "floor": "text" },
+      { "text": "status-accent-text", "surface": "card", "floor": "text" },
+      { "text": "status-accent-text", "surface": "popover", "floor": "text" },
       { "signal": "edge-default", "surface": "canvas", "floor": "signal" },
       { "signal": "edge-hover", "surface": "canvas", "floor": "signal" },
       { "signal": "edge-internal", "surface": "canvas", "floor": "signal" },
       { "signal": "edge-active", "surface": "canvas", "floor": "signal" }
-    ]
+    ],
+    "status_text": "The status words (status-<status>-text) on background, card and popover, at the text floor. They are required at the signal floor only, the floor their status colors met before the words had colors of their own, so a pack that installs today still installs; a pack sets them to read at the text floor."
   },
   "protected": {
     "levels": {

@@ -1141,3 +1141,34 @@ fn compiled_theme_populates_app_icon_path_for_root_and_preview() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn status_words_get_a_text_color_that_follows_the_status_color_unless_a_pack_sets_one() -> TestResult {
+    let fx = Fx::new()?;
+    let selector = ":root[data-theme-pack=\"sentinel\"]";
+    // The sentinel sets every status color and no text color: each text color is its status color.
+    let compiled = fx.compile(&fixture("sentinel")?, CompileScope::Root)?;
+    let css = &compiled.pack.stylesheet;
+    for mode_selector in [selector.to_owned(), format!("{selector}.dark")] {
+        let bodies = rules(css, &mode_selector);
+        for status in ["idle", "running", "success", "warning", "error", "accent"] {
+            let (word, mark) = (format!("--status-{status}-text"), format!("var(--status-{status})"));
+            assert!(bodies.iter().any(|b| has(b, &word, &mark)), "{mode_selector} {word}");
+        }
+    }
+    // A pack that sets one gets it in that mode only; the status color itself is unchanged.
+    let files = with_json(fixture("sentinel")?, "theme.json", |theme| {
+        theme["tokens"]["light"]["color"]["status-error-text"] = json!("oklch(0.4 0.15 27)");
+    })?;
+    let compiled = fx.compile(&files, CompileScope::Root)?;
+    let css = &compiled.pack.stylesheet;
+    let light = rules(css, selector);
+    assert!(light.iter().any(|b| has(b, "--status-error-text", "oklch(0.4 0.15 27)")));
+    assert!(!light.iter().any(|b| has(b, "--status-error-text", "var(--status-error)")));
+    assert!(rules(css, &format!("{selector}.dark")).iter().any(|b| has(b, "--status-error-text", "var(--status-error)")));
+    // The built-in scope writes the text colors on the locked surfaces as well.
+    let builtin = fx.compile(&base_pack()?, CompileScope::Builtin)?;
+    let locked = rule(&builtin.pack.stylesheet, ":root, [data-protected=\"locked\"]")?;
+    assert!(has(locked, "--status-warning-text", "var(--status-warning)"));
+    Ok(())
+}

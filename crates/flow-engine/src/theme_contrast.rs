@@ -1474,6 +1474,50 @@ mod tests {
     }
 
     #[test]
+    fn status_words_follow_their_status_color_and_are_advised_under_the_text_floor() -> TestResult {
+        // A light error at about 3.4:1 on background: a signal that passes, words that do not read.
+        let quiet = json!({ "tokens": { "light": { "color": {
+            "background": "oklch(0.985 0 0)",
+            "status-error": "oklch(0.60 0.19 27)"
+        } } } });
+        let (contract, base) = load()?;
+        let theme_map = quiet.as_object().cloned().ok_or("theme")?;
+        let light = ModeValues::new(&contract, &base, &theme_map, "light");
+        // A pack that leaves the text color out gets its own status color (base: {color.status-error}).
+        assert_eq!(light.token_color("status-error-text"), light.token_color("status-error"));
+
+        let report = eval_theme(quiet.clone(), None)?.map_err(|r| format!("refused: {r:?}"))?;
+        let advised: Vec<_> = report
+            .advisories
+            .iter()
+            .filter(|a| a.mode == ThemePackMode::Light && a.color == "status-error-text")
+            .collect();
+        assert!(!advised.is_empty(), "{:?}", report.advisories);
+        assert!(advised.iter().all(|a| a.floor.as_f64() == Some(4.5)
+            && a.ratio.as_f64().is_some_and(|r| (3.0..4.5).contains(&r))));
+
+        // The pack sets a darker word color: the advisory goes, the signal keeps its own color.
+        let mut tuned = quiet;
+        tuned["tokens"]["light"]["color"]["status-error-text"] = json!("oklch(0.45 0.16 27)");
+        let report = eval_theme(tuned, None)?.map_err(|r| format!("refused: {r:?}"))?;
+        assert!(!report.advisories.iter().any(|a| a.color == "status-error-text"));
+
+        // A word color under the signal floor, the floor its status color meets, is refused.
+        let washed = eval_theme(
+            json!({ "tokens": { "dark": { "color": { "status-running-text": "oklch(0.30 0.05 240)" } } } }),
+            None,
+        )?;
+        assert!(matches!(
+            washed,
+            Err(ThemePackRefusal::LowContrast { ref pair })
+                if pair.mode == ThemePackMode::Dark
+                    && pair.color == "status-running-text"
+                    && pair.floor.as_f64() == Some(3.0)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn display_parts_pass_at_3_to_1_when_set_at_a_display_step() -> TestResult {
         let mid_gray = "oklch(0.60 0 0)";
         let without_display = eval_theme(
