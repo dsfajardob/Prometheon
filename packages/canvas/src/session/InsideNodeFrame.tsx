@@ -144,9 +144,9 @@ export function InsideNodeMark(props: InsideNodeMarkProps): ReactElement | null 
   const live = useSubagentCounts(invocationId, recorded);
   // Right after the run ends the store drops its live count before a record counts them: the last
   // count stays, none at work, so the badge does not blink out and back.
-  const last = useRef<SubAgentCounts | null>(null);
-  if (live !== null) last.current = live;
-  const counts = live ?? (running || last.current === null ? null : { ...last.current, running: 0 });
+  const [last, setLast] = useState<SubAgentCounts | null>(null);
+  if (live !== null && (last === null || live.total !== last.total || live.running !== last.running || live.failed !== last.failed)) setLast(live);
+  const counts = live ?? (running || last === null ? null : { ...last, running: 0 });
   const [open, setOpen] = useState(false);
   const holder = useRef<HTMLDivElement>(null);
   const close = useCallback((returnFocus: boolean): void => {

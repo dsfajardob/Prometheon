@@ -866,8 +866,12 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
     } = data;
     const { t } = useI18n();
     // The last run each agent of the step ran live: right after it ends, its row keeps that run's
-    // sub-agent badge until the record that counts them arrives (no flicker).
-    const lastLiveRun = useRef(new Map<string, string>());
+    // sub-agent badge until the record that counts them arrives (no flicker). Kept from earlier renders.
+    const liveNow = data.live?.invocations;
+    const [lastLiveRun, setLastLiveRun] = useState<Readonly<Record<string, string>>>({});
+    if (liveNow !== undefined && Object.entries(liveNow).some(([key, id]) => lastLiveRun[key] !== id)) {
+      setLastLiveRun((prev) => ({ ...prev, ...liveNow }));
+    }
     const labelFor = buildConversationLabeler(turn.agents);
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
     const doneAgents = turn.agents.filter((a) => a.status === 'Done').length;
@@ -925,8 +929,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const agentInvocationId = liveInvocationId ?? consultInfo?.invocationId;
       // Its sub-agents: of the run that runs now, else of its last run in this turn; a run that just
       // ended stays until a record counts its sub-agents (the store drops its live count at the end).
-      if (liveInvocationId !== undefined) lastLiveRun.current.set(agentKey, liveInvocationId);
-      const endedRun = liveInvocationId === undefined ? lastLiveRun.current.get(agentKey) : undefined;
+      const endedRun = liveInvocationId === undefined ? lastLiveRun[agentKey] : undefined;
       const insideInvocationId = endedRun !== undefined && consultInfo?.subAgentCount == null ? endedRun : agentInvocationId;
       const insideRecorded = liveInvocationId !== undefined ? null
         : insideInvocationId === consultInfo?.invocationId ? { count: consultInfo?.subAgentCount, failed: consultInfo?.subAgentsFailed } : {};
