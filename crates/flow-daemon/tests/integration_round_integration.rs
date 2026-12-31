@@ -527,6 +527,10 @@ async fn clean_integration_round_creates_one_card_opens_no_gate_and_delivers() -
                 ..
             }
         )));
+        // The delivery is one squash commit on main: the card merges reached it through the
+        // session tip its trailer records.
+        let format = "--format=%(trailers:key=Prometheon-Session-Head,valueonly)";
+        let delivered_tip = git(&ws, &["log", "-1", format, "main"])?;
         for work_id in [&a_id, &b_id] {
             let commit = log
                 .iter()
@@ -541,7 +545,7 @@ async fn clean_integration_round_creates_one_card_opens_no_gate_and_delivers() -
                     (card_id == work_id).then_some(commit.as_str())
                 })
                 .ok_or("missing work card merge commit")?;
-            git(&ws, &["merge-base", "--is-ancestor", commit, "main"])?;
+            git(&ws, &["merge-base", "--is-ancestor", commit, &delivered_tip])?;
         }
 
         let status = send(

@@ -1747,6 +1747,7 @@ async fn bringing_a_clean_target_in_delivers_again_into_the_launch_target() -> T
     std::fs::write(ws.join("mine.txt"), "mine\n")?;
     git(&ws, &["add", "mine.txt"])?;
     git(&ws, &["commit", "-q", "-m", "mine", "--", "mine.txt"])?;
+    let mine = git(&ws, &["rev-parse", "main"])?;
     git(&ws, &["switch", "-q", "-c", "other"])?;
     let other = git(&ws, &["rev-parse", "other"])?;
     let folder = &project.linked_folders.first().ok_or("no folder")?.id;
@@ -1755,7 +1756,11 @@ async fn bringing_a_clean_target_in_delivers_again_into_the_launch_target() -> T
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["outcome"], "merged", "{body}");
     let merge = body["commit"].as_str().ok_or("no commit")?;
-    git(&ws, &["merge-base", "--is-ancestor", merge, "main"])?;
+    // Delivered again: the session's work was already on main, so the merge brings nothing new
+    // and a squash delivery adds no empty commit on top of the person's own.
+    let tree = |rev: &str| git(&ws, &["rev-parse", &format!("{rev}^{{tree}}")]);
+    assert_eq!(tree("main")?, tree(merge)?);
+    assert_eq!(git(&ws, &["rev-parse", "main"])?, mine);
     assert_eq!(git(&ws, &["show", "main:two.txt"])?, "two");
     assert_eq!(git(&ws, &["rev-parse", "other"])?, other);
     let log = session_log(&store, &s).await?;
