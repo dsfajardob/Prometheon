@@ -6,19 +6,37 @@
 //! without recording one (that attempt's own error then speaks); a failed turn with none
 //! recorded (it failed before failures were kept) gets one from its latest failed attempt's
 //! error, else from its last activity line. An agent shows its failure only while it is
-//! `Failed`. Each card whose latest attempt failed gets that attempt's record in
-//! `Session::card_failures`, or its error sorted into its kind when it kept none.
+//! `Failed`. Each card whose latest attempt failed and whose last move is the one that failure
+//! made gets that attempt's record in `Session::card_failures`, or its error sorted into its kind
+//! when it kept none: a card Blocked for another reason, or moved since, is not explained by it
+//! (the rule "Needs you" follows, [`blocked_by_failure`]).
 
 use std::collections::BTreeMap;
 
 use flow_contracts::{
-    CardExecutionState, CardId, FailureInfo, Session, SessionCheckpoint, SessionTurn, TurnStatus,
+    CardExecutionState, CardId, FailureInfo, Session, SessionCheckpoint, SessionEvent, SessionTurn,
+    TurnStatus,
 };
-use flow_engine::failure_rules::{FailureSignals, classify_failure, failure_from_activity};
+use flow_engine::{
+    attention::blocked_by_failure,
+    failure_rules::{FailureSignals, classify_failure, failure_from_activity},
+};
 
-pub(super) fn fill_failures(session: &mut Session, checkpoints: &[SessionCheckpoint]) {
+/// `moves`: the session's card moves, oldest first (as
+/// [`crate::event_store::WorkspaceEventStore::selection_events`] reads them).
+pub(super) fn fill_failures(
+    session: &mut Session,
+    checkpoints: &[SessionCheckpoint],
+    moves: &[SessionEvent],
+) {
     fill_turn_failures(&mut session.turns, checkpoints);
-    session.card_failures = card_failures(checkpoints).map(Box::new);
+    session.card_failures = card_failures(checkpoints, moves).map(Box::new);
+}
+
+/// Whether a card's attempt failed in `checkpoints`: only then can a card show a failure, and
+/// only then are the session's card moves worth reading.
+pub(super) fn any_card_failed(checkpoints: &[SessionCheckpoint]) -> bool {
+    (checkpoints.iter()).any(|cp| cp.card_id.is_some() && cp.state == CardExecutionState::Failed)
 }
 
 /// A session of a list, with its failed turns' failures as one read shows them without its
@@ -56,9 +74,19 @@ fn fill_turn_failures(turns: &mut [SessionTurn], checkpoints: &[SessionCheckpoin
     }
 }
 
+/// Each card whose latest attempt failed and whose last move in `moves` (the session's card
+/// moves, oldest first) is the failed-work move, with that attempt's record (else its error
+/// sorted into its kind). The session's Board and its "Needs you" row read the same.
+pub(crate) fn card_failures(
+    checkpoints: &[SessionCheckpoint],
+    moves: &[SessionEvent],
+) -> Option<BTreeMap<CardId, FailureInfo>> {
+    latest_card_failures(checkpoints).and_then(|failed| blocked_by_failure(failed, moves))
+}
+
 /// Each card whose latest attempt failed, with that attempt's record (else its error sorted
 /// into its kind).
-pub(crate) fn card_failures(
+fn latest_card_failures(
     checkpoints: &[SessionCheckpoint],
 ) -> Option<BTreeMap<CardId, FailureInfo>> {
     let mut cards: BTreeMap<CardId, &SessionCheckpoint> = BTreeMap::new();
@@ -106,8 +134,8 @@ mod tests {
     use std::{collections::HashMap, num::NonZeroU32};
 
     use flow_contracts::{
-        CreateSessionTurnInput, FailureKind, SessionId, TurnId, TurnOutputRequirement,
-        TurnOutputSpec,
+        Actor, BoardColumn, CardMoveReason, CreateSessionTurnInput, FailureKind, SessionId, TurnId,
+        TurnOutputRequirement, TurnOutputSpec,
     };
 
     use super::*;
@@ -150,6 +178,19 @@ mod tests {
         }
     }
 
+    /// Card `card` moved into `to` for `reason`.
+    fn moved(card: &str, to: BoardColumn, reason: CardMoveReason) -> SessionEvent {
+        SessionEvent::CardMoved {
+            card_id: CardId::new(card),
+            from: BoardColumn::InProgress,
+            to,
+            by: Actor::System,
+            previous_branch_head: None,
+            reason: Some(reason),
+            comment: None,
+        }
+    }
+
     #[test]
     fn a_failed_turn_without_a_record_explains_itself_from_what_was_kept() {
         let mut turns = vec![turn(0), turn(1)];
@@ -184,7 +225,8 @@ mod tests {
             "the work of a and b conflicts",
             9,
         );
-        let cards = card_failures(&[card]).unwrap_or_default();
+        let failed = [moved("crd_1", BoardColumn::Blocked, CardMoveReason::Failed)];
+        let cards = card_failures(&[card], &failed).unwrap_or_default();
         assert_eq!(
             cards.get(&CardId::new("crd_1")).map(|f| f.kind),
             Some(FailureKind::MergeConflict)
@@ -236,8 +278,44 @@ mod tests {
         fill_turn_failures(&mut turns, std::slice::from_ref(&own));
         let kind = turns[0].failure.as_ref().map(|f| f.kind);
         assert_eq!(kind, Some(FailureKind::CliAuth));
-        let cards = card_failures(&[card]).unwrap_or_default();
+        let failed = [moved("crd_1", BoardColumn::Blocked, CardMoveReason::Failed)];
+        let cards = card_failures(&[card], &failed).unwrap_or_default();
         let kind = cards.get(&CardId::new("crd_1")).map(|f| f.kind);
         assert_eq!(kind, Some(FailureKind::CliAuth));
+    }
+
+    #[test]
+    fn a_card_shows_its_failed_attempt_only_while_that_failure_blocked_it() {
+        // Three cards whose latest attempt failed: crd_1's failed work blocked it; crd_2 was
+        // blocked for a lost prerequisite (its cut run saved as a failed attempt); crd_3 failed,
+        // then a person returned it to the Backlog. Only crd_1's failure says why it waits, on
+        // the Board as on "Needs you".
+        let id = turn(0).id;
+        let cards = ["crd_1", "crd_2", "crd_3"];
+        let checkpoints = cards.map(|c| checkpoint(&id, Some(c), "harness node a exited", 9));
+        let moves = [
+            moved("crd_1", BoardColumn::InProgress, CardMoveReason::Started),
+            moved("crd_1", BoardColumn::Blocked, CardMoveReason::Failed),
+            moved(
+                "crd_2",
+                BoardColumn::Blocked,
+                CardMoveReason::PrerequisiteBlocked,
+            ),
+            moved("crd_3", BoardColumn::Blocked, CardMoveReason::Failed),
+            moved("crd_3", BoardColumn::Backlog, CardMoveReason::Returned),
+        ];
+        let shown = card_failures(&checkpoints, &moves).unwrap_or_default();
+        assert_eq!(
+            shown.keys().map(CardId::as_str).collect::<Vec<_>>(),
+            ["crd_1"]
+        );
+        let other_reasons = card_failures(&checkpoints, &moves[2..]);
+        assert!(other_reasons.is_none(), "no failure blocks a card");
+        assert!(any_card_failed(&checkpoints));
+        let mut turn_only = checkpoint(&id, None, "harness node a exited", 9);
+        assert!(!any_card_failed(std::slice::from_ref(&turn_only)));
+        turn_only.card_id = Some(CardId::new("crd_1"));
+        turn_only.state = CardExecutionState::Running;
+        assert!(!any_card_failed(&[turn_only]));
     }
 }
