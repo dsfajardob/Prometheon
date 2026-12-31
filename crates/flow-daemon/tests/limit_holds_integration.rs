@@ -518,7 +518,12 @@ async fn a_reported_reset_sets_the_next_try_and_a_cancelled_wait_is_cancelled() 
 
     cancel.cancel();
     let result = tokio::time::timeout(Duration::from_secs(10), run).await??;
-    assert_eq!(result.error_class, Some(AdapterErrorClass::Cancelled));
+    assert_eq!(
+        result.error_class,
+        Some(AdapterErrorClass::Cancelled),
+        "{:?}",
+        result.error_message
+    );
     assert!(holds.list().await[0].waiting.is_empty());
     holds.shutdown();
     daemon.shutdown().await;
