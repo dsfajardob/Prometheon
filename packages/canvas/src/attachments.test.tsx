@@ -188,7 +188,7 @@ describe('pasted pictures (1440x900)', () => {
       const answer = screen.getByTestId(id);
       expect(answer.textContent).toContain('Like this');
       expect(answer.querySelector('img')?.getAttribute('src')).toBe(`http://daemon.test/api/assets/${HASH}`);
-      expect(screen.queryByText('No question, answer or brief was exchanged.')).toBeNull();
+      expect(screen.queryByTestId('turn-talk-empty')).toBeNull();
       shown.unmount();
     }
   });

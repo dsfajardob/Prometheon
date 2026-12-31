@@ -1364,7 +1364,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       {/* Talk: what the step's agents and the person said, one list in time order */}
       <section data-testid="turn-talk" className="space-y-2">
         <SectionHeading title={t('talk.title')} />
-        <TalkTranscript session={session} turn={turn} questions={turnQuestions} agents={agents} running={running} />
+        <TalkTranscript session={session} turn={turn} questions={turnQuestions} agents={agents} running={running} invocations={invocations} />
         <form onSubmit={handleSendMessage} className="flex gap-2">
           <input
             type="text"

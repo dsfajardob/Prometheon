@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
-import type { AgentProfile, Session, SessionTurn, UserQuestion } from '@prometheon/contracts';
+import type { AgentProfile, InvocationRecord, Session, SessionTurn, UserQuestion } from '@prometheon/contracts';
 import { useAppSettingsStore } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
 import { Badge, Icon, StatusIndicator, TextWithPictures, cn, part, useAttachmentHost, useI18n } from '@prometheon/ui';
@@ -8,11 +8,13 @@ import type { UseI18nResult } from '@prometheon/ui';
 import { ConversationCounter, useConversations } from '../ConversationThreadsPanel';
 import { formatClockTime, formatDateTimeStamp } from '../sessionFormatters';
 import { AgentFace } from './AgentFace';
-import { buildTalk, talkWhoIs } from './talkModel';
-import type { TalkLine, TalkNote, TalkSayLine, TalkSpeaker, TalkVerb, TalkWaiting, TalkWho } from './talkModel';
+import { buildTalk, closingRuns, talkWhoIs } from './talkModel';
+import type { TalkLine, TalkNote, TalkRunOutcome, TalkSayLine, TalkSpeaker, TalkVerb, TalkWaiting, TalkWho, TalkWork } from './talkModel';
+import { useClosingWords } from './useClosingWords';
 import { liveTalkOf, useLiveTalk } from './useLiveTalk';
 
 const FACE = 20;
+const NO_RUNS: readonly InvocationRecord[] = [];
 /** A text this long, or of more lines than the clamp shows, gets "Show more". */
 const LONG_TEXT = 320;
 const CLAMP_LINES = 4;
@@ -26,6 +28,8 @@ export interface TalkTranscriptProps {
   readonly agents: readonly AgentProfile[];
   /** The session's runs going on now. */
   readonly running?: readonly RunningInvocation[] | undefined;
+  /** The step's stored runs: each agent that ran says its closing words, and hands its work on. */
+  readonly invocations?: readonly InvocationRecord[] | undefined;
   /** Prefix of the person's answer test ids (`<prefix>-<question id>`). */
   readonly answersTestId?: string | undefined;
 }
@@ -69,10 +73,32 @@ function verbText(verb: TalkVerb, t: T): string | null {
   }
 }
 
+/** Names a card of the session by its code; `null`: not one of its cards. */
+type CardCode = (cardId: string) => string | null;
+
+/** Which work a run's line is about ("C-2 · Round 2"); `null`: nothing to tell apart. */
+function workText(work: TalkWork | undefined, cardCode: CardCode, t: T): string | null {
+  if (work === undefined) return null;
+  const parts = [
+    work.cardId === null ? null : cardCode(work.cardId),
+    work.round === null ? null : t('turn.iteration', { n: work.round }),
+  ].filter((p): p is string => p !== null && p.length > 0);
+  return parts.length === 0 ? null : parts.join(' · ');
+}
+
+/** How a run that said something ended, beside its name; `null`: it ended well. */
+function outcomeText(outcome: TalkRunOutcome | undefined, t: T): string | null {
+  return outcome === 'failed' ? t('talk.failedVerb') : outcome === 'stopped' ? t('talk.stoppedVerb') : null;
+}
+
 function noteText(note: TalkNote, t: T): string {
   switch (note.kind) {
     case 'limit':
       return t('conversations.pair', { from: agentName(note.from, t), to: agentName(note.to, t) });
+    case 'ended':
+      return t(note.outcome === 'failed' ? 'talk.ended.failed' : note.outcome === 'stopped' ? 'talk.ended.stopped' : 'talk.ended.finished', { name: agentName(note.who, t) });
+    case 'handoff':
+      return t(`talk.handoff.${note.handed}`, { from: agentName(note.from, t), to: agentName(note.to, t) });
     case 'brief':
       return t('talk.brief', { text: note.text });
     case 'no-answer':
@@ -132,19 +158,23 @@ function SayLine(props: {
   readonly agents: readonly AgentProfile[];
   readonly answersTestId: string;
   readonly pictureUrl: ((hash: string) => string) | null;
+  readonly cardCode: CardCode;
 }): ReactElement {
-  const { line, youName, agents, answersTestId, pictureUrl } = props;
+  const { line, youName, agents, answersTestId, pictureUrl, cardCode } = props;
   const { t } = useI18n();
   const name = line.speaker.kind === 'you'
     ? (line.speaker.name === null || line.speaker.name === 'You' ? youName : line.speaker.name)
     : agentName(line.speaker.who, t);
   const verb = verbText(line.verb, t);
+  const ended = outcomeText(line.outcome, t);
+  const about = workText(line.work, cardCode, t);
   const personAnswer = line.speaker.kind === 'you' && line.question !== undefined;
   return (
     <li
       data-testid={`talk-line-${line.id}`}
       data-talk-kind={line.verb.kind}
       data-live={line.live ? 'true' : undefined}
+      data-outcome={line.outcome}
       className={cn('flex gap-2.5', line.grouped ? 'mt-1' : 'mt-3 first:mt-0')}
     >
       <span className="w-5 shrink-0">{line.grouped ? null : <Face speaker={line.speaker} name={name} agents={agents} />}</span>
@@ -157,7 +187,9 @@ function SayLine(props: {
             <span className="min-w-0 truncate">
               <span className="font-medium text-secondary-foreground">{name}</span>
               {verb === null ? null : <span>{` ${verb}`}</span>}
+              {ended === null ? null : <span className={line.outcome === 'failed' ? 'text-status-error' : undefined}>{` ${ended}`}</span>}
             </span>
+            {about === null ? null : <span className="shrink-0 tabular-nums">{about}</span>}
             <Stamp at={line.at} />
           </div>
         )}
@@ -179,19 +211,23 @@ function SayLine(props: {
   );
 }
 
-function NoteLine(props: { readonly line: TalkLine & { readonly type: 'note' } }): ReactElement {
-  const { line } = props;
+function NoteLine(props: { readonly line: TalkLine & { readonly type: 'note' }; readonly cardCode: CardCode }): ReactElement {
+  const { line, cardCode } = props;
   const { t } = useI18n();
+  const about = line.note.kind === 'ended' ? workText(line.note.work, cardCode, t) : null;
   const limit = line.note.kind === 'limit' ? line.note.conversation : null;
+  const failed = line.note.kind === 'ended' && line.note.outcome === 'failed';
   return (
     <li
       data-testid={limit === null ? `talk-line-${line.id}` : `conversation-group-${limit.id}`}
       data-talk-kind={line.note.kind}
+      data-outcome={line.note.kind === 'ended' ? line.note.outcome : undefined}
       className="mt-3 flex gap-2.5 first:mt-0"
     >
       <span className="w-5 shrink-0" />
-      <p {...part('chat-bubble', { kind: 'system' })} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
+      <p {...part('chat-bubble', { kind: 'system' })} className={cn('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs', failed ? 'text-status-error' : 'text-muted-foreground')}>
         <span className="min-w-0 break-words">{noteText(line.note, t)}</span>
+        {about === null ? null : <span className="tabular-nums text-muted-foreground">{about}</span>}
         {limit === null ? null : (
           <>
             <ConversationCounter conversation={limit} testId={`conversation-counter-${limit.id}`} />
@@ -219,11 +255,12 @@ function WaitingRow(props: { readonly waiting: TalkWaiting; readonly agents: rea
 
 /**
  * A step's talk as one list in time order, each line with its speaker's face: agents asking and
- * answering each other, their questions to the person and the answers, the step's notes. A
- * question asked now shows the moment its frame arrives; the stored words replace the preview.
+ * answering each other, their questions to the person and the answers, the step's notes, and
+ * each agent's closing words once its run ended (read once per run). A question asked now shows
+ * the moment its frame arrives; the stored words replace the preview.
  */
 export function TalkTranscript(props: TalkTranscriptProps): ReactElement {
-  const { session, turn, questions, agents, running, answersTestId = 'turn-person-answers' } = props;
+  const { session, turn, questions, agents, running, invocations = NO_RUNS, answersTestId = 'turn-person-answers' } = props;
   const { t } = useI18n();
   const pictureUrl = useAttachmentHost()?.url ?? null;
   const displayName = useAppSettingsStore((state) => state.settings.profile?.display_name?.trim() ?? '');
@@ -231,18 +268,22 @@ export function TalkTranscript(props: TalkTranscriptProps): ReactElement {
   const stepRunning = turn.status === 'Running';
   const liveState = useLiveTalk(session.id);
   const listing = useConversations({ sessionId: session.id, turnId: turn.id }, stepRunning, liveState.tick);
+  const closingIds = useMemo(() => closingRuns(invocations, questions).map((run) => run.id), [invocations, questions]);
+  const words = useClosingWords(closingIds);
   const talk = useMemo(() => {
     const conversations = listing?.conversations ?? [];
     const live = liveTalkOf(liveState, turn.id, new Set(conversations.map((c) => c.id)));
-    return buildTalk(turn, listing, questions, talkWhoIs(session, turn, conversations, agents), { live, running });
-  }, [session, turn, listing, questions, agents, liveState, running]);
+    const runs = { records: invocations, words, connections: session.launch_snapshot?.flow.connections };
+    return buildTalk(turn, listing, questions, talkWhoIs(session, turn, conversations, agents), { live, running, runs });
+  }, [session, turn, listing, questions, agents, liveState, running, invocations, words]);
 
+  const cardCode: CardCode = (cardId) => session.cards.find((c) => c.id === cardId)?.code ?? null;
   if (talk.lines.length === 0 && talk.waiting.length === 0) {
     return <p data-testid="turn-talk-empty" className="text-mid text-muted-foreground">{t('turn.noConversation')}</p>;
   }
   const rows: ReactNode[] = talk.lines.map((line) => (line.type === 'say'
-    ? <SayLine key={line.id} line={line} youName={youName} agents={agents} answersTestId={answersTestId} pictureUrl={pictureUrl} />
-    : <NoteLine key={line.id} line={line} />));
+    ? <SayLine key={line.id} line={line} youName={youName} agents={agents} answersTestId={answersTestId} pictureUrl={pictureUrl} cardCode={cardCode} />
+    : <NoteLine key={line.id} line={line} cardCode={cardCode} />));
   return (
     <ol data-testid="conversation-threads-panel" aria-label={t('talk.title')}>
       {rows}
