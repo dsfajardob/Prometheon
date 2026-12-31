@@ -49,6 +49,9 @@ use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+/// The files every call of the fake CLI copies out as it starts ([`Chain::found`]).
+const COPIED: [&str; 3] = ["notes.txt", "crlf.txt", "latin1.txt"];
+
 struct FakeHermes(PathBuf);
 
 #[async_trait]
@@ -431,20 +434,28 @@ impl Chain {
     /// Start feed `n_a`, then `n_b`, the review node `n_r` (when `review`) and `n_c` in a chain,
     /// each handing on its text and its workspace; a session of it, launched.
     async fn launch(review: bool, fails: &[(&str, u32)], slow: Option<&str>) -> TestResult<Self> {
-        Self::launch_writing(review, fails, slow, &[]).await
+        Self::launch_writing(review, fails, slow, &[], &[]).await
     }
 
-    /// [`Self::launch`], where each node of `writes` appends its text to `try.txt` in its folder
-    /// on its first call (before it fails, when it fails). Every call writes down what that
-    /// file held when it started (`<node>.seen`, `none` without it) and its prompt (`<node>.args`).
+    /// [`Self::launch`] in a repository whose first commit holds the files `base`, where each
+    /// node of `writes` appends its text to `try.txt` in its folder on its first call (before it
+    /// fails, when it fails), or with a text that starts with `#!` runs it there as a script.
+    /// Every call writes down what `try.txt` held when it started (`<node>.seen`, `none` without
+    /// it), the bytes of each of [`COPIED`] it found (`<node>.<file>`) and its prompt
+    /// (`<node>.args`).
     async fn launch_writing(
         review: bool,
         fails: &[(&str, u32)],
         slow: Option<&str>,
         writes: &[(&str, &str)],
+        base: &[(&str, &[u8])],
     ) -> TestResult<Self> {
         let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
         git(ws.path(), &["init", "-q"])?;
+        for (path, bytes) in base {
+            std::fs::write(ws.path().join(path), bytes)?;
+        }
+        git(ws.path(), &["add", "-A"])?;
         git(ws.path(), &["commit", "-q", "--allow-empty", "-m", "init"])?;
         for (node, times) in fails {
             std::fs::write(bin.path().join(format!("{node}.fail")), times.to_string())?;
@@ -453,8 +464,14 @@ impl Chain {
             std::fs::write(bin.path().join(format!("{node}.slow")), "")?;
         }
         for (node, text) in writes {
-            std::fs::write(bin.path().join(format!("{node}.write")), text)?;
+            let kind = if text.starts_with("#!") {
+                "write.sh"
+            } else {
+                "write"
+            };
+            std::fs::write(bin.path().join(format!("{node}.{kind}")), text)?;
         }
+        let copied = COPIED.join(" ");
         let cli = bin.path().join("hermes");
         let script = format!(
             "#!/bin/sh\nb='{}'\nk=\"${{PROMETHEON_RUN_KEY:-none}}\"\nn=\"${{k##*/n=}}\"\nn=\"${{n%%/*}}\"\n\
@@ -462,7 +479,9 @@ impl Chain {
              (cat try.txt 2>/dev/null || echo none) | tr '\\n' ' ' >> \"$b/$n.seen\"; echo >> \"$b/$n.seen\"\n\
              printf '%s\\n' \"$*\" >> \"$b/$n.args\"\n\
              for a in \"$@\"; do case \"$a\" in *'Read it from the file '*) cat \"${{a##*Read it from the file }}\" >> \"$b/$n.args\";; esac; done\n\
+             for f in {copied}; do if [ -f \"$f\" ]; then cat \"$f\" >> \"$b/$n.$f\"; fi; done\n\
              if [ -e \"$b/$n.write\" ]; then cat \"$b/$n.write\" >> try.txt; rm -f \"$b/$n.write\"; fi\n\
+             if [ -e \"$b/$n.write.sh\" ]; then sh \"$b/$n.write.sh\"; rm -f \"$b/$n.write.sh\"; fi\n\
              if [ -e \"$b/$n.slow\" ]; then rm -f \"$b/$n.slow\"; sleep 30 & echo $! > \"$b/pid\"; wait; fi\n\
              c=$(cat \"$b/$n.fail\" 2>/dev/null || echo 0)\n\
              if [ \"$c\" -gt 0 ]; then echo $((c - 1)) > \"$b/$n.fail\"; echo broken; exit 1; fi\necho done\n",
@@ -561,6 +580,11 @@ impl Chain {
         })
     }
 
+    /// The bytes of `file` each call of `node` found when it started, one after the other.
+    fn found(&self, node: &str, file: &str) -> Vec<u8> {
+        std::fs::read(self.bin.path().join(format!("{node}.{file}"))).unwrap_or_default()
+    }
+
     /// What `try.txt` held when each call of `node` started (`none`: no such file), in order.
     fn seen(&self, node: &str) -> Vec<String> {
         let log = std::fs::read_to_string(self.bin.path().join(format!("{node}.seen")));
@@ -614,6 +638,14 @@ impl Chain {
     async fn turn_is(&self, status: &str) -> TestResult<Value> {
         let uri = format!("/api/sessions/{}", self.s.id);
         wait_for(&self.d, &uri, |b| b["turns"][0]["status"] == json!(status)).await
+    }
+
+    /// Whether the step's failure, once `node`'s, says Try again keeps the files its try wrote.
+    async fn keeps_files(&self, node: &str) -> TestResult<bool> {
+        let uri = format!("/api/sessions/{}", self.s.id);
+        let failed = |b: &Value| b["turns"][0]["failure"]["node_id"] == json!(node);
+        let body = wait_for(&self.d, &uri, failed).await?;
+        Ok(body["turns"][0]["failure"]["keeps_files"] == json!(true))
     }
 
     /// What the step's turn said, in order.
@@ -778,8 +810,16 @@ async fn a_retried_step_runs_only_what_was_left_until_it_is_asked_again() -> Tes
 async fn try_again_continues_from_the_files_the_failed_try_wrote() -> TestResult {
     const LINE: &str = "You continue from your earlier try";
     let fails = [("n_b", 1), ("n_c", 1)];
-    let c = Chain::launch_writing(false, &fails, None, &[("n_b", "first")]).await?;
+    let c = Chain::launch_writing(false, &fails, None, &[("n_b", "first")], &[]).await?;
+    assert!(
+        c.keeps_files("n_b").await?,
+        "its failure says its files are kept"
+    );
     c.retry(1).await?;
+    assert!(
+        !c.keeps_files("n_c").await?,
+        "a try that wrote nothing keeps nothing"
+    );
     c.retry(2).await?;
     let step = c.gate(&mut Vec::new()).await?;
     assert_eq!(step["kind"], json!("approve_output"), "{step}");
@@ -799,6 +839,34 @@ async fn try_again_continues_from_the_files_the_failed_try_wrote() -> TestResult
         .filter(|n| n.contains("continues from the files"))
         .collect();
     assert_eq!(said, ["n_b continues from the files its earlier try wrote"]);
+    c.d.shutdown().await;
+    Ok(())
+}
+
+/// Review of decision 2: the failed try's files come back byte for byte, whatever they hold:
+/// a change whose last hunk ends in a blank context line, a CRLF file and a file that is not
+/// UTF-8 (Latin-1).
+#[tokio::test]
+async fn try_again_brings_back_the_failed_try_s_files_byte_for_byte() -> TestResult {
+    const NOTES: &[u8] = b"one\ntwo\nthree\nfour\n\n";
+    const CHANGED: &[u8] = b"one\nTWO\nthree\nfour\n\n";
+    const CRLF: &[u8] = b"a\r\nb\r\n";
+    const LATIN1: &[u8] = b"caf\xe9\n";
+    let script = "#!/bin/sh\nprintf 'one\\nTWO\\nthree\\nfour\\n\\n' > notes.txt\n\
+                  printf 'a\\r\\nb\\r\\n' > crlf.txt\nprintf 'caf\\351\\n' > latin1.txt\n";
+    let writes = [("n_b", script)];
+    let base = [("notes.txt", NOTES)];
+    let c = Chain::launch_writing(false, &[("n_b", 1)], None, &writes, &base).await?;
+    c.retry(1).await?;
+    let step = c.gate(&mut Vec::new()).await?;
+    assert_eq!(step["kind"], json!("approve_output"), "{step}");
+    // Its first call found the file as committed, its retry the failed try's bytes.
+    assert_eq!(c.found("n_b", "notes.txt"), [NOTES, CHANGED].concat());
+    assert_eq!(c.found("n_b", "crlf.txt"), CRLF);
+    assert_eq!(c.found("n_b", "latin1.txt"), LATIN1);
+    // And the retry's work hands them on unchanged.
+    let found = ["notes.txt", "crlf.txt", "latin1.txt"].map(|f| c.found("n_c", f));
+    assert_eq!(found, [CHANGED, CRLF, LATIN1].map(<[u8]>::to_vec));
     c.d.shutdown().await;
     Ok(())
 }

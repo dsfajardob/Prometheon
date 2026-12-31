@@ -201,9 +201,17 @@ pub(crate) const FAILED_TRY_TAG: &str = "failed_";
 /// The tag of the ref beside a failed try's ref that names the commit the try started from.
 const FAILED_FROM_SUFFIX: &str = "_from";
 
-/// The sentence a node's brief carries when it continues from its earlier try's files.
-pub(crate) const EARLIER_TRY_LINE: &str =
-    "You continue from your earlier try: the files it wrote are already in your folder.";
+/// The sentence a node's brief carries when it continues from its earlier try's files: only
+/// those in the workspace's own folder are carried, which it says when the unit works in other
+/// folders too (`other_folders`).
+pub(crate) fn earlier_try_line(other_folders: bool) -> &'static str {
+    if other_folders {
+        "You continue from your earlier try: the files it wrote in the workspace's folder are \
+         already there; what it wrote in the other folders was not kept."
+    } else {
+        "You continue from your earlier try: the files it wrote are already in your folder."
+    }
+}
 
 /// Whether a replayed patch is an earlier try's files (its ref's last part is `failed_<n>`),
 /// not the work of a cut run (whose checkpoint names that run).
@@ -231,13 +239,15 @@ pub(crate) async fn note_failed_try_start(dir: &Path, failed_ref: &str, start: &
 
 /// The patch of each node's work in the failed run `run` (its latest failed try in the
 /// workspace's own folder, from the commit it started from to all it left), among `nodes`, by
-/// node and with its try's ref; a node whose try left nothing is not listed. Read from the
-/// repository `repo`; nothing is changed there. An unreadable ref leaves its node out.
+/// node and with its try's ref; a node whose try left nothing is not listed. Also the nodes of
+/// `nodes` that kept any ref of their own in the run (a try saved, or its work handed in): the
+/// others did not get that far. Read from the repository `repo`; nothing is changed there. An
+/// unreadable ref leaves its node out.
 pub(crate) async fn earlier_try_patches(
     repo: &Path,
     run: &RunId,
-    nodes: &BTreeSet<&NodeId>,
-) -> Vec<(NodeId, String, Vec<u8>)> {
+    nodes: &BTreeSet<NodeId>,
+) -> (Vec<(NodeId, String, Vec<u8>)>, BTreeSet<NodeId>) {
     let prefix = format!("refs/flows/{run}/");
     let args = ["for-each-ref", "--format=%(refname)", prefix.as_str()];
     let listed = crate::session_driver::git_text(repo, &args).await;
@@ -245,10 +255,14 @@ pub(crate) async fn earlier_try_patches(
         .map(|l| l.trim().to_owned())
         .collect();
     let mut latest: std::collections::BTreeMap<NodeId, (u32, String)> = Default::default();
+    let mut reached = BTreeSet::new();
     for full in &refs {
         let Some((node, tag)) = full.strip_prefix(&prefix).and_then(|r| r.rsplit_once('/')) else {
             continue;
         };
+        if nodes.contains(&NodeId::from(node)) {
+            reached.insert(NodeId::from(node));
+        }
         let n = tag
             .strip_prefix(FAILED_TRY_TAG)
             .and_then(|n| n.parse::<u32>().ok());
@@ -263,29 +277,14 @@ pub(crate) async fn earlier_try_patches(
     let mut patches = Vec::new();
     for (node, (_, failed)) in latest {
         let from = format!("{failed}{FAILED_FROM_SUFFIX}");
-        let args = [
-            "diff",
-            "--binary",
-            "--no-color",
-            "--no-ext-diff",
-            "--no-renames",
-            from.as_str(),
-            failed.as_str(),
-            "--",
-        ];
-        match crate::session_driver::git_text(repo, &args).await {
-            Ok(patch) if !patch.trim().is_empty() => {
-                let mut bytes = patch.into_bytes();
-                if !bytes.ends_with(b"\n") {
-                    bytes.push(b'\n');
-                }
-                patches.push((node, failed, bytes));
-            }
-            Ok(_) => {}
+        // Byte for byte: a decoded or trimmed patch would no longer apply, or apply other bytes.
+        match GitWorktreeDriver::patch_between(repo, &from, &failed).await {
+            Ok(Some(bytes)) => patches.push((node, failed, bytes)),
+            Ok(None) => {}
             Err(err) => tracing::warn!(%failed, error = %err, "a failed try's files not read"),
         }
     }
-    patches
+    (patches, reached)
 }
 
 /// Git's own words, without the error's prefix.

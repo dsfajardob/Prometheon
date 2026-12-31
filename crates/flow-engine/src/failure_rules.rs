@@ -125,6 +125,7 @@ pub fn classify_failure(signals: &FailureSignals<'_>) -> FailureInfo {
         run_id: None,
         node_id: None,
         agent_name: None,
+        keeps_files: None,
         at_utc_ms: signals.at_utc_ms,
     }
 }

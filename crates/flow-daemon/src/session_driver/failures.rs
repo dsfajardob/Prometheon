@@ -27,13 +27,30 @@ const TAIL_BYTES: u64 = 64 * 1024;
 /// How many of its last lines are looked at.
 const TAIL_LINES: usize = 60;
 
+/// How many failed attempts back a Try again looks for an agent's saved try.
+const EARLIER_TRIES_LOOKED_AT: u32 = 4;
+
+/// The nodes of `graph` whose failed try's files a Try again carries: its agents outside loops
+/// (a loop's agents start again with their loop).
+fn carried_agents(graph: &FlowGraph) -> BTreeSet<NodeId> {
+    let bodies = loop_body_nodes_map(graph);
+    let looped: BTreeSet<&NodeId> = bodies.keys().chain(bodies.values().flatten()).collect();
+    (graph.nodes.iter())
+        .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
+        .map(|n| &n.id)
+        .filter(|id| !looped.contains(id))
+        .cloned()
+        .collect()
+}
+
 impl Driver {
-    /// What each agent node of `graph` that failed in the attempt before `of` (a Try again of
-    /// it, [`Self::after_plain_failure`]) wrote before it failed, to continue from: the patch of
-    /// its try, kept in the workspace's CAS and replayed at the top of its new folder
+    /// What each agent node of `graph` wrote in the failed attempts before `of` (a Try again of
+    /// them, [`Self::after_plain_failure`]), to continue from: the patch of its latest saved try
+    /// (an agent stopped because another one failed saves none, so its try before that one
+    /// counts), kept in the workspace's CAS and replayed at the top of its new folder
     /// ([`crate::recovery::continue_cut_work`]). Only the workspace's own folder, on the unit's
     /// branch `branch`; a node in a loop starts again with its loop, so it carries nothing; a
-    /// try that wrote nothing is not listed and its retry runs as before.
+    /// node with no saved try is not listed and its retry runs as before.
     pub(super) async fn earlier_try_work(
         &self,
         of: &SessionCheckpoint,
@@ -42,38 +59,66 @@ impl Driver {
         branch: Option<&UnitBranch>,
     ) -> BTreeMap<NodeId, NodeContinuationMode> {
         let mut carried = BTreeMap::new();
-        let before = (checkpoints.iter())
-            .filter(|c| c.turn_id == of.turn_id && c.card_id == of.card_id && c.round == of.round)
-            .filter(|c| c.attempt.get().saturating_add(1) == of.attempt.get())
-            .find(|c| c.state == Cp::Failed);
-        let (Some(run), Some(branch)) = (before.and_then(|c| c.run_id.as_ref()), branch) else {
+        let Some(branch) = branch else {
             return carried;
         };
-        let bodies = loop_body_nodes_map(graph);
-        let looped: BTreeSet<&NodeId> = bodies.keys().chain(bodies.values().flatten()).collect();
-        let agents: BTreeSet<&NodeId> = (graph.nodes.iter())
-            .filter(|n| matches!(n.kind, NodeKind::Agent { .. } | NodeKind::Harness { .. }))
-            .map(|n| &n.id)
-            .filter(|id| !looped.contains(id))
-            .collect();
+        let mut agents = carried_agents(graph);
+        let same = |c: &&SessionCheckpoint| {
+            c.turn_id == of.turn_id && c.card_id == of.card_id && c.round == of.round
+        };
+        // The failed attempts right before this one, latest first (a few at most).
+        let mut runs = Vec::new();
+        for back in 1..=EARLIER_TRIES_LOOKED_AT {
+            let Some(n) = of.attempt.get().checked_sub(back).filter(|n| *n > 0) else {
+                break;
+            };
+            let found = (checkpoints.iter().filter(same)).find(|c| c.attempt.get() == n);
+            match found
+                .filter(|c| c.state == Cp::Failed)
+                .and_then(|c| c.run_id.clone())
+            {
+                Some(run) => runs.push(run),
+                None => break,
+            }
+        }
         use flow_contracts::AssetStore as _;
-        let patches = crate::recovery::earlier_try_patches(&branch.repo, run, &agents).await;
-        for (node, failed_ref, bytes) in patches {
-            let name = format!("{node}.earlier-try.patch");
-            let assets = self.store.asset_store();
-            let put = assets.put_bytes(&bytes, &name, AssetKind::Code, "text/x-diff", &node);
-            match put.await {
-                Ok(handle) => {
-                    let mode = NodeContinuationMode::ReplayFromPatch {
-                        patch_asset_hash: handle.hash,
-                        base_checkpoint_ref: failed_ref,
-                    };
-                    carried.insert(node, mode);
+        for run in &runs {
+            if agents.is_empty() {
+                break;
+            }
+            let found = crate::recovery::earlier_try_patches(&branch.repo, run, &agents).await;
+            let (patches, reached) = found;
+            // A node that got further than a stop in this run never reaches further back.
+            agents.retain(|node| !reached.contains(node));
+            for (node, failed_ref, bytes) in patches {
+                let name = format!("{node}.earlier-try.patch");
+                let assets = self.store.asset_store();
+                let put = assets.put_bytes(&bytes, &name, AssetKind::Code, "text/x-diff", &node);
+                match put.await {
+                    Ok(handle) => {
+                        let mode = NodeContinuationMode::ReplayFromPatch {
+                            patch_asset_hash: handle.hash,
+                            base_checkpoint_ref: failed_ref,
+                        };
+                        carried.insert(node, mode);
+                    }
+                    Err(err) => tracing::warn!(%node, error = %err, "earlier try's files not kept"),
                 }
-                Err(err) => tracing::warn!(%node, error = %err, "earlier try's files not kept"),
             }
         }
         carried
+    }
+
+    /// Whether Try again continues from files the failed try of `node` in `run` wrote (in the
+    /// repository `repo`): it saved some, and the node does not start again with a loop.
+    async fn keeps_files(&self, repo: &Path, run: &RunId, node: &NodeId) -> bool {
+        let agents = carried_agents(&self.graph);
+        let one: BTreeSet<NodeId> = agents.into_iter().filter(|a| a == node).collect();
+        !one.is_empty()
+            && !crate::recovery::earlier_try_patches(repo, run, &one)
+                .await
+                .0
+                .is_empty()
     }
 
     /// Records why the step of `key` failed: the first failed node's failure (in its CLI's own
@@ -87,6 +132,7 @@ impl Driver {
         key: &UnitKey,
         result: &RunResult,
         finding: &str,
+        repo: Option<&Path>,
     ) {
         let at = now_utc_ms();
         let mut nodes: Vec<(Option<AgentId>, FailureInfo)> = Vec::new();
@@ -101,7 +147,12 @@ impl Driver {
                     || matches!(n.quota_status, QuotaStatus::Exhausted { .. })
             };
             for node in details.nodes.iter().filter(own) {
-                let info = self.node_failure(id, node, at).await;
+                let mut info = self.node_failure(id, node, at).await;
+                if let Some(repo) = repo
+                    && self.keeps_files(repo, id, &node.node_id).await
+                {
+                    info.keeps_files = Some(true);
+                }
                 nodes.push((self.agent_of(&node.node_id), info));
             }
         }

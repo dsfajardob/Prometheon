@@ -248,6 +248,37 @@ impl GitWorktreeDriver {
         Ok((!patch.iter().all(u8::is_ascii_whitespace)).then_some(patch))
     }
 
+    /// The binary patch from commit `from` to commit `to` in the repository `repo`, byte for
+    /// byte as Git writes it (never decoded or trimmed, so a CRLF line, a blank context line at
+    /// its end or a file that is not UTF-8 apply as they were). `None` when they hold the same
+    /// files. Nothing in the repository changes.
+    ///
+    /// # Errors
+    /// Fails on an option-like or unknown revision, or when Git fails.
+    pub async fn patch_between(
+        repo: &Path,
+        from: &str,
+        to: &str,
+    ) -> ContractResult<Option<Vec<u8>>> {
+        let (from, to) = (plain_rev(from)?, plain_rev(to)?);
+        let args = [
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-renames",
+            "--no-textconv",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            from,
+            to,
+            "--",
+        ];
+        let patch = run_git(repo, args).await?;
+        Ok((!patch.iter().all(u8::is_ascii_whitespace)).then_some(patch))
+    }
+
     /// Applies the patch file `patch` at the top of the checkout `dir` is in (never from a
     /// subfolder, where Git would skip every path outside it), whole or not at all.
     ///

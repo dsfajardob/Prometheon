@@ -82,6 +82,9 @@ pub struct FailureInfo {
     /// The agent whose run failed, by name, when one did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
+    /// `Some(true)`: the files its failed try wrote are kept, and Try again continues from them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keeps_files: Option<bool>,
     /// When it failed.
     #[specta(type = specta_typescript::Number)]
     pub at_utc_ms: i64,
@@ -135,6 +138,7 @@ mod tests {
             run_id: None,
             node_id: None,
             agent_name: None,
+            keeps_files: None,
             at_utc_ms: 1,
         };
         let json = serde_json::to_value(&info)?;

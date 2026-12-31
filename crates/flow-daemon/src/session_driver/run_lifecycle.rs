@@ -2018,7 +2018,8 @@ impl Driver {
         self.checkpoint(key, state, (state == Cp::Failed).then_some(failed_msg))
             .await?;
         if let Some(finding) = finding {
-            self.record_step_failure(key, result, &finding).await;
+            let repo = step_branch.map(|(r, _, _)| r.as_path());
+            self.record_step_failure(key, result, &finding, repo).await;
         }
         if state == Cp::Failed && self.sent_back_node_gate(key).await?.is_none() {
             let why = locked_conflict.as_deref();

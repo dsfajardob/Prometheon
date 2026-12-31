@@ -813,7 +813,7 @@ pub struct SessionRunContext {
     /// The session's snapshotted art direction (`None` when empty or for a step's verdict check).
     pub art_direction: Option<ArtDirection>,
     /// The nodes that continue from the files their failed earlier try wrote (a Try again):
-    /// their brief says so ([`crate::recovery::EARLIER_TRY_LINE`]).
+    /// their brief says so ([`crate::recovery::earlier_try_line`]).
     pub earlier_tries: BTreeSet<NodeId>,
 }
 
@@ -1288,7 +1288,8 @@ pub fn apply_session_context_with_media(
                 .then(|| ComposedPromptPart {
                     origin: PromptPartOrigin::RuntimeFooter,
                     source: Some("earlier try".to_owned()),
-                    content: crate::recovery::EARLIER_TRY_LINE.to_owned(),
+                    content: crate::recovery::earlier_try_line(!ctx.folder_bases.is_empty())
+                        .to_owned(),
                 }),
         );
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
