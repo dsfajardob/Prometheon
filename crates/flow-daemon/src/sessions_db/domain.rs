@@ -301,6 +301,27 @@ pub fn unstarted_agents_not_failed(turn: &mut SessionTurn, started: &BTreeSet<Ag
     }
 }
 
+/// An agent of a done turn that never ran in it (a per-card step whose cards all went to
+/// another agent) did not finish anything: it reads `Skipped`, with no time of its own, not
+/// `Done` with the step's. `started` as for [`unstarted_agents_not_failed`]; an agent with no
+/// id, or one that spent tokens, keeps `Done`. Any other turn is left as it is.
+pub fn unstarted_agents_skipped(turn: &mut SessionTurn, started: &BTreeSet<AgentId>) {
+    if turn.status != TurnStatus::Done {
+        return;
+    }
+    for agent in &mut turn.agents {
+        let never_ran = agent
+            .agent_id
+            .as_ref()
+            .is_some_and(|id| !started.contains(id));
+        let spent = agent.tokens.input_tokens > 0 || agent.tokens.output_tokens > 0;
+        if never_ran && !spent && agent.status == TurnStatus::Done {
+            agent.status = TurnStatus::Skipped;
+            agent.duration_ms = 0;
+        }
+    }
+}
+
 /// Finds the next actionable (`Pending`, `WaitingForYou`, or `Running`) [`TurnId`] after
 /// `after_idx`, wrapping around to earlier turns if needed.
 #[must_use]
@@ -605,6 +626,18 @@ mod tests {
         assert_eq!(failed.agents[1].status, TurnStatus::Failed);
         unstarted_agents_not_failed(&mut ran, &BTreeSet::from([AgentId::from("agt_arch")]));
         assert!(ran.agents.iter().all(|a| a.status == TurnStatus::Failed));
+
+        // In a done turn an agent that never ran is skipped, with no time; one with no id, or
+        // one that ran, keeps Done.
+        let mut done = turn.clone();
+        unstarted_agents_skipped(&mut done, &BTreeSet::new());
+        let got: Vec<_> = (done.agents.iter())
+            .map(|a| (a.status, a.duration_ms))
+            .collect();
+        assert_eq!(got, [(TurnStatus::Skipped, 0), (TurnStatus::Done, 2_500)]);
+        let mut ran_all = turn.clone();
+        unstarted_agents_skipped(&mut ran_all, &BTreeSet::from([AgentId::from("agt_arch")]));
+        assert!(ran_all.agents.iter().all(|a| a.status == TurnStatus::Done));
 
         let mut t_waiting = turn.clone();
         t_waiting.id = TurnId::generate();

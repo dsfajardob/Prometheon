@@ -56,7 +56,7 @@ use crate::{
     session_estimates,
     sessions_db::{
         apply_turn_status_transition, card_gate_closed_by, compute_session_status,
-        finished_by_user, keeps_ended_status, make_turn_activity_item,
+        finished_by_user, keeps_ended_status, make_turn_activity_item, unstarted_agents_skipped,
     },
     sessions_routes::{load_probed_project_folders, owner_routes},
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
@@ -1574,6 +1574,12 @@ impl Driver {
                     let status = SessionStatus::Completed;
                     (self.ended, self.ends_tree) = (Some(status), true);
                     let done: Vec<TurnId> = self.state.completed.keys().cloned().collect();
+                    let mut started = BTreeMap::new();
+                    for turn_id in &done {
+                        if let Ok(Some(ran)) = self.agents_started(turn_id).await {
+                            started.insert(turn_id.clone(), ran);
+                        }
+                    }
                     self.edit(|s| {
                         let now = now_utc_ms();
                         let running = s
@@ -1582,6 +1588,9 @@ impl Driver {
                             .filter(|t| t.status == TurnStatus::Running);
                         for t in running.filter(|t| done.contains(&t.id)) {
                             apply_turn_status_transition(t, TurnStatus::Done, now);
+                            if let Some(ran) = started.get(&t.id) {
+                                unstarted_agents_skipped(t, ran);
+                            }
                         }
                     })
                     .await?;
@@ -1773,8 +1782,12 @@ impl Driver {
             return Ok(());
         }
         let status = TurnStatus::Done;
+        let started = self.agents_started(turn_id).await.ok().flatten();
         self.edit_turn(turn_id, |t, now| {
             apply_turn_status_transition(t, status, now);
+            if let Some(started) = &started {
+                unstarted_agents_skipped(t, started);
+            }
         })
         .await?;
         let turn_id = turn_id.clone();

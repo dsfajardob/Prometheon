@@ -420,7 +420,9 @@ async fn run_cards(d: &RunningDaemon, ws: &Path) -> TestResult {
 
 /// D's work was already done by an earlier card: its developer changes and commits nothing and
 /// QA approves the card as it stands (#32). D passes its checks like A, at once and with no
-/// repair, instead of ending Blocked for the commit it had no reason to make.
+/// repair, instead of ending Blocked for the commit it had no reason to make. Once the person
+/// approved both and the implementation step is done, its frontend developer, who had no card,
+/// reads Skipped with no time of its own, not Done with the step's (#31).
 #[tokio::test]
 async fn a_card_an_earlier_card_already_did_passes_with_no_commit() -> TestResult {
     let b = bench()?;
@@ -447,6 +449,57 @@ async fn a_card_an_earlier_card_already_did_passes_with_no_commit() -> TestResul
         assert!(
             !said.iter().any(|t| t.starts_with("Asked for a repair")),
             "{said:?}"
+        );
+        // The person approves every card's review until the implementation step is done.
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&b.ws).await? else {
+            return Err("the workspace's store is not open".into());
+        };
+        let implementation = |s: &Session| {
+            (s.turns.iter())
+                .find(|t| t.title.ends_with("Implementation"))
+                .cloned()
+        };
+        let begun = Instant::now();
+        let turn = loop {
+            let (_, body) = send(
+                &d,
+                Method::GET,
+                &format!("/api/sessions/{sid}"),
+                Value::Null,
+            )
+            .await?;
+            let s: Session = serde_json::from_value(body)?;
+            let turn = implementation(&s).ok_or("no Implementation step")?;
+            if turn.status == TurnStatus::Done {
+                break turn;
+            }
+            for (gate, _) in (store.db().list_gates(Some(&s.id)).await?)
+                .into_iter()
+                .filter(|(_, open)| *open)
+            {
+                let uri = format!("/api/sessions/{sid}/gates/{}/decide", gate.gate_id);
+                let approve =
+                    json!({"expected_version": gate.version, "decision": {"decision": "approve"}});
+                send(&d, Method::POST, &uri, approve).await?;
+            }
+            let steps: Vec<_> = s.turns.iter().map(|t| (&t.title, t.status)).collect();
+            assert!(begun.elapsed() < WAIT, "never done: {steps:?}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let of = |id: &str| {
+            let found = (turn.agents.iter())
+                .find(|a| a.agent_id.as_ref().is_some_and(|a| a.as_str() == id));
+            found.map(|a| (a.status, a.duration_ms == 0))
+        };
+        assert_eq!(
+            of("agt_starter_frontend"),
+            Some((TurnStatus::Skipped, true)),
+            "{:?}",
+            turn.agents
+        );
+        assert_eq!(
+            of("agt_starter_backend").map(|a| a.0),
+            Some(TurnStatus::Done)
         );
         Ok::<(), Box<dyn std::error::Error>>(())
     }
