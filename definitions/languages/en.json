@@ -2320,6 +2320,7 @@
   "graph.stepOutput": "Hands on {output}",
   "graph.stopped": "stopped",
   "graph.tidy": "Tidy",
+  "graph.tidyNothingMoved": "No card was moved: each sits where the Graph put it",
   "graph.tidyTitle": "Reset layout",
   "graph.try": "Try {n}",
   "graph.view": "View",
