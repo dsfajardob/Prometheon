@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
-import type { ChosenBranch, Project, Session } from '@prometheon/contracts';
-import { createRetentionApiClient, createSpec002ApiClient, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { ChosenBranch, Project, Session, WatchActiveResponse } from '@prometheon/contracts';
+import { createRetentionApiClient, createSpec002ApiClient, createSpec003ApiClient, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import type { RetentionApiClient } from '@prometheon/domain';
 import { getLocale, toast, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
@@ -13,23 +13,58 @@ export function activeRunOf(message: string): string | null {
   return /\bactive run \('([^'\s]+)'\)/.exec(message)?.[1] ?? null;
 }
 
+/** A session the app can name: its id and its title. */
+export type NamedSession = Pick<Session, 'id' | 'title'>;
+
 /**
  * A removal refused because a run is still going, in plain words: the session running it by name
- * with "Open the session" when the app knows it, the daemon's own words (with the run's id) only
- * under Details. Any other refusal is said as the daemon said it.
+ * with "Open the session" when the app knows which one, the sessions at work in the project when
+ * several are, the daemon's own words (with the run's id) only under Details. Any other refusal
+ * is said as the daemon said it. Pure.
  */
-export function removalRefusal(message: string, sessions: readonly Pick<Session, 'id' | 'title' | 'linked_run_id'>[], openSession: (sessionId: string) => void): Error {
-  const runId = activeRunOf(message);
-  if (runId === null) return new Error(message);
+export function removalRefusal(message: string, running: readonly NamedSession[], openSession: (sessionId: string) => void): Error {
+  if (activeRunOf(message) === null) return new Error(message);
   const say = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
-  const session = sessions.find((s) => s.linked_run_id === runId);
-  if (session === undefined) return new DeleteRefusal(say('project.removeBlocked.run'), say('project.removeBlocked.runNext'), null, message);
-  const name = session.title.trim();
-  return new DeleteRefusal(
-    name.length > 0 ? say('project.removeBlocked.session', { session: name }) : say('project.removeBlocked.run'), say('project.removeBlocked.sessionNext'),
-    { label: say('project.removeBlocked.open'), run: (): void => { openSession(session.id); } }, message,
-  );
+  const named = running.filter((s) => s.title.trim().length > 0);
+  const only = running.length === 1 ? running[0] : undefined;
+  if (only !== undefined) {
+    return new DeleteRefusal(
+      named.length === 1 ? say('project.removeBlocked.session', { session: only.title.trim() }) : say('project.removeBlocked.run'),
+      say('project.removeBlocked.sessionNext'),
+      { label: say('project.removeBlocked.open'), run: (): void => { openSession(only.id); } }, message,
+    );
+  }
+  if (named.length >= 2) {
+    const shown = named.slice(0, 3).map((s) => s.title.trim()).join(', ');
+    const sessions = named.length > 3 ? say('project.removeBlocked.andMore', { shown, n: named.length - 3 }) : shown;
+    return new DeleteRefusal(say('project.removeBlocked.sessions', { n: named.length, sessions }), say('project.removeBlocked.sessionsNext'), null, message);
+  }
+  return new DeleteRefusal(say('project.removeBlocked.run'), say('project.removeBlocked.runNext'), null, message);
 }
+
+/**
+ * The sessions running the run a removal was refused for: the one linked to it, else those with
+ * an agent at work in this project now (`GET /api/watch/active`); none when the app cannot tell.
+ */
+async function sessionsRunning(runId: string, project: Pick<Project, 'id' | 'name'>, readAtWork: AtWorkReader | null): Promise<readonly NamedSession[]> {
+  const known = useSessionStore.getState().sessions;
+  const linked = known.find((s) => s.linked_run_id === runId);
+  if (linked !== undefined) return [linked];
+  if (readAtWork === null) return [];
+  try {
+    const active = await readAtWork();
+    const inProject = active.invocations.filter((inv) => {
+      const session = known.find((s) => s.id === inv.session_id);
+      return session === undefined ? inv.project_name === project.name : session.project_id === project.id;
+    });
+    return [...new Map(inProject.map((inv): [string, NamedSession] => [inv.session_id, { id: inv.session_id, title: inv.session_title }])).values()];
+  } catch {
+    return [];
+  }
+}
+
+/** Reads the agents at work now across the workspaces (`GET /api/watch/active`). */
+export type AtWorkReader = () => Promise<WatchActiveResponse>;
 
 export interface ProjectRemoveDialogProps {
   /** The project asked about; closed while `null`. */
@@ -40,6 +75,8 @@ export interface ProjectRemoveDialogProps {
   readonly onClose: () => void;
   /** Removes it with the undelivered branches ticked; `false` when refused (the reason is in the project store). */
   readonly onRemove: (branches: readonly ChosenBranch[]) => Promise<boolean | void>;
+  /** Names the sessions at work when a removal is refused for a run going (the daemon's list when left out). */
+  readonly readAtWork?: AtWorkReader | null | undefined;
   /** After Undo put it back: reads the project list again (the daemon's list when left out). */
   readonly onRestored?: (() => Promise<unknown>) | undefined;
 }
@@ -54,6 +91,14 @@ export function ProjectRemoveDialog(props: ProjectRemoveDialogProps): ReactEleme
   const retention = useMemo<RetentionApiClient | null>(
     () => (props.retention === undefined ? createRetentionApiClient(resolveApiBaseUrl()) : props.retention),
     [props.retention],
+  );
+  const readAtWork = useMemo<AtWorkReader | null>(
+    () => {
+      if (props.readAtWork !== undefined) return props.readAtWork;
+      const client = createSpec003ApiClient(resolveApiBaseUrl());
+      return client.getWatchActive?.bind(client) ?? null;
+    },
+    [props.readAtWork],
   );
 
   const offerUndo = (removed: Pick<Project, 'id' | 'name'>): void => {
@@ -88,7 +133,9 @@ export function ProjectRemoveDialog(props: ProjectRemoveDialogProps): ReactEleme
           const store = useProjectStore.getState();
           const reason = store.errorMessage ?? translate(getLocale(), 'project.deleteFailed');
           store.clearErrors();
-          throw removalRefusal(reason, useSessionStore.getState().sessions, (id): void => { useNavigationStore.getState().openSession(id); });
+          const runId = activeRunOf(reason);
+          const running = runId === null ? [] : await sessionsRunning(runId, project, readAtWork);
+          throw removalRefusal(reason, running, (id): void => { useNavigationStore.getState().openSession(id); });
         }
         onClose();
         offerUndo(project);

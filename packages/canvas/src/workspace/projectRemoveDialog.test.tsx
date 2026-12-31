@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DeleteImpactPreview, Project } from '@prometheon/contracts';
+import type { DeleteImpactPreview, Project, WatchActiveResponse } from '@prometheon/contracts';
 import { useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import type { RetentionApiClient } from '@prometheon/domain';
@@ -105,7 +105,7 @@ describe('removing a project asks first, keeps a refusal in view and can be undo
     const raw = "Project 'Alpha' has an active run ('run-elsewhere') and cannot be deleted until the run finishes or is cancelled";
     useSessionStore.setState({ sessions: [] });
     render(
-      <ProjectRemoveDialog project={PROJECT} retention={fakeRetention()} onClose={vi.fn()}
+      <ProjectRemoveDialog project={PROJECT} retention={fakeRetention()} onClose={vi.fn()} readAtWork={() => Promise.resolve({ invocations: [] })}
         onRemove={() => { useProjectStore.setState({ errorMessage: raw }); return Promise.resolve(false); }}
       />,
     );
@@ -115,6 +115,34 @@ describe('removing a project asks first, keeps a refusal in view and can be undo
     expect(screen.getByTestId('delete-impact-refusal-next').textContent).toBe('What to do: Stop the run or let it finish, then remove the project.');
     expect(screen.queryByTestId('delete-impact-refusal-action')).toBeNull();
     expect(screen.getByTestId('delete-impact-refusal').textContent).not.toContain('run-elsewhere');
+  });
+
+  it('a session not linked to the run is named from the agents at work in this project; several are listed, none get a button', async () => {
+    const raw = "Project 'Alpha' has an active run ('run-live') and cannot be deleted until the run finishes or is cancelled";
+    const atWork = (sessionId: string, title: string, projectName: string): WatchActiveResponse['invocations'][number] => ({
+      session_id: sessionId, session_title: title, project_name: projectName, agent_name: 'Coder', elapsed_ms: 1_000,
+      running: { invocation_id: `inv_${sessionId}`, node_id: 'agent-code', agent_id: 'agt_coder', turn_id: 'trn_1', started_at_utc_ms: 1, kind: 'work' },
+    });
+    useSessionStore.setState({ sessions: [makeSession({ id: 'ses_sound', title: 'Sound effects', project_id: 'prj_a' }), makeSession({ id: 'ses_other', title: 'Elsewhere', project_id: 'prj_b' })] });
+    useNavigationStore.getState().resetNavigation();
+    const onRemove = (): Promise<boolean> => { useProjectStore.setState({ errorMessage: raw }); return Promise.resolve(false); };
+    const one = vi.fn(() => Promise.resolve({ invocations: [atWork('ses_sound', 'Sound effects', 'Alpha'), atWork('ses_sound', 'Sound effects', 'Alpha'), atWork('ses_other', 'Elsewhere', 'Alpha')] }));
+    render(<ProjectRemoveDialog project={PROJECT} retention={fakeRetention()} onClose={vi.fn()} onRemove={onRemove} readAtWork={one} />);
+    await screen.findByTestId('delete-impact-removed');
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
+    expect((await screen.findByTestId('delete-impact-failure')).textContent).toBe("'Sound effects' is still running in this project, so it cannot be removed yet.");
+    fireEvent.click(screen.getByTestId('delete-impact-refusal-action'));
+    expect(useNavigationStore.getState().activeSessionId).toBe('ses_sound');
+    cleanup();
+
+    const several = vi.fn(() => Promise.resolve({ invocations: [atWork('ses_sound', 'Sound effects', 'Alpha'), atWork('ses_art', 'Title art', 'Alpha')] }));
+    render(<ProjectRemoveDialog project={PROJECT} retention={fakeRetention()} onClose={vi.fn()} onRemove={onRemove} readAtWork={several} />);
+    await screen.findByTestId('delete-impact-removed');
+    fireEvent.click(screen.getByTestId('delete-impact-confirm'));
+    expect((await screen.findByTestId('delete-impact-failure')).textContent).toBe('2 sessions are still running in this project, so it cannot be removed yet: Sound effects, Title art.');
+    expect(screen.getByTestId('delete-impact-refusal-next').textContent).toBe('What to do: Stop them or let them finish, then remove the project.');
+    expect(screen.queryByTestId('delete-impact-refusal-action')).toBeNull();
+    useSessionStore.setState({ sessions: [] });
   });
 
   it('once removed the dialog closes and the toast offers Undo, which puts the project back', async () => {
