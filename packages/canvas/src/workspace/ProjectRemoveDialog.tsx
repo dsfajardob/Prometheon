@@ -35,7 +35,7 @@ export function removalRefusal(message: string, running: readonly NamedSession[]
     );
   }
   if (named.length >= 2) {
-    const shown = named.slice(0, 3).map((s) => s.title.trim()).join(', ');
+    const shown = named.slice(0, 3).map((s) => `'${s.title.trim()}'`).join(', ');
     const sessions = named.length > 3 ? say('project.removeBlocked.andMore', { shown, n: named.length - 3 }) : shown;
     return new DeleteRefusal(say('project.removeBlocked.sessions', { n: named.length, sessions }), say('project.removeBlocked.sessionsNext'), null, message);
   }

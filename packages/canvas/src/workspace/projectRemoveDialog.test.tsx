@@ -139,7 +139,7 @@ describe('removing a project asks first, keeps a refusal in view and can be undo
     render(<ProjectRemoveDialog project={PROJECT} retention={fakeRetention()} onClose={vi.fn()} onRemove={onRemove} readAtWork={several} />);
     await screen.findByTestId('delete-impact-removed');
     fireEvent.click(screen.getByTestId('delete-impact-confirm'));
-    expect((await screen.findByTestId('delete-impact-failure')).textContent).toBe('2 sessions are still running in this project, so it cannot be removed yet: Sound effects, Title art.');
+    expect((await screen.findByTestId('delete-impact-failure')).textContent).toBe("2 sessions are still running in this project, so it cannot be removed yet: 'Sound effects', 'Title art'.");
     expect(screen.getByTestId('delete-impact-refusal-next').textContent).toBe('What to do: Stop them or let them finish, then remove the project.');
     expect(screen.queryByTestId('delete-impact-refusal-action')).toBeNull();
     useSessionStore.setState({ sessions: [] });
