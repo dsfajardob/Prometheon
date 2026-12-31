@@ -44,6 +44,7 @@ function wall(count: number, extra: { secondScreen?: boolean; onSecondScreenChan
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   Reflect.deleteProperty(navigator, 'wakeLock');
 });
 
@@ -79,6 +80,28 @@ describe('WatchWallPage (WALL-02, 1440x900)', () => {
     fireEvent.click(screen.getByTestId('wall-row-inv_12'));
     await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toBe('inv_12'); });
     expect(screen.getByTestId('page-watch')).toBeTruthy();
+  });
+
+  it('says Starting for the first 10 s of an agent that has not said what it does, then Working, on the tile, the row and the inspector', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const quiet = (n: number): WatchActiveInvocation => ({
+      ...agent(n), state: null, elapsed_ms: 0,
+      running: { ...agent(n).running, started_at_utc_ms: Date.now() - 2_000 + n },
+    });
+    // 13 agents: the last one is listed below the tiles.
+    const answer: WatchActiveResponse = { invocations: Array.from({ length: 13 }, (_, i) => quiet(i)) };
+    render(<WatchWallPage reader={{ getWatchActive: () => Promise.resolve(answer) }} stream={stream} apiBaseUrl="http://127.0.0.1:0" secondScreen={false} onSecondScreenChange={(): void => {}} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByTestId('wall-state-inv_00').textContent).toBe('Starting');
+    expect(screen.getByTestId('wall-row-inv_12').textContent).toContain('Starting');
+    fireEvent.click(screen.getByTestId('wall-tile-inv_00'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByTestId('invocation-inspector-drawer').getAttribute('data-live')).toBe('Agent 0 · Starting');
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(9_000); });
+    expect(screen.getByTestId('wall-state-inv_00').textContent).toBe('Working');
+    expect(screen.getByTestId('wall-row-inv_12').textContent).toContain('Working');
+    expect(screen.getByTestId('invocation-inspector-drawer').getAttribute('data-live')).toBe('Agent 0 · Working');
   });
 
   it('goes fullscreen with the screen kept awake in second-screen mode and lets both go on leaving', async () => {
