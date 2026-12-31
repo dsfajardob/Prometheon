@@ -25,7 +25,7 @@ import type {
   TurnStatus,
   YoloConfig,
 } from '@prometheon/contracts';
-import { latestAssetVersions } from '@prometheon/contracts';
+import { agentFailureState, latestAssetVersions } from '@prometheon/contracts';
 import { createAssetCatalogApiClient, formatReported, isAutoGate, isWaitingToResume, runningInvocationOf, sessionYoloSwitches, shownCount, useAgentRosterStore, useSessionStore } from '@prometheon/domain';
 import type { AssetCatalogApiClient, DurableEventFrame, EventStreamClient, ExpandedPipeline, QueuedNode, RunningInvocation } from '@prometheon/domain';
 import { loadHandoverDrawer } from '@prometheon/inspectors';
@@ -54,6 +54,7 @@ import {
   DrawerLayer,
   DrawerShell,
   DropdownMenuItem,
+  FailureReasonLine,
   Icon,
   Popover,
   PopoverContent,
@@ -852,6 +853,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const agentInvocationId = liveInvocationId ?? consultInfo?.invocationId;
       // Its sub-agents: of the run that runs now, else of its last run in this turn.
       const insideInvocationId = agentInvocationId;
+      // In a failed step: the agent whose run failed says why; one that never ran says so.
+      const failedAs = agentFailureState(turn, exec);
+      const ownFailure = failedAs === 'failed' ? (exec.failure ?? null) : null;
       return (
         <div
           key={agentKey}
@@ -895,18 +899,25 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                 className={`size-2 shrink-0 rounded-full bg-status-running ${turn.status === 'Running' ? 'motion-safe:animate-pulse' : ''}`}
               />
             ) : (
-              renderAgentStatusIndicator(exec.status)
+              renderAgentStatusIndicator(failedAs === 'not_run' ? 'Pending' : exec.status)
             )}
           </div>
           <div className="mt-0.5 flex min-w-0 items-center gap-1 text-4xs text-muted-foreground">
             <span className="min-w-0 flex-1 truncate">
             {liveInvocationId !== undefined ? <LiveNodeBadge key={liveInvocationId} sessionId={turn.session_id} invocationId={liveInvocationId} cards={data.live?.cards ?? []} shownCardIds={working?.cards.slice(0, MAX_CARD_CHIPS).map((card) => card.id)} fallback={exec.model_label} /> : exec.model_label}
-            {!isLoopVariant && exec.duration_ms > 0
+            {!isLoopVariant && exec.duration_ms > 0 && failedAs !== 'not_run'
               ? ` · ${formatDurationCompact(exec.duration_ms)}`
               : ''}
             </span>
             {insideInvocationId !== undefined ? <InsideNodeMark key={insideInvocationId} sessionId={turn.session_id} invocationId={insideInvocationId} nodeLabel={t('graph.agentInTurn', { agent: exec.agent_name, turn: turn.title })} testId={`graph-inside-${turn.id}-${agentKey}`} recordedCount={liveInvocationId === undefined ? consultInfo?.subAgentCount : null} /> : null}
           </div>
+          {ownFailure !== null ? (
+            <FailureReasonLine failure={ownFailure} testId={`graph-agent-reason-${turn.id}-${agentKey}`} className="mt-0.5 text-4xs" />
+          ) : failedAs === 'not_run' ? (
+            <span data-testid={`graph-agent-reason-${turn.id}-${agentKey}`} title={t('failure.agent.notRun')} className="mt-0.5 block truncate text-4xs text-muted-foreground">
+              {t('failure.agent.notRunLabel')}
+            </span>
+          ) : null}
           {offRound ? (
             <span {...part('pill', { tone: 'neutral' })} data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-4xs text-muted-foreground">{t('graph.noCardThisRound')}</span>
           ) : null}
@@ -1074,6 +1085,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             : ''}
           {totalTokens > 0 ? ` · ${t('ui.tokens.total', { count: formatTokensCompact(totalTokens) })}` : ''}
         </div>
+        {turn.status === 'Failed' && turn.failure != null ? (
+          <FailureReasonLine failure={turn.failure} testId={`graph-turn-reason-${turn.id}`} className="mt-0.5 text-3xs" />
+        ) : null}
 
         {data.autoGate === true && !data.needsYou ? (
           <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2.5 flex items-center gap-2 rounded-md bg-status-warning/10 px-2.5 py-2 text-2xs text-status-warning">
