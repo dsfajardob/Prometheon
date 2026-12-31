@@ -279,6 +279,11 @@
     animation: prometheon-flip-arrive 170ms var(--ease-emphasized) 150ms backwards;
   }
 
+  /* More of the back below its fold: its last lines fade out, so the reader knows to scroll. */
+  .prometheon-flip-card [data-flip-scroll][data-flip-more] {
+    mask-image: linear-gradient(to bottom, currentColor calc(100% - 1rem), transparent);
+  }
+
   @keyframes prometheon-flip-away {
     from {
       visibility: visible;

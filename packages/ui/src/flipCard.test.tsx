@@ -69,7 +69,8 @@ describe('FlipCard', () => {
     expect(backSurface?.getAttribute('data-part')).toBe('node-card');
     expect(face('front').firstElementChild?.getAttribute('data-part')).toBe('node-card');
     expect(face('back').className).toContain('absolute inset-0');
-    expect(backSurface?.className).toContain('nowheel nodrag h-full overflow-y-auto');
+    expect(backSurface?.className).toContain('nowheel nodrag flex h-full flex-col overflow-hidden');
+    expect(backSurface?.querySelector('[data-flip-scroll]')?.className).toContain('overflow-y-auto');
   });
 
   it('keeps the button out of the faces and its clicks and keys to itself', () => {

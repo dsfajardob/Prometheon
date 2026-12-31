@@ -181,30 +181,34 @@ export function StepCardBack(props: StepCardBackProps): ReactElement {
     >
       <div className="flex min-w-0 items-baseline gap-1.5">
         <span className="min-w-0 truncate text-xs font-semibold">{title}</span>
-        <span className="shrink-0 text-3xs text-muted-foreground">{t(plan ? 'graph.back.plan' : 'graph.back.did')}</span>
+        <span className="shrink-0 text-3xs text-muted-foreground">{t(plan ? 'graph.back.plan' : status === 'Running' || status === 'WaitingForYou' ? 'graph.back.soFar' : 'graph.back.did')}</span>
       </div>
       {status === 'Failed' && failure != null ? (
         <FailureReasonLine failure={failure} testId={`${testId}-failure`} className="mt-0.5 text-3xs" />
       ) : null}
 
       {agents.length > 0 ? (
-        <ul className="mt-2 space-y-2">
+        <ul className="mt-1.5 space-y-1.5">
           {agents.map((agent) => (
             <AgentFacts key={agent.key} agent={agent} plan={plan} sessionId={props.sessionId} testId={`${testId}-agent-${agent.key}`} />
           ))}
         </ul>
       ) : null}
 
-      <div className="mt-2.5">
-        <h4 className={LABEL}>{t('graph.back.outputs')}</h4>
-        {plan ? (
-          plannedOutput !== undefined && plannedOutput.length > 0 ? (
-            <p data-testid={`${testId}-expected`} title={plannedOutput} className="mt-0.5 truncate text-3xs text-muted-foreground">{plannedOutput}</p>
-          ) : null
-        ) : outputs.length === 0 ? (
-          <p data-testid={`${testId}-no-outputs`} className="mt-0.5 text-3xs text-muted-foreground">{t('graph.noOutputs')}</p>
-        ) : (
-          <ul className="mt-0.5 space-y-1">
+      {plan || outputs.length === 0 ? (
+        // One line: what it should hand on (a plan), or that it handed on nothing yet.
+        <p className="mt-2 flex min-w-0 items-baseline gap-1.5 text-3xs">
+          <span className={`shrink-0 ${LABEL}`}>{t('graph.back.outputs')}</span>
+          {plan ? (
+            <span data-testid={`${testId}-expected`} title={plannedOutput} className="min-w-0 truncate text-muted-foreground">{plannedOutput}</span>
+          ) : (
+            <span data-testid={`${testId}-no-outputs`} className="min-w-0 truncate text-muted-foreground">{t('graph.noOutputs')}</span>
+          )}
+        </p>
+      ) : (
+        <div className="mt-2">
+          <h4 className={LABEL}>{t('graph.back.outputs')}</h4>
+          <ul className="space-y-1">
             {outputs.map((output) => {
               const line = firstLine(output.summary ?? '');
               return (
@@ -220,11 +224,11 @@ export function StepCardBack(props: StepCardBackProps): ReactElement {
               );
             })}
           </ul>
-        )}
-      </div>
+        </div>
+      )}
 
       {lastTalk.length > 0 ? (
-        <div className="mt-2.5">
+        <div className="mt-2">
           <div className="flex items-baseline justify-between gap-2">
             <h4 className={LABEL}>{t('graph.back.talk')}</h4>
             {onOpenTalk !== undefined ? (
@@ -239,15 +243,13 @@ export function StepCardBack(props: StepCardBackProps): ReactElement {
               </button>
             ) : null}
           </div>
-          <ul className="mt-0.5 space-y-0.5">
+          <ul className="space-y-0.5">
             {lastTalk.map((line) => (
               <li key={line.id} data-testid={`${testId}-talk-${line.id}`} title={line.text} className="flex min-w-0 items-center gap-1.5 text-3xs">
                 {line.speaker !== undefined ? (
                   <AgentFace agentId={line.speaker.agentId} name={line.speaker.name} size={12} />
                 ) : (
-                  <span aria-hidden="true" className="inline-flex size-3 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
-                    <Icon name="user" className="size-2" />
-                  </span>
+                  <Icon name="user" aria-hidden="true" className="size-3 shrink-0 text-muted-foreground" />
                 )}
                 <span className="shrink-0 font-medium">{line.speaker?.name ?? t('graph.back.you')}</span>
                 <span className="min-w-0 truncate text-muted-foreground">{firstLine(line.text)}</span>

@@ -2675,6 +2675,7 @@ export const en = {
   // UIFIX-CARDSB: the back of a step card on the Graph ("what this step did")
   'graph.back.label': 'What {name} did',
   'graph.back.did': 'What it did',
+  'graph.back.soFar': 'So far',
   'graph.back.plan': 'The plan',
   'graph.back.outputs': 'Outputs',
   'graph.back.talk': 'Talk',

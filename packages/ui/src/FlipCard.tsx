@@ -59,6 +59,21 @@ export function FlipCard(props: FlipCardProps): ReactElement {
   }
   if (turned && !backMounted) setBackMounted(true);
 
+  // More of the back below its fold: the scroll area fades out at its bottom edge (`data-flip-more`).
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState(false);
+  useEffect(() => {
+    const area = scrollRef.current;
+    if (!backMounted || area === null) return undefined;
+    const check = (): void => { setMore(area.scrollHeight - area.scrollTop - area.clientHeight > 1); };
+    check();
+    area.addEventListener('scroll', check, { passive: true });
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(check);
+    observer?.observe(area);
+    for (const child of area.children) observer?.observe(child);
+    return (): void => { area.removeEventListener('scroll', check); observer?.disconnect(); };
+  }, [backMounted]);
+
   useEffect(() => {
     if (turned || !backMounted) return undefined;
     const timer = window.setTimeout(() => { setBackMounted(false); }, BACK_UNMOUNT_MS);
@@ -74,7 +89,7 @@ export function FlipCard(props: FlipCardProps): ReactElement {
     // The back goes inert: what had focus in it hands it to the button.
     buttonRef.current?.focus();
   };
-  const gutter = <div aria-hidden="true" data-flip-gutter="" className="h-4" />;
+  const gutter = <div aria-hidden="true" data-flip-gutter="" className="h-4 shrink-0" />;
 
   return (
     <div
@@ -93,8 +108,9 @@ export function FlipCard(props: FlipCardProps): ReactElement {
       </div>
       {backMounted ? (
         <div data-flip-face="back" data-testid={`${testId}-back`} aria-hidden={turned ? undefined : true} inert={!turned} className="absolute inset-0">
-          <div {...faceAttributes} className={cn(faceClassName, 'nowheel nodrag h-full overflow-y-auto overscroll-contain')}>
-            {renderBack()}
+          <div {...faceAttributes} className={cn(faceClassName, 'nowheel nodrag flex h-full flex-col overflow-hidden')}>
+            {/* Scrolls inside the surface's padding and above the gutter: nothing passes under the border or the button. */}
+            <div ref={scrollRef} data-flip-scroll="" data-flip-more={more ? 'true' : undefined} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{renderBack()}</div>
             {gutter}
           </div>
         </div>
