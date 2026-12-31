@@ -17,6 +17,7 @@ export * from './attentionStore';
 export * from './searchApiClient';
 export * from './contextFilesApiClient';
 export * from './watchWallStore';
+export * from './runningLines';
 export * from './agentFormRules';
 export * from './spec002ApiClient';
 export * from './previewApiClient';
