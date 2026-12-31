@@ -45,13 +45,12 @@ import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFoo
 import type { UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
-import { PersonAnswers, personAnswered } from './PersonAnswers';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
 import { ChangeSetReviewPanel } from './ChangeSetReviewPanel';
 import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
-import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
+import { TalkTranscript } from './talk/TalkTranscript';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
 import { invocationFailure } from './SessionFailureBanner';
@@ -1336,39 +1335,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         </section>
       ) : null}
 
-      {/* Conversation */}
-      <section className="space-y-2">
-        <SectionHeading title={t('turn.conversation')} />
-        <PersonAnswers questions={turnQuestions} testId="turn-person-answers" />
-        {turn.conversation.length === 0 && personAnswered(turnQuestions).length > 0 ? null : turn.conversation.length === 0 ? (
-          <p className="text-mid text-muted-foreground">
-            {t('turn.noConversation')}
-          </p>
-        ) : (
-          <div className="space-y-1.5">
-            {turn.conversation.map((item) => (
-              <div
-                key={item.id}
-                {...part('chat-bubble', { kind: item.role === 'Reviewer' ? 'user' : 'agent' })}
-                className="rounded-md bg-muted/50 px-3.5 py-2.5 text-xs"
-              >
-                <div className="flex items-center justify-between text-2xs text-muted-foreground">
-                  <span className="font-medium text-secondary-foreground">
-                    {item.speaker} ({item.role})
-                  </span>
-                  <span className="tabular-nums">
-                    {formatRelativeTime(
-                      item.timestamp_utc_ms,
-                      session.updated_at_utc_ms,
-                    )}
-                  </span>
-                </div>
-                <p className="mt-1 text-foreground">{item.text}</p>
-              </div>
-            ))}
-          </div>
-        )}
-
+      {/* Talk: what the step's agents and the person said, one list in time order */}
+      <section data-testid="turn-talk" className="space-y-2">
+        <SectionHeading title={t('talk.title')} />
+        <TalkTranscript session={session} turn={turn} questions={turnQuestions} agents={agents} running={running} />
         <form onSubmit={handleSendMessage} className="flex gap-2">
           <input
             type="text"
@@ -1391,13 +1361,6 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </Button>
         </form>
       </section>
-
-      <ConversationThreadsPanel
-        sessionId={session.id}
-        turnId={turn.id}
-        labelFor={buildConversationLabeler(turn.agents)}
-        live={turn.status === 'Running'}
-      />
 
       {/* Activity */}
       <section className="space-y-2">
