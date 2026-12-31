@@ -8,8 +8,9 @@ afterEach(() => {
   cleanup();
 });
 
+// The card's surface: on both faces of the card that turns over (UIFIX-FLIPED).
 const PLAIN_CARD_CLASS =
-  'flex text-card-foreground flex-col gap-3.5 rounded-lg border border-border bg-card p-4 shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised';
+  'flex text-card-foreground h-full flex-col gap-3.5 rounded-lg border border-border bg-card px-4 pt-4 pb-1 shadow-card transition-[border-color,box-shadow] hover:border-border-strong hover:shadow-raised';
 
 function makeAgent(id: string, ways: readonly AssetWay[] | null): AgentProfile {
   return {
@@ -50,14 +51,15 @@ describe('an asset worker looks like one (1440x900 desktop baseline)', () => {
       const agent = makeAgent('agt_card', c.ways);
       const { unmount } = render(<AgentCard agent={agent} />);
       const article = screen.getByTestId('agent-card-agt_card');
+      const surface = screen.getByTestId('agent-card-flip-agt_card-front').firstElementChild;
       if (c.badges === null) {
-        expect(article.className, c.name).toBe(PLAIN_CARD_CLASS);
+        expect(surface?.className, c.name).toBe(PLAIN_CARD_CLASS);
         expect(article.hasAttribute('data-agent-kind'), c.name).toBe(false);
         expect(screen.queryByTestId('agent-asset-ways-agt_card'), c.name).toBeNull();
       } else {
         expect(article.getAttribute('data-agent-kind'), c.name).toBe('asset_worker');
-        expect(article.className, c.name).toContain('border-status-warning/40');
-        expect(article.className, c.name).not.toContain('border-border');
+        expect(surface?.className, c.name).toContain('border-status-warning/40');
+        expect(surface?.className, c.name).not.toContain('border-border');
         expect(badgeTexts('agent-asset-ways-agt_card'), c.name).toEqual(c.badges);
         if (c.badges.includes('Picture')) {
           expect(screen.getByTestId('agent-asset-ways-agt_card-picture').getAttribute('title'), c.name).toBe("Its CLI's picture maker");

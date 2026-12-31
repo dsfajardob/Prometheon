@@ -4,7 +4,7 @@ import { extractQuotaUiProps } from '../telemetry';
 import {
   NodeCardBodyContent,
   NodeCardHeaderContent,
-  NodeCardPorts,
+  NodeCardSurface,
   getBannerOuterBorderClass,
   getBannerStatusRuleClass,
   resolveNodeCardBoxClasses,
@@ -32,8 +32,9 @@ export function BannerCardFrame(props: NodeCardFrameProps): ReactElement {
   );
 
   return (
-    <div
-      {...resolveNodeCardDataProps(props, 'banner')}
+    <NodeCardSurface
+      frame={props}
+      attributes={resolveNodeCardDataProps(props, 'banner')}
       className={joinClassNames(
         'prometheon-node-card relative flex flex-col rounded-xl border text-card-foreground shadow-2xs transition-[border-color,box-shadow,background-color]',
         resolveNodeCardBoxClasses(
@@ -45,8 +46,6 @@ export function BannerCardFrame(props: NodeCardFrameProps): ReactElement {
         borderClass,
       )}
     >
-      <NodeCardPorts frame={props} />
-
       <header
         {...part('node-header', {
           variant: 'banner',
@@ -71,6 +70,6 @@ export function BannerCardFrame(props: NodeCardFrameProps): ReactElement {
           <NodeCardBodyContent frame={props} quotaUi={quotaUi} />
         </div>
       ) : null}
-    </div>
+    </NodeCardSurface>
   );
 }

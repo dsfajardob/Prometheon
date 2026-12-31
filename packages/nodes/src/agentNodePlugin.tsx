@@ -41,6 +41,7 @@ import {
 } from '@prometheon/ui';
 import { Handle, Position } from '@xyflow/react';
 import { AssetWayBadges } from './AgentCard';
+import { AgentNodeBack } from './AgentNodeBack';
 import { PlanMeterRing } from './PlanMeterRing';
 import { flowNodeHarnessId } from '@prometheon/contracts';
 import { getDefaultProviderDisplayName, getOutputKindBadgeStyle } from './agentHelpers';
@@ -59,6 +60,9 @@ const AGENT_ACCENT_CLASS: string =
   'border-status-running/35 bg-status-running/12 text-status-running';
 
 const EDITOR_INPUT_CLASS: string = `${FIELD_CLASS} w-full`;
+
+/** An agent card's least height (px, its `min-h-[82px]`), on both faces when it turns over. */
+const AGENT_CARD_MIN_HEIGHT = 82;
 
 const EDITOR_MONO_TEXTAREA_CLASS: string = `${FIELD_CLASS} h-auto w-full py-2 font-mono`;
 
@@ -500,6 +504,8 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
   const isDisabled = isNodeCardDisabled(node);
   const harnesses = useNodeHarnesses();
   const flowSteps = useContext(FlowStepsContext);
+  // Turned over or not, per card and never saved: the card stays mounted while the flow is edited.
+  const [turned, setTurned] = useState(false);
 
   if (!('Agent' in node.kind) && !('Harness' in node.kind)) {
     return (
@@ -627,6 +633,30 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
         </p>
       }
       footerSlot={footerSlot}
+      // It turns over (decision 8) except at far zoom, where a back cannot be read. One least
+      // height on both faces, the front's own, so the node's box never changes on a turn.
+      turn={zoomTier === 'far' ? undefined : {
+        turned,
+        onTurnedChange: setTurned,
+        label: described.title,
+        minHeight: AGENT_CARD_MIN_HEIGHT,
+        renderBack: () => (
+          <AgentNodeBack
+            node={node}
+            agent={rosterAgent}
+            agentName={described.agentName}
+            agentId={described.agentId}
+            cliLine={cliLine?.text ?? null}
+            outSpec={outSpec}
+            outPlace={assetOutputPath ?? (outputGlobs.length > 0 ? outputGlobs.join(', ') : null)}
+            harnesses={harnesses}
+            runtime={runtime}
+            agents={rosterAgents ?? []}
+            // Turns back; the click goes on to the node, which selects it and opens its panel.
+            onEdit={() => { setTurned(false); }}
+          />
+        ),
+      }}
     >
       <div className="space-y-0.5">
         <div className="flex min-w-0 items-center justify-between gap-1.5 text-2xs leading-4 text-muted-foreground">
@@ -1058,10 +1088,9 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
         </div>
       ) : null}
 
-      {/* Workers only: a gate decides or waits for the person, a checker returns a verdict; neither has work to split. */}
+      {/* Workers and checkers: a gate decides or waits for the person and has no work to split. */}
       <MultiAgentControl
         node={node}
-        agents={rosterAgents ?? []}
         harnessId={flowNodeHarnessId(node, rosterAgents ?? [])}
         checked={(agentPayload.overrides?.multi_agent ?? node.ui_meta?.override_patch?.multi_agent) === true}
         subAgentsOff={(agentPayload.overrides?.sub_agents ?? node.ui_meta?.override_patch?.sub_agents) === false}

@@ -72,7 +72,7 @@ describe('what an agent row reads from the session it ran in', () => {
     expect(multiAgentSentenceOf({ ...descriptor, multi_agent: { prompt_line: '/swarm', quota_heavy: true } })).toEqual({ kind: 'asked', cli: 'Codex', quotaHeavy: true });
   });
 
-  it('reads the Multi-agent switch as the daemon does: sub-agents off wins, and workers only', () => {
+  it('reads the Multi-agent switch as the daemon does: sub-agents off wins, and never a gate', () => {
     const factsWith = (changes: { multi_agent?: boolean; sub_agents?: boolean }, binding: Partial<FlowConfigFile['agents'][number]> = {}): boolean => {
       const flow: FlowConfigFile = { ...FLOW, agents: FLOW.agents.map((a) => (a.node_id === 'n_a' ? { ...a, ...binding } : a)) };
       const session = makeSession({
@@ -90,9 +90,9 @@ describe('what an agent row reads from the session it ran in', () => {
     expect(factsWith({ multi_agent: true })).toBe(true);
     expect(factsWith({ multi_agent: true, sub_agents: false })).toBe(false);
     expect(factsWith({})).toBe(false);
-    // Decision U3: a checker (it returns a Verdict) or a gate is never asked, whatever its layers say.
-    expect(factsWith({ multi_agent: true }, { output_kind: 'Verdict' })).toBe(false);
-    expect(factsWith({ multi_agent: true }, { turn_id: 'step_a', turn_tasks: [{ turn_id: 'step_a', output_kind: 'Verdict' }] })).toBe(false);
+    // Decision 4 (checkers too): a checker (it returns a Verdict) is asked; a gate never is, whatever its layers say.
+    expect(factsWith({ multi_agent: true }, { output_kind: 'Verdict' })).toBe(true);
+    expect(factsWith({ multi_agent: true }, { turn_id: 'step_a', turn_tasks: [{ turn_id: 'step_a', output_kind: 'Verdict' }] })).toBe(true);
     expect(factsWith({ multi_agent: true }, { gate_role: 'AutoDecision' })).toBe(false);
     expect(factsWith({ multi_agent: true }, { output_kind: 'Code' })).toBe(true);
   });

@@ -2453,8 +2453,7 @@ pub(super) async fn edit_session_logged(
             // Its next round is due later: it waits between rounds ([`Driver::hold_round`]).
             None if waits => SessionStatus::BetweenRounds,
             None if blocked && !is_ended(session.status) => SessionStatus::BlockedNeedsYou,
-            None if driving && computed == SessionStatus::Completed => SessionStatus::Running,
-            None => computed,
+            None => driven_status(computed, driving),
         };
         let active = [
             TurnStatus::Pending,
@@ -2605,6 +2604,42 @@ pub(super) fn limit_counts(
 ) -> bool {
     let step = n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
     step.is_some_and(|id| remaining.contains(&id)) && !off_round.contains(&n.id)
+}
+
+/// The status the turns and cards give, as it reads while the driver still drives the session:
+/// all turns done is not `Completed` before the driver's finish, and a step done while the next
+/// one has not started yet (`Paused` with no reason) is not a pause: nobody paused it.
+fn driven_status(computed: SessionStatus, driving: bool) -> SessionStatus {
+    if driving && matches!(computed, SessionStatus::Completed | SessionStatus::Paused) {
+        SessionStatus::Running
+    } else {
+        computed
+    }
+}
+
+#[cfg(test)]
+mod driven_status_tests {
+    use super::*;
+
+    #[test]
+    fn a_driven_session_between_two_steps_reads_running_not_paused() {
+        use SessionStatus::{Completed, Failed, NeedsYou, Paused, Running};
+        // (what the turns give, driving, what the session reads)
+        for (computed, driving, reads) in [
+            (Paused, true, Running),
+            (Completed, true, Running),
+            (Failed, true, Failed),
+            (NeedsYou, true, NeedsYou),
+            (Paused, false, Paused),
+            (Completed, false, Completed),
+        ] {
+            assert_eq!(
+                driven_status(computed, driving),
+                reads,
+                "{computed:?} {driving}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

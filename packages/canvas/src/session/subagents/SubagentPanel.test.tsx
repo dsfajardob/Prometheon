@@ -225,11 +225,11 @@ describe('a run asked to use several agents (UIFIX-NODES R28, 1440x900)', () => 
     expect(snapshotAsksForSeveral(off, 'n_dev', 'work', true)).toBe(false);
     const sessionOff: SessionLaunchSnapshot = { ...SNAPSHOT, node_overrides: [{ node_id: 'n_dev', changes: { multi_agent: false } }] };
     expect(snapshotAsksForSeveral(sessionOff, 'n_dev', null, true)).toBe(false);
-    // Workers only (decision U3): a checker or a gate is never asked.
+    // Checkers too (decision 4): a checker is asked; a gate never is.
     const as = (change: Partial<SessionLaunchSnapshot['flow']['agents'][number]>): SessionLaunchSnapshot => ({
       ...SNAPSHOT, flow: { ...SNAPSHOT.flow, agents: SNAPSHOT.flow.agents.map((a) => (a.node_id === 'n_dev' ? { ...a, ...change } : a)) },
     });
-    expect(snapshotAsksForSeveral(as({ output_kind: 'Verdict' }), 'n_dev', 'work', true)).toBe(false);
+    expect(snapshotAsksForSeveral(as({ output_kind: 'Verdict' }), 'n_dev', 'work', true)).toBe(true);
     expect(snapshotAsksForSeveral(as({ gate_role: 'HumanReview' }), 'n_dev', 'work', true)).toBe(false);
     expect(snapshotAsksForSeveral(as({ output_kind: 'Code' }), 'n_dev', 'work', true)).toBe(true);
   });

@@ -16,6 +16,7 @@ import type {
 } from '@prometheon/contracts';
 import {
   Badge,
+  FlipCard,
   Icon,
   agentAvatarSrc,
   joinClassNames,
@@ -43,7 +44,7 @@ import {
 } from './agentCard/AgentCardIdentityParts';
 import { AgentLibraryRow } from './agentCard/AgentLibraryRow';
 import {
-  AgentPerformanceBack,
+  AgentCardBack,
   AgentPerformanceFront,
 } from './agentCard/AgentPerformanceSections';
 
@@ -154,6 +155,9 @@ function MetaSeparator(): ReactElement {
   );
 }
 
+/** The least height of a turning card (px), on both faces: room on the back for how it runs. */
+const AGENT_CARD_TURN_MIN_HEIGHT = 240;
+
 function resolveCardLayoutClass(
   compact: boolean,
   isListLayout: boolean,
@@ -165,7 +169,8 @@ function resolveCardLayoutClass(
   if (isListLayout) {
     return `flex-col gap-3 rounded-lg border ${frame.border} bg-card px-4 py-3 shadow-card transition-[border-color,box-shadow] ${frame.hover} lg:flex-row lg:items-center lg:gap-5`;
   }
-  return `flex-col gap-3.5 rounded-lg border ${frame.border} bg-card p-4 shadow-card transition-[border-color,box-shadow] ${frame.hover} hover:shadow-raised`;
+  // Less padding at the foot: the turn button's strip is under the content.
+  return `h-full flex-col gap-3.5 rounded-lg border ${frame.border} bg-card px-4 pt-4 pb-1 shadow-card transition-[border-color,box-shadow] ${frame.hover} hover:shadow-raised`;
 }
 
 export function AgentCard(props: AgentCardProps): ReactElement {
@@ -207,6 +212,7 @@ export function AgentCard(props: AgentCardProps): ReactElement {
   } = props;
 
   const [isLibraryDragOver, setIsLibraryDragOver] = useState<boolean>(false);
+  // Turned over or not, per card and never saved.
   const [isFlipped, setIsFlipped] = useState<boolean>(false);
 
   const installOffer = onInstallUpdate !== undefined ? updateOffer : undefined;
@@ -219,7 +225,9 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       : '';
 
   const isListLayout = !compact && viewMode === 'list';
-  const showPerformanceCard = !compact && viewMode === 'cards' && performanceCard !== null;
+  // A card in the cards view turns over (decision 8): its back says how it runs.
+  const canTurn = !compact && viewMode === 'cards';
+  const showPerformanceCard = canTurn && performanceCard !== null;
   const cliMissing = isAgentCliMissing(agent, harnesses);
   const trimmedScope = scopeLabel?.trim() ?? '';
   const uiMeta = agent.ui_meta ?? null;
@@ -322,11 +330,6 @@ export function AgentCard(props: AgentCardProps): ReactElement {
       agent={agent}
       isArchived={isArchived}
       showActions={showActions}
-      showPerformanceCard={showPerformanceCard}
-      isFlipped={isFlipped}
-      onToggleFlip={(): void => {
-        setIsFlipped((prev) => !prev);
-      }}
       installOffer={installOffer}
       onInstallUpdate={onInstallUpdate}
       onEdit={onEdit}
@@ -344,27 +347,16 @@ export function AgentCard(props: AgentCardProps): ReactElement {
     compact ? 'text-xs leading-4' : 'text-sm leading-5',
   );
 
-  return (
-    <article
-      {...part('card')}
-      data-agent-id={agent.id}
-      data-compact={compact ? 'true' : 'false'}
-      data-view-mode={viewMode}
-      data-flipped={showPerformanceCard && isFlipped ? 'true' : 'false'}
-      data-testid={testId ?? `agent-card-${agent.id}`}
-      {...(isAssetWorker ? { 'data-agent-kind': 'asset_worker' } : {})}
-      onDragOver={canDropLibraryItem ? handleLibraryDragOver : undefined}
-      onDragLeave={canDropLibraryItem ? handleLibraryDragLeave : undefined}
-      onDrop={canDropLibraryItem ? handleLibraryDrop : undefined}
-      className={joinClassNames(
-        'flex text-card-foreground',
-        resolveCardLayoutClass(compact, isListLayout, frame),
-        compact && isAssetWorker ? 'ring-1 ring-inset ring-status-warning/35' : '',
-        isLibraryDragOver ? 'border-primary ring-2 ring-primary/25' : '',
-        isArchived ? 'opacity-65' : '',
-        className,
-      )}
-    >
+  const surfaceClass = joinClassNames(
+    'flex text-card-foreground',
+    resolveCardLayoutClass(compact, isListLayout, frame),
+    compact && isAssetWorker ? 'ring-1 ring-inset ring-status-warning/35' : '',
+    isLibraryDragOver ? 'border-primary ring-2 ring-primary/25' : '',
+    isArchived ? 'opacity-65' : '',
+  );
+
+  const content = (
+    <>
       {/* Identity: avatar, name, role, one quiet meta line */}
       <div className={joinClassNames('flex min-w-0 items-start gap-3', isListLayout ? 'flex-1' : '')}>
         <AgentCardAvatar
@@ -488,65 +480,99 @@ export function AgentCard(props: AgentCardProps): ReactElement {
         {!isListLayout ? actionsElement : null}
       </div>
 
-      {showPerformanceCard && performanceCard !== null && isFlipped ? (
-        <AgentPerformanceBack agent={agent} performanceCard={performanceCard} />
-      ) : (
-        <>
-          {showPerformanceCard && performanceCard !== null ? (
-            <AgentPerformanceFront agentId={agent.id} performanceCard={performanceCard} />
-          ) : null}
+      {showPerformanceCard && performanceCard !== null ? (
+        <AgentPerformanceFront agentId={agent.id} performanceCard={performanceCard} />
+      ) : null}
 
-          <AgentQuotaWindows
-            agentId={agent.id}
-            quotaWindows={quotaWindows}
-            isListLayout={isListLayout}
-          />
+      <AgentQuotaWindows
+        agentId={agent.id}
+        quotaWindows={quotaWindows}
+        isListLayout={isListLayout}
+      />
 
-          {cliRuntime !== null ? (
-            <ModelControl
-              boundLayer={boundLayer}
-              provider={cliRuntime.provider}
-              model={cliRuntime.model}
-              effort={cliRuntime.effort ?? null}
-              modelProvenance={modelProvenance}
-              effortProvenance={effortProvenance}
-              harnesses={harnesses}
-              disabled={onQuickModelChange === undefined}
-              agentLabel={agent.name}
-              modelTestId={`agent-card-model-select-${agent.id}`}
-              effortTestId={`agent-card-effort-select-${agent.id}`}
-              resetTestId={`agent-card-model-reset-${agent.id}`}
-              onChange={(next): void => {
-                onQuickModelChange?.(agent, next.model ?? '', next.effort);
-              }}
-              onReset={onResetModelOverride}
-              className={isListLayout ? 'w-full lg:w-72' : undefined}
-            />
-          ) : null}
+      {cliRuntime !== null ? (
+        <ModelControl
+          boundLayer={boundLayer}
+          provider={cliRuntime.provider}
+          model={cliRuntime.model}
+          effort={cliRuntime.effort ?? null}
+          modelProvenance={modelProvenance}
+          effortProvenance={effortProvenance}
+          harnesses={harnesses}
+          disabled={onQuickModelChange === undefined}
+          agentLabel={agent.name}
+          modelTestId={`agent-card-model-select-${agent.id}`}
+          effortTestId={`agent-card-effort-select-${agent.id}`}
+          resetTestId={`agent-card-model-reset-${agent.id}`}
+          onChange={(next): void => {
+            onQuickModelChange?.(agent, next.model ?? '', next.effort);
+          }}
+          onReset={onResetModelOverride}
+          className={isListLayout ? 'w-full lg:w-72' : undefined}
+        />
+      ) : null}
 
-          {cliRuntime !== null ? (
-            <PlanWindowsLine
-              harnessId={cliRuntime.provider}
-              testId={`agent-card-plan-${agent.id}`}
-            />
-          ) : null}
+      {cliRuntime !== null ? (
+        <PlanWindowsLine
+          harnessId={cliRuntime.provider}
+          testId={`agent-card-plan-${agent.id}`}
+        />
+      ) : null}
 
-          {showLibraryRow ? (
-            <AgentLibraryRow
-              agent={agent}
-              attachedLibraryItems={attachedLibraryItems}
-              removedLibraryItems={removedLibraryItems}
-              pickedLibraryItem={pickedLibraryItem}
-              canAttachPicked={canAttachPicked}
-              onAttachLibraryItem={onAttachLibraryItem}
-              onDetachLibraryItem={onDetachLibraryItem}
-              onRestoreLibraryItem={onRestoreLibraryItem}
-            />
-          ) : null}
-        </>
-      )}
+      {showLibraryRow ? (
+        <AgentLibraryRow
+          agent={agent}
+          attachedLibraryItems={attachedLibraryItems}
+          removedLibraryItems={removedLibraryItems}
+          pickedLibraryItem={pickedLibraryItem}
+          canAttachPicked={canAttachPicked}
+          onAttachLibraryItem={onAttachLibraryItem}
+          onDetachLibraryItem={onDetachLibraryItem}
+          onRestoreLibraryItem={onRestoreLibraryItem}
+        />
+      ) : null}
 
       {isListLayout ? actionsElement : null}
+    </>
+  );
+
+  const articleAttributes = {
+    'data-agent-id': agent.id,
+    'data-compact': compact ? 'true' : 'false',
+    'data-view-mode': viewMode,
+    'data-flipped': canTurn && isFlipped ? 'true' : 'false',
+    'data-testid': testId ?? `agent-card-${agent.id}`,
+    ...(isAssetWorker ? { 'data-agent-kind': 'asset_worker' } : {}),
+  };
+  const dropHandlers = {
+    onDragOver: canDropLibraryItem ? handleLibraryDragOver : undefined,
+    onDragLeave: canDropLibraryItem ? handleLibraryDragLeave : undefined,
+    onDrop: canDropLibraryItem ? handleLibraryDrop : undefined,
+  };
+
+  if (!canTurn) {
+    return (
+      <article {...part('card')} {...articleAttributes} {...dropHandlers} className={joinClassNames(surfaceClass, className)}>
+        {content}
+      </article>
+    );
+  }
+  // The whole card turns over on its button (`FlipCard`): both faces wear the card's surface and
+  // the back takes the front's height, so the grid around it never moves.
+  return (
+    <article {...articleAttributes} {...dropHandlers} className={joinClassNames('h-full', className)}>
+      <FlipCard
+        turned={isFlipped}
+        onTurnedChange={setIsFlipped}
+        label={agent.name}
+        className="h-full"
+        faceClassName={surfaceClass}
+        faceAttributes={{ ...part('card') }}
+        minHeight={AGENT_CARD_TURN_MIN_HEIGHT}
+        testId={`agent-card-flip-${agent.id}`}
+        front={content}
+        renderBack={() => <AgentCardBack agent={agent} harnesses={harnesses} performanceCard={performanceCard} />}
+      />
     </article>
   );
 }

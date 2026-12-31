@@ -24,11 +24,19 @@ export interface FlipCardProps {
   /** The surface both faces wear (the card's border, fill and padding): what turns is the whole card. */
   readonly faceClassName?: string | undefined;
   readonly faceAttributes?: FlipCardFaceAttributes | undefined;
+  /** What the back's surface wears instead of `faceAttributes` (its own test id, say); `faceAttributes` when left out. */
+  readonly backFaceAttributes?: FlipCardFaceAttributes | undefined;
   /**
    * The least height of the card in px, on both faces: a short front still gives its back room,
    * and the card keeps one height whichever face shows, so nothing around it moves on a turn.
    */
   readonly minHeight?: number | undefined;
+  /**
+   * Where the turn button sits: the lower right corner over a strip under both faces (default),
+   * or the upper right corner with no strip, for a card whose height is laid out in advance (a
+   * flow editor node): its header leaves the corner free on both faces.
+   */
+  readonly corner?: 'bottom' | 'top' | undefined;
   readonly className?: string | undefined;
   readonly testId?: string | undefined;
 }
@@ -67,12 +75,12 @@ function clipTopOf(el: HTMLElement): number {
  * The hidden face is `visibility: hidden`, `inert` and `aria-hidden`. The root never changes
  * height: the back takes the front's height (at least `minHeight`) and scrolls inside
  * (`nowheel nodrag`, for a graph).
- * The button sits outside both faces, in the lower right corner, so it never moves; it keeps its
+ * The button sits outside both faces, in a corner (`corner`), so it never moves; it keeps its
  * clicks and keys to itself, so a node or a row around the card does not open or get selected.
  * Esc on a turned card turns it back. Controlled: the parent keeps which cards are turned.
  */
 export function FlipCard(props: FlipCardProps): ReactElement {
-  const { front, renderBack, turned, onTurnedChange, label, faceClassName, faceAttributes, minHeight, className, testId = 'flip-card' } = props;
+  const { front, renderBack, turned, onTurnedChange, label, faceClassName, faceAttributes, backFaceAttributes = faceAttributes, minHeight, corner = 'bottom', className, testId = 'flip-card' } = props;
   const { t } = useI18n();
   const buttonRef = useRef<HTMLButtonElement>(null);
   // Turned since this card was drawn: only then do the faces animate (a card drawn turned does not).
@@ -120,7 +128,7 @@ export function FlipCard(props: FlipCardProps): ReactElement {
     // The back goes inert: what had focus in it hands it to the button.
     buttonRef.current?.focus();
   };
-  const gutter = <div aria-hidden="true" data-flip-gutter="" className="h-4 shrink-0" />;
+  const gutter = corner === 'bottom' ? <div aria-hidden="true" data-flip-gutter="" className="h-4 shrink-0" /> : null;
 
   return (
     <div
@@ -131,7 +139,8 @@ export function FlipCard(props: FlipCardProps): ReactElement {
       onKeyDown={onKeyDown}
       className={cn('prometheon-flip-card relative', className)}
     >
-      <div data-flip-face="front" data-testid={`${testId}-front`} aria-hidden={turned ? true : undefined} inert={turned}>
+      {/* Full height: a card stretched by its row (a grid of cards) keeps its surface to the row's height. */}
+      <div data-flip-face="front" data-testid={`${testId}-front`} aria-hidden={turned ? true : undefined} inert={turned} className="h-full">
         <div {...faceAttributes} className={faceClassName} style={minHeight === undefined ? undefined : { minHeight }}>
           {front}
           {gutter}
@@ -139,14 +148,14 @@ export function FlipCard(props: FlipCardProps): ReactElement {
       </div>
       {backMounted ? (
         <div data-flip-face="back" data-testid={`${testId}-back`} aria-hidden={turned ? undefined : true} inert={!turned} className="absolute inset-0">
-          <div {...faceAttributes} className={cn(faceClassName, 'nowheel nodrag flex h-full flex-col overflow-hidden')}>
+          <div {...backFaceAttributes} className={cn(faceClassName, 'nowheel nodrag flex h-full flex-col overflow-hidden')}>
             {/* Scrolls inside the surface's padding and above the gutter: nothing passes under the border or the button. */}
             <div ref={scrollRef} data-flip-scroll="" data-flip-more={more ? 'true' : undefined} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{renderBack()}</div>
             {gutter}
           </div>
         </div>
       ) : null}
-      <span className="absolute right-1 bottom-1 z-[1] inline-flex" onPointerEnter={placeTip} onFocus={placeTip}>
+      <span className={cn('absolute right-1 z-[1] inline-flex', corner === 'bottom' ? 'bottom-1' : 'top-1')} onPointerEnter={placeTip} onFocus={placeTip}>
         <Tooltip>
           <button
             ref={buttonRef}
