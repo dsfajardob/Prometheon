@@ -534,11 +534,36 @@ async fn a_held_cli_gives_a_flow_node_the_quota_break() -> TestResult {
     Ok(())
 }
 
+/// A data folder whose harness files price Opus ($5 a million input tokens) and Codex
+/// `gpt-5.3-codex` ($1.75) and mark the OpenCode model local. The shipped harness files list no
+/// model (models come live from each CLI), so the prices are the user's, as in the app.
+fn priced_data_dir() -> TestResult<TempDir> {
+    let data = TempDir::new()?;
+    let dir = data.path().join("harnesses");
+    std::fs::create_dir_all(&dir)?;
+    let price = |input: f64, output: f64| {
+        json!({ "input": input, "output": output, "cached_input": input / 10.0,
+            "effective_date": "2026-12-25", "source": "provider_list" })
+    };
+    let opus = json!({ "id": "claude-opus-4-6", "price_per_mtok": price(5.0, 25.0) });
+    let codex = json!({ "id": "gpt-5.3-codex", "price_per_mtok": price(1.75, 14.0) });
+    let local = json!({ "id": "qwen3.5-4b-agentic-coder-v4-mlx", "local": true });
+    for (harness, mut model) in [("ClaudeCode", opus), ("Codex", codex), ("OpenCode", local)] {
+        model["label"] = model["id"].clone();
+        model["efforts"] = json!([]);
+        let file = json!({ "models": [model] });
+        std::fs::write(dir.join(format!("{harness}.json")), file.to_string())?;
+    }
+    Ok(data)
+}
+
 /// One run that starts on Claude Code (Opus) and moves to `to` (CLI, model) after `steps`.
 async fn moved_run(steps: &[Step], to: (&str, &str)) -> TestResult<RunCostSnapshot> {
     let mut fx = fixture(steps, false).await?;
     let installed = ["ClaudeCode", "Codex", "OpenCode"];
     fx.runner.detection = Some(support::nowhere_detection(&installed));
+    let data = priced_data_dir()?;
+    fx.runner.data_dir = Some(data.path().to_path_buf());
     let mut p = plan(&fx, InvocationKind::Work, &fx.managed.clone(), false)?;
     let mut agent = serde_json::to_value(&p.agent_snapshot)?;
     agent["provider"] = json!("ClaudeCode");

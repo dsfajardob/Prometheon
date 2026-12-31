@@ -863,7 +863,10 @@ async fn run_e2e_child() -> TestResult {
             .is_some_and(|a| !a.is_empty())
     );
 
-    // Invalid draft must block save with 422.
+    // Invalid draft must block save with 422. An empty model is valid (the CLI's own default),
+    // an agent with no role is not.
+    let mut no_role = sample_agent_cfg("agt_no_role", "Invalid", "", false);
+    no_role["role"] = json!("");
     let (st, invalid_chat): (_, Value) = send_json(
         &daemon,
         Method::POST,
@@ -881,8 +884,8 @@ async fn run_e2e_child() -> TestResult {
         &format!("/api/builder/drafts/{invalid_draft_id}"),
         Some(json!({
             "agents": [{
-                "agent_id": "agt_invalid_model",
-                "config": sample_agent_cfg("agt_invalid_model", "Invalid", "", false),
+                "agent_id": "agt_no_role",
+                "config": no_role,
                 "is_new": true
             }],
             "flows": [],

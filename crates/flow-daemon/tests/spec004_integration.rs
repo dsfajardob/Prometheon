@@ -185,11 +185,9 @@ async fn get_harnesses_returns_registry_order_overviews_with_detection_and_insta
         .ok_or("Antigravity missing")?;
     assert_eq!(agy.descriptor.harness_class, "AntigravityHarness");
     assert_eq!(agy.descriptor.binary_name, "agy");
-    assert_eq!(
-        agy.descriptor.default_model.as_deref(),
-        Some("gemini-4-carbon")
-    );
-    assert!(!agy.descriptor.models.is_empty());
+    // The shipped file names no model: the models and the default come live from the CLI
+    // (`live_cli_discovery_integration`), and this stub CLI reports none.
+    assert_eq!(agy.descriptor.default_model, None);
     assert!(
         agy.descriptor
             .commands
@@ -749,7 +747,7 @@ async fn harness_commands_route_runs_fake_cli_and_refuses_unlisted_or_interactiv
     assert_eq!(usage_status, StatusCode::OK);
     assert_eq!(usage_report.harness_id, HarnessId::new("Antigravity"));
     assert_eq!(usage_report.command, "/usage");
-    assert_eq!(usage_report.invoked, "agy usage");
+    assert_eq!(usage_report.invoked, "agy usage --json");
     assert_eq!(usage_report.exit_code, Some(0));
     assert!(!usage_report.timed_out);
     assert_eq!(usage_report.raw, expected_agy_raw);
