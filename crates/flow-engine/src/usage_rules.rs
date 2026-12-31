@@ -283,8 +283,11 @@ pub struct AgentStepFigures {
 /// What each agent of a step spent there, from its own runs in it (FINDINGS #42), never the
 /// step's wall time or every attempt's tokens: the latest try of each piece of its work (per
 /// node, card and loop round). A run after one that ended, done or failed, starts a new try; a
-/// run after one that stopped for the person's answers goes on with that try. The pieces add
-/// up; consultations are other agents' questions and count for none.
+/// run after one that stopped for the person's answers goes on with that try. A round tried
+/// again after later rounds ran starts a new attempt of the step: those later rounds were the
+/// earlier attempt's and no longer count (as the Graph's per-agent figures read them). The
+/// pieces add up; consultations are other agents' questions and count for none. What the step
+/// spent counts every try and is read elsewhere, never from these figures.
 #[must_use]
 pub fn agent_step_figures(runs: &[StepRun]) -> BTreeMap<AgentId, AgentStepFigures> {
     let mut work: Vec<&StepRun> = (runs.iter())
@@ -293,25 +296,24 @@ pub fn agent_step_figures(runs: &[StepRun]) -> BTreeMap<AgentId, AgentStepFigure
     work.sort_by(|a, b| {
         (a.started_at_utc_ms, &a.invocation_id).cmp(&(b.started_at_utc_ms, &b.invocation_id))
     });
-    let mut tries: BTreeMap<(&AgentId, &NodeId, Option<&CardId>, u32), Vec<&StepRun>> =
-        BTreeMap::new();
+    // Per agent, node and card, the latest try of each round.
+    type Rounds<'a> = BTreeMap<u32, Vec<&'a StepRun>>;
+    let mut works: BTreeMap<(&AgentId, &NodeId, Option<&CardId>), Rounds<'_>> = BTreeMap::new();
     for run in work {
-        let key = (
-            &run.agent_id,
-            &run.node_id,
-            run.card_id.as_ref(),
-            run.iteration,
-        );
-        let tried = tries.entry(key).or_default();
-        if !tried.last().is_some_and(|last| last.waited_for_answers()) {
-            tried.clear();
+        let key = (&run.agent_id, &run.node_id, run.card_id.as_ref());
+        let rounds = works.entry(key).or_default();
+        let tried = rounds.entry(run.iteration).or_default();
+        if tried.last().is_some_and(|last| last.waited_for_answers()) {
+            tried.push(run);
+            continue;
         }
-        tried.push(run);
+        *tried = vec![run];
+        rounds.retain(|round, _| *round <= run.iteration);
     }
     let mut out: BTreeMap<AgentId, AgentStepFigures> = BTreeMap::new();
-    for ((agent_id, ..), counted) in tries {
+    for ((agent_id, ..), rounds) in works {
         let figures = out.entry(agent_id.clone()).or_default();
-        for run in counted {
+        for run in rounds.into_values().flatten() {
             figures.duration_ms = figures.duration_ms.saturating_add(run.duration_ms);
             figures.tokens = figures.tokens.saturating_add(&run.tokens);
             if let Some(reported) = &run.reported {
@@ -528,6 +530,46 @@ mod tests {
             run("inv_2", "agt_qa", 9, 3_000, (70, 7)),
         ];
         assert_eq!(figures_of(&again, "agt_qa"), Some((3_000, (70, 7), 1)));
+    }
+
+    #[test]
+    fn a_round_run_again_drops_the_earlier_attempts_later_rounds_and_keeps_each_node_apart() {
+        let round = |mut r: StepRun, iteration| {
+            r.iteration = iteration;
+            r
+        };
+        // The first attempt ran rounds 1 to 3 and timed out in round 3; the retry starts again
+        // in round 1, asks the person there, goes on after the answers and runs round 2.
+        // Another node of the agent ran its own round 1 meanwhile.
+        let mut other_node = run("inv_other_node", "agt_qa", 5_000, 300, (3, 3));
+        other_node.node_id = NodeId::from("node-agt_qa-revise");
+        let runs = [
+            run("inv_a1_r1", "agt_qa", 1_000, 1_000, (10, 10)),
+            round(run("inv_a1_r2", "agt_qa", 2_000, 2_000, (20, 20)), 2),
+            round(
+                failed(
+                    run("inv_a1_r3", "agt_qa", 4_000, 4_000, (40, 40)),
+                    AdapterErrorClass::Timeout,
+                ),
+                3,
+            ),
+            other_node,
+            failed(
+                run("inv_a2_r1_asked", "agt_qa", 10_000, 500, (5, 5)),
+                AdapterErrorClass::Cancelled,
+            ),
+            run("inv_a2_r1_after", "agt_qa", 11_000, 600, (6, 6)),
+            round(run("inv_a2_r2", "agt_qa", 12_000, 700, (7, 7)), 2),
+        ];
+        assert_eq!(
+            figures_of(&runs, "agt_qa"),
+            Some((300 + 500 + 600 + 700, (21, 21), 4))
+        );
+        // Without the retry, every round of the attempt counts.
+        assert_eq!(
+            figures_of(&runs[..4], "agt_qa"),
+            Some((1_000 + 2_000 + 4_000 + 300, (73, 73), 4))
+        );
     }
 
     #[test]
