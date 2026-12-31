@@ -137,6 +137,11 @@ describe('after a step failed', () => {
     render(<TurnView {...VIEW} session={FAILED} selectedTurnId="trn_sum" onSelectTurn={onSelectTurn} />);
     expect(screen.getByRole('heading', { name: '2 Build' })).toBeTruthy();
     expect(onSelectTurn).toHaveBeenCalledWith('trn_build');
+    // Its agents (which one failed, and why) come first, before the step's facts.
+    const facts = screen.getByTestId('session-view-turn').querySelector('dl');
+    expect(facts).not.toBeNull();
+    if (facts !== null) expect(screen.getByTestId('turn-agents-section').compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByTestId('turn-agent-reason-Coder').textContent).toContain('exited');
     // The banner's Try again is the one filled action: Retry turn here is secondary.
     expect(screen.getByTestId('turn-retry-button').getAttribute('data-variant')).toBe('secondary');
     expect(filled()).toEqual([]);

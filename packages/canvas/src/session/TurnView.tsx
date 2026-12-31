@@ -743,8 +743,9 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   const failureStands = sessionFailure(session) !== null;
   // Agents do this step: completing it by hand ends it under them, so it is one quiet disclosure.
   const agentsDoTheWork = turn.agents.length > 0;
-  // While they work they come first: who works, what each does now, and its helpers.
-  const agentsFirst = turn.status === 'Running' && agentsDoTheWork;
+  // While they work they come first: who works, what each does now, and its helpers; after the
+  // step failed, which agent failed and why.
+  const agentsFirst = (turn.status === 'Running' || turn.status === 'Failed') && agentsDoTheWork;
   const ended = turn.status === 'Done' || turn.status === 'Failed' || turn.status === 'Skipped';
 
   const outputFields = (submitVariant: 'primary' | 'secondary'): ReactElement => (
@@ -959,8 +960,6 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </div>
         </div>
 
-        {agentsFirst ? agentsSection : null}
-
         {/* Said where it was pressed: a retry that did not start says so under its button. */}
         {retryError !== null ? (
           <p role="alert" data-testid="turn-retry-error" className="text-xs text-status-error">
@@ -971,6 +970,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         {turn.status === 'Failed' && turn.failure != null && sessionFailure(session)?.turn.id !== turn.id ? (
           <FailureNotice failure={turn.failure} testId="turn-failure-notice" />
         ) : null}
+
+        {agentsFirst ? agentsSection : null}
 
         {gatesReadFailed && gate === null && turn.status === 'WaitingForYou' ? (
           <p role="status" data-testid="turn-gates-read-failed" className="flex items-center gap-2 text-xs text-muted-foreground">
