@@ -8,12 +8,12 @@ use std::{
 };
 
 use flow_contracts::{
-    ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash, CardId, DeliveryDriver, EventFilter,
-    EventPayload, EventStore, FindingSeverity, FlowGraph, FlowTurnDef, GateDecisionRecord,
-    GateKind, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputFinding, OutputKind,
-    PictureRequest, PictureRequestState, QuotaStatus, RunId, RunResultBranch, RunStatus, Session,
-    SessionBranch, SessionEvent, SessionId, SpecCheckAttempt, StepId, ToolGrantSet, TurnId,
-    TurnStatus, documents_of_record_paths, now_utc_ms,
+    AgentId, ArtifactFilter, AssetKind, AttemptEnd, Blake3Hash, CardId, DeliveryDriver,
+    EventFilter, EventPayload, EventStore, FindingSeverity, FlowGraph, FlowTurnDef,
+    GateDecisionRecord, GateKind, NodeId, NodeKind, NodeRunStatus, OutputContract, OutputFinding,
+    OutputKind, PictureRequest, PictureRequestState, QuotaStatus, RunId, RunResultBranch,
+    RunStatus, Session, SessionBranch, SessionEvent, SessionId, SpecCheckAttempt, StepId,
+    ToolGrantSet, TurnId, TurnStatus, documents_of_record_paths, now_utc_ms,
     session_runtime::{GateDecision, GateId},
 };
 use flow_engine::session_engine::{
@@ -35,7 +35,9 @@ use crate::{
     error::DaemonError,
     run_manager::RunLaunch,
     session_storage::{DocumentSync, SessionStorage},
-    sessions_db::{apply_turn_status_transition, make_turn_activity_item},
+    sessions_db::{
+        apply_turn_status_transition, make_turn_activity_item, unstarted_agents_not_failed,
+    },
     sessions_routes::load_probed_project_folders,
     trial_runs::step_value,
     workspace_stores::WorkspaceStore,
@@ -46,7 +48,8 @@ use super::{
     git_merge::git_text,
     pass::WAIT_CLOSED,
     run_lifecycle::{
-        asked_missing, clip_reason, missing_lines, promote_feedback_handoffs, wait_for_run,
+        asked_missing, clip_reason, missing_lines, promote_feedback_handoffs, start_inputs_at,
+        wait_for_run,
     },
 };
 
@@ -356,9 +359,14 @@ impl Driver {
             meta.turns = vec![check_step];
             meta.repeat = None;
         }
-        // It reads what the writers committed: the session branch's head, never the checkout.
-        // Its run moves no branch of the session.
+        // It reads what the writers committed: the session branch's head, never the checkout,
+        // nor the commit one writer handed on (the branch holds every writer's work, combined
+        // or merged on top of what the branch held). Its run moves no branch of the session.
         let (base, others) = self.branch_base(turn_id, &session, None).await?;
+        let folder_bases: BTreeMap<String, String> = (others.into_iter())
+            .map(|b| (b.folder_id, b.base))
+            .collect();
+        start_inputs_at(&mut slice.graph, base.as_ref(), &folder_bases);
         let context = SessionRunContext {
             session_id: self.sid.clone(),
             turn_id: turn_id.clone(),
@@ -384,9 +392,7 @@ impl Driver {
             handed_in: BTreeMap::new(),
             round_report: None,
             session_flow: None,
-            folder_bases: (others.into_iter())
-                .map(|b| (b.folder_id, b.base))
-                .collect(),
+            folder_bases,
             art_direction: None,
         };
         let launch = RunLaunch::Graph {
@@ -585,14 +591,39 @@ impl Driver {
         text: &str,
         status: Option<TurnStatus>,
     ) -> Result<(), DaemonError> {
+        // Of a step that failed, only the agents that ran failed: the others never started.
+        let started = match status {
+            Some(TurnStatus::Failed) => Some(self.agents_started(turn_id).await?),
+            Some(_) | None => None,
+        };
         self.edit_turn(turn_id, |t, now| {
             if let Some(status) = status.filter(|s| *s != t.status) {
                 apply_turn_status_transition(t, status, now);
+                if let Some(started) = &started {
+                    unstarted_agents_not_failed(t, started);
+                }
             }
             t.activity
                 .push(make_turn_activity_item(text.to_owned(), now));
         })
         .await
+    }
+
+    /// The agents some invocation of `turn_id` ran (a writer, its checker or a consult), as
+    /// the store recorded them once each ended.
+    pub(super) async fn agents_started(
+        &self,
+        turn_id: &TurnId,
+    ) -> Result<BTreeSet<AgentId>, DaemonError> {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT agent_id FROM invocations
+             WHERE session_id = ?1 AND turn_id = ?2 AND agent_id IS NOT NULL",
+        )
+        .bind(self.sid.as_str())
+        .bind(turn_id.as_str())
+        .fetch_all(self.store.db().pool())
+        .await?;
+        Ok(ids.into_iter().map(AgentId::from).collect())
     }
 
     /// After a unit's documents came in: each locked document it changed against its locking

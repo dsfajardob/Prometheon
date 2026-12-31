@@ -8,6 +8,9 @@ export interface MarkdownDocumentViewerProps {
   readonly markdown: string;
   /** The daemon's address, for images stored in the workspace's asset store. */
   readonly apiBaseUrl?: string | undefined;
+  /** Text in a narrow panel (an inspector): no heading outline, smaller headings, no diagrams drawn. */
+  readonly compact?: boolean | undefined;
+  readonly testId?: string | undefined;
 }
 
 type MarkdownBlock =
@@ -142,13 +145,15 @@ function renderInline(text: string, apiBaseUrl: string): ReactNode[] {
 }
 
 const HEADING_CLASS: readonly string[] = ['text-xl', 'text-lg', 'text-base', 'text-sm', 'text-sm', 'text-sm'];
+const COMPACT_HEADING_CLASS: readonly string[] = ['text-base', 'text-sm', 'text-sm', 'text-sm', 'text-sm', 'text-sm'];
 
 /** An expanded markdown document at reading width with a clickable heading outline. */
 export function MarkdownDocumentViewer(props: MarkdownDocumentViewerProps): ReactElement {
   const apiBaseUrl = props.apiBaseUrl ?? '';
+  const compact = props.compact === true;
   const inline = (text: string): ReactNode[] => renderInline(text, apiBaseUrl);
   const blocks = useMemo(() => parseMarkdownBlocks(props.markdown), [props.markdown]);
-  const headings = blocks.flatMap((block) => (block.kind === 'heading' ? [block] : []));
+  const headings = compact ? [] : blocks.flatMap((block) => (block.kind === 'heading' ? [block] : []));
   const articleRef = useRef<HTMLElement | null>(null);
   const [activeId, setActiveId] = useState<string | null>(null);
 
@@ -158,7 +163,7 @@ export function MarkdownDocumentViewer(props: MarkdownDocumentViewerProps): Reac
   };
 
   return (
-    <div data-testid="markdown-document-viewer" className="flex gap-6">
+    <div data-testid={props.testId ?? 'markdown-document-viewer'} className={cn('flex', compact ? 'min-w-0' : 'gap-6')}>
       {headings.length > 0 ? (
         <nav aria-label={translate(getLocale(), 'markdownDoc.outline')} className="sticky top-0 w-40 shrink-0 space-y-0.5 self-start text-xs">
           {headings.map((heading) => (
@@ -180,19 +185,19 @@ export function MarkdownDocumentViewer(props: MarkdownDocumentViewerProps): Reac
           ))}
         </nav>
       ) : null}
-      <article ref={articleRef} className="min-w-0 max-w-[68ch] flex-1 space-y-3 text-sm leading-7 text-foreground">
+      <article ref={articleRef} className={cn('min-w-0 flex-1 text-sm text-foreground', compact ? 'space-y-2 leading-6 break-words' : 'max-w-[68ch] space-y-3 leading-7')}>
         {blocks.map((block, index) => {
           const key = String(index);
           switch (block.kind) {
             case 'heading':
               return (
-                <h3 key={key} data-heading-id={block.id} className={cn('scroll-mt-4 pt-2 font-semibold tracking-tight', HEADING_CLASS[block.level - 1])}>
+                <h3 key={key} data-heading-id={block.id} className={cn('scroll-mt-4 font-semibold tracking-tight', compact ? 'pt-1' : 'pt-2', (compact ? COMPACT_HEADING_CLASS : HEADING_CLASS)[block.level - 1])}>
                   {inline(block.text)}
                 </h3>
               );
             case 'code':
-              if (block.lang === 'mermaid') return <MermaidDiagramBlock key={key} source={block.text} />;
-              return <pre {...part('code')} key={key} className="overflow-auto rounded-md bg-muted p-3 font-mono text-xs leading-5">{block.text}</pre>;
+              if (block.lang === 'mermaid' && !compact) return <MermaidDiagramBlock key={key} source={block.text} />;
+              return <pre {...part('code')} key={key} className={cn('overflow-auto rounded-md bg-muted font-mono leading-5', compact ? 'p-2 text-2xs' : 'p-3 text-xs')}>{block.text}</pre>;
             case 'list': {
               const items = block.items.map((item, itemIndex) => <li key={String(itemIndex)}>{inline(item)}</li>);
               return block.ordered

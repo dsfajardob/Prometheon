@@ -9,7 +9,7 @@ import { createAssetCatalogApiClient, createMediaReviewApiClient, diffRefusal, r
 import type { AssetCatalogApiClient, MediaReviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
 import type { CardDiffViewerProps, DiffSide } from '@prometheon/inspectors';
-import { Badge, Button, DrawerShell, FIELD_CLASS, Icon, getLocale, isDialogOpen, isEditableElementFocused, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerLayer, DrawerShell, FIELD_CLASS, Icon, getLocale, isDialogOpen, isEditableElementFocused, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
 import { formatCardKindLabel } from './sessionFormatters';
@@ -385,7 +385,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     );
   }
   return (
-    <div className="fixed inset-y-0 right-0 z-40 flex">
+    <DrawerLayer>
       <DrawerShell
         title={card.title}
         subtitle={card.code}
@@ -406,6 +406,6 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
       >
         {body}
       </DrawerShell>
-    </div>
+    </DrawerLayer>
   );
 }

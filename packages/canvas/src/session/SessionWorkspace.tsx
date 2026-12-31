@@ -2,6 +2,7 @@ import {
   Suspense,
   lazy,
   useCallback,
+  useContext,
   useDeferredValue,
   useEffect,
   useMemo,
@@ -13,6 +14,7 @@ import type {
   FormEvent,
   LazyExoticComponent,
   ReactElement,
+  ReactNode,
 } from 'react';
 import type {
   AgentProfile,
@@ -89,7 +91,7 @@ import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { useOfflineBundledFlows } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { ActionMenu, AttachmentHostContext, Badge, Button, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Icon, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
+import { ActionMenu, AttachmentHostContext, Badge, Button, DRAWER_HOST_CLASS, DrawerHostContext, DrawerLayer, DropdownMenuItem, DropdownMenuSeparator, ErrorBoundary, Icon, Popover, PopoverContent, PopoverTrigger, Skeleton, TermHint, cn, getLocale, part, toast, translate, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { projectPictureHost } from '../pictureHost';
 import { createShellPluginRegistry } from '../shellRegistry';
@@ -117,6 +119,8 @@ import { PictureRequestDialog } from './PictureRequestDialog';
 import { CHAT_SLOT_TEST_ID, SessionChatDrawer, SessionChatToggle, type ChatDrafts } from './SessionChatDrawer';
 import { AnswerContext, type AnswerContextValue, invocationAsked } from './AnswerGatePanel';
 import { LiveActivityScope } from './LiveNodeBadge';
+import { useRunningInvocations } from './LiveActivityLine';
+import { inspectedInvocationFacts } from './inspectorFacts';
 import { SessionTreeBreadcrumb } from './SessionTreeBreadcrumb';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
 import type { SessionInvocationContextValue } from './sessionInvocationContext';
@@ -567,11 +571,12 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     () => ({ client: resolvedQuestionClient, focusQuestionId, focusQuestion: setFocusQuestionId }),
     [resolvedQuestionClient, focusQuestionId],
   );
+  // Asked for the invocation it already shows, the inspector closes: the same Inspect opens and closes it.
   const handleInspectInvocation = useCallback((id: string): void => {
     const trimmed = id.trim();
     if (trimmed.length === 0) return;
     void fetchInvocationInspectorDrawer().catch(() => undefined);
-    setInspectedInvocation({ sessionId: session.id, invocationId: trimmed });
+    setInspectedInvocation((open) => (open?.sessionId === session.id && open.invocationId === trimmed ? null : { sessionId: session.id, invocationId: trimmed }));
   }, [session.id]);
   const resolvedInvocations = useRunInvocations({
     sessionId: session.id,
@@ -594,7 +599,31 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
   // The command of a running process is read on demand and handed to its popover; nothing here keeps it.
   const readProcessCommand = useMemo(() => createInsideApiClient(resolvedApiBaseUrl).readProcessCommand, [resolvedApiBaseUrl]);
-  const invocationContextValue = useMemo<SessionInvocationContextValue>(() => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations }), [handleInspectInvocation, resolvedInvocations]);
+  const invocationContextValue = useMemo<SessionInvocationContextValue>(
+    () => ({ onInspectInvocation: handleInspectInvocation, invocations: resolvedInvocations, inspectedInvocationId }),
+    [handleInspectInvocation, resolvedInvocations, inspectedInvocationId],
+  );
+  // The step, role and model the inspector's header names, from the session's own turns.
+  const runningNow = useRunningInvocations(session.id);
+  const inspectedFacts = useMemo(
+    () => (inspectedInvocationId === null ? null : inspectedInvocationFacts(session, inspectedInvocationId, resolvedInvocations, runningNow)),
+    [session, inspectedInvocationId, resolvedInvocations, runningNow],
+  );
+  // The inspector closes when the turn it was opened in goes away (removed from the session).
+  const inspectedTurnSeen = useRef<{ readonly invocationId: string; readonly turnId: string } | null>(null);
+  useEffect(() => {
+    if (inspectedInvocationId === null || inspectedFacts === null) { inspectedTurnSeen.current = null; return; }
+    if (inspectedFacts.turnInSession && inspectedFacts.turnId !== null) {
+      inspectedTurnSeen.current = { invocationId: inspectedInvocationId, turnId: inspectedFacts.turnId };
+      return;
+    }
+    const seen = inspectedTurnSeen.current;
+    if (seen !== null && seen.invocationId === inspectedInvocationId && !session.turns.some((t) => t.id === seen.turnId)) setInspectedInvocation(null);
+  }, [inspectedInvocationId, inspectedFacts, session.turns]);
+  // Drawers of this session sit below its header, beside its content (or over it under 1280 px).
+  const shellDrawerHost = useContext(DrawerHostContext);
+  const [sessionDrawerHost, setSessionDrawerHost] = useState<HTMLElement | null>(null);
+  const inspectorSide = useThemeSlot('inspector.side');
   const fetchBlob = effectiveClient?.fetchBlobText;
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
 
@@ -795,11 +824,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     return (): void => { if (useSessionStore.getState().cardDiff?.sessionId === shown) useSessionStore.getState().closeCardDiff(); };
   }, [session.id]);
 
+  // UIFIX-SUBAGENTS integration point: the inspector's "Helpers (sub-agents)" section. Mount the
+  // `SubagentPanel` of `./subagents/` here for `inspectedInvocationId` (session `session.id`);
+  // `undefined` leaves the section out.
+  const inspectorHelpers: ReactNode = undefined;
+
   const quietFieldClass =
     'h-8 w-full rounded-md border border-input bg-field px-2.5 text-xs text-foreground transition-colors hover:border-border-strong focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25';
 
   return (
     <AttachmentHostContext value={pictureHost}>
+    <DrawerHostContext value={sessionDrawerHost ?? shellDrawerHost}>
     <div
       data-testid="session-workspace"
       className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto text-foreground"
@@ -1250,8 +1285,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         })}
       </nav>
 
-      {/* Active View Panel; from 1280px the chat sits beside it, below it overlays the right edge. */}
-      <div className="flex min-h-0 min-w-0 flex-1">
+      {/* Active View Panel; from 1280px the chat and the drawers sit beside it, below it they overlay its right edge. */}
+      <div className="relative flex min-h-0 min-w-0 flex-1">
       <AnswerContext value={answerContext}>
       <div data-testid="session-view-region" className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-h-0 min-w-0 flex-1 overflow-y-auto'}>
         {deferredActiveView === undefined || diffExpanded ? null : (
@@ -1274,10 +1309,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       {chatOpen && chatClient !== undefined ? (
         // Its header centres "Chat" on the thread switcher (the shared drawer aligns to the top). It
         // takes the focus of a click inside on no control, so a `c` typed next is no shortcut.
-        <div data-testid={CHAT_SLOT_TEST_ID} tabIndex={-1} className="flex shrink-0 outline-none max-xl:fixed max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 [&>aside>header]:items-center">
+        // Hidden, not closed, while the inspector shows: one drawer on the right at a time, and the chat keeps its thread.
+        <div data-testid={CHAT_SLOT_TEST_ID} tabIndex={-1} className={cn('flex shrink-0 outline-none max-xl:absolute max-xl:inset-y-0 max-xl:right-0 max-xl:z-30 [&>aside>header]:items-center', inspectedInvocationId !== null && 'hidden')}>
           <SessionChatDrawer key={session.id} sessionId={session.id} client={chatClient} streamClient={eventStreamClient} drafts={chatDrafts} focusKey={chatFocusKey} onClose={closeChat} />
         </div>
       ) : null}
+      <div
+        ref={setSessionDrawerHost}
+        data-testid="session-drawer-host"
+        data-side={inspectorSide}
+        className={cn(DRAWER_HOST_CLASS, 'shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:z-30', inspectorSide === 'left' ? 'order-first max-xl:left-0' : 'max-xl:right-0')}
+      />
       </div>
 
       {copyDialogOpen ? (
@@ -1326,22 +1368,25 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       ) : null}
 
       {inspectedInvocationId !== null ? (
-        <div className="fixed inset-y-0 right-0 z-40 flex">
+        <DrawerLayer testId="session-inspector-layer">
           <LiveActivityScope session={session} invocationId={inspectedInvocationId} records={resolvedInvocations}>
             {(live) => (
               <DeferredInvocationInspectorSlot
-                key={inspectedInvocationId} invocationId={inspectedInvocationId}
+                key={inspectedInvocationId} invocationId={inspectedInvocationId} autoFocus
                 loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
                 apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
                 loadPromptParts={promptPartsClient.invocationParts}
                 inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}
+                context={inspectedFacts?.context}
+                helpers={inspectorHelpers}
                 onClose={(): void => { setInspectedInvocation(null); }}
               />
             )}
           </LiveActivityScope>
-        </div>
+        </DrawerLayer>
       ) : null}
     </div>
+    </DrawerHostContext>
     </AttachmentHostContext>
   );
 }

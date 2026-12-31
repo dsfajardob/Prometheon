@@ -1668,3 +1668,317 @@ async fn step_app_tools_grant_submit_output_so_decisions_are_recorded_and_others
     d.shutdown().await;
     Ok(())
 }
+
+/// `git -C dir args` (no global or system config): its output, trimmed.
+fn git_read(dir: &Path, args: &[&str]) -> TestResult<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(std::process::Stdio::null())
+        .output()?;
+    if !out.status.success() {
+        return Err(format!("git {args:?} failed: {out:?}").into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// A whole step (no card) of two agents, as the shipped spec step: the workspace Input feeds
+/// the PM, the PM's text and workspace feed the Architect. The PM writes `pre-ask-notes.txt`
+/// and asks once; answered, it writes `spec.md` (failing instead while `<root>/pm-ok` is
+/// missing), and the Architect writes `architecture.md`. Returns the daemon, the session and
+/// the workspace once the session waits for the answer.
+async fn ask_resume_session(
+    root: &Path,
+    pm_ok: bool,
+) -> TestResult<(RunningDaemon, Session, PathBuf, PathBuf)> {
+    let (data_dir, bin_dir, rec_dir, ws_dir) = (
+        root.join("data"),
+        root.join("bin"),
+        root.join("rec"),
+        root.join("ws"),
+    );
+    for d in [&data_dir, &bin_dir, &rec_dir] {
+        std::fs::create_dir_all(d)?;
+    }
+    init_git_repo(&ws_dir)?;
+    let ok_marker = root.join("pm-ok");
+    if pm_ok {
+        std::fs::write(&ok_marker, "")?;
+    }
+    let dispatch_js = root.join("dispatch.mjs");
+    std::fs::write(
+        &dispatch_js,
+        format!(
+            r"export function decide({{ nodeId, stdin, fs }}) {{
+  const answered = stdin.includes('## Answers to your questions');
+  if (nodeId === 'node_pm' && !answered) {{
+    return {{ env: {{
+      FAKE_CLI_PRE_ASK_FILE: 'pre-ask-notes.txt',
+      FAKE_CLI_PRE_ASK_CONTENT: 'draft before asking\n',
+      FAKE_CLI_ASK_USER_JSON: JSON.stringify({{ questions: [{{
+        question: 'Which page should the site open on?',
+        why: 'The specification depends on it.',
+        choices: ['Landing page', 'Shop'],
+        default_answer: 'Landing page',
+      }}] }}),
+    }} }};
+  }}
+  if (nodeId === 'node_pm' && !fs.existsSync('{ok}')) {{
+    return {{ env: {{ FAKE_CLI_EXIT_CODE: '1', FAKE_CLI_NO_DELIVERABLE: '1',
+      FAKE_CLI_RESULT_TEXT: 'The CLI stopped.' }} }};
+  }}
+  if (nodeId === 'node_pm') {{
+    return {{ env: {{ FAKE_CLI_DELIVERABLE: 'spec.md', FAKE_CLI_DELIVERABLE_CONTENT: '# Spec\n',
+      FAKE_CLI_RESULT_TEXT: 'Spec written.' }} }};
+  }}
+  return {{ env: {{ FAKE_CLI_DELIVERABLE: 'architecture.md',
+    FAKE_CLI_DELIVERABLE_CONTENT: '# Architecture\n', FAKE_CLI_RESULT_TEXT: 'Designed.' }} }};
+}}
+",
+            ok = ok_marker.display()
+        ),
+    )?;
+    install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
+    let d = boot_daemon(&data_dir, &bin_dir).await?;
+    let text = json!({ "kind": "text", "expected_files": [] });
+    let pm = create_worker_agent(&d, "Product Lead", text.clone()).await?;
+    let arch = create_worker_agent(&d, "Systems Architect", text).await?;
+    let agent = |node: &str, label: &str, id: &AgentId, x: f64| {
+        json!({ "node_id": node, "label": label, "agent_id": id, "turn_id": "stp_spec",
+            "output_kind": "Text", "position": { "x": x, "y": 0.0 } })
+    };
+    let edge = |id: &str, from: (&str, &str), to: (&str, &str)| {
+        json!({ "id": id, "from_node": from.0, "from_port": from.1, "to_node": to.0,
+            "to_port": to.1, "kind": "Forward", "interaction": "OutputHandoff" })
+    };
+    let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1,
+        "flow_id": "flw_ask_resume",
+        "name": "Ask Resume Flow",
+        "description": "",
+        "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "question_policy": "when_unclear",
+        "start_node": { "node_id": "start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+        "end_node": { "node_id": "end", "label": "End", "position": { "x": 600.0, "y": 0.0 } },
+        "turns": [{
+            "id": "stp_spec",
+            "order_index": 1,
+            "title": "Specification",
+            "description": "",
+            "output_kind": "Text",
+            "output_name": "spec"
+        }],
+        "inputs": [{
+            "node_id": "input-workspace",
+            "label": "Workspace",
+            "media_kind": "Workspace",
+            "value": { "Workspace": { "repo_root": ".", "commit_sha": "HEAD", "hidden_ref": "HEAD",
+                "diff_asset": null } },
+            "turn_id": null,
+            "position": { "x": 0.0, "y": 120.0 }
+        }],
+        "agents": [agent("node_pm", "PM", &pm, 200.0), agent("node_arch", "Architect", &arch, 400.0)],
+        "loops": [],
+        "connections": [
+            edge("e1", ("start", "out"), ("node_pm", "prompt")),
+            edge("e2", ("input-workspace", "out"), ("node_pm", "workspace")),
+            edge("e3", ("node_pm", "text"), ("node_arch", "prompt")),
+            edge("e4", ("node_pm", "workspace"), ("node_arch", "workspace"))
+        ]
+    }))?;
+    let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+    let _: Value = send_json(
+        &d,
+        Method::POST,
+        "/api/flows",
+        Some(serde_json::to_value(graph)?),
+    )
+    .await?;
+    let project: Value = send_json(
+        &d,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "AskResumeProj", "description": "", "root_path": ws_dir })),
+    )
+    .await?;
+    let session: Session = send_json(
+        &d,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project["id"],
+            "flow_id": "flw_ask_resume",
+            "title": "Ask Resume Session",
+            "brief": "Make a small web page.",
+            "yolo_enabled": false,
+            "turns": []
+        })),
+    )
+    .await?;
+    let sid = session.id.as_str().to_owned();
+    let (session, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        s.status == SessionStatus::NeedsYou
+            && s.turns
+                .first()
+                .is_some_and(|t| t.status == TurnStatus::WaitingForYou)
+    })
+    .await?;
+    Ok((d, session, ws_dir, rec_dir))
+}
+
+/// Answers the session's one pending question with its first choice.
+async fn answer_the_question(d: &RunningDaemon, sid: &str) -> TestResult {
+    let asked: SessionQuestionsResponse = send_json(
+        d,
+        Method::GET,
+        &format!("/api/sessions/{sid}/questions"),
+        None,
+    )
+    .await?;
+    let question = asked.questions.first().ok_or("no question")?;
+    let _: AnswerQuestionsResponse = send_json(
+        d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/questions/answer"),
+        Some(
+            json!({ "answers": [{ "question_id": question.id, "mode": "choice",
+            "answer": "Landing page" }] }),
+        ),
+    )
+    .await?;
+    Ok(())
+}
+
+/// The last recorded run of `node` that was handed the answers: it must have started in a
+/// worktree that already held the work its node did before asking.
+fn last_answered_run(rec_dir: &Path, node: &str) -> TestResult<Value> {
+    let recorded = read_recorded_invocations(rec_dir)?;
+    let answered = recorded.into_iter().rev().find(|r| {
+        r["nodeId"] == node
+            && r["stdin"]
+                .as_str()
+                .is_some_and(|s| s.contains("## Answers to your questions"))
+    });
+    answered.ok_or_else(|| format!("no answered run of {node}").into())
+}
+
+/// The incident of a whole step whose PM asked: the work it did before asking goes on the
+/// session branch, the answer goes to its next run, which starts from that branch's tip (the
+/// workspace Input the asking run finished is handed on from there), and the step's work is
+/// put on the session branch with the pre-ask work kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answered_step_resumes_from_the_session_branch_and_delivers_onto_it() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, session, ws_dir, rec_dir) = ask_resume_session(&root, true).await?;
+    let sid = session.id.as_str().to_owned();
+    let branch = flow_contracts::session_branch_name(&session.id);
+    let pre_ask = format!("{branch}:pre-ask-notes.txt");
+    assert_eq!(
+        git_read(&ws_dir, &["show", &pre_ask])?,
+        "draft before asking"
+    );
+
+    answer_the_question(&d, &sid).await?;
+    let (done, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        s.status == SessionStatus::Completed || s.status == SessionStatus::Failed
+    })
+    .await?;
+    let turn = done.turns.first().ok_or("no turn")?;
+    let said: Vec<&str> = turn.activity.iter().map(|a| a.text.as_str()).collect();
+    assert_eq!(done.status, SessionStatus::Completed, "{said:?}");
+    assert!(
+        said.contains(&"PM runs again with the answer to its question"),
+        "{said:?}"
+    );
+    assert!(!said.iter().any(|t| t.contains("not put on")), "{said:?}");
+    let rerun = last_answered_run(&rec_dir, "node_pm")?;
+    assert_eq!(rerun["preExistingNote"], "draft before asking\n", "{rerun}");
+    assert!(
+        rerun["stdin"]
+            .as_str()
+            .is_some_and(|s| s.contains("Landing page")),
+        "{rerun}"
+    );
+    for (file, text) in [
+        ("pre-ask-notes.txt", "draft before asking"),
+        ("spec.md", "# Spec"),
+        ("architecture.md", "# Architecture"),
+    ] {
+        assert_eq!(
+            git_read(&ws_dir, &["show", &format!("{branch}:{file}")])?,
+            text
+        );
+    }
+    d.shutdown().await;
+    Ok(())
+}
+
+/// After the answer the PM's run fails: the step fails, the Architect, which never started, is
+/// not reported as failed, and a retry runs the step again from the session branch's tip and
+/// puts its work on that branch, the pre-ask work kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_step_after_an_answer_retries_onto_the_session_branch() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, session, ws_dir, rec_dir) = ask_resume_session(&root, false).await?;
+    let sid = session.id.as_str().to_owned();
+    let branch = flow_contracts::session_branch_name(&session.id);
+
+    answer_the_question(&d, &sid).await?;
+    let (failed, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        s.turns
+            .first()
+            .is_some_and(|t| t.status == TurnStatus::Failed)
+    })
+    .await?;
+    let turn = failed.turns.first().ok_or("no turn")?;
+    let status_of = |name: &str| {
+        (turn.agents.iter())
+            .find(|a| a.agent_name == name)
+            .map(|a| (a.status, a.duration_ms))
+    };
+    assert_eq!(
+        status_of("Product Lead").map(|s| s.0),
+        Some(TurnStatus::Failed)
+    );
+    assert_eq!(
+        status_of("Systems Architect"),
+        Some((TurnStatus::Pending, 0)),
+        "an agent that never started is not failed: {:?}",
+        turn.agents
+    );
+
+    std::fs::write(root.join("pm-ok"), "")?;
+    let retry = format!("/api/sessions/{sid}/turns/{}/retry", turn.id);
+    let (status, body) = send_raw(&d, Method::POST, &retry, Some(json!({}))).await?;
+    assert!(status.is_success(), "{status}: {body}");
+    let (done, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        s.status == SessionStatus::Completed
+    })
+    .await?;
+    let turn = done.turns.first().ok_or("no turn")?;
+    assert!(
+        turn.agents.iter().all(|a| a.status == TurnStatus::Done),
+        "{:?}",
+        turn.agents
+    );
+    let rerun = last_answered_run(&rec_dir, "node_pm")?;
+    assert_eq!(rerun["preExistingNote"], "draft before asking\n", "{rerun}");
+    for (file, text) in [
+        ("pre-ask-notes.txt", "draft before asking"),
+        ("spec.md", "# Spec"),
+        ("architecture.md", "# Architecture"),
+    ] {
+        assert_eq!(
+            git_read(&ws_dir, &["show", &format!("{branch}:{file}")])?,
+            text
+        );
+    }
+    d.shutdown().await;
+    Ok(())
+}

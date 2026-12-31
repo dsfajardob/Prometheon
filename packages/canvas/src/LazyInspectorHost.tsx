@@ -90,6 +90,9 @@ type InspectorComponent = ComponentType<InspectorPanelProps>;
 // Module-level WeakMaps keyed by InspectorPlugin instance so preloaded promises,
 // synchronously resolved components, and React.lazy wrappers are shared once per
 // plugin without cross-test collisions.
+/** One remembered width for the node drawers of the flow editor (configure, replace, loading). */
+const NODE_DRAWER_WIDTH_KEY = 'prometheon.node-inspector.drawer-width.v1';
+
 const inspectorLoadPromises = new WeakMap<
   InspectorPlugin,
   ReturnType<InspectorPlugin['loadComponent']>
@@ -206,6 +209,7 @@ function InspectorSuspenseFallback(props: {
       headerActions={props.headerActions}
       onClose={props.onClose}
       testId="inspector-loading-fallback"
+      storageKey={NODE_DRAWER_WIDTH_KEY}
     >
       <div className="flex h-40 items-center justify-center">
         <p className="text-xs text-muted-foreground">
@@ -774,6 +778,7 @@ export function LazyInspectorHost(
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-replace-drawer"
+            storageKey={NODE_DRAWER_WIDTH_KEY}
           >
             <NodeReplacementPanel
               node={node}
@@ -792,6 +797,7 @@ export function LazyInspectorHost(
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-config-drawer"
+            storageKey={NODE_DRAWER_WIDTH_KEY}
           >
             <FlowStepsProvider steps={orderedSteps}>
               <ConfigEditor
@@ -867,6 +873,7 @@ export function LazyInspectorHost(
             headerActions={sameAgentTurnBadge}
             onClose={onClose}
             testId="node-inspector-empty"
+            storageKey={NODE_DRAWER_WIDTH_KEY}
           >
             <p className="text-xs text-muted-foreground">
               {t('lazyInspector.noPlugin')}

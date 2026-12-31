@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CardId, SessionCard, YoloConfig } from '@prometheon/contracts';
-import { Badge, Button, DrawerShell, Icon, Popover, PopoverContent, PopoverTrigger, TermHint, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, DrawerLayer, DrawerShell, Icon, Popover, PopoverContent, PopoverTrigger, TermHint, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { isYoloOn } from '@prometheon/domain';
 import type { YoloSwitchKind } from '@prometheon/domain';
@@ -127,7 +127,7 @@ export function ReviewLater(props: { readonly cards: readonly SessionCard[] }): 
         <span className="tabular-nums">{`${tr('yolo.reviewLater')} · ${String(approved.length)}`}</span>
       </Button>
       {open ? (
-        <div className="fixed inset-y-0 right-0 z-40 flex">
+        <DrawerLayer>
           {detail !== undefined ? <CardDetailDrawer card={detail} onClose={() => { setDetailId(null); }} /> : null}
           <DrawerShell title={tr('yolo.reviewLater')} subtitle={tr('yolo.reviewLaterSub')} onClose={() => { setOpen(false); setDetailId(null); }} testId="session-review-later-drawer" resizable={false} defaultWidth={340}>
             <ul className="space-y-1">
@@ -147,7 +147,7 @@ export function ReviewLater(props: { readonly cards: readonly SessionCard[] }): 
               ))}
             </ul>
           </DrawerShell>
-        </div>
+        </DrawerLayer>
       ) : null}
     </>
   );

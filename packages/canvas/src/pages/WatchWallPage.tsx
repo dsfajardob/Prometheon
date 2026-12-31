@@ -6,7 +6,7 @@ import type { Spec003ApiClient, WatchLive, WatchWallReader, WatchWallState, Watc
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
 import { LimitRing } from '@prometheon/nodes';
-import { Button, Icon, IdenticonAvatar, PageContainer, PageHeader, part, useI18n } from '@prometheon/ui';
+import { Button, DrawerLayer, Icon, IdenticonAvatar, PageContainer, PageHeader, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, UseI18nResult } from '@prometheon/ui';
 import { formatLastAction, formatLiveElapsed, formatLiveStateLabel } from '../session/sessionFormatters';
 import { SubagentBadge } from '../session/subagents/SubagentBadge';
@@ -31,6 +31,7 @@ function stateDot(state: LiveWorkerState | null | undefined): string {
 export function wallLiveView(agent: WatchActiveInvocation, live: WatchLive | undefined, now: number): LiveActivityView {
   return {
     stateLabel: agent.state == null ? null : formatLiveStateLabel(agent.state),
+    state: agent.state ?? null,
     elapsedLabel: formatLiveElapsed(Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms)),
     tokens: live?.tokens ?? null,
     lastAction: agent.last_action == null ? null : formatLastAction(agent.last_action),
@@ -248,6 +249,8 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
   const error = useWatchWallStore((s) => s.error);
   const subAgents = useWatchWallStore(selectActiveSubagentCount);
   const [inspected, setInspected] = useState<string | null>(null);
+  // The same tile opens and closes the inspector.
+  const toggleInspected = (id: string): void => { setInspected((open) => (open === id ? null : id)); };
   const now = useLiveClock(tiles.length > 0);
   useEffect(() => useWatchWallStore.getState().start(reader, stream), [reader, stream]);
   useSecondScreen(secondScreen, () => { onSecondScreenChange(false); });
@@ -308,7 +311,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
                   key={agent.running.invocation_id}
                   agent={agent}
                   now={now}
-                  onOpen={(): void => { setInspected(agent.running.invocation_id); }}
+                  onOpen={(): void => { toggleInspected(agent.running.invocation_id); }}
                 />
               ))}
             </div>
@@ -321,7 +324,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
                     {...part('row')}
                     type="button"
                     data-testid={`wall-row-${agent.running.invocation_id}`}
-                    onClick={(): void => { setInspected(agent.running.invocation_id); }}
+                    onClick={(): void => { toggleInspected(agent.running.invocation_id); }}
                     className="flex w-full items-center gap-3 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <IdenticonAvatar seed={agent.running.agent_id} name={agent.agent_name} size={16} />
@@ -337,10 +340,10 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
         </div>
       </div>
       {inspected !== null ? (
-        <div className="fixed inset-y-0 right-0 z-40 flex">
+        <DrawerLayer testId="watch-inspector-layer">
           <Suspense fallback={null}>
             <LazyInvocationInspectorDrawer
-              key={inspected}
+              key={inspected} autoFocus
               invocationId={inspected}
               loadInvocationDetail={props.loadInvocationDetail}
               apiBaseUrl={props.apiBaseUrl}
@@ -351,7 +354,7 @@ export function WatchWallPage(props: WatchWallPageProps): ReactElement {
               onClose={(): void => { setInspected(null); }}
             />
           </Suspense>
-        </div>
+        </DrawerLayer>
       ) : null}
     </div>
   );

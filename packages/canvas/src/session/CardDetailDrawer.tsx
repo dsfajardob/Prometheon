@@ -17,7 +17,7 @@ import type {
 import { buildSubRunTree, invocationTotal, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
-import { Button, DrawerShell, Icon, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Button, DrawerLayer, DrawerShell, Icon, IdenticonAvatar, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { buildConversationLabeler, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
@@ -351,7 +351,7 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
   const shots = (artifacts ?? []).filter((a) => a.type === 'image').map((a) => ({ artifact_id: a.id, name: a.name, mime: a.mime }));
   const runs = invocations.filter((run) => run.card_id === card.id).toSorted((a, b) => b.started_at_utc_ms - a.started_at_utc_ms);
   return (
-    <div className="fixed inset-y-0 right-0 z-40 flex">
+    <DrawerLayer>
       <DrawerShell title={card.title} subtitle={card.code} onClose={onClose} testId="card-detail-drawer" defaultWidth={560} minWidth={420} maxWidth={900} storageKey={CARD_DETAIL_DRAWER_KEY}>
         <Tabs value={tab} onValueChange={(next) => { const found = TABS.find((t) => t.id === next); if (found !== undefined) setTab(found.id); }} className="flex min-h-0 flex-1 flex-col gap-3">
           <TabsList ariaLabel={tr('cardDetail.about', { code: card.code })}>
@@ -375,6 +375,6 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
           <TabsContent value="invocations" testId="card-detail-panel-invocations"><InvocationsTab runs={runs} onInspect={onInspectInvocation} /></TabsContent>
         </Tabs>
       </DrawerShell>
-    </div>
+    </DrawerLayer>
   );
 }

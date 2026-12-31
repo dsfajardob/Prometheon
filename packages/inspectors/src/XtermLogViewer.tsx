@@ -22,6 +22,9 @@ export interface XtermLogViewerProps {
   readonly nodeId: NodeId;
   readonly logs: readonly LogLineEntry[];
   readonly testId?: string;
+  /** The words over the terminal, and whether it still grows; default "Live terminal", live. */
+  readonly title?: string | undefined;
+  readonly live?: boolean | undefined;
 }
 
 export type TerminalCursorStyle = 'block' | 'underline' | 'bar';
@@ -827,13 +830,13 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
             strokeWidth={1.75}
             strokeLinecap="round"
             strokeLinejoin="round"
-            className="h-3.5 w-3.5 text-status-running"
+            className={props.live === false ? 'h-3.5 w-3.5 text-muted-foreground' : 'h-3.5 w-3.5 text-status-running'}
           >
             <path d="M2.5 4.25L6.25 8L2.5 11.75" />
             <path d="M8.25 11.75H13.5" />
           </svg>
           <span className="text-xs font-medium text-foreground">
-            {t('xterm.live')}
+            {props.title ?? t('xterm.live')}
           </span>
         </div>
         <div className="flex items-center gap-1.5">
