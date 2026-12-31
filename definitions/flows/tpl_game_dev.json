@@ -86,7 +86,7 @@
       "parent_loop_id": "dev-loop",
       "position": {
         "x": 1260,
-        "y": 400
+        "y": 416
       },
       "overrides": {
         "main_prompt": "Check this card of the game {{project.name}} against its acceptance criteria: run the game's checks for code, and for art check that the files exist, open and fit the game's art direction. Start with the bare word approved or rejected on its own line, then give your evidence:\n\n{{brief}}\n\nThe maker's report:\n{{prompt}}"
@@ -179,7 +179,7 @@
       "parent_loop_id": "dev-loop",
       "position": {
         "x": 940,
-        "y": 340
+        "y": 356
       }
     },
     {
@@ -200,7 +200,7 @@
       "parent_loop_id": "dev-loop",
       "position": {
         "x": 940,
-        "y": 480
+        "y": 512
       }
     },
     {
@@ -221,7 +221,7 @@
       "parent_loop_id": "dev-loop",
       "position": {
         "x": 940,
-        "y": 620
+        "y": 668
       }
     },
     {
@@ -233,7 +233,7 @@
       "parent_loop_id": "dev-loop",
       "position": {
         "x": 940,
-        "y": 760
+        "y": 824
       }
     }
   ],

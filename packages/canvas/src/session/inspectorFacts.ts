@@ -1,7 +1,9 @@
-import type { InvocationRecord, Session, TurnId } from '@prometheon/contracts';
-import type { RunningInvocation } from '@prometheon/domain';
+import type { AgentProfile, HarnessOverview, InvocationRecord, Session, TurnId } from '@prometheon/contracts';
+import type { ConversationsListing, RunningInvocation } from '@prometheon/domain';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import type { InvocationContextView, InvocationTryView } from '@prometheon/inspectors';
+import { cliThatRan } from './cliThatRan';
+import { buildConversationLabeler } from './ConversationThreadsPanel';
 import { agentRunTotalsOf } from './graph/agentRunTotals';
 
 /** What the session knows about an inspected invocation: the step it ran in and its agent's words. */
@@ -22,6 +24,8 @@ export function inspectedInvocationFacts(
   invocationId: string,
   records: readonly InvocationRecord[],
   running: readonly RunningInvocation[],
+  agents: readonly AgentProfile[] = [],
+  harnesses: readonly HarnessOverview[] = [],
 ): InspectedInvocationFacts {
   const record = records.find((r) => r.id === invocationId);
   const live = record === undefined ? running.find((r) => r.invocationId === invocationId) : undefined;
@@ -36,6 +40,8 @@ export function inspectedInvocationFacts(
   const totals = turnId === null || agentId === null ? null : agentRunTotalsOf(records, turnId, new Set([agentId]));
   const triesAreAll = tries.length >= 2 && totals !== null && !tries.some((item) => item.outcome === 'running')
     && totals.invocationIds.length === tries.length && tries.every((item) => totals.invocationIds.includes(item.invocationId));
+  // A CLI agent ("Claude Code") the launch sent to another CLI goes by the CLI that ran (#37).
+  const ranOn = cliThatRan(session, record?.node_id ?? live?.nodeId ?? null, agentId, agents, harnesses);
   return {
     turnId,
     turnInSession: turn !== undefined,
@@ -44,6 +50,7 @@ export function inspectedInvocationFacts(
       role: exec?.agent_role ?? null,
       modelLabel: exec?.model_label ?? null,
       agentName: exec?.agent_name ?? null,
+      ...(ranOn?.agentIsTheCli === true ? { cliName: ranOn.name } : {}),
       tries,
       stepTotals: triesAreAll && totals !== null && totals.durationMs > 0
         ? { durationMs: totals.durationMs, tokens: totals.inputTokens + totals.outputTokens }
@@ -91,6 +98,19 @@ export function agentTries(
       && same({ turn: r.turnId, agent: r.agentId, node: r.nodeId, card: r.cardId }))
     .map((r): InvocationTryView => ({ invocationId: r.invocationId, outcome: 'running', durationMs: null, tokens: null }));
   return [...ended, ...going];
+}
+
+/** Whose question each consultation answered: the recipient of the answer that run wrote, by its id. Pure. */
+export function consultAskers(listing: ConversationsListing | null, session: Pick<Session, 'turns'>): ReadonlyMap<string, string> {
+  const askers = new Map<string, string>();
+  if (listing === null) return askers;
+  const labelFor = buildConversationLabeler(session.turns.flatMap((t) => t.agents));
+  const conversations = new Map(listing.conversations.map((c) => [c.id, c]));
+  for (const message of listing.messages) {
+    const conversation = conversations.get(message.conversation_id);
+    if (message.kind === 'answer' && message.invocation_id != null && conversation !== undefined) askers.set(message.invocation_id, labelFor(conversation, message.recipient));
+  }
+  return askers;
 }
 
 /**

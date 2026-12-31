@@ -76,6 +76,17 @@ describe('A failed session explains itself (1440x900)', () => {
     expect(container.innerHTML).not.toMatch(FORBIDDEN_CLASSES);
   });
 
+  it('the banner\'s Details close when another view of the session opens', () => {
+    const { rerender } = render(<SessionFailureBanner session={pepito()} view="summary" onOpenStep={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('session-failure-banner-details-toggle'));
+    expect(screen.getByTestId('session-failure-banner-details')).toBeTruthy();
+    rerender(<SessionFailureBanner session={pepito()} view="summary" onOpenStep={vi.fn()} />);
+    expect(screen.getByTestId('session-failure-banner-details')).toBeTruthy();
+    rerender(<SessionFailureBanner session={pepito()} view="turn" onOpenStep={vi.fn()} />);
+    expect(screen.queryByTestId('session-failure-banner-details')).toBeNull();
+    expect(screen.getByTestId('session-failure-banner-details-toggle').getAttribute('aria-pressed')).toBe('false');
+  });
+
   it('a session with no failed step shows no banner', () => {
     const fine = makeSession({ id: 'ses_ok', turns: [makeTurn({ id: 'trn_ok', status: 'Done' })] });
     render(<SessionFailureBanner session={fine} onOpenStep={vi.fn()} />);

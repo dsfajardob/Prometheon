@@ -415,6 +415,77 @@ fn every_token_and_every_part_of_the_sentinel_reaches_the_stylesheet() -> TestRe
 }
 
 #[test]
+fn a_solid_background_clears_a_gradient_or_picture_an_earlier_block_drew() -> TestResult {
+    // N2: a hover or variant fill only set `background-color`, so the base key gradient showed
+    // through it (faceplate drew flat gradients to get around it; those still win).
+    let fx = Fx::new()?;
+    let gradient = json!({ "kind": "linear", "angle": 180, "stops": [
+        { "color": "{color.secondary}", "at": 0 }, { "color": "{color.muted}", "at": 100 }
+    ] });
+    let flat = json!({ "kind": "linear", "angle": 180, "stops": [
+        { "color": "{color.accent}", "at": 0 }, { "color": "{color.accent}", "at": 100 }
+    ] });
+    let files = with_json(hostile("_valid.json")?, MANIFEST, |m| {
+        m["id"] = json!("solid_over_gradient");
+        m["touches"] = json!(["tokens", "parts"]);
+    })?;
+    let files = with_json(files, "theme.json", |t| {
+        *t = json!({
+            "tokens": { "shared": { "radius": { "md": 6 } } },
+            "parts": {
+                "button": {
+                    "base": { "background": gradient },
+                    "hover": { "background": "{color.accent}" },
+                    "pressed": { "background": flat },
+                    "variant": { "ghost": { "base": { "background": "transparent" } } }
+                },
+                "card": {
+                    "base": { "background": "{color.card}" },
+                    "hover": { "background": "{color.muted}" }
+                }
+            }
+        });
+    })?;
+    let compiled = fx.compile(&files, CompileScope::Root)?;
+    assert!(compiled.skipped.is_empty(), "{:?}", compiled.skipped);
+    let css = compiled.pack.stylesheet;
+    let root = ":root[data-theme-pack=\"solid_over_gradient\"]";
+    let button = format!("{root} [data-part=\"button\"]");
+    let base = rule(&css, &format!("{button}{GUARD}"))?;
+    assert!(base.contains("background-image: linear-gradient("));
+    let hover = rule(
+        &css,
+        &format!("{button}:where([data-state~=\"hover\"], :hover){GUARD}"),
+    )?;
+    assert!(hover.contains("background-color: ") && has(hover, "background-image", "none"));
+    let ghost = rule(
+        &css,
+        &format!("{button}:where([data-variant=\"ghost\"]){GUARD}"),
+    )?;
+    assert!(
+        ghost.contains("background-color: ") && has(ghost, "background-image", "none"),
+        "{ghost}"
+    );
+    // A gradient over a gradient keeps writing its own image.
+    let pressed = css
+        .split("\n}")
+        .find(|r| r.contains(&format!("{button}:where([data-state~=\"pressed\"]")))
+        .ok_or("no pressed rule")?;
+    assert!(
+        pressed.contains("background-image: linear-gradient(")
+            && !has(pressed, "background-image", "none")
+    );
+    // With no image below, a solid fill writes only its color.
+    let card = format!("{root} [data-part=\"card\"]");
+    let card_hover = rule(
+        &css,
+        &format!("{card}:where([data-state~=\"hover\"], :hover){GUARD}"),
+    )?;
+    assert!(card_hover.contains("background-color: ") && !card_hover.contains("background-image"));
+    Ok(())
+}
+
+#[test]
 fn part_rules_follow_the_contract_order_and_hold_display_sizes_to_the_part() -> TestResult {
     let fx = Fx::new()?;
     let css = fx

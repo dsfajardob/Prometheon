@@ -36,16 +36,18 @@ export interface SessionFailureBannerProps {
   readonly onOpenStep: (turnId: string) => void;
   /** Opens the log of the run and node that failed; absent where no log can be opened. */
   readonly onOpenLog?: ((runId: string, nodeId: string) => void) | undefined;
+  /** The session's open view: its "Details" start closed in each view, so the banner stays short. */
+  readonly view?: string | undefined;
 }
 
 /**
  * Right under the session header, for as long as a step of the session is failed: what failed,
  * why it usually happens, what to do next and the main actions (Retry step, Open the log, Open
- * the step), the raw words behind "Details". The first failed step in step order speaks for the
- * session; the others say so on the turn line.
+ * the step), the raw words behind "Details", which close when another view opens. The first
+ * failed step in step order speaks for the session; the others say so on the turn line.
  */
 export function SessionFailureBanner(props: SessionFailureBannerProps): ReactElement | null {
-  const { session, onOpenStep, onOpenLog } = props;
+  const { session, onOpenStep, onOpenLog, view } = props;
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [retryError, setRetryError] = useState<string | null>(null);
@@ -72,6 +74,7 @@ export function SessionFailureBanner(props: SessionFailureBannerProps): ReactEle
   return (
     <div className="mx-4 mt-1 flex flex-col gap-1">
       <FailureNotice
+        key={view ?? ''}
         failure={failure}
         heading={t('failure.stepFailed', { step: turn.title })}
         testId="session-failure-banner"

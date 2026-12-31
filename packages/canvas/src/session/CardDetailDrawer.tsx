@@ -15,7 +15,7 @@ import type {
   TestRunReport,
 } from '@prometheon/contracts';
 import { buildSubRunTree, invocationTotal, useSessionStore } from '@prometheon/domain';
-import type { ArtifactsApiClient, ConversationsListing, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
+import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
 import { Button, DrawerLayer, DrawerShell, Icon, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
@@ -23,7 +23,7 @@ import { buildConversationLabeler, conversationAgentOf, groupConversationThreads
 import { AgentFace } from './talk/AgentFace';
 import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
 import { ScreenshotGallery } from './ScreenshotGallery';
-import { consultRunWords } from './inspectorFacts';
+import { consultAskers, consultRunWords } from './inspectorFacts';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 
 export { CardDetailContext } from './cardDetailContext';
@@ -317,19 +317,6 @@ function ConversationTab(props: { readonly session: Session; readonly card: Sess
       })))}
     </ol>
   );
-}
-
-/** Whose question each consultation answered: the recipient of the answer that run wrote, by its id. */
-function consultAskers(listing: ConversationsListing | null, session: Session): ReadonlyMap<string, string> {
-  const askers = new Map<string, string>();
-  if (listing === null) return askers;
-  const labelFor = buildConversationLabeler(session.turns.flatMap((t) => t.agents));
-  const conversations = new Map(listing.conversations.map((c) => [c.id, c]));
-  for (const message of listing.messages) {
-    const conversation = conversations.get(message.conversation_id);
-    if (message.kind === 'answer' && message.invocation_id != null && conversation !== undefined) askers.set(message.invocation_id, labelFor(conversation, message.recipient));
-  }
-  return askers;
 }
 
 function InvocationsTab(props: { readonly session: Session; readonly card: SessionCard; readonly runs: readonly InvocationRecord[]; readonly onInspect: (id: string) => void }): ReactElement {

@@ -10,7 +10,7 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { AppSettingsState, NotificationPort } from '@prometheon/domain';
-import { Button, Protected, part, useBottomClearance, useI18n } from '@prometheon/ui';
+import { Button, Protected, part, useI18n } from '@prometheon/ui';
 
 /** How long a session must have run, seen from this page, before the question is asked. */
 export const NOTIFICATION_PROMPT_DELAY_MS = 60_000;
@@ -38,8 +38,9 @@ function rememberAnswer(): void {
 /**
  * Asks once whether to turn desktop notifications on: only after a session has been running for
  * over a minute while this page is open, while they are off, the browser has not been asked
- * and no earlier answer is remembered. A small bar over the bottom-right corner: the page never
- * moves under it, it takes no focus and it sits below dialogs (they cover it).
+ * and no earlier answer is remembered. One line above the page, with the app's other strips: it
+ * covers nothing (over a corner it hid the end of the Turn view's agent rows), takes no focus,
+ * and dialogs cover it.
  */
 export function NotificationPrompt(props: NotificationPromptProps): ReactElement {
   const { settingsClient, port } = props;
@@ -65,8 +66,6 @@ export function NotificationPrompt(props: NotificationPromptProps): ReactElement
   }, [running, due]);
 
   const { t } = useI18n();
-  // Above the dock: at the window's corner it would sit on the dock's Quick create button.
-  const bottom = useBottomClearance();
   const shown = due && !answered && !enabled && notifier.permission() === 'default' && !askedBefore();
   const answer = (): void => { rememberAnswer(); setAnswered(true); };
   const notNow = answer;
@@ -85,17 +84,17 @@ export function NotificationPrompt(props: NotificationPromptProps): ReactElement
   return (
     // Always mounted, so a screen reader announces the question politely when it appears.
     <Protected level="guarded">
-    <div role="status" className="pointer-events-none fixed right-4 bottom-4 z-40" style={{ bottom }} data-testid="notification-prompt-region">
+    <div role="status" className="shrink-0" data-testid="notification-prompt-region">
       {shown ? (
         <div
-          {...part('popover', { state: 'open' })}
-          className="pointer-events-auto flex items-center gap-3 rounded-lg border border-border bg-popover py-2 pr-2 pl-3.5 text-sm text-popover-foreground shadow-pop"
+          {...part('alert', { tone: 'neutral' })}
+          className="flex items-center gap-3 border-b border-border bg-muted py-1 pr-2 pl-4 text-xs text-foreground"
           data-testid="notification-prompt" onKeyDown={onKeyDown}
         >
           <span>{t('notificationPrompt.ask')}</span>
-          <div className="flex items-center gap-1">
-            <Button variant="secondary" size="sm" testId="notification-prompt-turn-on" onClick={(): void => { void turnOn(); }}>{t('notificationPrompt.turnOn')}</Button>
-            <Button variant="ghost" size="sm" testId="notification-prompt-not-now" onClick={notNow}>{t('notificationPrompt.notNow')}</Button>
+          <div className="ml-auto flex items-center gap-1">
+            <Button variant="secondary" size="xs" testId="notification-prompt-turn-on" onClick={(): void => { void turnOn(); }}>{t('notificationPrompt.turnOn')}</Button>
+            <Button variant="ghost" size="xs" testId="notification-prompt-not-now" onClick={notNow}>{t('notificationPrompt.notNow')}</Button>
           </div>
         </div>
       ) : null}

@@ -18,7 +18,6 @@ import {
 } from '@prometheon/domain';
 import { getThemeRuntime, subscribeThemeRuntime } from '@prometheon/ui';
 import { FlowWorkbench } from './FlowWorkbench';
-import { NotificationPrompt } from './NotificationPrompt';
 import { resolveApiBaseUrl } from './origin';
 import { ConversationsClientContext } from './session/ConversationThreadsPanel';
 import { startApplyingSettings } from './settings/applySettings';
@@ -71,7 +70,6 @@ createRoot(rootElement).render(
           enableFirstRunWizard
         />
       </ConversationsClientContext>
-      <NotificationPrompt settingsClient={workerClient} />
     </ThemePackProvider>
   </StrictMode>,
 );

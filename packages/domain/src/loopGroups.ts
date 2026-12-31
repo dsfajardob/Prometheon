@@ -27,7 +27,9 @@ export const LOOP_PACKAGE_PADDING_BOTTOM: number = 44;
 export const LOOP_PACKAGE_MIN_WIDTH: number = 380;
 export const LOOP_PACKAGE_MIN_HEIGHT: number = 176;
 export const ESTIMATED_NODE_CARD_WIDTH: number = 212;
-export const ESTIMATED_NODE_CARD_HEIGHT: number = 96;
+/** An agent card at its tallest in the editor: with a footer (input chips, or selected) it
+ * measures 117-118 px in every look, so a step frame keeps its "Out:" line clear of it. */
+export const ESTIMATED_NODE_CARD_HEIGHT: number = 120;
 
 const LOOP_PACKAGE_HEADER_GAP = 20;
 

@@ -285,6 +285,11 @@ export interface InvocationContextView {
   readonly modelLabel?: string | null | undefined;
   /** The agent's name, while there is no record and the live picture has none. */
   readonly agentName?: string | null | undefined;
+  /**
+   * The CLI the run went to, when the agent is a CLI itself ("Claude Code") and the launch sent it
+   * to another ("Codex"): the title names the CLI that ran.
+   */
+  readonly cliName?: string | null | undefined;
   /** The agent's runs of this work in the step, oldest first: listed as tries when there are two or more. */
   readonly tries?: readonly InvocationTryView[] | undefined;
   /** What the step shows for the agent (its card's figures), when they count exactly these tries. */
@@ -499,7 +504,7 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   const tokensReported = detail !== null && ((detail.usage?.length ?? 0) > 0 || detail.input_tokens + detail.output_tokens > 0);
   const askedRun = detail !== null && !detail.succeeded && asked === true;
   const snap = detail?.agent_definition_snapshot ?? null, names = detail?.session_agent_names;
-  const agentName = detail === null ? (liveActivity?.agentName ?? context?.agentName ?? t('invocation.untitled')) : (snap?.name ?? resolveName(detail.agent_id, names));
+  const agentName = context?.cliName ?? (detail === null ? (liveActivity?.agentName ?? context?.agentName ?? t('invocation.untitled')) : (snap?.name ?? resolveName(detail.agent_id, names)));
   const liveCard = detail === null ? (liveActivity?.cardCode ?? null) : null;
   const promptParts = detail === null ? [] : resolvePromptParts(detail);
   const toolCalls = detail?.tool_calls ?? [], messages = detail?.consultation_messages ?? [];

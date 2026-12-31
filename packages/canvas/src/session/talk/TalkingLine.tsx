@@ -48,7 +48,8 @@ function firstWords(text: string | undefined): string {
 /**
  * One line on a Graph agent row that says who this agent talks with: while a consult runs, an
  * accent chip with the peer's face, "asks Reviewer" and the first words of the question, its dot
- * pulsing; after it, a quiet line ("Reviewer · 2 questions") whose title holds the last answer.
+ * pulsing; after it, a quiet line ("Reviewer · 2 questions") in the row's own ink at 70%, whose
+ * title holds the last answer.
  * An agent that never talked draws nothing. A click opens the step's Talk, and never reaches the
  * card under it.
  */
@@ -90,7 +91,8 @@ export function TalkingLine(props: TalkingLineProps): ReactElement | null {
       className={cn(
         'inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 self-start rounded-full text-4xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
         live === undefined
-          ? 'px-0.5 text-muted-foreground hover:text-foreground'
+          // The row's own ink, softer: a theme that fills a selected row keeps it readable.
+          ? 'px-0.5 text-current/70 hover:text-current'
           : 'bg-status-accent/14 px-1.5 py-px font-medium text-status-accent hover:bg-status-accent/22',
       )}
     >

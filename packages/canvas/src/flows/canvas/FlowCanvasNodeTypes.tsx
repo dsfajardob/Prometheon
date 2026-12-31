@@ -5,6 +5,7 @@ import type { FlowTurnDef, OutputKind } from '@prometheon/contracts';
 import {
   LOOP_PACKAGE_MIN_HEIGHT,
   LOOP_PACKAGE_MIN_WIDTH,
+  TURN_GROUP_PAD_TOP,
   formatFlowStepOutputBadge,
   isAutoGate,
   isFlowNodeDisabled,
@@ -527,6 +528,7 @@ const PrometheonTurnGroupNode: ComponentType<
         tone={layout.tone}
         width={layout.width}
         height={layout.height}
+        bodyTop={TURN_GROUP_PAD_TOP}
         memberCount={layout.memberNodeIds.length}
         conversationBadgeLabel={conversationBadgeLabel}
         outputSlot={outputSlot}
