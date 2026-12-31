@@ -1355,8 +1355,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         })}
       </nav>
 
-      {/* Active View Panel; from 1280px the chat and the drawers sit beside it, below it they overlay its right edge. */}
-      <div className="relative flex min-h-0 min-w-0 flex-1">
+      {/* Active View Panel; from 1280px the chat and the drawers sit beside it, below it they overlay its right edge.
+          It never gets shorter than a view needs to be usable (the Graph's least canvas with its bar):
+          under a tall header and a failure banner the page scrolls instead (#34). */}
+      <div className="relative flex min-h-[22.5rem] min-w-0 flex-1">
       <AnswerContext value={answerContext}>
       <div data-testid="session-view-region" className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-h-0 min-w-0 flex-1 overflow-y-auto'}>
         {deferredActiveView === undefined || diffExpanded ? null : (

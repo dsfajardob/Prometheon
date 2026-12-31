@@ -1993,11 +1993,14 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
     view.unmount();
   });
 
-  it('fits the canvas into the room its scroll area leaves, between its least and largest heights', () => {
+  it('fits the canvas into the room its scroll area leaves above the step panel, between its least and largest heights', () => {
     expect(fittedCanvasHeight(0, 0)).toBeNull();
     expect(fittedCanvasHeight(607, 48)).toBe(535);
-    // A tall banner above: the Graph keeps a usable height, and the area scrolls to the rest.
+    // The step panel opens below (#40): the canvas makes room for it, so both are in view.
+    expect(fittedCanvasHeight(700, 48, 12 + 180 + 24)).toBe(436);
+    // A tall banner above (#34): the Graph keeps a usable height, and the area scrolls to the rest.
     expect(fittedCanvasHeight(607, 520)).toBe(GRAPH_CANVAS_MIN_HEIGHT);
+    expect(fittedCanvasHeight(583, 48, 12 + 226 + 24)).toBe(GRAPH_CANVAS_MIN_HEIGHT);
     expect(fittedCanvasHeight(1400, 40)).toBe(GRAPH_CANVAS_MAX_HEIGHT);
   });
 });

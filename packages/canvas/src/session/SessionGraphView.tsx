@@ -85,7 +85,9 @@ import {
   Position,
   ReactFlow,
   ReactFlowProvider,
+  useNodesInitialized,
   useReactFlow,
+  useStore,
 } from '@xyflow/react';
 import type {
   Edge,
@@ -2351,22 +2353,41 @@ export function buildSessionGraphTopology(params: {
   return { nodes, edges: styledEdges };
 }
 
-/** The Graph's least and largest heights; between them it takes the room its scroll area leaves under what sits above it. */
-export const GRAPH_CANVAS_MIN_HEIGHT = 200;
+/**
+ * The Graph's least and largest heights; between them it takes the room its scroll area leaves
+ * between what sits above it and the step panel below. The least still shows a step card with its
+ * title, agents and Inspect (#34); under it the area scrolls, and the session page keeps the area
+ * tall enough for it (`SessionWorkspace`).
+ */
+export const GRAPH_CANVAS_MIN_HEIGHT = 280;
 export const GRAPH_CANVAS_MAX_HEIGHT = 760;
 /** The Graph view's own bottom padding (`pb-6`): the canvas ends where the area's content does. */
 const GRAPH_CANVAS_BOTTOM_GAP = 24;
-/** A change of room smaller than this keeps the view where the person left it. */
-const GRAPH_REFIT_STEP = 24;
+/** A change of room, or of the cards' extent, smaller than this keeps the view where it is. */
+const GRAPH_REFIT_STEP = 4;
 
 /**
  * The canvas height for a scroll area `areaHeight` tall whose content puts the canvas `canvasTop`
- * from its top: the room left under it, kept between the least and largest heights. `null` before
- * anything is laid out.
+ * from its top and holds `below` under it (the step panel, the gaps and the view's padding): the
+ * room left between them, kept between the least and largest heights. `null` before anything is
+ * laid out.
  */
-export function fittedCanvasHeight(areaHeight: number, canvasTop: number): number | null {
-  if (!Number.isFinite(areaHeight) || !Number.isFinite(canvasTop) || areaHeight <= 0) return null;
-  return Math.round(Math.min(GRAPH_CANVAS_MAX_HEIGHT, Math.max(GRAPH_CANVAS_MIN_HEIGHT, areaHeight - canvasTop - GRAPH_CANVAS_BOTTOM_GAP)));
+export function fittedCanvasHeight(areaHeight: number, canvasTop: number, below: number = GRAPH_CANVAS_BOTTOM_GAP): number | null {
+  if (!Number.isFinite(areaHeight) || !Number.isFinite(canvasTop) || !Number.isFinite(below) || areaHeight <= 0) return null;
+  return Math.round(Math.min(GRAPH_CANVAS_MAX_HEIGHT, Math.max(GRAPH_CANVAS_MIN_HEIGHT, areaHeight - canvasTop - Math.max(GRAPH_CANVAS_BOTTOM_GAP, below))));
+}
+
+const selectFlowHeight = (state: { readonly height: number }): number => state.height;
+
+/** How far right and down the measured cards reach (graph units): a fit is due again when it changes. */
+function contentExtent(nodes: readonly SessionGraphFlowNode[]): { readonly right: number; readonly bottom: number } {
+  let right = 0, bottom = 0;
+  for (const node of nodes) {
+    if (node.measured?.width === undefined || node.measured.height === undefined) continue;
+    right = Math.max(right, node.position.x + node.measured.width);
+    bottom = Math.max(bottom, node.position.y + node.measured.height);
+  }
+  return { right, bottom };
 }
 
 function scrollAreaOf(el: HTMLElement): HTMLElement | null {
@@ -2378,10 +2399,11 @@ function scrollAreaOf(el: HTMLElement): HTMLElement | null {
 }
 
 /**
- * The canvas height that keeps the Graph inside the room its scroll area leaves: a look whose
- * header art and a failure banner take height above it would otherwise leave the cards below the
- * fold, where a wheel over the canvas zooms instead of scrolling. Measured again when the area or
- * what it holds changes size; `null` until measured.
+ * The canvas height that keeps the Graph and the step panel under it inside the room its scroll
+ * area leaves: a look whose header art and a failure banner take height above it would otherwise
+ * leave the cards below the fold, where a wheel over the canvas zooms instead of scrolling (#34,
+ * #40). Measured again when the area or what it holds changes size (the step panel opens, closes
+ * or fills); `null` until measured.
  */
 function useFittedCanvasHeight(canvas: RefObject<HTMLDivElement | null>): number | null {
   const [height, setHeight] = useState<number | null>(null);
@@ -2389,9 +2411,13 @@ function useFittedCanvasHeight(canvas: RefObject<HTMLDivElement | null>): number
     const el = canvas.current;
     if (el === null) return undefined;
     const area = scrollAreaOf(el);
+    const view = el.parentElement;
     const measure = (): void => {
       const contentTop = area === null ? -window.scrollY : area.getBoundingClientRect().top - area.scrollTop;
-      const next = fittedCanvasHeight(area === null ? window.innerHeight : area.clientHeight, el.getBoundingClientRect().top - contentTop);
+      const rect = el.getBoundingClientRect();
+      // What the Graph view holds under the canvas: its gap, the step panel and its own padding.
+      const below = view === null ? GRAPH_CANVAS_BOTTOM_GAP : view.getBoundingClientRect().bottom - rect.bottom;
+      const next = fittedCanvasHeight(area === null ? window.innerHeight : area.clientHeight, rect.top - contentTop, below);
       setHeight((prev) => (prev === next ? prev : next));
     };
     measure();
@@ -2399,6 +2425,7 @@ function useFittedCanvasHeight(canvas: RefObject<HTMLDivElement | null>): number
     if (observer !== null) {
       observer.observe(area ?? document.documentElement);
       for (const child of Array.from(area?.children ?? [])) observer.observe(child);
+      if (view !== null) observer.observe(view);
     }
     window.addEventListener('resize', measure);
     return (): void => {
@@ -2440,6 +2467,16 @@ function SessionGraphCanvasInner(props: {
   const reactFlow = useReactFlow<SessionGraphFlowNode>();
 
   const [zoomPercent, setZoomPercent] = useState<number>(100);
+  // Whether the view is still the one the Graph chose (everything fitted): a change of room fits it
+  // again. Panning or zooming by hand, or focusing a step or a round, keeps the person's view;
+  // Fit, Tidy and "All turns" hand it back. Per session.
+  const autoView = useRef<{ readonly sessionId: SessionId; readonly fitted: boolean }>({ sessionId, fitted: true });
+  const keepPersonsView = useCallback((): void => { autoView.current = { sessionId, fitted: false }; }, [sessionId]);
+  const fitEverything = useCallback((animate: boolean): void => {
+    autoView.current = { sessionId, fitted: true };
+    if (typeof reactFlow.fitView !== 'function') return;
+    void reactFlow.fitView(animate ? { ...GRAPH_FIT_VIEW_OPTIONS, duration: motionDuration(240) } : GRAPH_FIT_VIEW_OPTIONS);
+  }, [reactFlow, sessionId]);
   // The turned cards, per session: a card stays turned while live frames rebuild its node.
   const [turnedState, setTurnedState] = useState<{ readonly sessionId: SessionId; readonly ids: ReadonlySet<TurnId> }>(() => ({ sessionId, ids: new Set() }));
   const turnedCards = useMemo<TurnedCards>(() => ({
@@ -2532,6 +2569,12 @@ function SessionGraphCanvasInner(props: {
     [],
   );
 
+  // A pan or zoom by hand (a gesture brings its event; the Graph's own fits bring none).
+  const handleMoveStart = useCallback(
+    (event: MouseEvent | TouchEvent | null): void => { if (event !== null) keepPersonsView(); },
+    [keepPersonsView],
+  );
+
   const activeFollowTurn = useMemo<SessionTurn | null>(
     () =>
       turns.find(
@@ -2562,14 +2605,10 @@ function SessionGraphCanvasInner(props: {
     }
     switch (focusTarget.kind) {
       case 'all':
-        void reactFlow.fitView({
-          padding: GRAPH_FIT_PADDING,
-          minZoom: GRAPH_FIT_MIN_ZOOM,
-          maxZoom: GRAPH_FIT_MAX_ZOOM,
-          duration: motionDuration(240),
-        });
+        fitEverything(true);
         return;
       case 'turn':
+        keepPersonsView();
         void reactFlow.fitView({
           nodes: [{ id: `graph-turn-${focusTarget.turnId}` }],
           padding: 0.25,
@@ -2583,6 +2622,7 @@ function SessionGraphCanvasInner(props: {
           .filter((t) => t.round === focusTarget.round)
           .map((t) => ({ id: `graph-turn-${t.id}` }));
         if (matchingNodes.length > 0) {
+          keepPersonsView();
           void reactFlow.fitView({
             nodes: matchingNodes,
             padding: 0.25,
@@ -2598,33 +2638,38 @@ function SessionGraphCanvasInner(props: {
         throw new Error(`Unhandled focus target: ${String(unreachable)}`);
       }
     }
-  }, [focusTarget, turns, reactFlow]);
+  }, [focusTarget, turns, reactFlow, fitEverything, keepPersonsView]);
 
   const handleResetLayout = useCallback(() => {
     setCustomPositionsState({ sessionId, map: EMPTY_NODE_POSITIONS });
-    if (typeof reactFlow.fitView === 'function') {
-      void reactFlow.fitView({
-        padding: GRAPH_FIT_PADDING,
-        minZoom: GRAPH_FIT_MIN_ZOOM,
-        maxZoom: GRAPH_FIT_MAX_ZOOM,
-        duration: motionDuration(240),
-      });
-    }
-  }, [reactFlow, sessionId]);
+    fitEverything(true);
+  }, [fitEverything, sessionId]);
 
   const { t } = useI18n();
   const activeConsultEdgeIds = topology.edges.filter((e) => e.id.startsWith('talk-') && e.animated === true).map((e) => e.id).join(',');
   const canvasRef = useRef<HTMLDivElement>(null);
   const fittedHeight = useFittedCanvasHeight(canvasRef);
-  const lastFittedHeight = useRef<number | null>(null);
-  // When the room changes (a banner comes or goes) the cards are fitted again into what is left.
+  const nodesInitialized = useNodesInitialized();
+  // The canvas height as the graph measured it: a fit reads that one.
+  const flowHeight = useStore(selectFlowHeight);
+  const content = useMemo(() => contentExtent(nodes), [nodes]);
+  const fittedFor = useRef<{ readonly sessionId: SessionId; readonly height: number; readonly width: number; readonly bottom: number } | null>(null);
+  // Once the cards are measured, and whenever the room changes (a banner comes or goes, the step
+  // panel opens or closes below) or the cards grow (their runs and talk arrive), the view is fitted
+  // again into the canvas as it is now (#40): the followed step while following, everything while
+  // the view is still the Graph's own.
   useEffect(() => {
-    if (fittedHeight === null) return;
-    const last = lastFittedHeight.current;
-    lastFittedHeight.current = fittedHeight;
-    if (last === null || Math.abs(last - fittedHeight) < GRAPH_REFIT_STEP || typeof reactFlow.fitView !== 'function') return;
-    void reactFlow.fitView(GRAPH_FIT_VIEW_OPTIONS);
-  }, [fittedHeight, reactFlow]);
+    if (flowHeight <= 0 || !nodesInitialized || typeof reactFlow.fitView !== 'function') return;
+    const last = fittedFor.current;
+    if (last !== null && last.sessionId === sessionId && Math.abs(last.height - flowHeight) < GRAPH_REFIT_STEP
+      && Math.abs(last.width - content.right) < GRAPH_REFIT_STEP && Math.abs(last.bottom - content.bottom) < GRAPH_REFIT_STEP) return;
+    fittedFor.current = { sessionId, height: flowHeight, width: content.right, bottom: content.bottom };
+    if (followActive && activeFollowTurn !== null) {
+      void reactFlow.fitView({ nodes: [{ id: `graph-turn-${activeFollowTurn.id}` }], padding: 0.35 });
+    } else if (autoView.current.sessionId !== sessionId || autoView.current.fitted) {
+      void reactFlow.fitView(GRAPH_FIT_VIEW_OPTIONS);
+    }
+  }, [flowHeight, content, nodesInitialized, reactFlow, sessionId, followActive, activeFollowTurn]);
 
   const canvasBgClass =
     graphSkin.backgroundMeta.pattern === 'transparent' ? 'bg-transparent' : 'bg-canvas';
@@ -2673,16 +2718,7 @@ function SessionGraphCanvasInner(props: {
           {...part('button', { variant: 'ghost', size: 'xs' })}
           data-testid="session-graph-fit"
           title={t('graph.fitTitle')}
-          onClick={() => {
-            if (typeof reactFlow.fitView === 'function') {
-              void reactFlow.fitView({
-                padding: GRAPH_FIT_PADDING,
-                minZoom: GRAPH_FIT_MIN_ZOOM,
-                maxZoom: GRAPH_FIT_MAX_ZOOM,
-                duration: motionDuration(240),
-              });
-            }
-          }}
+          onClick={() => { fitEverything(true); }}
           className={HUD_BUTTON_CLASS}
         >
           <Icon name="maximize-2" className="size-3" />
@@ -2696,6 +2732,7 @@ function SessionGraphCanvasInner(props: {
           aria-label={t('graph.zoomOut')}
           title={t('graph.zoomOut')}
           onClick={() => {
+            keepPersonsView();
             if (typeof reactFlow.zoomOut === 'function') {
               void reactFlow.zoomOut({ duration: motionDuration(160) });
             }
@@ -2711,6 +2748,7 @@ function SessionGraphCanvasInner(props: {
           aria-label={t('graph.zoomReset')}
           title={t('graph.zoomReset')}
           onClick={() => {
+            keepPersonsView();
             if (typeof reactFlow.zoomTo === 'function') {
               void reactFlow.zoomTo(1, { duration: motionDuration(180) });
             }
@@ -2727,6 +2765,7 @@ function SessionGraphCanvasInner(props: {
           aria-label={t('graph.zoomIn')}
           title={t('graph.zoomIn')}
           onClick={() => {
+            keepPersonsView();
             if (typeof reactFlow.zoomIn === 'function') {
               void reactFlow.zoomIn({ duration: motionDuration(160) });
             }
@@ -2797,6 +2836,7 @@ function SessionGraphCanvasInner(props: {
           data-port-shape={graphSkin.ports.shape}
           onNodesChange={handleNodesChange}
           onMove={handleViewportMove}
+          onMoveStart={handleMoveStart}
           onEdgeClick={(_event, edge) => { onEdgeClick?.(edge.id); }}
           zoomOnDoubleClick={false}
           nodesDraggable
