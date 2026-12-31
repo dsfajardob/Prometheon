@@ -497,6 +497,7 @@ export const en = {
   'harnessScreen.severalAgents.codex': 'Codex starts sub-agents when the task asks in words, for example "spawn one agent per point and sum up each". A session shows each one with its own tokens.',
   'harnessScreen.severalAgents.openCode': 'OpenCode runs its sub-agents, such as explore and general, in the background when the task names one, for example "use the explore sub-agent to map the tests". A session reads each one after the run ends.',
   'harnessScreen.severalAgents.pi': 'Pi has no sub-agents of its own.',
+  'harnessScreen.severalAgents.none': '{cli} cannot be asked to use several agents yet.',
   'harnessScreen.severalAgents.quotaHeavy': 'This uses quota faster.',
   'harnessScreen.severalAgents.withSwitch': 'With Multi-agent on, each task also says: "{line}"',
   'harnessScreen.showRaw': 'Show raw output',

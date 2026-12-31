@@ -553,17 +553,18 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     expect(several).toContain('This uses quota faster.');
     expect(screen.queryByTestId('harness-in-terminal')).toBeNull();
 
-    // A CLI this page knows nothing about, with nothing served: no line, and nothing answers here.
+    // A CLI this page has no sentence for, with no way served (Hermes): it says it has none, and nothing answers here.
     const unknown: HarnessOverview = {
       ...makeDefaultOverview(),
       descriptor: {
         ...makeDefaultOverview().descriptor,
         harness_id: 'Hermes',
+        display_name: 'Hermes',
         commands: [{ command: '/status', label: 'Status', description: 'Session status', cli_args_preview: '/status', args: null, output_parser: null }],
       },
     };
     rerender(<HarnessScreenShell overview={unknown} plugin={defaultHarnessScreenPlugin} runCommand={runCommand} />);
-    expect(screen.queryByTestId('harness-several-agents')).toBeNull();
+    expect(screen.getByTestId('harness-several-agents').textContent).toBe('Several agents at once Hermes cannot be asked to use several agents yet.');
     expect(screen.getByTestId('harness-answers-none').textContent).toBe("None of this CLI's commands runs without its own terminal.");
   });
 
