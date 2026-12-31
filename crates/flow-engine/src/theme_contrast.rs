@@ -1484,7 +1484,10 @@ mod tests {
         let theme_map = quiet.as_object().cloned().ok_or("theme")?;
         let light = ModeValues::new(&contract, &base, &theme_map, "light");
         // A pack that leaves the text color out gets its own status color (base: {color.status-error}).
-        assert_eq!(light.token_color("status-error-text"), light.token_color("status-error"));
+        assert_eq!(
+            light.token_color("status-error-text"),
+            light.token_color("status-error")
+        );
 
         let report = eval_theme(quiet.clone(), None)?.map_err(|r| format!("refused: {r:?}"))?;
         let advised: Vec<_> = report
@@ -1500,7 +1503,12 @@ mod tests {
         let mut tuned = quiet;
         tuned["tokens"]["light"]["color"]["status-error-text"] = json!("oklch(0.45 0.16 27)");
         let report = eval_theme(tuned, None)?.map_err(|r| format!("refused: {r:?}"))?;
-        assert!(!report.advisories.iter().any(|a| a.color == "status-error-text"));
+        assert!(
+            !report
+                .advisories
+                .iter()
+                .any(|a| a.color == "status-error-text")
+        );
 
         // A word color under the signal floor, the floor its status color meets, is refused.
         let washed = eval_theme(
