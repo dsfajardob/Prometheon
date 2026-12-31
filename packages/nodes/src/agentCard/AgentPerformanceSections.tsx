@@ -153,6 +153,7 @@ export function AgentCardBack(props: AgentCardBackProps): ReactElement {
           <ul data-testid={`agent-card-back-commands-${agent.id}`} className="flex flex-wrap gap-1">
             {commands.map((command) => (
               <li
+                {...part('chip', { tone: 'neutral' })}
                 key={command.command}
                 title={`${command.label}: ${command.description}`}
                 className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground"
