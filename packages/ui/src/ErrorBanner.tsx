@@ -1,6 +1,8 @@
+import { useEffect, useRef } from 'react';
 import type { ReactElement } from 'react';
 import { Button } from './Button';
 import { useI18n } from './i18n';
+import { toast } from './overlays/Toast';
 import { Protected } from './theming/Protected';
 import { part } from './theming/part';
 
@@ -9,6 +11,40 @@ export interface ErrorBannerProps {
   readonly messages: readonly string[];
   readonly onDismiss?: (() => void) | undefined;
   readonly testId?: string | undefined;
+  /** The dismiss button's test id; `${testId}-dismiss` when a test id is given. */
+  readonly dismissTestId?: string | undefined;
+}
+
+/**
+ * An error the person cannot see where it appears (scrolled away, under a fold) is also raised
+ * as an error toast, with a button that brings the banner into view: a failed action is never
+ * told only off-screen. A banner that is not drawn at all (a hidden tab) raises nothing; the
+ * toast goes when the banner does.
+ */
+function useOffscreenToast(ref: { readonly current: HTMLElement | null }, title: string, text: string, showLabel: string): void {
+  useEffect(() => {
+    const el = ref.current;
+    if (el === null || text.length === 0 || typeof IntersectionObserver === 'undefined') return undefined;
+    let raised: string | null = null;
+    const observer = new IntersectionObserver((entries) => {
+      observer.disconnect();
+      if (entries.some((entry) => entry.isIntersecting) || el.getClientRects().length === 0) return;
+      raised = toast.error(title, {
+        description: text,
+        action: {
+          label: showLabel,
+          onClick: (): void => {
+            el.scrollIntoView({ block: 'center' });
+          },
+        },
+      });
+    });
+    observer.observe(el);
+    return (): void => {
+      observer.disconnect();
+      if (raised !== null) toast.dismiss(raised);
+    };
+  }, [ref, title, text, showLabel]);
 }
 
 interface KeyedMessage {
@@ -36,8 +72,10 @@ function buildKeyedMessages(
 
 /** An error or a refusal: guarded (§4.3), marked on its own alert, which keeps its place. */
 export function ErrorBanner(props: ErrorBannerProps): ReactElement | null {
-  const { title = 'Error', messages, onDismiss, testId } = props;
+  const { title = 'Error', messages, onDismiss, testId, dismissTestId } = props;
   const { t } = useI18n();
+  const ref = useRef<HTMLDivElement>(null);
+  useOffscreenToast(ref, title, messages.join('\n'), t('failure.action.show'));
 
   if (messages.length === 0) {
     return null;
@@ -48,6 +86,7 @@ export function ErrorBanner(props: ErrorBannerProps): ReactElement | null {
   return (
     <Protected level="guarded">
       <div
+        ref={ref}
         role="alert"
         {...part('alert', { tone: 'danger' })}
         {...(testId !== undefined ? { 'data-testid': testId } : {})}
@@ -91,6 +130,7 @@ export function ErrorBanner(props: ErrorBannerProps): ReactElement | null {
               }}
               ariaLabel={t('ui.error.dismiss')}
               title={t('ui.common.dismiss')}
+              testId={dismissTestId ?? (testId !== undefined ? `${testId}-dismiss` : undefined)}
               className="shrink-0 text-destructive hover:bg-destructive/15 hover:text-destructive"
             >
               <svg
