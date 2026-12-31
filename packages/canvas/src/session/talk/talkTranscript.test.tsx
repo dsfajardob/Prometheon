@@ -8,6 +8,7 @@ import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/te
 import { ConversationsClientContext } from '../ConversationThreadsPanel';
 import { TurnView } from '../TurnView';
 import { TalkTranscript } from './TalkTranscript';
+import { forgetClosingWords } from './useClosingWords';
 
 const FORBIDDEN = /\b(?:bg|text|border|ring|from|to|via)-(?:zinc|slate|gray|neutral|black|white)\b|#[0-9a-fA-F]{3,8}\b|\bdark:|transition-all/;
 const T0 = 1_765_000_000_000;
@@ -87,6 +88,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  forgetClosingWords();
   useQuestionStore.setState({ sessions: {} });
   useSessionStore.setState({ eventStreamClient: null, client: null });
 });

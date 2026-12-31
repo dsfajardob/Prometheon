@@ -256,7 +256,7 @@ function WaitingRow(props: { readonly waiting: TalkWaiting; readonly agents: rea
 /**
  * A step's talk as one list in time order, each line with its speaker's face: agents asking and
  * answering each other, their questions to the person and the answers, the step's notes, and
- * each agent's closing words once its run ended (read once per run). A question asked now shows
+ * each agent's closing words once its run ended (read once per run, kept for the session). A question asked now shows
  * the moment its frame arrives; the stored words replace the preview.
  */
 export function TalkTranscript(props: TalkTranscriptProps): ReactElement {
@@ -269,7 +269,7 @@ export function TalkTranscript(props: TalkTranscriptProps): ReactElement {
   const liveState = useLiveTalk(session.id);
   const listing = useConversations({ sessionId: session.id, turnId: turn.id }, stepRunning, liveState.tick);
   const closingIds = useMemo(() => closingRuns(invocations, questions).map((run) => run.id), [invocations, questions]);
-  const words = useClosingWords(closingIds);
+  const words = useClosingWords(session.id, closingIds);
   const talk = useMemo(() => {
     const conversations = listing?.conversations ?? [];
     const live = liveTalkOf(liveState, turn.id, new Set(conversations.map((c) => c.id)));
