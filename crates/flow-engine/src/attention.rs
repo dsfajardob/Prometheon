@@ -14,10 +14,10 @@ use std::{
 use flow_contracts::{
     ACTIVITY_FEED_MAX_ITEMS, ActivityFeedItem, ActivityKind, Actor, AgentId, AgentProfile,
     AppetiteChoice, AttentionItem, AttentionKind as Kind, AttentionSnapshot, BoardColumn, CardId,
-    DeliveryOutcome, EventPayload, FlowId, GateDecision, GateId, GateKind, LimitKind, OpenGate,
-    PauseReason, PictureRequest, PictureRequestState, ProjectId, Session, SessionCard,
-    SessionEvent, SessionId, SessionStatus, SessionTurn, SpecCheckAttempt, StoredEvent, TurnId,
-    TurnStatus, UserQuestion,
+    CardMoveReason, DeliveryOutcome, EventPayload, FailureInfo, FlowId, GateDecision, GateId,
+    GateKind, LimitKind, OpenGate, PauseReason, PictureRequest, PictureRequestState, ProjectId,
+    Session, SessionCard, SessionEvent, SessionId, SessionStatus, SessionTurn, SpecCheckAttempt,
+    StoredEvent, TurnId, TurnStatus, UserQuestion,
     catalog::RemovedModelWarning,
     session_runtime::{BreakpointTarget, HeldBreakpoint, LimitHoldReason, LimitHoldSummary},
     triggers::TriggerId,
@@ -513,7 +513,8 @@ fn card_row(s: &Session, c: &SessionCard, taken: &BTreeSet<&CardId>) -> Option<A
     let mut item = row(id, kind, sentence, action, c.updated_at_utc_ms);
     item.card_id = Some(c.id.clone());
     item.card_code = Some(c.code.clone());
-    // A card its failed work left Blocked says why: its latest attempt's failure.
+    // A card its failed work left Blocked says why: its latest attempt's failure (the daemon
+    // keeps only those of cards whose last move was that one, [`blocked_by_failure`]).
     if kind == Kind::BlockedCard
         && let Some(f) = (s.card_failures.as_deref()).and_then(|all| all.get(&c.id))
     {
@@ -521,6 +522,32 @@ fn card_row(s: &Session, c: &SessionCard, taken: &BTreeSet<&CardId>) -> Option<A
         item.failure = Some(f.clone());
     }
     Some(of_session(item, s))
+}
+
+/// Of the cards' latest failed attempts (`Session::card_failures`), the ones that say why a
+/// card is Blocked: those of cards whose last move (in `moves`, a session's events oldest first)
+/// is the failed-work move (`CardMoveReason::Failed`). A card blocked for another reason (a lost
+/// prerequisite, a merge left to the person) keeps its row's own sentence: a failed attempt it
+/// also has, a run cut by the block or an older try, is not why it waits. `None`: none is left.
+#[must_use]
+pub fn blocked_by_failure(
+    failures: BTreeMap<CardId, FailureInfo>,
+    moves: &[SessionEvent],
+) -> Option<BTreeMap<CardId, FailureInfo>> {
+    let mut last: BTreeMap<&CardId, Option<CardMoveReason>> = BTreeMap::new();
+    for event in moves {
+        if let SessionEvent::CardMoved {
+            card_id, reason, ..
+        } = event
+        {
+            last.insert(card_id, *reason);
+        }
+    }
+    let failed = |card: &CardId| last.get(card) == Some(&Some(CardMoveReason::Failed));
+    let kept: BTreeMap<CardId, FailureInfo> = (failures.into_iter())
+        .filter(|(card, _)| failed(card))
+        .collect();
+    (!kept.is_empty()).then_some(kept)
 }
 
 /// Rule 6: the pending questions, one row per card they wait on, else one per turn, waiting
@@ -1959,7 +1986,7 @@ mod tests {
         w.add_turn("trn_1", TurnStatus::WaitingForYou).human_gate = true;
         w.add_card("crd_1", BoardColumn::Done);
         w.add_card("crd_2", BoardColumn::Blocked);
-        let why: flow_contracts::FailureInfo = serde_json::from_value(json!({"kind": "cli_exit",
+        let why: FailureInfo = serde_json::from_value(json!({"kind": "cli_exit",
             "summary": "The build failed.", "retryable": true, "at_utc_ms": 30}))?;
         let failures = BTreeMap::from([(CardId::new("crd_2"), why)]);
         w.s().card_failures = Some(Box::new(failures));
@@ -1975,6 +2002,71 @@ mod tests {
         assert_eq!(rows(&w), [blocked]);
         w.s().cards[1].column = BoardColumn::InProgress;
         assert!(rows(&w).is_empty(), "{:?}", rows(&w));
+        Ok(())
+    }
+
+    /// m5: a Blocked card's row gives its latest failed attempt as the reason only when its
+    /// failed work moved it there; blocked for a lost prerequisite (its cut run saved as a failed
+    /// attempt) or after an older failure, the row keeps its own sentence and no reason.
+    #[test]
+    fn a_blocked_card_says_its_failure_only_when_its_failed_work_blocked_it() -> TestResult {
+        let moved = |card: &str, to: BoardColumn, reason: CardMoveReason| SessionEvent::CardMoved {
+            card_id: CardId::new(card),
+            from: BoardColumn::InProgress,
+            to,
+            by: Actor::System,
+            previous_branch_head: None,
+            reason: Some(reason),
+            comment: None,
+        };
+        let why: FailureInfo = serde_json::from_value(json!({"kind": "cli_exit",
+            "summary": "The build failed.", "retryable": true, "at_utc_ms": 30}))?;
+        let cut: FailureInfo = serde_json::from_value(json!({"kind": "internal",
+            "summary": "Stopped: a prerequisite of the card can no longer be finished",
+            "retryable": false, "at_utc_ms": 40}))?;
+        let failures = BTreeMap::from([
+            (CardId::new("crd_1"), why.clone()),
+            (CardId::new("crd_2"), cut),
+            (CardId::new("crd_3"), why.clone()),
+            (CardId::new("crd_4"), why.clone()),
+        ]);
+        let moves = [
+            moved("crd_1", BoardColumn::InProgress, CardMoveReason::Started),
+            moved("crd_1", BoardColumn::Blocked, CardMoveReason::Failed),
+            moved(
+                "crd_2",
+                BoardColumn::Blocked,
+                CardMoveReason::PrerequisiteBlocked,
+            ),
+            // Failed once, put back on the Backlog, then blocked by its prerequisite.
+            moved("crd_3", BoardColumn::Blocked, CardMoveReason::Failed),
+            moved("crd_3", BoardColumn::Backlog, CardMoveReason::Returned),
+            moved(
+                "crd_3",
+                BoardColumn::Blocked,
+                CardMoveReason::PrerequisiteBlocked,
+            ),
+            // crd_4 has no move logged: nothing says its failure blocked it.
+        ];
+        let kept = blocked_by_failure(failures, &moves).ok_or("crd_1 is kept")?;
+        assert_eq!(kept, BTreeMap::from([(CardId::new("crd_1"), why)]));
+        assert_eq!(blocked_by_failure(BTreeMap::new(), &moves), None);
+
+        let mut w = World::new()?;
+        w.add_card("crd_1", BoardColumn::Blocked);
+        w.add_card("crd_2", BoardColumn::Blocked);
+        w.s().card_failures = Some(Box::new(kept));
+        let rows: Vec<(String, Option<String>)> = (w.derive().items.into_iter())
+            .map(|i| (i.id, i.reason))
+            .collect();
+        let want = [
+            ("att_card_blocked_crd_1", Some("The build failed.")),
+            ("att_card_blocked_crd_2", None),
+        ];
+        let want: Vec<(String, Option<String>)> = (want.into_iter())
+            .map(|(id, why)| (id.to_owned(), why.map(str::to_owned)))
+            .collect();
+        assert_eq!(rows, want);
         Ok(())
     }
 

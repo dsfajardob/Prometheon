@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, fmt::Write as _, path::PathBuf};
 use flow_contracts::{
     AgentId, AgentInvocation, AgentNotRunnableReason, AgentOverride, AgentProfile,
     AgentRuntimeConfig, ContextMode, ConversationMode, EdgeKind, FieldValidationError, FlowEdge,
-    FlowGraph, FlowNode, FlowValue, HarnessDescriptor, HarnessDetection, HarnessId,
+    FlowGateRole, FlowGraph, FlowNode, FlowValue, HarnessDescriptor, HarnessDetection, HarnessId,
     HarnessRegistry, NodeId, NodeKind, OutputKind, OverrideLayer, PortDataType, PortSpec,
     ResolvedAgent, SettingOrigins, ToolPermissions, ValidationError, is_safe_relative_path, ports,
     session_runtime::InvocationKind,
@@ -135,6 +135,20 @@ pub const fn invocation_multi_agent(
         && has_way
         && matches!(layers_multi, Some(true))
         && !matches!(layers_sub, Some(false))
+}
+
+/// Whether a node is one the Multi-agent switch reaches: only a worker (decision U3). A gate
+/// decider (a node with a `gate_role`: it decides, routes or waits for the person) and a checker
+/// (a node whose declared output kind is `Verdict`: it judges the others' work) are never told to
+/// split their work, whatever a layer says; the flow editor hides the switch on the same nodes.
+/// `declared_output` is the node's own kind (its step's task kind, else its `required_output`),
+/// else its agent's.
+#[must_use]
+pub const fn multi_agent_reaches(
+    gate_role: Option<FlowGateRole>,
+    declared_output: Option<OutputKind>,
+) -> bool {
+    gate_role.is_none() && !matches!(declared_output, Some(OutputKind::Verdict))
 }
 
 /// Folds scoped [`AgentOverride`] layers over an [`AgentProfile`] into a [`ResolvedAgent`],
@@ -2122,6 +2136,27 @@ mod tests {
         // What the request carries for the sub-agents does not decide it: Codex's off is
         // forgotten there.
         assert_eq!(invocation_sub_agents(Some(false), false), None);
+    }
+
+    #[test]
+    fn the_multi_agent_switch_reaches_workers_only_never_a_gate_or_a_checker() {
+        use FlowGateRole::{AutoDecision, HumanReview, LoopRouter};
+        let cases = [
+            // (gate role, declared output kind) -> the switch reaches it
+            ((None, None), true),
+            ((None, Some(OutputKind::Code)), true),
+            ((None, Some(OutputKind::Any)), true),
+            ((None, Some(OutputKind::Cards)), true),
+            // A checker: it judges the work of others.
+            ((None, Some(OutputKind::Verdict)), false),
+            // A gate decider, whatever it hands in.
+            ((Some(AutoDecision), Some(OutputKind::Verdict)), false),
+            ((Some(LoopRouter), Some(OutputKind::Text)), false),
+            ((Some(HumanReview), None), false),
+        ];
+        for ((role, kind), want) in cases {
+            assert_eq!(multi_agent_reaches(role, kind), want, "{role:?} {kind:?}");
+        }
     }
 
     #[test]

@@ -24,7 +24,7 @@ use flow_contracts::{
 };
 use flow_engine::attention::{
     AttentionSources, BlockedTriggerFact, DeliveryWaitFact, FeedEvent, LimitHoldFact,
-    UnreadProgramFact, derive_attention_snapshot,
+    UnreadProgramFact, blocked_by_failure, derive_attention_snapshot,
 };
 use futures_util::{StreamExt, stream};
 
@@ -366,12 +366,18 @@ impl WorkspaceRead {
         let project = (&entry.id, entry.name.as_str());
         let sessions = db.list_sessions_waiting(Some(project)).await;
         self.sessions = self.value(entry, "sessions", sessions);
-        // A card its failed work left Blocked says why on its row (best effort).
+        // A card its failed work left Blocked says why on its row (best effort): its latest
+        // failed attempt, only while its last move is the one that failure made.
         for s in &mut self.sessions {
             if s.cards.iter().any(|c| c.column == BoardColumn::Blocked)
                 && let Ok(checkpoints) = db.list_checkpoints(&s.id).await
             {
-                s.card_failures = card_failures(&checkpoints).map(Box::new);
+                let moves = db.event_store().selection_events(&s.id).await;
+                let moves = moves.unwrap_or_default();
+                let failed = card_failures(&checkpoints);
+                s.card_failures = failed
+                    .and_then(|f| blocked_by_failure(f, &moves))
+                    .map(Box::new);
             }
         }
         let gates = db.list_open_gates().await;
