@@ -105,8 +105,9 @@ struct Driver {
     seen: u64,
     /// The cards YOLO stopped on: the session is `BlockedNeedsYou` until the user decides.
     blocked: Option<Vec<CardId>>,
-    /// The CLI of each agent, read when a plan limit is first looked at.
-    harness_of: Option<BTreeMap<AgentId, HarnessId>>,
+    /// The agent, CLI and model of each agent node after the session's layers (as its runs
+    /// start them), read when a plan limit or a card's run intervals are first looked at.
+    node_clis: Option<BTreeMap<NodeId, (AgentId, HarnessId, String)>>,
     /// YOLO held model work on a plan limit in this pass.
     limit_held: bool,
     /// Gates the store closed with no decision while this pass saw them open: YOLO leaves

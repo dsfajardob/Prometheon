@@ -146,12 +146,14 @@ fn watch_entry(
 ) -> flow_contracts::WatchActiveInvocation {
     let card_id = (frame.as_ref().and_then(|f| f.active_card_id.clone())).or(run.card_id.clone());
     let card = (card_id.as_ref()).and_then(|id| session.cards.iter().find(|c| &c.id == id));
-    let harness_id = profile.and_then(|p| match &p.runtime {
+    // The CLI it runs on, which a session's change may have moved off its agent's own.
+    let own = profile.and_then(|p| match &p.runtime {
         flow_contracts::AgentRuntimeConfig::CliHarness { provider, .. } => {
             Some(provider.as_str().to_owned())
         }
         flow_contracts::AgentRuntimeConfig::CustomProgram { .. } => None,
     });
+    let harness_id = (run.harness_id.as_ref().map(|h| h.as_str().to_owned())).or(own);
     let since_start = u64::try_from(now_utc_ms.saturating_sub(run.started_at_utc_ms)).unwrap_or(0);
     let (state, last_action, elapsed_ms, ratio, limit) = match frame {
         Some(f) => (

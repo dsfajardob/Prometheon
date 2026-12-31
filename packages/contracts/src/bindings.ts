@@ -6966,6 +6966,11 @@ export type LiveRunningInvocation = {
 	 *  the same agent runs too. Absent from an older daemon.
 	 */
 	kind?: InvocationKind | null,
+	/**
+	 *  The CLI it runs on (its `invocation_started`'s `harness_id`): the one the run's layers
+	 *  chose, which may differ from its agent's own. Absent from an older daemon.
+	 */
+	harness_id?: HarnessId | null,
 };
 
 /**
