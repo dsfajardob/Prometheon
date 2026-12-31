@@ -104,3 +104,4 @@ check-credentials: ## HC2: no credential store in the code, no key-shaped value 
 check-timing: ## Load-sensitive timing tests, one at a time, apart from `make check`
 	cargo test -p flow-harnesses --test harness_e2e -- --ignored --test-threads=1 timing_
 	cargo test -p flow-daemon --test daemon_integration -- --ignored --test-threads=1 timing_
+	cargo test -p flow-daemon --lib -- --ignored --test-threads=1 timing_
