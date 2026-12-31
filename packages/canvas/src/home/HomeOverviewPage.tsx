@@ -266,7 +266,7 @@ export function HomeOverviewPage(props: HomeOverviewPageProps): ReactElement {
           />
         ) : null}
 
-        <BuilderStarter activeProjectId={activeProjectId} builderClient={builderClient} onOpenBuilder={onOpenBuilder} />
+        <BuilderStarter activeProjectId={activeProjectId} builderClient={builderClient} onOpenBuilder={onOpenBuilder} onOpenNewSession={onOpenNewSession} />
 
         {platformClient !== undefined ? <BrowserOnlyNotificationsNotice client={platformClient} /> : null}
         {/* 1. Needs you, then what happened */}
