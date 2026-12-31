@@ -13,9 +13,6 @@ export interface AgentCardActionsProps {
   readonly agent: AgentProfile;
   readonly isArchived: boolean;
   readonly showActions: boolean;
-  readonly showPerformanceCard: boolean;
-  readonly isFlipped: boolean;
-  readonly onToggleFlip: () => void;
   readonly installOffer: DefinitionUpdate | undefined;
   readonly onInstallUpdate: ((agent: AgentProfile) => void) | undefined;
   readonly onEdit: ((agent: AgentProfile) => void) | undefined;
@@ -31,9 +28,6 @@ export function AgentCardActions(props: AgentCardActionsProps): ReactElement | n
     agent,
     isArchived,
     showActions,
-    showPerformanceCard,
-    isFlipped,
-    onToggleFlip,
     installOffer,
     onInstallUpdate,
     onEdit,
@@ -53,29 +47,10 @@ export function AgentCardActions(props: AgentCardActionsProps): ReactElement | n
     onDuplicate !== undefined ||
     onDelete !== undefined;
 
-  if (!showActions && !showPerformanceCard) return null;
+  if (!showActions) return null;
 
   return (
     <div className="flex shrink-0 items-center gap-0.5">
-      {showPerformanceCard ? (
-        <Button
-          variant="ghost"
-          size="xs"
-          ariaPressed={isFlipped}
-          ariaLabel={
-            isFlipped
-              ? t('agentCard.showFrontOf', { name: agent.name })
-              : t('agentCard.flipNamed', { name: agent.name })
-          }
-          title={isFlipped ? t('agentCard.showFront') : t('agentCard.flipCard')}
-          testId={`agent-card-flip-${agent.id}`}
-          onClick={onToggleFlip}
-        >
-          <Icon name="rotate-cw" className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>{isFlipped ? t('agentCard.front') : t('agentCard.flip')}</span>
-        </Button>
-      ) : null}
-
       {showActions && onEdit !== undefined ? (
         <Button
           variant="ghost"

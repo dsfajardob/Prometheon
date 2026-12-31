@@ -303,14 +303,26 @@ describe('SCORE-03 AgentCard performance card view, flip & picture export', () =
       />,
     );
 
-    const flipBtn = screen.getByTestId(`agent-card-flip-${agent.id}`);
+    // The whole card turns over on its corner button (UIFIX-FLIPED): both faces wear the card's part.
+    const flipBtn = screen.getByTestId(`agent-card-flip-${agent.id}-turn`);
     expect(flipBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(flipBtn.getAttribute('aria-label')).toBe('Turn Backend Dev over');
     expect(screen.queryByTestId(`agent-card-back-${agent.id}`)).toBeNull();
+    expect(screen.getByTestId(`agent-card-${agent.id}`).getAttribute('data-part')).toBeNull();
+    expect(screen.getByTestId(`agent-card-flip-${agent.id}-front`).firstElementChild?.getAttribute('data-part')).toBe('card');
 
     fireEvent.click(flipBtn);
 
     expect(flipBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId(`agent-card-${agent.id}`).getAttribute('data-flipped')).toBe('true');
+    expect(screen.getByTestId(`agent-card-flip-${agent.id}-back`).className).toContain('absolute inset-0');
+    expect(screen.getByTestId(`agent-card-flip-${agent.id}-front`).firstElementChild?.getAttribute('style')).toContain('min-height: 240px');
     expect(screen.getByTestId(`agent-card-back-${agent.id}`)).toBeDefined();
+    // How it runs, which the flat front no longer says.
+    expect(screen.getByTestId(`agent-card-back-cli-${agent.id}`).textContent).toBe('Claude Code 2.1.0');
+    expect(screen.getByTestId(`agent-card-back-class-${agent.id}`).textContent).toBe('ClaudeCodeHarness');
+    expect(screen.getByTestId(`agent-card-back-model-${agent.id}`).textContent).toBe('claude-sonnet-4-6 · High');
+    expect(screen.getByTestId(`agent-card-back-recent-${agent.id}`).textContent).toContain('12 real runs · Lv.2 Regular');
     expect(screen.getByTestId(`agent-card-system-prompt-${agent.id}`).textContent).toBe(
       'Write clean, strictly typed Rust.',
     );
@@ -349,9 +361,23 @@ describe('SCORE-03 AgentCard performance card view, flip & picture export', () =
     const parsed = new DOMParser().parseFromString(svgText, 'image/svg+xml');
     expect(parsed.querySelector('parsererror')).toBeNull();
 
-    fireEvent.click(flipBtn);
+    // Esc from inside the back turns it back.
+    fireEvent.keyDown(exportBtn, { key: 'Escape' });
     expect(flipBtn.getAttribute('aria-pressed')).toBe('false');
-    expect(screen.queryByTestId(`agent-card-back-${agent.id}`)).toBeNull();
+    expect(screen.getByTestId(`agent-card-${agent.id}`).getAttribute('data-flipped')).toBe('false');
+  });
+
+  it('turns over without run figures too: the CLI commands, and no picture to save', () => {
+    const agent = makeAgentFixture();
+    const harnesses = makeHarnessesFixture().map((entry) => ({
+      ...entry,
+      descriptor: { ...entry.descriptor, commands: [{ command: '/usage', label: 'Usage', description: 'Plan usage', cli_args_preview: '' }] },
+    }));
+    render(<AgentCard agent={agent} harnesses={harnesses} viewMode="cards" performanceCard={null} />);
+    fireEvent.click(screen.getByTestId(`agent-card-flip-${agent.id}-turn`));
+    expect(screen.getByTestId(`agent-card-back-commands-${agent.id}`).textContent).toBe('/usage');
+    expect(screen.getByTestId(`agent-card-back-recent-${agent.id}`).textContent).toContain('No runs counted yet');
+    expect(screen.queryByTestId(`agent-card-export-picture-${agent.id}`)).toBeNull();
   });
 
   it('keeps list mode compact without flipping or performance card expansion', () => {
@@ -367,7 +393,7 @@ describe('SCORE-03 AgentCard performance card view, flip & picture export', () =
       />,
     );
 
-    expect(screen.queryByTestId(`agent-card-flip-${agent.id}`)).toBeNull();
+    expect(screen.queryByTestId(`agent-card-flip-${agent.id}-turn`)).toBeNull();
     expect(screen.queryByTestId(`agent-card-performance-${agent.id}`)).toBeNull();
   });
 });
