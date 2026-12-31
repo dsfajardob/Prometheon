@@ -1377,6 +1377,9 @@ pub struct InvocationBridge {
     /// Where each session agent of the run first started (a loop's member: its round 1), so a
     /// try that fails in a later round keeps all it wrote since, to fit the loop's restart.
     first_starts: Mutex<BTreeMap<NodeId, String>>,
+    /// The loop members handed another member's work each round: each of their tries notes
+    /// where it started itself ([`flow_engine::loop_members_fed_from_inside`]).
+    fed_in_loops: BTreeSet<NodeId>,
 }
 
 impl InvocationBridge {
@@ -1400,7 +1403,16 @@ impl InvocationBridge {
             folders: Vec::new(),
             supports_vision: BTreeMap::new(),
             first_starts: Mutex::new(BTreeMap::new()),
+            fed_in_loops: BTreeSet::new(),
         }
+    }
+
+    /// Sets the loop members handed another member's work each round (the run's graph's
+    /// [`flow_engine::loop_members_fed_from_inside`]): their failed tries note their own start.
+    #[must_use]
+    pub fn with_loop_members_fed_from_inside(mut self, nodes: BTreeSet<NodeId>) -> Self {
+        self.fed_in_loops = nodes;
+        self
     }
 
     /// Sets per-node model vision capabilities for reviewer media materialization.
@@ -2070,8 +2082,11 @@ impl HarnessAdapter for InvocationBridge {
 
 impl InvocationBridge {
     /// Where `node` first started in this run: `head` (where this try starts) on its first try,
-    /// else what its first try noted.
+    /// else what its first try noted; a loop's member handed another member's work, `head`.
     fn first_start(&self, node: &NodeId, head: String) -> String {
+        if self.fed_in_loops.contains(node) {
+            return head;
+        }
         match self.first_starts.lock() {
             Ok(mut firsts) => firsts.entry(node.clone()).or_insert(head).clone(),
             Err(_) => head,

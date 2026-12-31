@@ -1937,7 +1937,10 @@ impl RunManager {
             .with_supports_vision(std::mem::take(&mut runtime.supports_vision))
             .with_submit_commits(bound.is_git_workspace, bound.run_folders.clone())
             .with_plugin_servers(std::mem::take(&mut wiring.injection.plugin_servers))
-            .with_event_sink(Arc::clone(&runtime.sink)),
+            .with_event_sink(Arc::clone(&runtime.sink))
+            .with_loop_members_fed_from_inside(
+                flow_engine::loop_members_fed_from_inside(&bound.flow),
+            ),
         );
         // Every agent process takes a place from the daemon-wide pool right before it starts.
         let queue_waits = Arc::new(QueueWaits::default());

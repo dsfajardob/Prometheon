@@ -466,6 +466,10 @@ impl Chain {
     ) -> TestResult<Self> {
         let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
         git(ws.path(), &["init", "-q"])?;
+        if !base.is_empty() {
+            // A first commit without them, for a test to name a start the files do not fit.
+            git(ws.path(), &["commit", "-q", "--allow-empty", "-m", "root"])?;
+        }
         for (path, bytes) in base {
             std::fs::write(ws.path().join(path), bytes)?;
         }
@@ -1014,6 +1018,81 @@ async fn a_builder_inside_a_loop_continues_from_the_files_of_its_failed_round() 
         said,
         ["n_b continues from the files its earlier try wrote; its loop starts again from round 1"]
     );
+    c.d.shutdown().await;
+    Ok(())
+}
+
+/// Decision 2, loops too, review: a reviewer is handed the builder's work each round, so what
+/// its failed try left holds the builder's round too; it carries nothing (dev's behaviour) and
+/// its Try again reaches the gate, the loop starting again from round 1 as before.
+#[tokio::test]
+async fn a_reviewer_inside_a_loop_that_fails_in_round_2_retries_as_before() -> TestResult {
+    let builder = "#each\nprintf 'r%s\\n' \"$i\" >> try.txt\n";
+    let checker = "#each\nprintf 'review %s\\n' \"$i\" >> review.md\n\
+                   case \"$i\" in 1) printf 'rejected\\nfix it\\n'; exit 0;; 2) echo broken; exit 1;; esac\n\
+                   echo approved\nexit 0\n";
+    let writes = [("n_b", builder), ("n_k", checker)];
+    let c = Chain::launch_shaped(Shape::Loop, &[], None, &writes, &[]).await?;
+    assert!(
+        !c.keeps_files("n_k").await?,
+        "a reviewer's try holds the builder's round: nothing is promised"
+    );
+    c.retry(1).await?;
+    let step = c.gate(&mut Vec::new()).await?;
+    assert_eq!(step["kind"], json!("approve_output"), "{step}");
+    assert_eq!(
+        c.seen("n_b"),
+        ["none", "r1", "none"],
+        "the loop starts again"
+    );
+    assert_eq!(c.seen("n_c"), ["r3"]);
+    let k = c.prompts("n_k");
+    assert!(!k.contains("You continue from your earlier try"), "{k}");
+    let notes = c.notes().await?;
+    assert!(
+        !notes.iter().any(|n| n.contains("continues from the files")),
+        "{notes:?}"
+    );
+    c.d.shutdown().await;
+    Ok(())
+}
+
+/// Review of decision 2: a saved try whose files no longer fit the retry's folder fails that
+/// start in plain words, and is spent: the next Try again starts the agent from the beginning,
+/// as it was told.
+#[tokio::test]
+async fn a_saved_try_that_no_longer_fits_is_spent_and_the_next_try_again_starts_clean() -> TestResult
+{
+    const NOTES: &[u8] = b"one\n";
+    let script = "#!/bin/sh\nprintf 'TWO\\n' > notes.txt\n";
+    let writes = [("n_b", script)];
+    let base = [("notes.txt", NOTES)];
+    let c = Chain::launch_writing(false, &[("n_b", 1)], None, &writes, &base).await?;
+    c.failed(1).await?;
+    // Its saved try now reads as made from a start without the file: it no longer fits.
+    let ws = c.ws.path();
+    let refs = git(ws, &["for-each-ref", "--format=%(refname)", "refs/flows/"])?;
+    let from = (refs.lines())
+        .find(|r| r.ends_with("/n_b/failed_1_from"))
+        .ok_or_else(|| format!("no saved try: {refs}"))?;
+    let root = git(ws, &["rev-list", "--max-parents=0", "HEAD"])?;
+    git(ws, &["update-ref", from, &root])?;
+    c.retry(1).await?;
+    c.failed(2).await?;
+    let uri = format!("/api/sessions/{}", c.s.id);
+    let said = |b: &Value| {
+        b["turns"][0]["failure"]
+            .to_string()
+            .contains("no longer fit")
+    };
+    wait_for(&c.d, &uri, said).await?;
+    c.retry(2).await?;
+    let step = c.gate(&mut Vec::new()).await?;
+    assert_eq!(step["kind"], json!("approve_output"), "{step}");
+    // Its first call and the clean one each found the file as committed.
+    assert_eq!(c.found("n_b", "notes.txt"), [NOTES, NOTES].concat());
+    let b = c.prompts("n_b");
+    assert!(!b.contains("You continue from your earlier try"), "{b}");
     c.d.shutdown().await;
     Ok(())
 }

@@ -170,14 +170,12 @@ pub async fn continue_cut_work(
             const AGAIN: &str = "Try again starts it from the beginning";
             let blob = (store.asset_store().blob_path(&patch_asset_hash))
                 .map_err(|_| format!("{LOST} are no longer saved. {AGAIN}."))?;
-            GitWorktreeDriver::apply_patch(workdir, &blob)
-                .await
-                .map_err(|err| {
-                    format!(
-                        "{LOST} no longer fit its folder ({}). {AGAIN}.",
-                        git_reason(&err)
-                    )
-                })?;
+            if let Err(err) = GitWorktreeDriver::apply_patch(workdir, &blob).await {
+                // Spent: the next Try again starts it from the beginning, as it is told here.
+                mark_spent(workdir, &base_checkpoint_ref).await;
+                let why = git_reason(&err);
+                return Err(format!("{LOST} no longer fit its folder ({why}). {AGAIN}."));
+            }
         }
         Ok(NodeContinuationMode::ReplayFromPatch {
             patch_asset_hash, ..
@@ -200,6 +198,20 @@ pub(crate) const FAILED_TRY_TAG: &str = "failed_";
 
 /// The tag of the ref beside a failed try's ref that names the commit the try started from.
 const FAILED_FROM_SUFFIX: &str = "_from";
+
+/// The tag of the ref beside a failed try's ref that says its files no longer fitted the folder
+/// of a Try again: the next Try again starts its node from the beginning, as it was told.
+const FAILED_SPENT_SUFFIX: &str = "_spent";
+
+/// Marks the failed try's ref `failed_ref` spent ([`FAILED_SPENT_SUFFIX`]), in the repository of
+/// `dir`. Best effort.
+async fn mark_spent(dir: &Path, failed_ref: &str) {
+    let spent = format!("{failed_ref}{FAILED_SPENT_SUFFIX}");
+    let args = ["update-ref", "--no-deref", spent.as_str(), failed_ref];
+    if let Err(err) = crate::session_driver::git_text(dir, &args).await {
+        tracing::warn!(%failed_ref, error = %err, "a failed try that no longer fits was not marked");
+    }
+}
 
 /// The sentence a node's brief carries when it continues from its earlier try's files: only
 /// those in the workspace's own folder are carried, which it says when the unit works in other
@@ -252,7 +264,8 @@ pub(crate) async fn note_failed_try_start(dir: &Path, failed_ref: &str, start: &
 
 /// The patch of each node's work in the failed run `run` (its latest failed try in the
 /// workspace's own folder, from the commit it started from to all it left), among `nodes`, by
-/// node and with its try's ref; a node whose try left nothing is not listed. Also the nodes of
+/// node and with its try's ref; a node whose try left nothing, or whose try is spent (it no
+/// longer fitted a Try again's folder, [`FAILED_SPENT_SUFFIX`]), is not listed. Also the nodes of
 /// `nodes` that kept any ref of their own in the run (a try saved, or its work handed in): the
 /// others did not get that far. Read from the repository `repo`; nothing is changed there. An
 /// unreadable ref leaves its node out.
@@ -289,6 +302,10 @@ pub(crate) async fn earlier_try_patches(
     }
     let mut patches = Vec::new();
     for (node, (_, failed)) in latest {
+        // Its files no longer fitted a Try again's folder: it starts from the beginning.
+        if refs.contains(&format!("{failed}{FAILED_SPENT_SUFFIX}")) {
+            continue;
+        }
         let from = format!("{failed}{FAILED_FROM_SUFFIX}");
         // Byte for byte: a decoded or trimmed patch would no longer apply, or apply other bytes.
         match GitWorktreeDriver::patch_between(repo, &from, &failed).await {
