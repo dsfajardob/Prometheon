@@ -160,7 +160,7 @@ export function AgentNodeBack(props: AgentNodeBackProps): ReactElement {
           {t('nodes.back.edit')}
         </button>
         {/* The turn button's corner. */}
-        <span aria-hidden="true" className="w-3.5 shrink-0" />
+        <span aria-hidden="true" className="w-5 shrink-0" />
       </div>
       {cliLine !== null ? (
         <p data-testid={`agent-node-back-cli-${id}`} title={cliLine} className="truncate font-mono text-muted-foreground">{cliLine}</p>
