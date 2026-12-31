@@ -6,6 +6,8 @@ export interface LiveActivityView {
   readonly stateLabel: string | null;
   /** The state itself, so the inspector can say in one sentence what the agent does now; absent: only the words above. */
   readonly state?: LiveWorkerState | null | undefined;
+  /** Its sub-agents work while its own state is quiet: the words above ("Working with 2 helpers") say what it does now. */
+  readonly withHelpers?: boolean | undefined;
   /** The elapsed time, counted on by the host's one shared ticker. */
   readonly elapsedLabel: string;
   /** Tokens counted so far; `null`: not reported, said in words and never shown as 0. */

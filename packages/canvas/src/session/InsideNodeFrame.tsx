@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { CSSProperties, ReactElement, RefObject, SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { SessionId } from '@prometheon/contracts';
-import type { RecordedSubAgents } from '@prometheon/domain';
+import type { RecordedSubAgents, SubAgentCounts } from '@prometheon/domain';
 import { isEditableElementFocused, part, useI18n } from '@prometheon/ui';
 import { useStoreApi } from '@xyflow/react';
 import { SubagentBadge } from './subagents/SubagentBadge';
@@ -141,7 +141,12 @@ export interface InsideNodeMarkProps {
 /** The badge of a run's sub-agents, on its own line under the agent's row, and the frame it opens. */
 export function InsideNodeMark(props: InsideNodeMarkProps): ReactElement | null {
   const { sessionId, invocationId, nodeLabel, testId, recorded, running = false } = props;
-  const counts = useSubagentCounts(invocationId, recorded);
+  const live = useSubagentCounts(invocationId, recorded);
+  // Right after the run ends the store drops its live count before a record counts them: the last
+  // count stays, none at work, so the badge does not blink out and back.
+  const [last, setLast] = useState<SubAgentCounts | null>(null);
+  if (live !== null && (last === null || live.total !== last.total || live.running !== last.running || live.failed !== last.failed)) setLast(live);
+  const counts = live ?? (running || last === null ? null : { ...last, running: 0 });
   const [open, setOpen] = useState(false);
   const holder = useRef<HTMLDivElement>(null);
   const close = useCallback((returnFocus: boolean): void => {

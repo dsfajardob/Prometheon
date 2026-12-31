@@ -120,7 +120,7 @@ export function MultiAgentControl(props: MultiAgentControlProps): ReactElement |
   const asks = isMessageKey(own) ? t(own) : t('nodes.multiAgent.asks', { cli });
   const sentence = subAgentsOff
     ? t('nodes.multiAgent.subAgentsOff')
-    : way.quota_heavy === true ? `${asks} ${t('nodes.multiAgent.quotaHeavy')}` : asks;
+    : way.quota_heavy === true ? `${asks} ${t('multiAgent.quotaHeavy')}` : asks;
   const on = checked && !subAgentsOff;
   const switchId = `${idBase}-switch`;
   const descriptionId = `${idBase}-desc`;

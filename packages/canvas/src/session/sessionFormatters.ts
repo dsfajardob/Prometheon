@@ -298,6 +298,23 @@ export function formatLiveStateLabel(state: LiveWorkerState): string {
   return state.kind === 'tool_call' ? tr('live.state.tool_call', { tool: state.tool_name }) : tr(`live.state.${state.kind}`);
 }
 
+/**
+ * Whether a running agent's own state says nothing more than its helpers' work would (#44): it
+ * starts, thinks or calls a tool, or it said nothing yet. Stuck, waiting and writing say more.
+ */
+export function isQuietLiveState(state: LiveWorkerState | null): boolean {
+  return state === null || state.kind === 'starting' || state.kind === 'thinking' || state.kind === 'tool_call';
+}
+
+/**
+ * A running agent's state in words, the one rule of the Graph row and the Inspect drawer: while its
+ * sub-agents work and its own state is quiet, "Working with 2 helpers"; else its state, `null` unknown.
+ */
+export function formatLiveStateWords(state: LiveWorkerState | null, helpersRunning: number): string | null {
+  if (helpersRunning > 0 && isQuietLiveState(state)) return tr(helpersRunning === 1 ? 'subagents.workingWith.one' : 'subagents.workingWith.other', { n: helpersRunning });
+  return state === null ? null : formatLiveStateLabel(state);
+}
+
 /** Maps a session status to its semantic badge tone. */
 export function getSessionStatusTone(status: SessionStatus): BadgeTone {
   switch (status) {

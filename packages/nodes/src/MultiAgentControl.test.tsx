@@ -48,7 +48,7 @@ describe('MultiAgentControl (1440x900)', () => {
   it('Antigravity: its sub-agents, /swarm named as not on yet, and the quota note', () => {
     render(<MultiAgentControl harnessId="Antigravity" harnesses={SERVED} checked onCheckedChange={vi.fn()} idBase="m" testId="ma" />);
     expect(screen.getByTestId('ma-sentence').textContent).toBe(
-      'Antigravity is asked to use its sub-agents. Its /swarm needs one recorded run first. Its own docs say this spends the plan much faster.',
+      'Antigravity is asked to use its sub-agents. Its /swarm needs one recorded run first. Its own docs say this uses your plan much faster.',
     );
     expect(screen.getByTestId('ma-switch').getAttribute('aria-checked')).toBe('true');
   });

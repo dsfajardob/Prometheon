@@ -865,6 +865,13 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       activeCards,
     } = data;
     const { t } = useI18n();
+    // The last run each agent of the step ran live: right after it ends, its row keeps that run's
+    // sub-agent badge until the record that counts them arrives (no flicker). Kept from earlier renders.
+    const liveNow = data.live?.invocations;
+    const [lastLiveRun, setLastLiveRun] = useState<Readonly<Record<string, string>>>({});
+    if (liveNow !== undefined && Object.entries(liveNow).some(([key, id]) => lastLiveRun[key] !== id)) {
+      setLastLiveRun((prev) => ({ ...prev, ...liveNow }));
+    }
     const labelFor = buildConversationLabeler(turn.agents);
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
     const doneAgents = turn.agents.filter((a) => a.status === 'Done').length;
@@ -920,8 +927,12 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       const liveInvocationId = data.live?.invocations[agentKey];
       // The run that runs now comes from the store's one list: the graph may have opened after its start.
       const agentInvocationId = liveInvocationId ?? consultInfo?.invocationId;
-      // Its sub-agents: of the run that runs now, else of its last run in this turn.
-      const insideInvocationId = agentInvocationId;
+      // Its sub-agents: of the run that runs now, else of its last run in this turn; a run that just
+      // ended stays until a record counts its sub-agents (the store drops its live count at the end).
+      const endedRun = liveInvocationId === undefined ? lastLiveRun[agentKey] : undefined;
+      const insideInvocationId = endedRun !== undefined && consultInfo?.subAgentCount == null ? endedRun : agentInvocationId;
+      const insideRecorded = liveInvocationId !== undefined ? null
+        : insideInvocationId === consultInfo?.invocationId ? { count: consultInfo?.subAgentCount, failed: consultInfo?.subAgentsFailed } : {};
       // In a failed step: the agent whose run failed says why; one that never ran says so.
       const failedAs = agentFailureState(turn, exec);
       const ownFailure = failedAs === 'failed' ? (exec.failure ?? null) : null;
@@ -999,7 +1010,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               {t('failure.agent.notRunLabel')}
             </span>
           ) : null}
-          {insideInvocationId !== undefined ? <InsideNodeMark key={insideInvocationId} sessionId={turn.session_id} invocationId={insideInvocationId} nodeLabel={t('graph.agentInTurn', { agent: exec.agent_name, turn: turn.title })} testId={`graph-inside-${turn.id}-${agentKey}`} recorded={liveInvocationId === undefined ? { count: consultInfo?.subAgentCount, failed: consultInfo?.subAgentsFailed } : null} running={liveInvocationId !== undefined} /> : null}
+          {insideInvocationId !== undefined ? <InsideNodeMark key={insideInvocationId} sessionId={turn.session_id} invocationId={insideInvocationId} nodeLabel={t('graph.agentInTurn', { agent: exec.agent_name, turn: turn.title })} testId={`graph-inside-${turn.id}-${agentKey}`} recorded={insideRecorded} running={liveInvocationId !== undefined} /> : null}
           {offRound ? (
             <span {...part('pill', { tone: 'neutral' })} data-testid={`graph-agent-off-round-${turn.id}-${agentKey}`} className="mt-0.5 inline-flex rounded-sm bg-muted px-1 py-px text-4xs text-muted-foreground">{t('graph.noCardThisRound')}</span>
           ) : null}
@@ -3061,7 +3072,7 @@ function NestedNodeDrawer(props: { readonly open: NestedOpenNode; readonly onIns
 function multiAgentWords(sentence: MultiAgentSentence): string {
   switch (sentence.kind) {
     case 'asked':
-      return ` · ${trNow('graph.multiAgent.asked', { cli: sentence.cli })}${sentence.quotaHeavy ? ` ${trNow('graph.multiAgent.quotaHeavy')}` : ''}`;
+      return ` · ${trNow('graph.multiAgent.asked', { cli: sentence.cli })}${sentence.quotaHeavy ? ` ${trNow('multiAgent.quotaHeavy')}` : ''}`;
     case 'none':
       return ` · ${trNow('graph.multiAgent.none', { cli: sentence.cli })}`;
     case 'unknown':

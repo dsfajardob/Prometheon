@@ -492,6 +492,24 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(container.textContent).toContain('read-only');
   });
 
+  it('says the output it declares: its step\'s kind for it, else the node\'s, else its agent\'s (AGENTS.md §6.3)', () => {
+    const AgentCardComp = agentNodePlugin.CardComponent;
+    const base = agentNodePlugin.createDefaultNode('agent_out', { x: 0, y: 0 });
+    const anyAgent = makeRosterAgent('agt_any', 'Risk', 'Checks risk', { kind: 'any' });
+    const node = (requiredOutput: 'Verdict' | null, task: 'Text' | null): FlowNode => ({
+      ...base,
+      kind: { Agent: { agent_id: 'agt_any', overrides: null, output_globs: [], required_output: requiredOutput } },
+      ui_meta: { ...base.ui_meta, turn_id: 'risk', turn_tasks: task === null ? [] : [{ turn_id: 'risk', output_kind: task }] },
+    });
+    const outOf = (n: FlowNode): string | null => {
+      const view = renderInReactFlow(<AgentCardComp node={n} selected={false} runtime={undefined} rosterAgents={[anyAgent]} />);
+      const text = screen.getByTestId('agent-node-output-kind').textContent;
+      view.unmount();
+      return text;
+    };
+    expect([outOf(node(null, null)), outOf(node('Verdict', null)), outOf(node('Verdict', 'Text'))]).toEqual(['Out: Any', 'Out: Verdict', 'Out: Text']);
+  });
+
   it('reads current name, role, and output kind from the roster across live updates, unknown, and bound snapshot cards', () => {
     const AgentCardComp = agentNodePlugin.CardComponent;
     const baseAgent = agentNodePlugin.createDefaultNode('agent_roster', { x: 0, y: 0 });
