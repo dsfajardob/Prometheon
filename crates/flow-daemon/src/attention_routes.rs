@@ -24,7 +24,7 @@ use flow_contracts::{
 };
 use flow_engine::attention::{
     AttentionSources, BlockedTriggerFact, DeliveryWaitFact, FeedEvent, LimitHoldFact,
-    UnreadProgramFact, blocked_by_failure, derive_attention_snapshot,
+    UnreadProgramFact, derive_attention_snapshot,
 };
 use futures_util::{StreamExt, stream};
 
@@ -374,10 +374,7 @@ impl WorkspaceRead {
             {
                 let moves = db.event_store().selection_events(&s.id).await;
                 let moves = moves.unwrap_or_default();
-                let failed = card_failures(&checkpoints);
-                s.card_failures = failed
-                    .and_then(|f| blocked_by_failure(f, &moves))
-                    .map(Box::new);
+                s.card_failures = card_failures(&checkpoints, &moves).map(Box::new);
             }
         }
         let gates = db.list_open_gates().await;
