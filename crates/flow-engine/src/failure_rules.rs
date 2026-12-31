@@ -4,8 +4,9 @@
 //!
 //! The kind is the first that matches, in order: a used-up quota, a CLI that could not start, a
 //! stop, a refused sign-in, a rate limit, a provider that did not answer, a time limit, a tool
-//! that failed, work not put on its branch, a conflict, another Git refusal, a missing output,
-//! an output that failed its check, any CLI exit, and else a problem inside the app. The CLI's
+//! that failed, work not put on its branch, a conflict, another Git refusal, a CLI stopped by a
+//! permission it could not ask for (a CLI exit, though its log says "no output"), a missing
+//! output, an output that failed its check, any CLI exit, and else a problem inside the app. The CLI's
 //! own error message, when its log holds one, is the summary: it says more than the engine's
 //! "exited with status 1". Every text kept is masked of secrets and clipped.
 
@@ -265,6 +266,9 @@ fn kind_from_text(hay: &str, exit_code: Option<i32>) -> FailureKind {
         "could not be merged",
     ]) {
         FailureKind::GitError
+    } else if has(&["not allowed to use", "auto-denied"]) {
+        // A run in the background that needed a permission stopped before its work was done.
+        FailureKind::CliExit
     } else if has(&[
         "is missing",
         "was provided",
@@ -668,6 +672,29 @@ mod tests {
         assert_eq!(
             classify("something odd", &[], None).kind,
             FailureKind::Internal
+        );
+    }
+
+    /// FINDINGS #27: agy's own line says "no output", but the run stopped on a permission it
+    /// could not ask for: a CLI exit that names the refused tool, not a missing output.
+    #[test]
+    fn a_cli_stopped_by_a_refused_permission_says_which() {
+        let info = classify(
+            "flow execution failed: harness node worker exited with status 1",
+            &[
+                "agy: no output produced — a tool required the \"read_file\" permission that \
+                 headless mode cannot prompt for, so it was auto-denied.",
+                "[harness] the CLI reported an error and exited 0: Antigravity stopped without an \
+                 answer: it was not allowed to use read_file, and a run in the background cannot \
+                 ask you to allow it.",
+            ],
+            None,
+        );
+        assert_eq!(info.kind, FailureKind::CliExit);
+        assert_eq!(
+            info.summary,
+            "Antigravity stopped without an answer: it was not allowed to use read_file, and a \
+             run in the background cannot ask you to allow it."
         );
     }
 

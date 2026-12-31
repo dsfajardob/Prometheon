@@ -201,6 +201,14 @@ function validateAgents(agentEntries, errors) {
     validateOptionalDefinitionVersion(fileName, data, errors);
     validateAssetWorkerBlock(fileName, data, errors);
     validateCoordinatorCommands(fileName, data, errors);
+    // A shipped agent that is to leave files behind may write them (night-20261230 #28: the
+    // fix planner expected docs/fix-plan.md with no tool that writes a file).
+    const expected = data.output_contract?.kind === 'text' ? data.output_contract.expected_files : null;
+    if (Array.isArray(expected) && expected.length > 0 && data.tools?.edit !== true && data.tools?.shell !== true) {
+      errors.push(
+        `${fileName}: output_contract.expected_files lists ${expected.join(', ')} but tools.edit and tools.shell are off, so the agent cannot write them`,
+      );
+    }
     // A shipped agent's data fields follow the rule an imported agent file follows.
     const fields = data.output_contract?.kind === 'data' ? data.output_contract.fields : null;
     if (Array.isArray(fields)) {
@@ -1290,6 +1298,12 @@ function runSelfTest() {
       ['0 tries', agentFile, (a) => { a.asset_worker.max_tries = 0; }, 'max_tries must be a whole number from 1 to 10'],
       ['11 tries', agentFile, (a) => { a.asset_worker.max_tries = 11; }, 'max_tries must be a whole number from 1 to 10'],
       ['5 candidates', agentFile, (a) => { a.asset_worker.candidate_count = 5; }, 'candidate_count must be a whole number from 1 to 4'],
+      [
+        'expected files with no tool that writes',
+        agentFile,
+        (a) => { a.output_contract = { kind: 'text', expected_files: ['docs/plan.md'] }; a.tools = { ...a.tools, edit: false, shell: false }; },
+        'lists docs/plan.md but tools.edit and tools.shell are off',
+      ],
     ];
     for (const [label, badFile, spoil, expected] of cases) {
       const files = { [templateFile]: structuredClone(goodTemplate), [agentFile]: structuredClone(goodAgent), [flowFile]: structuredClone(goodFlow) };

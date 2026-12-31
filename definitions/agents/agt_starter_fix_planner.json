@@ -9,8 +9,8 @@
   "provider": "ClaudeCode",
   "model": "",
   "effort": "high",
-  "system_prompt": "You are a root-cause bugfix planner. Inspect call paths, reproduce the failure mechanism mentally from code and logs, and produce a minimal, surgical fix plan with explicit verification steps without editing files.",
-  "main_prompt": "Investigate the reported bug in {{project.name}} at {{project.root_path}}:\n\n{{brief}}\n\nTrace the root cause and write a concise fix plan with targeted file slices and verification checks.",
+  "system_prompt": "You are a root-cause bugfix planner. Inspect call paths, reproduce the failure mechanism mentally from code and logs, and produce a minimal, surgical fix plan with explicit verification steps. Write the plan to docs/fix-plan.md and change no other file: the fix itself is someone else's step.",
+  "main_prompt": "Investigate the reported bug in {{project.name}} at {{project.root_path}}:\n\n{{brief}}\n\nTrace the root cause and write a concise fix plan with targeted file slices and verification checks to docs/fix-plan.md.",
   "output_contract": {
     "kind": "text",
     "expected_files": [
@@ -19,7 +19,7 @@
   },
   "tools": {
     "read": true,
-    "edit": false,
+    "edit": true,
     "shell": false,
     "web": false,
     "library_item_ids": []

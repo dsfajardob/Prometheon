@@ -13,11 +13,10 @@ use flow_contracts::{
 use serde_json::{Map, Value, json};
 
 use super::{
-    UsageFields, build_usage_event, collect_tool_permission_labels, combine_system_and_task,
-    ev_reasoning, ev_result_and_final, ev_session_started, ev_text, ev_unknown_event,
-    finalize_result_events, first_u64, impl_cli_harness_backend, is_safe_model_id,
-    models_table_section, parse_structured_or_text_line, parse_sub_agent_object,
-    push_optional_flags,
+    UsageFields, build_usage_event, combine_system_and_task, ev_reasoning, ev_result_and_final,
+    ev_session_started, ev_text, ev_unknown_event, finalize_result_events, first_u64,
+    impl_cli_harness_backend, is_safe_model_id, models_table_section,
+    parse_structured_or_text_line, parse_sub_agent_object, push_optional_flags,
 };
 use crate::parser::{error_events, first_non_empty_str, parse_generic_json_events, value_summary};
 
@@ -67,8 +66,9 @@ impl_cli_harness_backend! {
         fn harness_capabilities(&self) -> HarnessCapabilities {
             // `system_prompt` stays false: `opencode run` has no `--system-prompt` flag, so
             // `build_invocation` folds it into the task prompt. `holds_tool_limits` stays false:
-            // `opencode run` 2.6.5 has no `--tools` flag, and the scratch config alone denies
-            // edit, bash and task but not web fetch, merged with the user's own config.
+            // `opencode run` 2.6.7 has no `--tools` flag, and the scratch config that denies
+            // what a run may not use is merged with the user's own config, whose agent rules
+            // can still allow it.
             HarnessCapabilities {
                 structured_stream: true,
                 list_models: true,
@@ -91,13 +91,10 @@ impl_cli_harness_backend! {
 
         fn build_invocation(&self, invocation: &AgentInvocation) -> HarnessCommandLine {
             let mut args = vec!["run".to_owned(), "--format".to_owned(), "json".to_owned()];
-            // `opencode run` documents `--model` and `--format`, not `--effort` or `--system-prompt`.
+            // `opencode run --help` (2.6.7) documents `--model` and `--format`, and no
+            // `--effort`, `--system-prompt` or `--tools` (it refuses an unknown flag): the run's
+            // tool limits go in its scratch config below.
             push_optional_flags(&mut args, invocation, None, None);
-            let tools = collect_tool_permission_labels(&invocation.permissions, "bash");
-            if !tools.is_empty() {
-                args.push("--tools".to_owned());
-                args.push(tools.join(","));
-            }
             args.push("--".to_owned());
             args.push(combine_system_and_task(
                 &invocation.system_prompt,
@@ -110,21 +107,10 @@ impl_cli_harness_backend! {
                 invocation.scratch_dir.to_string_lossy().into_owned(),
             );
             let mut scratch_files = Vec::new();
-            let p = &invocation.permissions;
-            // Read-only runs restrict `task` sub-agent execution via a scratch `opencode.json`
-            // referenced by `OPENCODE_CONFIG`; consult runs (no edit/shell and no MCP or forked)
-            // deny `task` sub-agents completely.
-            if !p.edit && !p.shell {
-                let is_consult =
-                    invocation.fork_session == Some(true) || invocation.mcp_servers.is_empty();
-                let task_policy = if is_consult { "deny" } else { "ask" };
-                let cfg = json!({
-                    "permission": {
-                        "edit": "deny",
-                        "bash": "deny",
-                        "task": task_policy,
-                    }
-                });
+            // A run that may not use every tool gets a scratch `opencode.json`, referenced by
+            // `OPENCODE_CONFIG`, that denies the ones it may not use.
+            if let Some(rules) = opencode_permission_rules(invocation) {
+                let cfg = json!({ "permission": rules });
                 let contents = serde_json::to_string_pretty(&cfg)
                     .unwrap_or_else(|_| r#"{"permission":{"task":"deny"}}"#.to_owned());
                 scratch_files.push(ScratchFile {
@@ -310,6 +296,41 @@ impl_cli_harness_backend! {
 
 const OPENCODE_CONFIG_FILE: &str = "opencode.json";
 const SUBAGENT_PROMPT_PREAMBLE: &str = "You are a subagent spawned by another session.\n";
+
+/// The `permission` rules of a run's scratch `opencode.json`, or `None` when the run may use
+/// every tool. Each tool the run's permissions leave out is denied, by the names OpenCode 2.6.7
+/// reads in its config: `read`, `grep` and `glob` (read); `edit`, which also holds its `write`
+/// and `patch` tools (edit); `bash` and `execute` (shell); `webfetch` and `websearch` (web). A
+/// run that may neither edit nor run commands has its `task` sub-agents denied too, or held to
+/// `ask` when it has MCP servers and is not a fork: `opencode run` answers an `ask` with a
+/// refusal, as it does for every request a person would have to approve (without `--auto`).
+fn opencode_permission_rules(invocation: &AgentInvocation) -> Option<Map<String, Value>> {
+    let p = &invocation.permissions;
+    let mut rules = Map::new();
+    let mut deny = |tools: &[&str]| {
+        for tool in tools {
+            rules.insert((*tool).to_owned(), Value::String("deny".to_owned()));
+        }
+    };
+    if !p.read {
+        deny(&["read", "grep", "glob"]);
+    }
+    if !p.edit {
+        deny(&["edit"]);
+    }
+    if !p.shell {
+        deny(&["bash", "execute"]);
+    }
+    if !p.web {
+        deny(&["webfetch", "websearch"]);
+    }
+    if !p.edit && !p.shell {
+        let is_consult = invocation.fork_session == Some(true) || invocation.mcp_servers.is_empty();
+        let task_policy = if is_consult { "deny" } else { "ask" };
+        rules.insert("task".to_owned(), Value::String(task_policy.to_owned()));
+    }
+    (!rules.is_empty()).then_some(rules)
+}
 
 fn parse_opencode_models(stdout: &str) -> Vec<HarnessModelDef> {
     let mut seen = BTreeSet::new();
@@ -829,6 +850,23 @@ mod tests {
         let ro_cfg: Value = serde_json::from_str(&ro_mcp.scratch_files[0].contents)?;
         assert_eq!(ro_cfg["permission"]["task"], "ask");
 
+        // Edit and shell but no web: only the web tools are denied, and `task` is left alone.
+        let no_web = OpenCodeHarness.build_invocation(&AgentInvocation {
+            permissions: ToolPermissions {
+                read: true,
+                edit: true,
+                shell: true,
+                web: false,
+                library_item_ids: Vec::new(),
+            },
+            ..base.clone()
+        });
+        let no_web_cfg: Value = serde_json::from_str(&no_web.scratch_files[0].contents)?;
+        assert_eq!(
+            no_web_cfg["permission"],
+            serde_json::json!({"webfetch": "deny", "websearch": "deny"})
+        );
+
         // Full edit/shell permissions -> no restrictive opencode.json generated.
         let full = OpenCodeHarness.build_invocation(&AgentInvocation {
             permissions: ToolPermissions {
@@ -843,6 +881,62 @@ mod tests {
         assert!(full.scratch_files.is_empty());
         assert!(!full.env.set.contains_key("OPENCODE_CONFIG"));
         Ok(())
+    }
+
+    /// Every flag a run passes is one `opencode run --help` lists at the checked version
+    /// (recorded in `tests/fixtures/command-output/OpenCode/run-help-2.6.7.txt`): `opencode run`
+    /// refuses an unknown flag and exits 1 before doing anything (`--tools` did).
+    #[test]
+    fn opencode_runs_pass_only_flags_its_run_help_lists() {
+        let help =
+            include_str!("../../../../tests/fixtures/command-output/OpenCode/run-help-2.6.7.txt");
+        let listed: Vec<&str> = help
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|w| w.starts_with("--") && w.len() > 2)
+            .collect();
+        assert!(listed.contains(&"--format") && listed.contains(&"--model"));
+        let mut base = preview_invocation(
+            Some("opencode/big-pickle".to_owned()),
+            None,
+            "sys".to_owned(),
+            "--tools read".to_owned(),
+        );
+        base.scratch_dir = PathBuf::from("/tmp/oc-scratch");
+        for bits in 0u8..16 {
+            for mcp in [false, true] {
+                let invocation = AgentInvocation {
+                    permissions: ToolPermissions {
+                        read: bits & 1 != 0,
+                        edit: bits & 2 != 0,
+                        shell: bits & 4 != 0,
+                        web: bits & 8 != 0,
+                        library_item_ids: Vec::new(),
+                    },
+                    mcp_servers: if mcp {
+                        vec![McpServerSpec {
+                            name: "rag".to_owned(),
+                            command: "node".to_owned(),
+                            args: Vec::new(),
+                            env_names: Vec::new(),
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    ..base.clone()
+                };
+                let cmd = OpenCodeHarness.build_invocation(&invocation);
+                let end = cmd.args.iter().position(|a| a == "--");
+                assert_eq!(end, cmd.args.len().checked_sub(2), "{:?}", cmd.args);
+                let options = cmd.args.get(..end.unwrap_or_default()).unwrap_or_default();
+                for flag in options.iter().filter(|a| a.starts_with('-')) {
+                    let name = flag.split_once('=').map_or(flag.as_str(), |(name, _)| name);
+                    assert!(
+                        listed.contains(&name),
+                        "{name} is not in `opencode run --help`"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

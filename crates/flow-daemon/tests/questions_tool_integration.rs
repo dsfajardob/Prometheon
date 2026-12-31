@@ -10,7 +10,8 @@
 //!
 //! Covers:
 //! - Single-authority grant (`PlannedNode.grants.tools`) and prompt instructions
-//!   (`question_instructions(policy, offered)`) across flow/step `question_policy`, `app_tools`,
+//!   (`question_instructions(policy, offered)`, `question_instructions_others_ask()` where others
+//!   of the step ask) across flow/step `question_policy`, `app_tools`,
 //!   step checkers (`check_by`), review advisers, `Consult` runs, and standalone runs.
 //! - `/mcp` `tools/list` schema for `ask_user` and `NO_PROSE_QUESTIONS_RULE` on `submit_output`.
 //! - `AgentToolService::call` for `ask_user`: accepted asking (`user_questions` + committed
@@ -59,6 +60,10 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+/// What a run that may not ask is told in a step whose other agents ask the person.
+const OTHERS_ASK: &str =
+    "In this step the agent doing the work asks the person, not you: you cannot ask in this run.";
 
 /// Builds a synthetic key-shaped string dynamically at runtime so no secret literal ever
 /// appears in source files (HC2).
@@ -1442,11 +1447,8 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
         "{}",
         peer_snap.rendered
     );
-    check_node(
-        "checker_node",
-        false,
-        "You cannot ask the person in this run: settle every open point yourself.",
-    )?;
+    // The checker of an asking step hands open points on instead of settling them (#24).
+    check_node("checker_node", false, OTHERS_ASK)?;
     check_node(
         "worker_never",
         false,
@@ -1460,13 +1462,9 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
     check_node(
         "codex_helper",
         true,
-        "Before you start the work, ask about every point that is still open.",
+        "Ask the person before you start the work, even when the request looks complete",
     )?;
-    check_node(
-        "adviser_node",
-        false,
-        "You cannot ask the person in this run: settle every open point yourself.",
-    )?;
+    check_node("adviser_node", false, OTHERS_ASK)?;
     check_node(
         "gate_writer",
         true,
@@ -1497,8 +1495,7 @@ async fn grant_and_prompt_agree_across_policies_app_tools_checker_adviser_consul
         .collect::<Vec<_>>()
         .join("\n\n");
     assert!(
-        consult_sys
-            .contains("You cannot ask the person in this run: settle every open point yourself."),
+        consult_sys.contains(OTHERS_ASK),
         "consult prompt must say it cannot ask: {consult_sys}"
     );
     assert!(!consult_sys.contains("You may ask the person with the `ask_user` tool."));
