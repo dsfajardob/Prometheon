@@ -27,7 +27,7 @@ export interface WatchLive {
 }
 
 export interface WatchWallState {
-  /** Every agent at work now, the longest running first. */
+  /** Every agent at work now, in {@link orderWall}'s order: the tiles first. */
   readonly agents: readonly WatchActiveInvocation[];
   /** The first {@link WATCH_WALL_MAX_TILES} of `agents`: only these are followed live. */
   readonly tiles: readonly WatchActiveInvocation[];
@@ -58,6 +58,21 @@ export function orderWatch(list: readonly WatchActiveInvocation[]): WatchActiveI
   return [...list].sort((a, b) =>
     a.running.started_at_utc_ms - b.running.started_at_utc_ms
     || a.running.invocation_id.localeCompare(b.running.invocation_id));
+}
+
+const waitsForAnswer = (agent: WatchActiveInvocation): boolean => agent.state?.kind === 'waiting_answer';
+
+/**
+ * The wall's order: its tiles, then the list below them. An agent waiting for an answer takes a
+ * tile before any agent that works; the tiles, and the list, stay in {@link orderWatch}'s order,
+ * so a tile keeps its place when its agent starts or stops waiting.
+ */
+export function orderWall(list: readonly WatchActiveInvocation[], max: number = WATCH_WALL_MAX_TILES): WatchActiveInvocation[] {
+  const ordered = orderWatch(list);
+  if (ordered.length <= max) return ordered;
+  const waiting = ordered.filter(waitsForAnswer).slice(0, max);
+  const tiles = new Set([...waiting, ...ordered.filter((a) => !waitsForAnswer(a)).slice(0, max - waiting.length)]);
+  return [...ordered.filter((a) => tiles.has(a)), ...ordered.filter((a) => !tiles.has(a))];
 }
 
 /** Splits the wall into its tiles and the list below them. */
@@ -234,7 +249,7 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
         pendingText.delete(id);
       }
       flushEphemerals();
-      const ordered = orderWatch(agents.filter((a) => !ended.has(a.running.invocation_id)));
+      const ordered = orderWall(agents.filter((a) => !ended.has(a.running.invocation_id)));
       const { tiles, overflow } = splitWall(ordered);
       const wanted = new Set(tiles.map((t) => t.running.invocation_id));
       for (const [id, stop] of follows) {
@@ -362,6 +377,8 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
               request();
             }
           },
+          // A question put to the person: the list says which agent waits, even one below the tiles.
+          onAttention: () => { request(); },
           // The wall is read once at the start; a reconnect reads it again (what it missed).
           onStateChange: (state) => {
             if (state !== 'connected') { if (state !== 'connecting') wasDown = true; return; }
