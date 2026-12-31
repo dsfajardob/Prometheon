@@ -198,6 +198,20 @@ impl_cli_harness_backend! {
             true
         }
 
+        /// Asked in words, as OpenCode's agents page asks ("Use the reviewer subagent to review
+        /// my current changes."), naming its `subagent` tool and its built-in `general`
+        /// sub-agent. The page says sub-agents "always run in the background", so the line asks
+        /// the run to wait for them.
+        fn multi_agent_way(&self) -> Option<flow_contracts::MultiAgentWay> {
+            Some(flow_contracts::MultiAgentWay {
+                prompt_line: "Split this task into independent parts and hand each to its own \
+                    general subagent with the subagent tool, then wait for all of them and \
+                    combine their results."
+                    .to_owned(),
+                quota_heavy: false,
+            })
+        }
+
         fn parse_sub_agent_line(&self, line: &str, _: StreamSource) -> Vec<SubAgentStreamEvent> {
             parse_sub_agent_object(line, opencode_sub_agent_stream_events)
         }

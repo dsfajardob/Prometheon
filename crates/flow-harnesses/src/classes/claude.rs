@@ -203,6 +203,20 @@ impl_cli_harness_backend! {
             true
         }
 
+        /// Asked in words, as Claude Code's sub-agents page asks ("Research the authentication,
+        /// database, and API modules in parallel using separate subagents"): its `Task` tool is
+        /// listed unless the agent's sub-agents are off. The page warns that "each subagent
+        /// spends tokens of its own while it runs".
+        fn multi_agent_way(&self) -> Option<flow_contracts::MultiAgentWay> {
+            Some(flow_contracts::MultiAgentWay {
+                prompt_line: "Split this task into independent parts and work on them in \
+                    parallel using separate subagents, then wait for all of them and combine \
+                    their results."
+                    .to_owned(),
+                quota_heavy: true,
+            })
+        }
+
         fn parse_sub_agent_line(&self, line: &str, _source: StreamSource) -> Vec<SubAgentStreamEvent> {
             parse_sub_agent_object(line, claude_sub_agent_events)
         }

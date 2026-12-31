@@ -118,6 +118,20 @@ impl_cli_harness_backend! {
             true
         }
 
+        /// Asked in words to use its `invoke_subagent` tool, the one its sub-agents page names
+        /// and the recording shows (1.6.1). Its `/swarm` is not used: no headless run of it was
+        /// recorded. The page says sub-agents "run in the background" and not that the run waits
+        /// for them, so the line asks it to.
+        fn multi_agent_way(&self) -> Option<flow_contracts::MultiAgentWay> {
+            Some(flow_contracts::MultiAgentWay {
+                prompt_line: "Split this task into independent parts and hand each to its own \
+                    subagent with your invoke_subagent tool, then wait for all of them and \
+                    combine their results."
+                    .to_owned(),
+                quota_heavy: false,
+            })
+        }
+
         fn parse_sub_agent_line(&self, line: &str, _source: StreamSource) -> Vec<SubAgentStreamEvent> {
             parse_sub_agent_object(line, |map| {
                 antigravity_sub_agent_event(map).into_iter().collect()

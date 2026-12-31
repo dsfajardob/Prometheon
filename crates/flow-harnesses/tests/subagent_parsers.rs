@@ -2549,4 +2549,46 @@ mod every_class {
             }
         }
     }
+
+    /// UIFIX-MULTI: a CLI with sub-agents of its own is asked for them in one English sentence or
+    /// two, in its own words, ending the same way; Pi and Hermes have no way. The registry serves
+    /// the class's way as the CLI's `multi_agent`.
+    #[test]
+    fn a_class_with_sub_agents_of_its_own_says_how_to_split_a_task_between_them() {
+        let definitions: Vec<HarnessDefinitionFile> = (files("definitions/harnesses").iter())
+            .map(|(name, text)| {
+                serde_json::from_str(text).unwrap_or_else(|e| panic!("{name}: {e}"))
+            })
+            .collect();
+        let registry = DefaultHarnessRegistry::new(definitions);
+        let own_words = [
+            ("ClaudeCode", "in parallel using separate subagents"),
+            ("Codex", "Spawn one agent per point, wait for all of them"),
+            ("Antigravity", "with your invoke_subagent tool"),
+            ("OpenCode", "general subagent with the subagent tool"),
+        ];
+        assert!(registry.all().len() >= 6);
+        for harness in registry.all() {
+            let id = harness.harness_id();
+            let way = harness.multi_agent_way();
+            let served = registry.descriptor(&id).map(|d| d.multi_agent);
+            assert_eq!(served, Some(way.clone()), "{id}");
+            let words = own_words.iter().find(|(cli, _)| *cli == id.as_str());
+            let Some((_, words)) = words else {
+                assert_eq!(way, None, "{id}");
+                continue;
+            };
+            let line = way.map_or_default(|w| w.prompt_line);
+            assert!(line.contains(words), "{id}: {line}");
+            assert!(
+                line.ends_with("wait for all of them and combine their results."),
+                "{id}: {line}"
+            );
+            assert!(
+                line.is_ascii() && !line.contains('\n') && !line.contains('/'),
+                "{id}: {line}"
+            );
+            assert!(line.matches(". ").count() <= 1, "{id}: {line}");
+        }
+    }
 }
