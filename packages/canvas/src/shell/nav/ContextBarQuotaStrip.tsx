@@ -2,13 +2,15 @@ import { useContext, useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
   PlanWindowsContext,
+  keepShareReadings,
+  paceNote,
   planMeterView,
   tightestWindow,
   windowNotes,
   windowShare,
   windowTone,
 } from '@prometheon/contracts';
-import type { MeterTone, PlanText, PlanWindowState } from '@prometheon/contracts';
+import type { MeterTone, PlanText, PlanWindowState, ShareReading } from '@prometheon/contracts';
 import {
   useAgentRosterStore,
   useNavigationStore,
@@ -53,6 +55,8 @@ export interface ContextBarQuotaStripProps {
  * Informative upper-bar quota strip for Claude, Antigravity, and Codex.
  * Reads live windows from `usePlanMeterStore` (updated via `GET /api/plans` and WS `PlansChanged`)
  * and opens a portaled detail popover with reset times, Refresh (`POST /api/plans/refresh`), and Open Plans.
+ * The popover also says when a window would be full at the last hour's pace, from the readings
+ * this strip saw in that hour (kept in memory only).
  */
 export function ContextBarQuotaStrip(props: ContextBarQuotaStripProps): ReactElement {
   const { client } = props;
@@ -64,6 +68,15 @@ export function ContextBarQuotaStrip(props: ContextBarQuotaStripProps): ReactEle
   const harnesses = useAgentRosterStore((s) => s.harnesses);
   const [drawnAt] = useState<number>(() => Date.now());
   const [openSlug, setOpenSlug] = useState<QuotaPillSpec['slug'] | null>(null);
+  // The last hour's readings, in memory only, for the pace line: the overview holds only the latest.
+  const [kept, setKept] = useState<readonly ShareReading[]>(
+    () => keepShareReadings([], usePlanMeterStore.getState().overview?.windows ?? [], Date.now()),
+  );
+  useEffect(() => usePlanMeterStore.subscribe((state, previous) => {
+    const next = state.overview;
+    if (next === null || next === previous.overview) return;
+    setKept((prev) => keepShareReadings(prev, next.windows, Date.now()));
+  }), []);
 
   useEffect(
     () => (client === null ? undefined : usePlanMeterStore.getState().watch(client, stream)),
@@ -195,6 +208,7 @@ export function ContextBarQuotaStrip(props: ContextBarQuotaStripProps): ReactEle
                     const left = pct !== null ? Math.max(0, 100 - pct) : null;
                     const wTone = windowTone(w);
                     const notes = windowNotes(w, view.nowUtcMs, say);
+                    const pace = paceNote(kept, w, view.nowUtcMs, say);
                     return (
                       <li key={w.sample.window_key} className="space-y-1">
                         <div className="flex items-baseline justify-between gap-2 text-2xs">
@@ -215,6 +229,14 @@ export function ContextBarQuotaStrip(props: ContextBarQuotaStripProps): ReactEle
                         </span>
                         {notes.length > 0 ? (
                           <p className="text-3xs text-muted-foreground">{notes.join(' · ')}</p>
+                        ) : null}
+                        {pace !== null ? (
+                          <p
+                            data-testid={`quota-pace-${pill.slug}-${w.sample.window_key}`}
+                            className="text-3xs tabular-nums text-muted-foreground"
+                          >
+                            {pace}
+                          </p>
                         ) : null}
                       </li>
                     );
