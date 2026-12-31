@@ -6176,6 +6176,7 @@
   "triggersTab.would": "Would {what}",
   "triggersTab.wouldNot": "Would not start",
   "turn.activity": "Activity",
+  "turn.agentRanOn": "{agent}, run on {cli} in this session",
   "turn.approveContinue": "Approve & Continue",
   "turn.asked": "Asked a question",
   "turn.attempt": "Attempt {n}",

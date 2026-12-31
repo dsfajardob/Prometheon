@@ -1279,6 +1279,7 @@ export const en = {
   'turn.empty': 'Select or add a personalized turn from the turn line above.',
   'turn.gatesReadFailed': 'Could not read decisions.',
   'turn.goOnInside': 'Go on inside',
+  'turn.agentRanOn': '{agent}, run on {cli} in this session',
   'turn.invocations': 'Invocations',
   'turn.iteration': 'Iteration {n}',
   'turn.message': 'Message to this turn',

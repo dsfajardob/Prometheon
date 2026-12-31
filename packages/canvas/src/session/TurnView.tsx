@@ -33,6 +33,7 @@ import {
   runningInvocationOf,
   selectSessionQuestions,
   singleKeyShortcutsEnabled,
+  useAgentRosterStore,
   useAppSettingsStore,
   useNavigationStore,
   useProjectStore,
@@ -40,6 +41,8 @@ import {
   useSessionStore,
 } from '@prometheon/domain';
 import type { RunningInvocation } from '@prometheon/domain';
+import { cliThatRan, stepAgentNodeId } from './cliThatRan';
+import type { CliThatRan } from './cliThatRan';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, FailureNotice, FailureReasonLine, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, turnProgressAnchor, useI18n } from '@prometheon/ui';
 import type { UseI18nResult } from '@prometheon/ui';
@@ -365,9 +368,11 @@ function TurnAgentRow(props: {
   readonly lastRecord: InvocationRecord | null;
   /** It never ran in its finished step (`agentNeverRan`): it reads "Not run", with no time. */
   readonly neverRan?: boolean | undefined;
+  /** The CLI the launch sent it to instead of its own; `null`: its own. */
+  readonly ranOn?: CliThatRan | null | undefined;
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
 }): ReactElement {
-  const { sessionId, turn, exec, invocations, liveInvocationId, lastRecord, neverRan = false, onInspectInvocation } = props;
+  const { sessionId, turn, exec, invocations, liveInvocationId, lastRecord, neverRan = false, ranOn = null, onInspectInvocation } = props;
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const invocationId = liveInvocationId ?? lastRecord?.id ?? null;
@@ -394,11 +399,16 @@ function TurnAgentRow(props: {
         <div className="flex min-w-0 flex-col gap-0.5">
           {/* Short of room the badge goes under the name, never into the facts on the right. */}
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-            <span className="font-medium text-foreground">
-              {exec.agent_name}
+            {/* Sent to another CLI: a CLI agent goes by the CLI that ran, any other names it. */}
+            <span
+              className="font-medium text-foreground"
+              data-testid={`turn-agent-name-${exec.agent_name}`}
+              title={ranOn === null ? undefined : t('turn.agentRanOn', { agent: exec.agent_name, cli: ranOn.name })}
+            >
+              {ranOn?.agentIsTheCli === true ? ranOn.name : exec.agent_name}
             </span>
             <span className="whitespace-nowrap font-mono text-2xs text-muted-foreground">
-              {exec.model_label}
+              {ranOn === null || ranOn.agentIsTheCli ? exec.model_label : [ranOn.name, exec.model_label].filter((v) => v.length > 0).join(' · ')}
             </span>
             {exec.note !== null && exec.note !== undefined ? (
               <span className="truncate text-2xs text-muted-foreground">
@@ -488,6 +498,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     onUpdateTurn,
   } = props;
   const [outputLabel, setOutputLabel] = useState<string>('');
+  const harnesses = useAgentRosterStore((s) => s.harnesses);
   const [outputSummary, setOutputSummary] = useState<string>('');
   const [outputKind, setOutputKind] = useState<OutputKind>(
     turn.output_spec.expected_kind ?? 'Text',
@@ -842,6 +853,8 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <ul>
           {turn.agents.map((exec) => {
             const lastRecord = lastRecordOf(invocations, exec.agent_id);
+            const agentId = exec.agent_id ?? null;
+            const ranOn = cliThatRan(session, stepAgentNodeId(session, turn, agentId, lastRecord), agentId, agents, harnesses);
             return (
               <TurnAgentRow
                 key={`${exec.agent_name}-${exec.model_label}`}
@@ -852,6 +865,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                 liveInvocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null}
                 lastRecord={lastRecord}
                 neverRan={agentNeverRan(turn, exec, invocations, lastRecord)}
+                ranOn={ranOn}
                 onInspectInvocation={onInspectInvocation}
               />
             );
@@ -1301,7 +1315,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <section data-testid="turn-invocations-section" className="space-y-1">
           <SectionHeading title={t('turn.invocations')} count={invocations.length} />
           <ul>{invocations.map((inv) => {
-            const agentLabel = turn.agents.find((a) => a.agent_id === inv.agent_id)?.agent_name ?? agents.find((a) => a.id === inv.agent_id)?.name ?? inv.agent_id;
+            const ranOn = cliThatRan(session, inv.node_id, inv.agent_id, agents, harnesses);
+            const agentLabel = ranOn?.agentIsTheCli === true
+              ? ranOn.name
+              : turn.agents.find((a) => a.agent_id === inv.agent_id)?.agent_name ?? agents.find((a) => a.id === inv.agent_id)?.name ?? inv.agent_id;
             // A run that asked ends as a cancelled run: it is never called failed or stopped.
             const asked = !inv.succeeded && invocationAsked(sessionQuestions, inv.id);
             // A run the step's failure names failed, whatever its process said (a used-up plan

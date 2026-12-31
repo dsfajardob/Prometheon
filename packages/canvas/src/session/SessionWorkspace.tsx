@@ -61,6 +61,7 @@ import {
   selectPendingTotal,
   selectSessionQuestions,
   sessionYoloSwitches,
+  useAgentRosterStore,
   useAttentionStore,
   useConnectionStore,
   useDisclaimerStore,
@@ -597,9 +598,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   );
   // The step, role and model the inspector's header names, from the session's own turns.
   const runningNow = useRunningInvocations(session.id);
+  const rosterHarnesses = useAgentRosterStore((s) => s.harnesses);
   const inspectedFacts = useMemo(
-    () => (inspectedInvocationId === null ? null : inspectedInvocationFacts(session, inspectedInvocationId, resolvedInvocations, runningNow)),
-    [session, inspectedInvocationId, resolvedInvocations, runningNow],
+    () => (inspectedInvocationId === null ? null : inspectedInvocationFacts(session, inspectedInvocationId, resolvedInvocations, runningNow, agents, rosterHarnesses)),
+    [session, inspectedInvocationId, resolvedInvocations, runningNow, agents, rosterHarnesses],
   );
   // The inspector closes when the turn it was opened in goes away (removed from the session).
   const inspectedTurnSeen = useRef<{ readonly invocationId: string; readonly turnId: string } | null>(null);

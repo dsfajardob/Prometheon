@@ -1,6 +1,7 @@
-import type { InvocationRecord, Session, TurnId } from '@prometheon/contracts';
+import type { AgentProfile, HarnessOverview, InvocationRecord, Session, TurnId } from '@prometheon/contracts';
 import type { RunningInvocation } from '@prometheon/domain';
 import type { InvocationContextView, InvocationTryView } from '@prometheon/inspectors';
+import { cliThatRan } from './cliThatRan';
 
 /** What the session knows about an inspected invocation: the step it ran in and its agent's words. */
 export interface InspectedInvocationFacts {
@@ -20,6 +21,8 @@ export function inspectedInvocationFacts(
   invocationId: string,
   records: readonly InvocationRecord[],
   running: readonly RunningInvocation[],
+  agents: readonly AgentProfile[] = [],
+  harnesses: readonly HarnessOverview[] = [],
 ): InspectedInvocationFacts {
   const record = records.find((r) => r.id === invocationId);
   const live = record === undefined ? running.find((r) => r.invocationId === invocationId) : undefined;
@@ -34,6 +37,8 @@ export function inspectedInvocationFacts(
   const allRuns = turnId === null ? [] : records.filter((r) => r.turn_id === turnId && r.agent_id === agentId && r.kind !== 'consult');
   const triesAreAll = tries.length >= 2 && allRuns.length === tries.length && !tries.some((item) => item.outcome === 'running');
   const inTurn = turn?.agents.find((a) => a.agent_id != null && a.agent_id === agentId);
+  // A CLI agent ("Claude Code") the launch sent to another CLI goes by the CLI that ran (#37).
+  const ranOn = cliThatRan(session, record?.node_id ?? live?.nodeId ?? null, agentId, agents, harnesses);
   return {
     turnId,
     turnInSession: turn !== undefined,
@@ -42,6 +47,7 @@ export function inspectedInvocationFacts(
       role: exec?.agent_role ?? null,
       modelLabel: exec?.model_label ?? null,
       agentName: exec?.agent_name ?? null,
+      ...(ranOn?.agentIsTheCli === true ? { cliName: ranOn.name } : {}),
       tries,
       stepTotals: triesAreAll && inTurn !== undefined && inTurn.duration_ms > 0
         ? { durationMs: inTurn.duration_ms, tokens: inTurn.tokens.input_tokens + inTurn.tokens.output_tokens }
