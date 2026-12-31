@@ -1,6 +1,7 @@
 import { Component } from 'react';
 import type { ErrorInfo, ReactElement, ReactNode } from 'react';
 import { Button } from './Button';
+import { copyText } from './clipboard';
 import { getLocale, translate, useI18n } from './i18n';
 import { Empty, EmptyContent, EmptyHeader, EmptyTitle } from './ShadcnLayout';
 import { Protected } from './theming/Protected';
@@ -132,7 +133,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             size="sm"
             className="mt-1"
             onClick={(): void => {
-              void navigator.clipboard.writeText(details);
+              void copyText(details);
             }}
           >
             {translate(locale, 'ui.error.copyDetails')}

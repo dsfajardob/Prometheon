@@ -396,6 +396,17 @@ describe('HomeHero component', () => {
     const sprite = screen.getByTestId('home-hero-art');
     expect(sprite.getAttribute('data-frames')).toBe('8');
     expect(sprite.getAttribute('data-axis')).toBe('y');
+
+    // The sprite is a band above the headline only in a narrow hero; a wide hero sets it beside
+    // the headline (last in the row) so it adds no row of its own.
+    const band = sprite.closest('[data-fx-art="hero.home"]');
+    const bandTokens = band?.className.split(/\s+/) ?? [];
+    expect(bandTokens).toContain('basis-full');
+    expect(bandTokens).toContain('@4xl/hero:order-last');
+    expect(bandTokens).toContain('@4xl/hero:flex-1');
+    const headline = screen.getByTestId('home-hero-value').closest('.space-y-2');
+    expect(headline?.className.split(/\s+/)).toContain('@4xl/hero:max-w-2/5');
+    expect(screen.getByTestId('home-hero').className).not.toContain('flex-col');
   });
 
   it('scopes break-words to @max-2xl/hero so wide desktop themes never split hero words mid-word', () => {

@@ -152,7 +152,10 @@ export async function prepare({ api, work, seedRef, log }) {
   return { projects, agentIds, sessions: {}, flows: Object.fromEntries(CONTENT.flows.map((f) => [f.name, f.id])) };
 }
 
-/** Makes the sessions of `step` and leaves each where its screens need it; returns their states. */
+/**
+ * Makes the sessions of `step` and leaves each where its screens need it; returns their states.
+ * Step 3 is never part of the ten screens: `seed-step.mjs` asks for it (the sub-agent sessions).
+ */
 export async function seedSessions({ api, log }, base, step) {
   const states = {};
   for (const s of CONTENT.sessions.filter((x) => x.step === step)) {
@@ -165,7 +168,8 @@ export async function seedSessions({ api, log }, base, step) {
     const reached = s.cards
       ? (x) => x.status === 'NeedsYou' && s.cards.every((c) => x.cards?.find((k) => k.code === c.code)?.column === c.column)
       : s.asks ? (x) => x.status === 'NeedsYou' && x.turns?.[0]?.status !== 'Running'
-        : (x) => x.status !== 'NeedsYou' && x.turns?.[at]?.status === 'Running';
+        : s.done ? (x) => x.status === 'Completed'
+          : (x) => x.status !== 'NeedsYou' && x.turns?.[at]?.status === 'Running';
     states[s.key] = await settle(api, `session ${s.key}`, () => api('GET', `/api/sessions/${made.id}`), reached, (x) =>
       `${x.status} [${(x.turns ?? []).map((t) => t.status).join(',')}] [${(x.cards ?? []).map((c) => `${c.code}:${c.column}`).join(',')}]`);
     log('session', s.key, states[s.key]);

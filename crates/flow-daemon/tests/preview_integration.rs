@@ -96,6 +96,25 @@ async fn create_project(daemon: &RunningDaemon, root: &Path) -> TestResult<Proje
     Ok(proj)
 }
 
+/// Listens on the preview's port in place of a dev server, then waits until the daemon has seen
+/// it answer: a command preview is `starting` until then (R14).
+async fn answer_on_port(
+    daemon: &RunningDaemon,
+    preview: &PreviewInstance,
+) -> TestResult<std::net::TcpListener> {
+    let port = preview.port.ok_or("missing loopback port")?;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", port))?;
+    let uri = format!("/api/previews/{}/logs", preview.id);
+    for _ in 0..500 {
+        let (_, resp): (_, PreviewLogResponse) = send_json(daemon, Method::GET, &uri, None).await?;
+        if resp.preview.status == PreviewStatus::Running {
+            return Ok(listener);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Err(format!("preview {} never answered on port {port}", preview.id).into())
+}
+
 #[tokio::test]
 async fn preview_accept_warning_port_logs_open_and_origin_boundary() -> TestResult {
     let tmp = TempDir::new()?;
@@ -250,9 +269,20 @@ async fn preview_accept_warning_port_logs_open_and_origin_boundary() -> TestResu
     assert_eq!(start_st, StatusCode::CREATED);
     let port = started.port.ok_or("missing loopback port")?;
     assert_eq!(started.mode, PreviewMode::Command);
-    assert_eq!(started.status, PreviewStatus::Running);
+    assert_eq!(started.status, PreviewStatus::Starting);
     assert_eq!(started.url, format!("http://127.0.0.1:{port}/dashboard"));
     assert!(daemon.state().previews.opened_urls().is_empty());
+
+    // Open is refused until the server answers on its port.
+    let (early_st, early): (_, ApiErrorEnvelope) = send_json(
+        &daemon,
+        Method::POST,
+        &format!("/api/previews/{}/open", started.id),
+        None,
+    )
+    .await?;
+    assert_eq!(early_st, StatusCode::CONFLICT);
+    assert_eq!(early.fields[0].code, "preview_not_ready");
 
     // Poll GET /api/previews/{id}/logs (read-only: never bumps last_active_utc_ms).
     let mut saw_ready = false;
@@ -276,6 +306,8 @@ async fn preview_accept_warning_port_logs_open_and_origin_boundary() -> TestResu
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(saw_ready, "expected injected PORT={port} in preview logs");
+    let _server = answer_on_port(&daemon, &started).await?;
+    assert!(daemon.state().previews.opened_urls().is_empty());
 
     // POST /api/previews/{id}/open records browser URL and updates last_active_utc_ms.
     let (open_st, opened): (_, PreviewInstance) = send_json(
@@ -586,6 +618,7 @@ async fn preview_caps_idle_sweep_and_shutdown_teardown() -> TestResult {
     };
 
     // 30-minute idle sweep tears down p2 (keep p1 running by bumping p1 via /open first).
+    let _server = answer_on_port(&daemon, &p1).await?;
     let (_, p1_refreshed): (_, PreviewInstance) = send_json(
         &daemon,
         Method::POST,

@@ -6,6 +6,7 @@ import type { FloatingSide } from './floating';
 import { glossaryTerm } from './glossary';
 import type { GlossaryTermId } from './glossary';
 import { useI18n } from './i18n';
+import { useOverlayLayer } from './overlays/layers';
 import { part } from './theming/part';
 
 /** Opens the Glossary page at one term; the app shell provides it. */
@@ -51,20 +52,24 @@ export function TermHint(props: TermHintProps): ReactElement {
   // Fixed and kept in the window, so a dialog's scroll area never cuts it off.
   const { floatingRef, style } = useFloating<HTMLSpanElement>(anchorRef, open, props.side ?? 'below', { gap: 0 });
 
+  // A layer for Escape only: Escape closes the hint first, not the menu or dialog it sits in.
+  // Caught first and marked handled, so a drawer under the hint stays open too.
+  const layer = useOverlayLayer(open, false);
   useEffect(() => {
     if (!open) {
       return undefined;
     }
     function handleWindowKeyDown(event: globalThis.KeyboardEvent): void {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && layer.ownsKeys()) {
+        event.preventDefault();
         setOpen(false);
       }
     }
-    window.addEventListener('keydown', handleWindowKeyDown);
+    window.addEventListener('keydown', handleWindowKeyDown, true);
     return (): void => {
-      window.removeEventListener('keydown', handleWindowKeyDown);
+      window.removeEventListener('keydown', handleWindowKeyDown, true);
     };
-  }, [open]);
+  }, [open, layer]);
 
   function handleBlur(event: FocusEvent<HTMLSpanElement>): void {
     const next = event.relatedTarget;

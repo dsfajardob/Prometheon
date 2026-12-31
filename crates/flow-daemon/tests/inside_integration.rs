@@ -1002,7 +1002,7 @@ mod inside_06c {
     }
 
     pub(super) async fn setup_daemon_with_registry(
-        registry: TestRegistry,
+        registry: impl HarnessRegistry + 'static,
     ) -> TestResult<(TempDir, PathBuf, RunningDaemon, Router, Arc<WorkspaceStore>)> {
         let tmp = TempDir::new()?;
         let root = std::fs::canonicalize(tmp.path())?;
@@ -2620,6 +2620,253 @@ mod inside_06c {
         let share = report.sub_agents.ok_or("no sub-agent share")?;
         assert_eq!((share.added_tokens, share.not_reported_runs), (None, 1));
 
+        daemon.shutdown().await;
+        Ok(())
+    }
+}
+
+/// UIFIX-SUBAGENTS: the fake Claude run with three sub-agents that the fake CLIs and the screen
+/// captures play (`tests/fixtures/streams/claude-sub-agents.script.jsonl`), read by the real
+/// Claude class: its sub-agents are stored as they ended (one failed), served with their tool
+/// calls and answers, named in the live frames, and counted on the run's record.
+mod sub_agents_shown {
+    use std::sync::Arc;
+
+    use flow_contracts::{
+        EphemeralPayload, EventStore, HarnessDefinitionFile, HarnessRegistry, InvocationRecord,
+        LogStream, SessionEvent, SubRunDetailResponse, SubRunMode, SubRunState,
+    };
+    use flow_harnesses::DefaultHarnessRegistry;
+    use serde_json::json;
+    use tokio_util::sync::CancellationToken;
+
+    use super::inside_06c::{
+        Ending, ScriptedAttempts, Step, make_plan, make_runner, setup_daemon_with_registry,
+    };
+    use super::{TestResult, get, inside, send};
+    use axum::http::{Method, StatusCode};
+    use flow_daemon::InvocationRequest;
+
+    const SCRIPT: &str =
+        include_str!("../../../tests/fixtures/streams/claude-sub-agents.script.jsonl");
+
+    #[tokio::test]
+    async fn the_fake_claude_run_stores_and_serves_its_three_sub_agents() -> TestResult {
+        let claude = || -> TestResult<DefaultHarnessRegistry> {
+            let file: HarnessDefinitionFile = serde_json::from_str(include_str!(
+                "../../../definitions/harnesses/ClaudeCode.json"
+            ))?;
+            Ok(DefaultHarnessRegistry::new(vec![file]))
+        };
+        let reg: Arc<dyn HarnessRegistry> = Arc::new(claude()?);
+        let (_tmp, ws, daemon, router, store) = setup_daemon_with_registry(claude()?).await?;
+        let (_, raw) = get(&router, &daemon, "/api/projects").await?;
+        let projects: serde_json::Value = serde_json::from_slice(&raw)?;
+        let body = json!({"project_id": projects[0]["id"], "title": "Survey", "brief": "", "yolo_enabled": false, "turns": []});
+        let (status, raw) = send(
+            &router,
+            daemon.addr(),
+            Method::POST,
+            "/api/sessions",
+            Some(body),
+        )
+        .await?;
+        assert!(status.is_success(), "{}", String::from_utf8_lossy(&raw));
+        let sid = serde_json::from_slice::<serde_json::Value>(&raw)?["id"]
+            .as_str()
+            .ok_or("no session id")?
+            .to_owned();
+        // The CLI's lines as it prints them; the script's pauses (the fake CLI's own lines) are
+        // played ten times faster, so the live frames (at most one each 500 ms) can follow.
+        let steps: Vec<Step> = (SCRIPT.lines())
+            .filter_map(|l| {
+                let value: serde_json::Value = serde_json::from_str(l).ok()?;
+                Some(match value["fake_cli"]["sleep_ms"].as_u64() {
+                    Some(ms) => Step::Sleep(std::time::Duration::from_millis(ms / 10)),
+                    None if value.get("fake_cli").is_some() => return None,
+                    None => Step::Line(LogStream::Stdout, l.to_owned()),
+                })
+            })
+            .collect();
+        assert!(steps.len() > 40);
+        let adapter = ScriptedAttempts::one(steps, Ending::Exit(0));
+        let mut live = store.db().event_store().subscribe_ephemeral();
+        let mut plan = make_plan(&ws, "inv_helpers", "ClaudeCode", Some(&sid))?;
+        plan.agent_snapshot.harness_class = "ClaudeCodeHarness".to_owned();
+        let runner = make_runner(reg, adapter, &["ClaudeCode"]);
+        let res = runner
+            .run(
+                &store,
+                InvocationRequest {
+                    plan,
+                    owned_paths: None,
+                    check_command: None,
+                    publish_node_events: true,
+                    cancel: CancellationToken::new(),
+                    coordinator: None,
+                },
+            )
+            .await;
+        assert_eq!(res.error_class, None, "{:?}", res.error_message);
+
+        let ans = inside(&router, &daemon, "inv_helpers").await?;
+        assert!(ans.recorded && ans.cli_reports_sub_agents);
+        let by_task = |task: &str| {
+            (ans.sub_runs.iter())
+                .find(|r| r.task.as_deref() == Some(task))
+                .cloned()
+                .ok_or(format!("no sub-agent '{task}' in {:?}", ans.sub_runs))
+        };
+        let map = by_task("Map the level files")?;
+        let art = by_task("Check the sprite sizes")?;
+        let snd = by_task("List the sound cues")?;
+        assert_eq!(ans.sub_runs.len(), 3);
+        let shape = |r: &flow_contracts::SubRunRecord| {
+            (
+                r.kind.clone(),
+                r.state,
+                r.mode,
+                r.tool_calls,
+                r.depth,
+                r.ended_at_utc_ms.is_some(),
+            )
+        };
+        assert_eq!(
+            shape(&map),
+            (
+                Some("Explore".to_owned()),
+                SubRunState::Done,
+                SubRunMode::Sync,
+                Some(3),
+                1,
+                true
+            )
+        );
+        assert_eq!(
+            shape(&art),
+            (
+                Some("general-purpose".to_owned()),
+                SubRunState::Failed,
+                SubRunMode::Sync,
+                Some(3),
+                1,
+                true
+            )
+        );
+        assert_eq!(
+            shape(&snd),
+            (
+                Some("Explore".to_owned()),
+                SubRunState::Done,
+                SubRunMode::Background,
+                Some(4),
+                1,
+                true
+            )
+        );
+        // A list leaves the texts out; one sub-agent in full has its calls, prompt and answer.
+        assert!(map.prompt.is_none() && map.result.is_none());
+        let (status, raw) = get(
+            &router,
+            &daemon,
+            &format!("/api/sub-runs/{}", art.id.as_str()),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&raw));
+        let detail: SubRunDetailResponse = serde_json::from_slice(&raw)?;
+        let calls: Vec<(String, Option<bool>)> = (detail.tool_calls.iter())
+            .map(|c| (c.name.clone(), c.ok))
+            .collect();
+        assert_eq!(
+            calls,
+            [
+                ("Glob".to_owned(), Some(true)),
+                ("Read".to_owned(), Some(true)),
+                ("Read".to_owned(), Some(false))
+            ]
+        );
+        assert!(
+            (detail.tool_calls.iter()).any(|c| c
+                .summary
+                .as_deref()
+                .is_some_and(|s| s.contains("slime.png"))),
+            "{:?}",
+            detail.tool_calls
+        );
+        assert!(
+            detail
+                .sub_run
+                .result
+                .as_deref()
+                .is_some_and(|r| r.starts_with("Could not finish"))
+        );
+        assert!(
+            detail
+                .sub_run
+                .prompt
+                .as_deref()
+                .is_some_and(|p| p.contains("32 by 32"))
+        );
+
+        // The run's record counts them, and the one that failed.
+        let (_, raw) = get(
+            &router,
+            &daemon,
+            &format!("/api/sessions/{sid}/invocations"),
+        )
+        .await?;
+        let records: Vec<InvocationRecord> = serde_json::from_slice(&raw)?;
+        let record = (records.iter())
+            .find(|r| r.id == "inv_helpers")
+            .ok_or("no record")?;
+        assert_eq!(
+            (record.sub_agent_count, record.sub_agents_failed),
+            (Some(3), Some(1))
+        );
+
+        // The live frames name each sub-agent at work and count every one seen.
+        let mut frames = Vec::new();
+        while let Ok(ev) = live.try_recv() {
+            if let EphemeralPayload::InsideChanged(frame) = ev.payload {
+                frames.push(frame);
+            }
+        }
+        assert!(
+            (frames.iter()).any(|f| f.total_subagents == Some(3)
+                && f.failed_subagents == Some(1)
+                && f.active_subagents == 1),
+            "{frames:?}"
+        );
+        assert!(
+            (frames.iter())
+                .flat_map(|f| &f.working)
+                .any(|w| w.label.as_deref() == Some("Explore")
+                    && w.task.as_deref() == Some("List the sound cues")
+                    && w.started_at_utc_ms.is_some()),
+            "{frames:?}"
+        );
+
+        // The session's events carry each start and end, the failed one as failed.
+        let filter = flow_contracts::EventFilter {
+            session_id: Some(flow_contracts::SessionId::new(sid.as_str())),
+            run_id: None,
+        };
+        let events = store.db().event_store().replay(&filter, 0, 500).await?;
+        let ended: Vec<bool> = (events.iter())
+            .filter_map(|e| {
+                if let flow_contracts::EventPayload::Session(SessionEvent::SubagentEnded {
+                    succeeded,
+                    ..
+                }) = &e.payload
+                {
+                    Some(*succeeded)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        assert_eq!(ended.iter().filter(|ok| !**ok).count(), 1, "{ended:?}");
+        assert_eq!(ended.len(), 3);
         daemon.shutdown().await;
         Ok(())
     }

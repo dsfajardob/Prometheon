@@ -382,6 +382,12 @@ fn mask_progress(progress: &mut InvocationProgressEvent) {
 fn mask_inside(inside: &mut InsideChangedEvent) {
     for sub in &mut inside.working {
         mask_live(Some(&mut sub.state), sub.last_action.as_mut());
+        for text in [sub.label.as_mut(), sub.task.as_mut()]
+            .into_iter()
+            .flatten()
+        {
+            mask_in_place(text);
+        }
     }
 }
 
@@ -1632,8 +1638,14 @@ mod tests {
                     sub_run_id: SubRunId::new("sub_1"),
                     state: LiveWorkerState::Thinking,
                     last_action: Some(action.to_owned()),
+                    label: Some("Explore".to_owned()),
+                    task: Some(action.to_owned()),
+                    started_at_utc_ms: Some(1_000),
+                    tool_calls: None,
                 }],
                 processes_kept: Some(1),
+                total_subagents: Some(active),
+                failed_subagents: None,
             })
         };
         store.publish_ephemeral(EphemeralEvent::new(1, "inv_in", picture(1, "Read a.rs")));
@@ -1669,6 +1681,12 @@ mod tests {
         assert!(
             action.is_some_and(|a| a.starts_with("Bash echo") && !a.contains("CatchUpKey")),
             "{action:?}"
+        );
+        // The task a frame names its sub-agent by is masked the same way.
+        let task = newest.working.first().and_then(|w| w.task.as_deref());
+        assert!(
+            task.is_some_and(|t| t.starts_with("Bash echo") && !t.contains("CatchUpKey")),
+            "{task:?}"
         );
         Ok(())
     }

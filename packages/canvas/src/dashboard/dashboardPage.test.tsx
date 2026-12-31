@@ -158,6 +158,18 @@ describe('DashboardPage (1440x900)', () => {
     expect(screen.getByText(/CLI: Codex/)).toBeTruthy();
   });
 
+  it('offers no filter choice for the part nobody reported, which has no key to filter by', async () => {
+    const client = fakeClient((p) => (p.cut === 'model' ? { ...answer(p), rows: [row('sonnet', 'sonnet', 'cut', null), row('', 'Not reported', 'cut', null)] } : answer(p)));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<DashboardPage client={client} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Filters' }));
+    const model = await screen.findByLabelText('Model');
+    await waitFor(() => { expect(model.hasAttribute('disabled')).toBe(false); });
+    expect(Array.from(model.querySelectorAll('option')).map((o) => o.textContent)).toEqual(['Any Model', 'sonnet']);
+    expect(errors).not.toHaveBeenCalled();
+    errors.mockRestore();
+  });
+
   it('reads counts nobody reported as not reported and money nobody priced as not priced, never 0, and a part as at least', async () => {
     const unpriced = { billed_usd: 0, plan_api_equivalent_usd: 0, unpriced_runs: 11, billed_priced_runs: 0, billed_unpriced_runs: 0, plan_priced_runs: 0, plan_unpriced_runs: 11 };
     const silent: DashboardRow = { ...row('prj_quiet', 'Quiet', 'project', 'project', 11), input_tokens: 0, output_tokens: 0, cached_tokens: 0, tokens_not_reported: 11, money: unpriced };

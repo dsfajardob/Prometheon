@@ -154,7 +154,7 @@ function FlowPaletteDrawer(props: FlowPaletteHostProps): ReactElement {
           <h2 className="shrink-0 text-xs font-medium text-muted-foreground">
             {t('palette.agents')}
           </h2>
-          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground/70">
+          <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">
             {String(state.availableAgents.length)}
           </span>
         </div>

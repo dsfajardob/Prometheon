@@ -145,6 +145,9 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
     expect(homeBtn.getAttribute('data-state')).toContain('current');
     expect(homeBtn.getAttribute('data-state')).toContain('attention');
     expect(screen.getByTestId('nav-home-attention-count').textContent).toBe('1');
+    // A themable warning badge whose number reads in the foreground ink (the warning colour alone read 3-4:1).
+    expect(screen.getByTestId('nav-home-attention-count').getAttribute('data-part')).toBe('badge');
+    expect(screen.getByTestId('nav-home-attention-count').className).toContain('text-foreground');
     expect(screen.getByTestId('nav-watch-live-dot')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
@@ -154,11 +157,19 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
     fireEvent.click(screen.getByTestId('nav-item-home'));
     expect(onSelectProject).toHaveBeenCalledWith(null);
 
+    // Projects opens the last project; clicked again from inside it, the list of projects.
+    onSelectProject.mockClear();
+    fireEvent.click(screen.getByTestId('nav-item-projects'));
+    expect(onSelectProject).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId('nav-item-projects'));
+    expect(onSelectProject).toHaveBeenCalledWith(null);
+
     // Plugin pages live inside the upward More menu.
     const moreTrigger = screen.getByTestId('dock-more-trigger');
     fireEvent.click(moreTrigger);
     const moreMenu = screen.getByTestId('dock-more-menu');
-    expect(moreMenu.className).toContain('bottom-full!');
+    // Floats above the dock, out of its clipping, kept inside the window.
+    expect(moreMenu.style.position).toBe('fixed');
     const pluginItem = within(moreMenu).getByTestId('nav-item-plugin-acme_notes-board');
     fireEvent.click(pluginItem);
     expect(screen.queryByTestId('dock-more-menu')).toBeNull();

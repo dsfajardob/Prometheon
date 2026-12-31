@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LiveLimitKind, LiveWorkerState, SubRunLive, WatchActiveInvocation } from '@prometheon/contracts';
-import { useWatchWallStore } from '@prometheon/domain';
+import { subAgentCounts, useWatchWallStore } from '@prometheon/domain';
 import type { Spec003ApiClient, WatchLive, WatchWallReader, WatchWallState, WatchWallStream } from '@prometheon/domain';
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
@@ -9,6 +9,7 @@ import { LimitRing } from '@prometheon/nodes';
 import { Button, DrawerLayer, Icon, IdenticonAvatar, PageContainer, PageHeader, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, UseI18nResult } from '@prometheon/ui';
 import { formatLastAction, formatLiveElapsed, formatLiveStateLabel } from '../session/sessionFormatters';
+import { SubagentBadge } from '../session/subagents/SubagentBadge';
 import { useLiveClock } from '../session/useLiveClock';
 
 const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
@@ -92,9 +93,10 @@ function atWorkLabel(agents: number, subAgents: number, shown: number, t: Transl
   return shown < agents ? t('watch.atWorkWithShown', { head, subs, shown }) : t('watch.atWorkWith', { head, subs });
 }
 
-/** A sub-agent's line: the last thing it did, else what it does now. */
+/** A sub-agent's line: the last thing it did, else its task, else what it does now. */
 function subAgentLine(live: SubRunLive, t: Translate): string {
   if (live.last_action != null) return formatLastAction(live.last_action);
+  if (live.task != null) return live.task;
   if (live.state.kind === 'starting') return t('live.state.starting');
   if (live.state.kind === 'thinking') return t('watch.workingThinking');
   return live.state.kind === 'tool_call' ? t('watch.workingCalling', { tool: live.state.tool_name }) : t('watch.working');
@@ -112,6 +114,7 @@ function WallTile(props: {
   const tail = useWatchWallStore((s) => s.tails[id]) ?? NO_TAIL;
   const inside = useWatchWallStore((s) => s.inside[id]);
   const subAgents = inside?.active_subagents ?? 0;
+  const counts = subAgentCounts(undefined, inside, null);
   const card = cardLine(agent);
   const elapsed = Math.max(agent.elapsed_ms, now - agent.running.started_at_utc_ms);
   return (
@@ -139,7 +142,7 @@ function WallTile(props: {
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span aria-hidden="true" data-testid={`wall-dot-${id}`} className={`size-2 shrink-0 rounded-full ${stateDot(agent.state)}`} />
         <span className="truncate">{agent.state == null ? t('watch.working') : formatLiveStateLabel(agent.state)}</span>
-        {subAgents > 0 ? <span data-testid={`wall-subagents-${id}`} className="shrink-0 tabular-nums">{subAgentsLabel(subAgents, t)}</span> : null}
+        {counts !== null ? <SubagentBadge counts={counts} name={agent.agent_name} testId={`wall-subagents-${id}`} bare className="shrink-0" /> : null}
         <span className="ml-auto tabular-nums">{formatLiveElapsed(elapsed)}</span>
       </div>
       {card !== null ? <div className="truncate text-xs">{card}</div> : null}
@@ -147,7 +150,12 @@ function WallTile(props: {
         // A slot of fixed height above a tail held to its newest line: nothing moves as lines come and go.
         <div data-testid={`wall-subagent-lines-${id}`} className="h-12 shrink-0 overflow-hidden text-xs leading-4 text-muted-foreground">
           {(inside?.working ?? NO_WORKING).slice(-WALL_SUB_AGENT_LINES).map((live) => (
-            <div key={live.sub_run_id} className="truncate"><span aria-hidden="true">↳ </span>{subAgentLine(live, t)}</div>
+            <div key={live.sub_run_id} data-testid={`wall-subagent-${live.sub_run_id}`} className="flex min-w-0 items-center gap-1.5">
+              <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-status-running/70" />
+              {live.label != null ? <span className="max-w-[45%] shrink-0 truncate font-medium text-foreground">{live.label}</span> : null}
+              <span className="min-w-0 truncate">{subAgentLine(live, t)}</span>
+              {live.started_at_utc_ms != null ? <span className="ml-auto shrink-0 pl-1 tabular-nums">{formatLiveElapsed(Math.max(0, now - live.started_at_utc_ms))}</span> : null}
+            </div>
           ))}
         </div>
       ) : null}

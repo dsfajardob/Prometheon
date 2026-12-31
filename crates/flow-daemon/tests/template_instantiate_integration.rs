@@ -222,7 +222,9 @@ async fn instantiate_reuses_case_insensitive_agents_binds_to_installed_harness_a
             return Err("expected CliHarness runtime".into());
         };
         assert_eq!(provider, &HarnessId::new("Codex"));
-        assert_eq!(model, "gpt-5.4");
+        // Codex ships no model list (its models come live from the CLI) and the template's
+        // agents name none: the model stays empty, the CLI's own default, never a made-up id.
+        assert_eq!(model, "");
         assert_eq!(
             created.ui_meta.as_ref().map(|m| m.fallback_models.clone()),
             Some(Vec::new())

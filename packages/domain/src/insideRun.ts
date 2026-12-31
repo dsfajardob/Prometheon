@@ -1,6 +1,6 @@
 import type {
-  InvocationInsideResponse, InvocationSubAgentUsage, LiveWorkerState, ProcessKind, RunProcessRecord, SubAgentTokenAccounting,
-  SubRunDetailResponse, SubRunLive, SubRunMode, SubRunRecord, SubRunState, SubRunTokens,
+  InsideChangedEvent, InvocationInsideResponse, InvocationSubAgentUsage, LiveWorkerState, ProcessKind, RunProcessRecord,
+  SubAgentTokenAccounting, SubRunDetailResponse, SubRunLive, SubRunMode, SubRunRecord, SubRunState, SubRunTokens,
 } from '@prometheon/contracts';
 
 // The inside of a run (FTR-INSIDE): the sub-agents and the watched processes of one invocation, as
@@ -145,6 +145,44 @@ export interface RunTokensWithSubAgents {
 /** A run's tokens as a screen shows them: its own figure, and its sub-agents' part beside it (counted once). */
 export function runTokensWithSubAgents(runTokens: number | null, usage: SubAgentUsageRead | null | undefined): RunTokensWithSubAgents {
   return { total: runTokens, subAgents: subAgentTokensPart(usage) };
+}
+
+/** How many sub-agents a run started, how many are at work now and how many failed. */
+export interface SubAgentCounts {
+  readonly total: number;
+  readonly running: number;
+  readonly failed: number;
+}
+
+/** What a finished run's record counts (`sub_agent_count`, `sub_agents_failed`). */
+export interface RecordedSubAgents {
+  readonly count?: number | null | undefined;
+  readonly failed?: number | null | undefined;
+}
+
+/**
+ * The counts from what a view already holds, best first: a read (kept current by the session's
+ * events), else the live frames of a run at work, else its record once it ended. `null`: none
+ * known, or none started; a view then shows nothing of sub-agents.
+ */
+export function subAgentCounts(
+  read: InsideReadState | undefined,
+  live: InsideChangedEvent | undefined,
+  recorded: RecordedSubAgents | null | undefined,
+): SubAgentCounts | null {
+  let counts: SubAgentCounts;
+  if (read?.status === 'ready') {
+    const runs = read.inside.sub_runs ?? [];
+    const running = runs.filter((r) => r.state !== null && isActiveSubRunState(r.state)).length;
+    const failed = runs.filter((r) => r.state === 'failed').length;
+    counts = { total: Math.max(runs.length, live?.total_subagents ?? 0), running, failed };
+  } else if (live !== undefined) {
+    const running = live.active_subagents;
+    counts = { total: Math.max(live.total_subagents ?? 0, running), running, failed: live.failed_subagents ?? 0 };
+  } else {
+    counts = { total: recorded?.count ?? 0, running: 0, failed: recorded?.failed ?? 0 };
+  }
+  return counts.total > 0 ? counts : null;
 }
 
 /** Levels a tree is nested to unless a view asks for fewer; deeper sub-agents are counted on the last level. */

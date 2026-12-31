@@ -606,7 +606,7 @@ pub(super) fn token_rules(
             let dark = scope.two_modes && mv.mode == "dark";
             let mut rule = mode_declarations(cx, mv, index, Some(&closed), &mut faces)?;
             rule.selector = if dark {
-                ".dark [data-protected=\"guarded\"]".to_owned()
+                ":root.dark [data-protected=\"guarded\"]".to_owned()
             } else {
                 "[data-protected=\"guarded\"]".to_owned()
             };

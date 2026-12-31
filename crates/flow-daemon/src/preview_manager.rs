@@ -32,6 +32,11 @@ use tokio_util::sync::CancellationToken;
 pub const MAX_PREVIEW_LOG_BYTES: usize = 256 * 1024;
 /// Maximum number of stopped/failed preview entries retained in memory for log inspection.
 pub const MAX_RETAINED_STOPPED_PREVIEWS: usize = 64;
+/// How long a command preview may stay `starting` before its port answers (R14). A server that
+/// stays silent that long is stopped and its preview fails; the browser is never opened for it.
+pub const PREVIEW_READY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How often the port of a starting command preview is tried.
+const PREVIEW_PROBE_INTERVAL: Duration = Duration::from_millis(150);
 
 /// Opens local preview URLs in the browser or local files/folders via the OS default app.
 pub trait PreviewOpener: Send + Sync {
@@ -143,17 +148,32 @@ struct PreviewEntry {
     static_target: Option<(PathBuf, Option<String>)>,
     stop_tx: Option<oneshot::Sender<()>>,
     done_rx: Option<watch::Receiver<bool>>,
+    /// Why the readiness probe gave up on a server that never answered; the process waiter
+    /// records it once the process tree is gone.
+    gave_up: Option<String>,
 }
+type Entries = Arc<Mutex<BTreeMap<String, PreviewEntry>>>;
 /// Manages active command preview process trees and direct static folder previews.
 pub struct PreviewManager {
     opener: Arc<dyn PreviewOpener>,
-    entries: Arc<Mutex<BTreeMap<String, PreviewEntry>>>,
+    entries: Entries,
+    ready_timeout: Duration,
 }
 
 impl PreviewManager {
     pub fn new(opener: Arc<dyn PreviewOpener>) -> Self {
         let entries = Arc::default();
-        Self { opener, entries }
+        Self {
+            opener,
+            entries,
+            ready_timeout: PREVIEW_READY_TIMEOUT,
+        }
+    }
+    /// The same manager with a shorter wait for a command preview's port, for tests.
+    #[must_use]
+    pub fn with_ready_timeout(mut self, timeout: Duration) -> Self {
+        self.ready_timeout = timeout;
+        self
     }
     pub fn opened_urls(&self) -> Vec<String> {
         self.opener.recorded_urls()
@@ -202,7 +222,8 @@ impl PreviewManager {
     }
     /// Returns `(instance, record_first_start_warning)`. A preview command starts from an empty
     /// environment and inherits only the daemon's variables named in `env` (what the project's
-    /// `preview` rules pass, [`preview_env`]), then `PORT` and `HOST`.
+    /// `preview` rules pass, [`preview_env`]), then `PORT` and `HOST`. It is returned `starting`:
+    /// it becomes `running`, and the browser opens, only once its port answers (R14).
     pub async fn start(
         &self,
         folder: &LinkedFolder,
@@ -237,6 +258,7 @@ impl PreviewManager {
             static_target: None,
             stop_tx: None,
             done_rx: None,
+            gave_up: None,
         };
         match dec {
             PreviewStartDecision::StaticFiles { relative_path } => {
@@ -308,31 +330,38 @@ impl PreviewManager {
                     {
                         let mut guard_entries = entries.lock().await;
                         if let Some(e) = guard_entries.get_mut(&wid) {
-                            let (code, i) = (st.and_then(|s| s.code()), &mut e.instance);
-                            (i.exit_code, e.stop_tx) = (code, None);
-                            i.status = if stopped || code == Some(0) {
-                                PreviewStatus::Stopped
-                            } else {
-                                i.error.get_or_insert_with(|| format!("exited ({code:?})"));
-                                PreviewStatus::Failed
-                            };
+                            let code = st.and_then(|s| s.code());
+                            let was = e.instance.status;
+                            let (status, why) = ended(was, stopped, code, e.gave_up.take(), port);
+                            (e.instance.exit_code, e.stop_tx) = (code, None);
+                            e.instance.status = status;
+                            if why.is_some() {
+                                e.instance.error = why;
+                            }
                         }
                         prune_stopped_entries(&mut guard_entries, Some(&wid));
                     }
                     let _ = done_tx.send(true);
                 });
+                // Starting until the probe reaches the port; it opens the browser only then.
+                let probe = ReadyProbe {
+                    entries: Arc::clone(&self.entries),
+                    opener: open_now.then(|| Arc::clone(&self.opener)),
+                    id: id.clone(),
+                    port,
+                    url: url.clone(),
+                    timeout: self.ready_timeout,
+                    done: rx.clone(),
+                };
                 let i = &mut entry.instance;
-                (i.url, i.port) = (url.clone(), Some(port));
-                (i.mode, i.status) = (PreviewMode::Command, PreviewStatus::Running);
+                (i.url, i.port) = (url, Some(port));
+                (i.mode, i.status) = (PreviewMode::Command, PreviewStatus::Starting);
                 (entry.stop_tx, entry.done_rx) = (Some(tx), Some(rx));
                 let inst = entry.instance.clone();
                 map.insert(id.clone(), entry);
                 prune_stopped_entries(&mut map, Some(&id));
                 drop(map);
-                if open_now && let Err(e) = self.open_url_blocking(url).await {
-                    let _ = self.stop(&id).await;
-                    return Err(e);
-                }
+                tokio::spawn(probe.run());
                 Ok((inst, warn))
             }
         }
@@ -347,6 +376,13 @@ impl PreviewManager {
             let e = m.get(id).ok_or_else(|| nf("Preview", &id))?;
             match e.instance.mode {
                 PreviewMode::Command => {
+                    if e.instance.status == PreviewStatus::Starting {
+                        let c = StatusCode::CONFLICT;
+                        let msg = format!(
+                            "Preview '{id}' is still starting: it opens once its server answers"
+                        );
+                        return Err(field_err(c, "status", "preview_not_ready", msg));
+                    }
                     if !is_preview_active(e.instance.status) {
                         let (c, msg) = (StatusCode::CONFLICT, format!("Preview '{id}' inactive"));
                         return Err(field_err(c, "status", "preview_not_active", msg));
@@ -436,6 +472,145 @@ pub(crate) async fn preview_env(
         .await
         .map_err(DaemonError::Unprocessable)?;
     Ok(audit.passed)
+}
+
+/// Watches one starting command preview until its port answers (R14, KNOWN_ISSUES #14).
+struct ReadyProbe {
+    entries: Entries,
+    /// Present when the browser opens as soon as the server answers.
+    opener: Option<Arc<dyn PreviewOpener>>,
+    id: String,
+    port: u16,
+    url: String,
+    timeout: Duration,
+    done: watch::Receiver<bool>,
+}
+
+impl ReadyProbe {
+    /// Tries the port until it answers, the process ends, or `timeout` passes. Answered: the
+    /// preview opens the browser once and becomes `running`. Silent: it is stopped and fails.
+    async fn run(mut self) {
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        loop {
+            if *self.done.borrow() {
+                return; // ended by itself or stopped: the process waiter says why
+            }
+            if port_answers(self.port).await {
+                return self.ready().await;
+            }
+            let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if left.is_zero() {
+                return self.give_up().await;
+            }
+            tokio::select! {
+                changed = self.done.changed() => if changed.is_err() { return },
+                () = tokio::time::sleep(PREVIEW_PROBE_INTERVAL.min(left)) => {}
+            }
+        }
+    }
+
+    async fn still_starting(&self) -> bool {
+        let m = self.entries.lock().await;
+        m.get(&self.id)
+            .is_some_and(|e| e.instance.status == PreviewStatus::Starting)
+    }
+
+    async fn ready(self) {
+        if !self.still_starting().await {
+            return;
+        }
+        let Self {
+            entries,
+            opener,
+            id,
+            url,
+            ..
+        } = self;
+        let opened = match opener {
+            Some(o) => Some(tokio::task::spawn_blocking(move || o.open_url(&url)).await),
+            None => None,
+        };
+        let mut m = entries.lock().await;
+        let Some(e) = m.get_mut(&id) else { return };
+        if e.instance.status != PreviewStatus::Starting {
+            return;
+        }
+        e.instance.status = PreviewStatus::Running;
+        let why = match opened {
+            None => return,
+            Some(Ok(Ok(()))) => {
+                e.instance.last_active_utc_ms = now_utc_ms();
+                return;
+            }
+            Some(Ok(Err(err))) => err.to_string(),
+            Some(Err(err)) => err.to_string(),
+        };
+        e.instance.error = Some(format!("The browser could not be opened: {why}"));
+    }
+
+    async fn give_up(self) {
+        let stop = {
+            let mut m = self.entries.lock().await;
+            let Some(e) = m.get_mut(&self.id) else { return };
+            if e.instance.status != PreviewStatus::Starting {
+                return;
+            }
+            // No sender: a Stop is already under way and ends it.
+            let Some(tx) = e.stop_tx.take() else { return };
+            e.gave_up = Some(format!(
+                "The server did not answer on port {} within {} seconds, so it was stopped \
+                 and the browser was not opened.",
+                self.port,
+                self.timeout.as_secs_f64()
+            ));
+            tx
+        };
+        let _ = stop.send(());
+    }
+}
+
+/// Whether something accepts connections on the loopback port the preview URL names.
+async fn port_answers(port: u16) -> bool {
+    let connect = tokio::net::TcpStream::connect(("127.0.0.1", port));
+    matches!(
+        tokio::time::timeout(Duration::from_millis(500), connect).await,
+        Ok(Ok(_))
+    )
+}
+
+/// How a command preview's process ended: its status, and the sentence that says why it failed.
+fn ended(
+    was: PreviewStatus,
+    stopped: bool,
+    code: Option<i32>,
+    gave_up: Option<String>,
+    port: u16,
+) -> (PreviewStatus, Option<String>) {
+    if let Some(why) = gave_up {
+        return (PreviewStatus::Failed, Some(why));
+    }
+    if stopped {
+        return (PreviewStatus::Stopped, None);
+    }
+    let with_code = code.map_or_else(String::new, |c| format!(" with exit code {c}"));
+    if was == PreviewStatus::Starting {
+        let why = format!(
+            "The server ended{with_code} before it answered on port {port}, so the browser \
+             was not opened."
+        );
+        return (PreviewStatus::Failed, Some(why));
+    }
+    match code {
+        Some(0) => (PreviewStatus::Stopped, None),
+        Some(_) => (
+            PreviewStatus::Failed,
+            Some(format!("The server stopped{with_code}.")),
+        ),
+        None => (
+            PreviewStatus::Failed,
+            Some("The server stopped unexpectedly.".to_owned()),
+        ),
+    }
 }
 
 fn prune_stopped_entries(entries: &mut BTreeMap<String, PreviewEntry>, keep_id: Option<&str>) {
@@ -561,6 +736,204 @@ mod tests {
             acknowledge_first_start_warning: Some(false),
             open_on_start: Some(open),
         }
+    }
+
+    /// Starts `cmd` as a command preview of `dir` that asks to open the browser on start.
+    async fn start_command(
+        manager: &PreviewManager,
+        dir: &Path,
+        cmd: &str,
+        key: &str,
+    ) -> TestResult<PreviewInstance> {
+        let f = folder(dir, Some(cmd), Some("/"));
+        let path = ["PATH".to_owned()];
+        let started = manager
+            .start(&f, &req(true), dir.to_path_buf(), key.to_owned(), &path)
+            .await
+            .map_err(|e| e.0.detail)?;
+        Ok(started.0)
+    }
+
+    async fn preview(manager: &PreviewManager, id: &str) -> TestResult<PreviewInstance> {
+        let all = manager.list((None, None, None)).await;
+        Ok(all.into_iter().find(|p| p.id == id).ok_or("preview gone")?)
+    }
+
+    /// The preview once it has left `starting`, or as it is when `limit` has passed.
+    async fn settled(
+        manager: &PreviewManager,
+        id: &str,
+        limit: Duration,
+    ) -> TestResult<PreviewInstance> {
+        let deadline = tokio::time::Instant::now() + limit;
+        loop {
+            let p = preview(manager, id).await?;
+            if p.status != PreviewStatus::Starting || tokio::time::Instant::now() >= deadline {
+                return Ok(p);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// The fixture server that prints a line, then listens on `$PORT` after `listen_after`.
+    fn fake_server(listen_after: Duration) -> String {
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/fake-preview-server.mjs");
+        let ms = listen_after.as_millis();
+        if cfg!(windows) {
+            format!("node \"{}\" {ms}", script.display())
+        } else {
+            format!("exec node '{}' {ms}", script.display())
+        }
+    }
+
+    async fn http_get(port: u16) -> TestResult<String> {
+        use tokio::io::AsyncWriteExt;
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await?;
+        s.write_all(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n")
+            .await?;
+        let mut body = String::new();
+        s.read_to_string(&mut body).await?;
+        Ok(body)
+    }
+
+    /// KNOWN_ISSUES #14 / R14: the preview stays `starting` while its server is silent, the
+    /// browser opens once and only after the port answers, and the page then loads.
+    async fn opens_only_after_the_port_answers(listen_after: Duration) -> TestResult {
+        if TcpListener::bind(("127.0.0.1", 0)).is_err() {
+            return Ok(());
+        }
+        let tmp = TempDir::new()?;
+        let manager = PreviewManager::new(Arc::new(RecordingPreviewOpener::default()));
+        let begun = tokio::time::Instant::now();
+        let started =
+            start_command(&manager, tmp.path(), &fake_server(listen_after), "wt-ready").await?;
+        assert_eq!(started.status, PreviewStatus::Starting);
+        assert!(manager.opened_urls().is_empty());
+
+        tokio::time::sleep(listen_after * 4 / 5).await;
+        let early = preview(&manager, &started.id).await?;
+        // The server cannot listen before `listen_after` has passed since the spawn; a check
+        // that a loaded machine delayed past that point proves nothing and is skipped.
+        if begun.elapsed() < listen_after {
+            assert_eq!(early.status, PreviewStatus::Starting, "{early:?}");
+            assert!(manager.opened_urls().is_empty());
+        }
+
+        let ready = settled(&manager, &started.id, Duration::from_secs(20)).await?;
+        assert_eq!(ready.status, PreviewStatus::Running, "{ready:?}");
+        assert!(begun.elapsed() >= listen_after);
+        assert_eq!(manager.opened_urls(), vec![started.url.clone()]);
+        let port = ready.port.ok_or("missing port")?;
+        let page = http_get(port).await?;
+        assert!(
+            page.starts_with("HTTP/1.1 200") && page.contains("fake preview"),
+            "{page}"
+        );
+
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(manager.opened_urls().len(), 1, "the browser opens once");
+        manager.stop_all().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_preview_opens_the_browser_only_once_its_port_answers() -> TestResult {
+        opens_only_after_the_port_answers(Duration::from_millis(700)).await
+    }
+
+    /// The acceptance case of R14 with the real 30-second window: slow, so it runs only in
+    /// `make check-timing`.
+    #[tokio::test]
+    #[ignore = "timing: a fake server that listens after 3 s; run by `make check-timing`"]
+    async fn timing_preview_waits_for_a_server_that_listens_after_three_seconds() -> TestResult {
+        opens_only_after_the_port_answers(Duration::from_secs(3)).await
+    }
+
+    /// A server that never listens fails within the window with its reason and last lines; one
+    /// that quits first fails at once. Neither opens the browser, and Open is refused meanwhile.
+    #[tokio::test]
+    async fn a_silent_or_quitting_server_fails_with_its_last_lines_and_never_opens() -> TestResult {
+        if TcpListener::bind(("127.0.0.1", 0)).is_err() {
+            return Ok(());
+        }
+        let tmp = TempDir::new()?;
+        let window = Duration::from_millis(800);
+        let manager = PreviewManager::new(Arc::new(RecordingPreviewOpener::default()))
+            .with_ready_timeout(window);
+        let (silent, quits) = if cfg!(windows) {
+            (
+                "echo compiling & echo still compiling & ping -n 30 127.0.0.1 >NUL",
+                "echo Cannot find module vite & exit /b 3",
+            )
+        } else {
+            (
+                "printf 'compiling\\nstill compiling\\n'; sleep 30",
+                "printf 'Cannot find module vite\\n'; exit 3",
+            )
+        };
+        let a = start_command(&manager, tmp.path(), silent, "wt-silent").await?;
+        let b = start_command(&manager, tmp.path(), quits, "wt-quits").await?;
+        let refused = manager
+            .open(&a.id)
+            .await
+            .err()
+            .ok_or("open while starting")?;
+        assert_eq!(
+            (refused.0.status, refused.0.fields[0].code.as_str()),
+            (409, "preview_not_ready")
+        );
+
+        let a = settled(&manager, &a.id, window + Duration::from_secs(10)).await?;
+        let port = a.port.ok_or("missing port")?;
+        assert_eq!(a.status, PreviewStatus::Failed, "{a:?}");
+        let why = a.error.as_deref().unwrap_or_default();
+        assert!(
+            why.contains(&format!("did not answer on port {port} within 0.8 seconds")),
+            "{why}"
+        );
+        let logs = manager.get_logs(&a.id).await.ok_or("logs")?.logs;
+        assert!(logs.contains("still compiling"), "{logs}");
+
+        let b = settled(&manager, &b.id, Duration::from_secs(10)).await?;
+        assert_eq!((b.status, b.exit_code), (PreviewStatus::Failed, Some(3)));
+        let why = b.error.as_deref().unwrap_or_default();
+        assert!(
+            why.contains("ended with exit code 3 before it answered"),
+            "{why}"
+        );
+        let logs = manager.get_logs(&b.id).await.ok_or("logs")?.logs;
+        assert!(logs.contains("Cannot find module vite"), "{logs}");
+
+        assert!(manager.opened_urls().is_empty(), "never opened");
+        Ok(())
+    }
+
+    #[test]
+    fn how_a_preview_ended_is_said_in_words() {
+        use PreviewStatus::{Failed, Running, Starting, Stopped};
+        let silent = Some("silent".to_owned());
+        assert_eq!(
+            ended(Starting, true, None, silent.clone(), 1),
+            (Failed, silent)
+        );
+        assert_eq!(ended(Starting, true, None, None, 1), (Stopped, None));
+        assert_eq!(ended(Running, true, Some(1), None, 1), (Stopped, None));
+        assert_eq!(ended(Running, false, Some(0), None, 1), (Stopped, None));
+        let crashed = ended(Running, false, Some(2), None, 1);
+        assert_eq!(
+            crashed.1.as_deref(),
+            Some("The server stopped with exit code 2.")
+        );
+        let quit = ended(Starting, false, Some(0), None, 4173);
+        assert_eq!(quit.0, Failed);
+        assert_eq!(
+            quit.1.as_deref(),
+            Some(
+                "The server ended with exit code 0 before it answered on port 4173, so the \
+                 browser was not opened."
+            )
+        );
     }
 
     #[test]
@@ -766,7 +1139,10 @@ mod tests {
             .map_err(|e| e.0.detail)?;
         let port = first.port.ok_or("missing port")?;
         assert_eq!(first.url, format!("http://127.0.0.1:{port}/app"));
-        assert_eq!(manager.opened_urls(), vec![first.url.clone()]);
+        // A server that does not listen keeps it starting (still counted by the caps) and the
+        // browser closed.
+        assert_eq!(first.status, PreviewStatus::Starting);
+        assert!(manager.opened_urls().is_empty());
 
         let mut saw_port = false;
         for _ in 0..50 {

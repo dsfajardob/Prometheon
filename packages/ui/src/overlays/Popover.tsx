@@ -6,6 +6,7 @@ import { useFloating } from '../floating';
 import type { FloatingSide } from '../floating';
 import { useProtectedLevel } from '../theming/Protected';
 import { part } from '../theming/part';
+import { useOverlayLayer } from './layers';
 
 /** Shared with `DropdownMenu.tsx`; not part of the package API. */
 export interface PopoverContextValue {
@@ -53,6 +54,7 @@ export function Popover(props: PopoverProps): ReactElement {
     },
     [controlledOpen, onOpenChange],
   );
+  const layer = useOverlayLayer(open);
 
   useEffect(() => {
     if (!open) {
@@ -60,7 +62,8 @@ export function Popover(props: PopoverProps): ReactElement {
     }
     function handlePointerDown(event: globalThis.MouseEvent): void {
       const target = event.target;
-      if (!(target instanceof Node)) {
+      // A dialog or menu opened over this one takes its own clicks: they are not outside this one.
+      if (!(target instanceof Node) || !layer.ownsClicks()) {
         return;
       }
       const insideContainer = containerRef.current?.contains(target) === true;
@@ -70,7 +73,7 @@ export function Popover(props: PopoverProps): ReactElement {
       }
     }
     function handleKeyDown(event: globalThis.KeyboardEvent): void {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && layer.ownsKeys()) {
         event.preventDefault();
         event.stopPropagation();
         const active = document.activeElement;
@@ -94,7 +97,7 @@ export function Popover(props: PopoverProps): ReactElement {
       window.removeEventListener('mousedown', handlePointerDown);
       window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [open, setOpen]);
+  }, [open, setOpen, layer]);
 
   const contextValue = useMemo(
     (): PopoverContextValue => ({ open, setOpen, containerRef, surfaceRef, setSurfaceEl }),

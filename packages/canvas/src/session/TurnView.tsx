@@ -54,6 +54,7 @@ import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
 import { invocationFailure } from './SessionFailureBanner';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
+import { SubagentBadge, SubagentPanel, useSubagentCounts } from './subagents';
 import { launchedStep, stepPlace } from './SessionTurnLine';
 import type { StepPlace } from './SessionTurnLine';
 import { childSessionState, openTreeSession, rememberSession, useSessionTree } from './SessionTreeBreadcrumb';
@@ -323,6 +324,121 @@ function filterInvocationsForTurn(session: Session, turn: SessionTurn, invocatio
   if (nodeIds.size > 0) return invocations.filter((inv) => nodeIds.has(inv.node_id));
   const agentIds = new Set(turn.agents.flatMap((a) => (a.agent_id != null ? [a.agent_id] : [])));
   return agentIds.size > 0 ? invocations.filter((inv) => agentIds.has(inv.agent_id)) : [];
+}
+
+/** The agent's newest stored run in this turn; `null`: none stored yet. */
+function lastRecordOf(invocations: readonly InvocationRecord[], agentId: string | null | undefined): InvocationRecord | null {
+  if (agentId == null) return null;
+  let last: InvocationRecord | null = null;
+  for (const inv of invocations) {
+    if (inv.agent_id === agentId && (last === null || inv.started_at_utc_ms >= last.started_at_utc_ms)) last = inv;
+  }
+  return last;
+}
+
+/**
+ * One agent of the turn: its name, model, time and tokens; in a failed step why it failed (with
+ * its log) or that it never ran; and when it started sub-agents a badge ("3 sub-agents · 1
+ * running") that opens their lanes under the row. The badge reads only what the store holds; the
+ * lanes read the run's inside while open.
+ */
+function TurnAgentRow(props: {
+  readonly sessionId: Session['id'];
+  readonly turn: SessionTurn;
+  readonly exec: SessionTurn['agents'][number];
+  readonly invocations: readonly InvocationRecord[];
+  /** Its run going now; `null`: none goes. */
+  readonly liveInvocationId: string | null;
+  readonly lastRecord: InvocationRecord | null;
+  readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
+}): ReactElement {
+  const { sessionId, turn, exec, invocations, liveInvocationId, lastRecord, onInspectInvocation } = props;
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const invocationId = liveInvocationId ?? lastRecord?.id ?? null;
+  const counts = useSubagentCounts(
+    invocationId,
+    liveInvocationId === null && lastRecord !== null ? { count: lastRecord.sub_agent_count, failed: lastRecord.sub_agents_failed } : null,
+  );
+  // What the run counted; none counted where the CLI never reported a count reads so.
+  const totalTok = shownTotal(exec.tokens.input_tokens + exec.tokens.output_tokens, exec.reported_tokens);
+  // In a failed step: the agent whose run failed says why; one that never ran says so.
+  const failedAs = agentFailureState(turn, exec);
+  const ownFailure = failedAs === 'failed' ? (exec.failure ?? null) : null;
+  const logId = ownFailure === null ? undefined : invocations.findLast((inv) => inv.run_id === ownFailure.run_id && inv.node_id === ownFailure.node_id)?.id;
+  const testId = `turn-agent-subagents-${exec.agent_id}`;
+  return (
+    <li
+      data-testid={`turn-agent-${exec.agent_name}`}
+      data-failure-state={failedAs}
+      className="border-t border-border py-2.5 text-xs first:border-t-0"
+    >
+      <div className="flex items-center justify-between gap-4">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          {/* Short of room the badge goes under the name, never into the facts on the right. */}
+          <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+            <span className="font-medium text-foreground">
+              {exec.agent_name}
+            </span>
+            <span className="whitespace-nowrap font-mono text-2xs text-muted-foreground">
+              {exec.model_label}
+            </span>
+            {exec.note !== null && exec.note !== undefined ? (
+              <span className="truncate text-2xs text-muted-foreground">
+                {exec.note}
+              </span>
+            ) : null}
+            {counts !== null ? (
+              <SubagentBadge counts={counts} name={exec.agent_name} testId={`${testId}-badge`} expanded={open} onToggle={(): void => { setOpen((was) => !was); }} className="shrink-0" />
+            ) : null}
+          </div>
+          {ownFailure !== null ? (
+            <div className="flex min-w-0 items-center gap-2">
+              <FailureReasonLine failure={ownFailure} testId={`turn-agent-reason-${exec.agent_name}`} />
+              {logId !== undefined && onInspectInvocation !== undefined ? (
+                <Button
+                  variant="link"
+                  size="xs"
+                  testId={`turn-agent-open-log-${exec.agent_name}`}
+                  className="h-auto shrink-0 px-0 text-2xs"
+                  onClick={() => {
+                    onInspectInvocation(logId);
+                  }}
+                >
+                  {t('failure.openLog')}
+                </Button>
+              ) : null}
+            </div>
+          ) : failedAs === 'not_run' || failedAs === 'ran' ? (
+            <span data-testid={`turn-agent-reason-${exec.agent_name}`} className="text-2xs text-muted-foreground">
+              {t(failedAs === 'not_run' ? 'failure.agent.notRun' : 'failure.agent.ran')}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex min-w-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
+          <LiveActivityLine sessionId={sessionId} invocationId={liveInvocationId} widthClassName="">
+            <span>
+              {exec.duration_ms > 0 && failedAs !== 'not_run'
+                ? formatDurationCompact(exec.duration_ms)
+                : '—'}
+            </span>
+            {/* A model run never totals 0: none were reported, which is never shown as 0. */}
+            <span>{totalTok === null ? NOT_REPORTED : totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
+          </LiveActivityLine>
+          {failedAs === 'not_run' ? (
+            <span className="text-muted-foreground">{t('failure.agent.notRunLabel')}</span>
+          ) : (
+            <span className={getStatusPillClass(exec.status)}>
+              {formatTurnStatusLabel(exec.status)}
+            </span>
+          )}
+        </div>
+      </div>
+      {open && invocationId !== null ? (
+        <SubagentPanel sessionId={sessionId} invocationId={invocationId} agentName={exec.agent_name} running={liveInvocationId !== null} heading={false} testId={testId} className="mt-2 pl-1" />
+      ) : null}
+    </li>
+  );
 }
 
 interface TurnViewBodyProps {
@@ -1088,79 +1204,18 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
           </p>
         ) : (
           <ul>
-            {turn.agents.map((exec) => {
-              // What the run counted; none counted where the CLI never reported a count reads so.
-              const totalTok = shownTotal(exec.tokens.input_tokens + exec.tokens.output_tokens, exec.reported_tokens);
-              // In a failed step: the agent whose run failed says why; one that never ran says so.
-              const failedAs = agentFailureState(turn, exec);
-              const ownFailure = failedAs === 'failed' ? (exec.failure ?? null) : null;
-              const logId = ownFailure === null ? undefined : invocations.findLast((inv) => inv.run_id === ownFailure.run_id && inv.node_id === ownFailure.node_id)?.id;
-              const rowKey = `${exec.agent_name}-${exec.model_label}`;
-              return (
-                <li
-                  key={rowKey}
-                  data-testid={`turn-agent-${exec.agent_name}`}
-                  data-failure-state={failedAs}
-                  className="flex items-center justify-between gap-4 border-t border-border py-2.5 text-xs first:border-t-0"
-                >
-                  <div className="flex min-w-0 flex-col gap-0.5">
-                    <div className="flex min-w-0 items-center gap-3">
-                      <span className="font-medium text-foreground">
-                        {exec.agent_name}
-                      </span>
-                      <span className="font-mono text-2xs text-muted-foreground">
-                        {exec.model_label}
-                      </span>
-                      {exec.note !== null && exec.note !== undefined ? (
-                        <span className="truncate text-2xs text-muted-foreground">
-                          {exec.note}
-                        </span>
-                      ) : null}
-                    </div>
-                    {ownFailure !== null ? (
-                      <div className="flex min-w-0 items-center gap-2">
-                        <FailureReasonLine failure={ownFailure} testId={`turn-agent-reason-${exec.agent_name}`} />
-                        {logId !== undefined && onInspectInvocation !== undefined ? (
-                          <Button
-                            variant="link"
-                            size="xs"
-                            testId={`turn-agent-open-log-${exec.agent_name}`}
-                            className="h-auto shrink-0 px-0 text-2xs"
-                            onClick={() => {
-                              onInspectInvocation(logId);
-                            }}
-                          >
-                            {t('failure.openLog')}
-                          </Button>
-                        ) : null}
-                      </div>
-                    ) : failedAs === 'not_run' || failedAs === 'ran' ? (
-                      <span data-testid={`turn-agent-reason-${exec.agent_name}`} className="text-2xs text-muted-foreground">
-                        {t(failedAs === 'not_run' ? 'failure.agent.notRun' : 'failure.agent.ran')}
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="flex min-w-0 items-center gap-4 text-2xs tabular-nums text-muted-foreground">
-                    <LiveActivityLine sessionId={session.id} invocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null} widthClassName="">
-                      <span>
-                        {exec.duration_ms > 0 && failedAs !== 'not_run'
-                          ? formatDurationCompact(exec.duration_ms)
-                          : '—'}
-                      </span>
-                      {/* A model run never totals 0: none were reported, which is never shown as 0. */}
-                      <span>{totalTok === null ? NOT_REPORTED : totalTok > 0 ? `${formatTokensCompact(totalTok)} tok` : '—'}</span>
-                    </LiveActivityLine>
-                    {failedAs === 'not_run' ? (
-                      <span className="text-muted-foreground">{t('failure.agent.notRunLabel')}</span>
-                    ) : (
-                      <span className={getStatusPillClass(exec.status)}>
-                        {formatTurnStatusLabel(exec.status)}
-                      </span>
-                    )}
-                  </div>
-                </li>
-              );
-            })}
+            {turn.agents.map((exec) => (
+              <TurnAgentRow
+                key={`${exec.agent_name}-${exec.model_label}`}
+                sessionId={session.id}
+                turn={turn}
+                exec={exec}
+                invocations={invocations}
+                liveInvocationId={exec.status === 'Running' ? runningInvocationOf(running, { turnId: turn.id, agentId: exec.agent_id }) : null}
+                lastRecord={lastRecordOf(invocations, exec.agent_id)}
+                onInspectInvocation={onInspectInvocation}
+              />
+            ))}
           </ul>
         )}
       </section>

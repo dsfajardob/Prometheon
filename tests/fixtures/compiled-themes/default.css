@@ -193,7 +193,7 @@
   --control-scale-compact: 0.8;
   color-scheme: light;
 }
-.dark, .dark [data-protected="locked"] {
+:root.dark, :root.dark [data-protected="locked"], .dark[data-theme] {
   --accent: oklch(0.295 0 0);
   --accent-foreground: oklch(0.96 0 0);
   --avatar-0: oklch(0.585 0.145 238);
@@ -404,7 +404,7 @@
   --text-xs: 12px;
   --control-scale: 1;
 }
-.dark [data-part="graph-canvas"] {
+:root.dark [data-part="graph-canvas"] {
   --control-height-md: 32px;
   --control-height-sm: 28px;
   --control-height-xs: 24px;
@@ -515,7 +515,7 @@
   --text-xs: 12px;
   --control-scale-compact: 0.8;
 }
-.dark [data-protected="guarded"] {
+:root.dark [data-protected="guarded"] {
   --control-height-md: 32px;
   --control-height-sm: 28px;
   --control-height-xs: 24px;

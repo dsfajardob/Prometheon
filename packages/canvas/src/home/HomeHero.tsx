@@ -30,18 +30,24 @@ export function HomeHero(props: HomeHeroProps): ReactElement {
       data-voice={voice}
       data-hero-art={heroArt}
       aria-labelledby={valueId}
-      className={cn(
-        '@container/hero relative flex flex-wrap items-center justify-between gap-6 overflow-hidden rounded-xl border border-border bg-card px-6 py-6 shadow-card @max-2xl/hero:gap-4 @max-2xl/hero:px-4 @max-2xl/hero:py-4',
-        isSprite ? 'flex-col items-stretch' : undefined,
-      )}
+      className="@container/hero relative flex flex-wrap items-center justify-between gap-6 overflow-hidden rounded-xl border border-border bg-card px-6 py-6 shadow-card @max-2xl/hero:gap-4 @max-2xl/hero:px-4 @max-2xl/hero:py-4"
     >
+      {/* A sprite is a full-width band above the headline in a narrow hero. In a desktop-wide hero
+          (56rem and up) it sits beside the headline, which keeps at most two fifths, so the band no
+          longer adds its own row and a pixel sprite still has room at its own size. */}
       {isSprite ? (
-        <SlotArt slot="hero.home" height={120} testId="home-hero-art" className="w-full shrink-0 overflow-hidden" />
+        <SlotArt
+          slot="hero.home"
+          height={120}
+          testId="home-hero-art"
+          className="shrink-0 basis-full overflow-hidden @4xl/hero:order-last @4xl/hero:min-w-0 @4xl/hero:flex-1 @4xl/hero:basis-0 @4xl/hero:[&>*]:ml-auto"
+        />
       ) : null}
 
       <div
         className={cn(
           'min-w-0 flex-1 space-y-2',
+          isSprite ? '@4xl/hero:max-w-2/5 @4xl/hero:flex-none' : undefined,
           '@max-2xl/hero:[--text-display-1:clamp(2.25rem,11cqi,4.5rem)]',
           '@max-2xl/hero:[--text-display-2:clamp(1.5rem,7cqi,3rem)]',
           '@max-2xl/hero:[--text-display-3:clamp(1.125rem,5cqi,2rem)]',

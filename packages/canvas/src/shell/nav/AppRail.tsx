@@ -14,7 +14,7 @@ import { NavBrand } from './NavBrand';
 import { NavStopAlert, NavStopButton } from './NavFooterActions';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { useOpenProject } from './NavProjects';
-import { getNavPageMeta, navItemClassName } from './navPageMeta';
+import { getNavPageMeta, goToNavPage, navItemClassName } from './navPageMeta';
 import { moveRovingFocus } from './rovingFocus';
 import { usePluginPageDialog } from './usePluginPageDialog';
 import { useStopEverything } from './useStopEverything';
@@ -91,10 +91,7 @@ export function AppRail(props: AppSidebarProps): ReactElement {
         isActive: activePage === page,
         attentionCount: page === 'home' ? attentionCount : 0,
         isWatch: page === 'watch',
-        onSelect: (): void => {
-          useNavigationStore.getState().setActivePage(page);
-          if (page === 'home' && useNavigationStore.getState().activePage === 'home') openProject(null);
-        },
+        onSelect: (): void => { goToNavPage(page, openProject); },
       };
     }),
     ...pluginPages.pages.map(({ entry, surface }): RailPlace => ({
@@ -194,7 +191,7 @@ export function AppRail(props: AppSidebarProps): ReactElement {
       {place.icon}
       <span className="min-w-0 flex-1 truncate">{place.label}</span>
       {place.attentionCount > 0 ? (
-        <span data-testid="nav-home-attention-count" className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-status-warning">
+        <span {...part('badge', { tone: 'warning' })} data-testid="nav-home-attention-count" className="ml-auto rounded-full bg-status-warning/16 px-1.5 py-0.5 text-3xs leading-none font-medium tabular-nums text-foreground ring-1 ring-inset ring-status-warning/60">
           {String(place.attentionCount)}
         </span>
       ) : null}
@@ -265,10 +262,10 @@ export function AppRail(props: AppSidebarProps): ReactElement {
                 {place.icon}
                 <span className="max-w-full truncate text-center">{place.label}</span>
                 {place.attentionCount > 0 ? (
-                  <span
+                  <span {...part('badge', { tone: 'warning' })}
                     data-testid="nav-home-attention-count"
                     aria-label={t('shell.sidebar.needYou', { count: place.attentionCount })}
-                    className="absolute top-1 right-1 rounded-full bg-status-warning/16 px-1 py-0.5 text-4xs leading-none font-medium tabular-nums text-status-warning"
+                    className="absolute top-1 right-1 rounded-full bg-status-warning/16 px-1 py-0.5 text-4xs leading-none font-medium tabular-nums text-foreground ring-1 ring-inset ring-status-warning/60"
                   >
                     {String(place.attentionCount)}
                   </span>

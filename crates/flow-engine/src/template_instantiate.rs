@@ -96,14 +96,9 @@ fn select_model_and_effort(
                 .map(|m| m.id.trim().to_owned())
                 .filter(|m| !m.is_empty())
         })
-        .unwrap_or_else(|| {
-            let trimmed = fallback_model.trim();
-            if trimmed.is_empty() {
-                "default".to_owned()
-            } else {
-                trimmed.to_owned()
-            }
-        });
+        // Nothing to pick from: the template's model, and an empty one stays empty (the CLI's
+        // own default), never an id no CLI knows.
+        .unwrap_or_else(|| fallback_model.trim().to_owned());
 
     let effort = match desc.models.iter().find(|m| m.id == model) {
         Some(model_def) => {

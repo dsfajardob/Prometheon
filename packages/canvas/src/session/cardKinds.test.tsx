@@ -56,6 +56,19 @@ describe('BoardView card kind badges', () => {
     expect(screen.queryByTestId('board-card-kind-C-6')).toBeNull();
   });
 
+  it('lets the card own the ink of its texts, so a theme that recolours the part keeps them readable', () => {
+    const session = makeSession({ id: SESSION_ID, cards: [card('C-1')] });
+    useSessionStore.setState({ sessions: [session] });
+    render(<BoardView {...boardProps(session)} />);
+
+    const shown = screen.getByTestId('board-card-C-1');
+    expect(shown.getAttribute('data-part')).toBe('board-card');
+    expect(shown.className.split(' ')).toContain('text-card-foreground');
+    // The title inherits the card's ink; the code is a softer share of it, not a fixed muted ink.
+    expect(shown.querySelector('h4')?.className).not.toMatch(/(^|\s)text-(card-|muted-)?foreground(\s|$)/);
+    expect(screen.getByText('C-1').className).toContain('text-current/72');
+  });
+
   it('prevents dragging and hides Return to the Backlog on integration cards', () => {
     const integration = card('I-1', { kind: 'integration', column: 'InProgress' });
     const work = card('W-1', { kind: 'work', column: 'InProgress' });

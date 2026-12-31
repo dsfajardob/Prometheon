@@ -23,6 +23,7 @@ import {
   part,
   toast,
   translate,
+  useBottomClearance,
   useI18n,
 } from '@prometheon/ui';
 import type { Locale } from '@prometheon/ui';
@@ -189,6 +190,7 @@ export function BuilderWorkspace(props: BuilderWorkspaceProps): ReactElement {
   const [isSaveDialogOpen, setIsSaveDialogOpen] = useState<boolean>(false);
   const [isSavingDraft, setIsSavingDraft] = useState<boolean>(false);
   const [saveDialogError, setSaveDialogError] = useState<string | null>(null);
+  const bottomOffset = useBottomClearance();
   const [undoSaveState, setUndoSaveState] = useState<{
     readonly message: string;
     readonly items: readonly { readonly kind: 'agent' | 'flow'; readonly id: string; readonly prevRevision: number }[];
@@ -549,7 +551,7 @@ export function BuilderWorkspace(props: BuilderWorkspaceProps): ReactElement {
       />
 
       {undoSaveState !== null ? (
-        <div className="pointer-events-none fixed right-4 bottom-4 z-50">
+        <div className="pointer-events-none fixed right-4 bottom-4 z-50" style={{ bottom: bottomOffset }}>
           <UndoBanner
             testId="builder-save-undo-banner"
             message={undoSaveState.message}

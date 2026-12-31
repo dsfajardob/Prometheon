@@ -4,6 +4,8 @@ import type { ThemePartTone, ThemeSlotValues } from '@prometheon/contracts';
 import { Button } from '../Button';
 import { cn } from '../classNames';
 import { useI18n } from '../i18n';
+import { StatusIndicator } from '../StatusBadge';
+import type { StatusShape } from '../statusGlyphs';
 import { part } from '../theming/part';
 import { useThemeSlot } from '../theming/runtime';
 
@@ -137,6 +139,25 @@ function getToastsSnapshot(): readonly ToastEntry[] {
   return toastQueue;
 }
 
+/**
+ * The glyph of a toast's tone. A shape, not only a colour: several looks share the colours of
+ * success and running, or of warning and error.
+ */
+function toastShape(tone: ToastTone): StatusShape {
+  switch (tone) {
+    case 'success':
+      return 'done';
+    case 'warning':
+      return 'blocked';
+    case 'error':
+      return 'failed';
+    case 'info':
+      return 'idle';
+    default:
+      return tone satisfies never;
+  }
+}
+
 /** The tone of the part `toast`: an error toast is the tone `danger`. */
 function toastPartTone(tone: ToastTone): ThemePartTone<'toast'> {
   switch (tone) {
@@ -168,6 +189,24 @@ function toastCornerClass(corner: ThemeSlotValues['toast.corner']): string {
   }
 }
 
+/**
+ * Pure. The `bottom` of a box fixed to a bottom corner of the window, clear of the dock and the
+ * command line below it (in any corner: on a narrow window the dock reaches the corners too).
+ */
+export function bottomClearance(
+  navModel: ThemeSlotValues['nav.model'],
+  commandModel: ThemeSlotValues['command.model'],
+): string | undefined {
+  const below = [navModel === 'dock' ? 'var(--dock-clearance)' : null, commandModel === 'line' ? 'var(--command-line-height)' : null]
+    .filter((gap): gap is string => gap !== null);
+  return below.length === 0 ? undefined : `calc(${below.join(' + ')} + 1rem)`;
+}
+
+/** `bottomClearance` for the theme worn now. */
+export function useBottomClearance(): string | undefined {
+  return bottomClearance(useThemeSlot('nav.model'), useThemeSlot('command.model'));
+}
+
 export function Toaster(): ReactElement | null {
   const entries = useSyncExternalStore(
     subscribeToasts,
@@ -187,19 +226,8 @@ export function Toaster(): ReactElement | null {
     corner === 'bottom-center' ||
     corner === 'bottom-left' ||
     corner === 'bottom-right';
-  const hasDockBelow = corner === 'bottom-center' && navModel === 'dock';
-  const hasLineBelow = isBottomCorner && commandModel === 'line';
-  const dockOffsetStyle =
-    hasDockBelow && hasLineBelow
-      ? {
-          bottom:
-            'calc(var(--dock-clearance) + var(--command-line-height) + 1rem)',
-        }
-      : hasDockBelow
-        ? { bottom: 'calc(var(--dock-clearance) + 1rem)' }
-        : hasLineBelow
-          ? { bottom: 'calc(var(--command-line-height) + 1rem)' }
-          : undefined;
+  const bottom = isBottomCorner ? bottomClearance(navModel, commandModel) : undefined;
+  const dockOffsetStyle = bottom !== undefined ? { bottom } : undefined;
 
   return (
     <div
@@ -213,14 +241,6 @@ export function Toaster(): ReactElement | null {
       )}
     >
       {entries.map((entry) => {
-        const dotClass =
-          entry.tone === 'success'
-            ? 'bg-status-success'
-            : entry.tone === 'warning'
-              ? 'bg-status-warning'
-              : entry.tone === 'error'
-                ? 'bg-status-error'
-                : 'bg-status-running';
         return (
           <div
             key={entry.id}
@@ -231,17 +251,15 @@ export function Toaster(): ReactElement | null {
             className="pointer-events-auto relative isolate flex items-start justify-between gap-3 rounded-lg border border-border bg-popover/95 px-3.5 py-2.5 text-popover-foreground shadow-pop backdrop-blur-md"
           >
             <div className="flex min-w-0 flex-1 items-start gap-2">
-              <span
-                aria-hidden="true"
-                className={cn('mt-1.5 size-2 shrink-0 rounded-full', dotClass)}
-              />
+              <StatusIndicator shape={toastShape(entry.tone)} className="mt-0.5 shrink-0" />
+              {/* The words take the toast's own ink: a look that recolours the part keeps them legible. */}
               <div className="min-w-0 flex-1">
-                <p className="text-xs font-medium text-popover-foreground">
+                <p className="text-xs font-medium">
                   {entry.title}
                 </p>
                 {entry.description !== undefined &&
                 entry.description.length > 0 ? (
-                  <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
+                  <p className="mt-0.5 text-2xs leading-4 opacity-80">
                     {entry.description}
                   </p>
                 ) : null}

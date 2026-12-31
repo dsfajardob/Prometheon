@@ -44,11 +44,11 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
-import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
 import { RenameField } from '../settings/RenameField';
 import type { AgentsTabProps } from './AgentsTab';
 import type { FlowsTabProps } from './FlowsTab';
 import { FolderUnavailableNote } from './FolderUnavailableNote';
+import { ProjectRemoveDialog } from './ProjectRemoveDialog';
 import type { FoldersTabProps } from './FoldersTab';
 import type { InstructionTabProps } from './InstructionTab';
 import type { SpecsTabProps } from './SpecsTab';
@@ -668,7 +668,7 @@ export function ProjectWorkspaceView(
                 <>
                   <DropdownMenuSeparator />
                   <DropdownMenuItem destructive testId="workspace-remove-project" onSelect={(): void => { setDeleting(true); }}>
-                    <span>{t('retention.delete')}</span>
+                    <span>{t('home.projects.remove')}</span>
                     <span className="text-2xs text-muted-foreground">{t('project.filesStay')}</span>
                   </DropdownMenuItem>
                 </>
@@ -676,17 +676,12 @@ export function ProjectWorkspaceView(
             </ActionMenu>
             </div>
             {menuError !== null ? <p role="alert" className="w-full text-xs text-status-error">{menuError}</p> : null}
-            <DeleteImpactDialog
-              target={deleting ? { kind: 'project', id: project.id, name: project.name, folder: project.root_path } : null}
-              client={retention}
-              onCancel={(): void => { setDeleting(false); }}
-              onConfirm={async (branches): Promise<void> => {
-                // A refusal stays in the dialog with the daemon's words.
-                if ((await onRemoveProject?.(branches.map(({ folder, branch }) => ({ folder, branch })))) === false) {
-                  throw new Error(useProjectStore.getState().errorMessage ?? t('project.deleteFailed'));
-                }
-                setDeleting(false);
-              }}
+            {/* A refusal stays in the dialog with the daemon's words; once removed, Undo puts it back. */}
+            <ProjectRemoveDialog
+              project={deleting ? project : null}
+              retention={retention}
+              onClose={(): void => { setDeleting(false); }}
+              onRemove={(branches): Promise<boolean | void> => onRemoveProject?.(branches) ?? Promise.resolve()}
             />
           </div>
 

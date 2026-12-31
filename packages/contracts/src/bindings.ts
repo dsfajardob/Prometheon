@@ -6014,6 +6014,13 @@ export type InsideChangedEvent = {
 	 *  reads the inside again. `None`: none is kept, or a sender older than this field.
 	 */
 	processes_kept?: number | null,
+	/**
+	 *  Sub-agents of this attempt seen so far, at every depth, at work or ended (the kept ones
+	 *  and those over the bound). `None`: none seen yet, or a sender older than this field.
+	 */
+	total_subagents?: number | null,
+	/**  Those of them that failed. `None`: none failed, or a sender older than this field. */
+	failed_subagents?: number | null,
 };
 
 /**  Pointer to an oversized CAS-backed text or log blob served lazily by the inspector. */
@@ -6506,6 +6513,11 @@ export type InvocationRecord = {
 	 *  going, or from before tracing).
 	 */
 	sub_agent_count?: number | null,
+	/**
+	 *  Those of its kept sub-agents that failed, read from the store with the record. `None`:
+	 *  none failed, or the record holds no sub-agent.
+	 */
+	sub_agents_failed?: number | null,
 };
 
 /**  How one invocation ended. `error_class` is `None` exactly when it succeeded. */
@@ -13346,6 +13358,17 @@ export type SubRunLive = {
 	state: LiveWorkerState,
 	/**  The last thing it did, in one line (`live_line`). */
 	last_action?: string | null,
+	/**
+	 *  Its name, else its kind, as the CLI gives them (one line), so a screen can name it from
+	 *  the frame alone. `None`: the CLI gave neither, or a sender older than this field.
+	 */
+	label?: string | null,
+	/**  What it was asked to do, in one line ([`SubRunRecord::task`]). */
+	task?: string | null,
+	/**  When its start was seen ([`SubRunRecord::started_at_utc_ms`]). */
+	started_at_utc_ms?: number | null,
+	/**  Its tool calls so far; `None`: none seen. */
+	tool_calls?: number | null,
 };
 
 /**  Whether the agent that started a sub-agent waited for it. */

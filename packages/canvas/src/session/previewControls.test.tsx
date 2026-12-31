@@ -277,6 +277,62 @@ describe('Preview settings, warning dialog, browser-launched controls, and CAS s
     expect(document.querySelectorAll('iframe')).toHaveLength(0);
   });
 
+  it('keeps Open disabled while the server starts, shows the address as a link once it answers, and says why a preview failed (R14)', async () => {
+    const folder = makeFolder({ preview_command: 'pnpm dev --port $PORT', preview_command_read_at_utc_ms: 100, preview_first_start_warned_at_utc_ms: 200 });
+    let current = makePreview({ status: 'starting' });
+    const previewClient = {
+      startPreview: vi.fn(async (): Promise<PreviewInstance> => current),
+      openPreview: vi.fn(async (): Promise<PreviewInstance> => current),
+      stopPreview: vi.fn(async (): Promise<PreviewInstance> => makePreview({ status: 'stopped' })),
+      getPreviewLogs: vi.fn(async () => ({ preview: current, logs: 'compiling\n' })),
+    };
+
+    render(<PreviewControlsPanel folders={[folder]} client={previewClient} testIdPrefix="r" />);
+    fireEvent.click(screen.getByTestId('r-start'));
+    const open = await screen.findByTestId('r-open');
+    expect(open.hasAttribute('disabled')).toBe(true);
+    expect(screen.getByTestId('r-waiting').textContent).toContain('port 4173');
+    expect(screen.queryByTestId('r-url')).toBeNull();
+    fireEvent.click(open);
+    expect(previewClient.openPreview).not.toHaveBeenCalled();
+
+    // The daemon's probe reached the port: the next poll reads `running`.
+    current = makePreview({ status: 'running' });
+    const link = await screen.findByTestId('r-url', {}, { timeout: 3000 });
+    expect(link.tagName).toBe('A');
+    expect(link.getAttribute('href')).toBe('http://127.0.0.1:4173/');
+    expect(link.textContent).toBe('http://127.0.0.1:4173/');
+    expect(screen.getByTestId('r-open').hasAttribute('disabled')).toBe(false);
+    expect(screen.queryByTestId('r-waiting')).toBeNull();
+    fireEvent.click(link);
+    await waitFor(() => { expect(previewClient.openPreview).toHaveBeenCalledTimes(1); });
+    cleanup();
+
+    // A server that never answered: the reason, its last lines and the next step, in words.
+    current = makePreview({ status: 'starting' });
+    const failing = {
+      ...previewClient,
+      getPreviewLogs: vi.fn(async () => ({
+        preview: current,
+        logs: 'booting\nline 2\nline 3\nline 4\nline 5\nline 6\nError: listen EADDRINUSE\n',
+      })),
+    };
+    render(<PreviewControlsPanel folders={[folder]} client={failing} testIdPrefix="f" />);
+    fireEvent.click(screen.getByTestId('f-start'));
+    await screen.findByTestId('f-waiting');
+    current = makePreview({ status: 'failed', error: 'It did not answer on port 4173 within 30 seconds, so the browser was not opened.' });
+    const failure = await screen.findByTestId('f-failure', {}, { timeout: 3000 });
+    expect(failure.getAttribute('role')).toBe('alert');
+    expect(failure.textContent).toContain('did not answer on port 4173 within 30 seconds');
+    expect(failure.textContent).toContain('start the preview again');
+    const lines = screen.getByTestId('f-failure-lines').textContent ?? '';
+    expect(lines.split('\n')).toEqual(['line 2', 'line 3', 'line 4', 'line 5', 'line 6', 'Error: listen EADDRINUSE']);
+    expect(screen.getByTestId('f-status').textContent).toContain('Failed');
+    expect(screen.queryByTestId('f-open')).toBeNull();
+    expect(screen.queryByTestId('f-logs')).toBeNull();
+    expect(screen.getByTestId('f-start').hasAttribute('disabled')).toBe(false);
+  });
+
   it('attaches a CAS-hashed screenshot chip on image paste and submits the comment with attachment metadata', async () => {
     const folder = makeFolder({ preview_command: 'pnpm dev --port $PORT', preview_command_read_at_utc_ms: 100, preview_first_start_warned_at_utc_ms: 200 });
     const submitted: { readonly body: string; readonly attachments: readonly PreviewCommentAttachment[] }[] = [];
