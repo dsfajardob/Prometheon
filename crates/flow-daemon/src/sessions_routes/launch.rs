@@ -1828,6 +1828,7 @@ async fn build_launched_session(
         protected_documents: None,
         spec_unchecked: None,
         active_nodes: None,
+        card_failures: None,
         archived_at_utc_ms: None,
         deleted_at_utc_ms: None,
     };
