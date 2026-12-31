@@ -271,6 +271,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const edges = useFlowGraphStore((state) => state.edges);
   const selectedNodeId = useFlowGraphStore((state) => state.selectedNodeId);
   const canUndo = useFlowGraphStore((state) => state.undoStack.length > 0);
+  const canRedo = useFlowGraphStore((state) => state.redoStack.length > 0);
   const updateNodePosition = useFlowGraphStore(
     (state) => state.updateNodePosition,
   );
@@ -282,6 +283,7 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
   const undoGraphMutation = useFlowGraphStore(
     (state) => state.undoGraphMutation,
   );
+  const redoGraphMutation = useFlowGraphStore((state) => state.redoGraphMutation);
   const removeEdge = useFlowGraphStore((state) => state.removeEdge);
   const selectNode = useFlowGraphStore((state) => state.selectNode);
   const storeAgents = useAgentRosterStore((state) => state.agents);
@@ -2349,6 +2351,8 @@ function FlowCanvasInner(props: FlowCanvasProps): ReactElement {
         hasOverlap={hasOverlap}
         canUndo={canUndo}
         onUndo={undoGraphMutation}
+        canRedo={canRedo}
+        onRedo={redoGraphMutation}
         onTidyLayout={handleTidyLayout}
         onFitView={handleFitView}
         zoomPercent={zoomPercent}

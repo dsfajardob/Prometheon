@@ -74,7 +74,7 @@ export const SCREENS = [
       // Fit again beside the open drawer, as a person would, so the whole flow shows; only once
       // the cards have their final size, or the fit lands a fraction of a pixel off.
       await ui.settle();
-      await ui.clickId('toolbar-fit-btn');
+      await ui.clickId('flow-canvas-fit-view');
     },
     ready: () => [`/running/i.test(${text(id('toolbar-run-status'))})`, has(id('toolbar-cancel')), has(id('node-inspector-drawer')),
       has(`${id('inspector-tab-logs')}[aria-selected="true"]`), has(id('inspector-telemetry-panel')),

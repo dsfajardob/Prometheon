@@ -103,6 +103,16 @@ describe('a running step that agents do', () => {
     expect(executeOrAdvanceTurn).toHaveBeenLastCalledWith(SESSION_ID, 'trn_code', expect.objectContaining({ label: 'Level map', kind: 'Text' }));
   });
 
+  it('says why Send waits: its title asks for a message until one is written', () => {
+    render(<TurnView {...VIEW} session={session([CODE])} selectedTurnId="trn_code" onSelectTurn={vi.fn()} />);
+    const send = screen.getByRole('button', { name: 'Send' });
+    expect(send.hasAttribute('disabled')).toBe(true);
+    expect(send.getAttribute('title')).toBe('Write a message first');
+    fireEvent.change(screen.getByLabelText('Message to this turn'), { target: { value: 'Use the blue palette' } });
+    expect(send.hasAttribute('disabled')).toBe(false);
+    expect(send.getAttribute('title')).toBeNull();
+  });
+
   it('says "No output recorded" only once the step has ended with none', () => {
     const view = render(<TurnView {...VIEW} session={session([CODE])} selectedTurnId="trn_code" onSelectTurn={vi.fn()} />);
     expect(screen.queryByText('No output recorded for this turn.')).toBeNull();
@@ -126,10 +136,20 @@ describe('after a step failed', () => {
   const SUM = turn({ id: 'trn_sum', order_index: 2, title: '3 Summary', status: 'Pending', agents: [makeExec({ agent_id: 'agt_writer', agent_name: 'Writer', status: 'Pending' })] });
   const FAILED = session([PLAN, BUILD, SUM], { status: 'Failed', active_turn_id: 'trn_sum' });
 
+  it('opens on a step that waits for the person first, and keeps a running step shown', () => {
+    const ASK = turn({ id: 'trn_ask', order_index: 1, title: '2 Ask', status: 'WaitingForYou' });
+    expect(turnToShow(session([PLAN, ASK, SUM], { status: 'NeedsYou' }), 'trn_plan', false)?.id).toBe('trn_ask');
+    expect(turnToShow(session([PLAN, ASK, SUM], { status: 'NeedsYou' }), 'trn_plan', true)?.id).toBe('trn_plan');
+    const RUN = { ...SUM, status: 'Running' as const };
+    expect(turnToShow(session([PLAN, BUILD, RUN]), 'trn_sum', false)?.id).toBe('trn_sum');
+  });
+
   it('opens on the failed step rather than the next pending one while nothing was picked', () => {
     expect(turnToShow(FAILED, 'trn_sum', false)?.id).toBe('trn_build');
     expect(turnToShow(FAILED, 'trn_sum', true)?.id).toBe('trn_sum');
-    expect(turnToShow(FAILED, 'trn_plan', false)?.id).toBe('trn_plan');
+    // Also from the step done before it, where a session opens when the daemon points nowhere.
+    expect(turnToShow(FAILED, 'trn_plan', false)?.id).toBe('trn_build');
+    expect(turnToShow({ ...FAILED, active_turn_id: null }, 'trn_plan', true)?.id).toBe('trn_plan');
     expect(turnToShow(session([PLAN, SUM]), 'trn_sum', false)?.id).toBe('trn_sum');
     // Also when the daemon kept no failure record for the failed step.
     expect(turnToShow(session([PLAN, { ...BUILD, failure: null }, SUM]), 'trn_sum', false)?.id).toBe('trn_build');

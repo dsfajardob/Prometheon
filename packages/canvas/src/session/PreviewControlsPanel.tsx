@@ -289,7 +289,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
           ) : null}
           <div className="flex items-center justify-between gap-2">
             {commentSaved ? <span role="status" data-testid={`${testIdPrefix}-comment-saved`} className="text-2xs text-status-success">{tr('preview.noteAdded')}</span> : <span className="text-2xs text-muted-foreground">{tr('preview.pasteHint')}</span>}
-            <Button type="submit" variant="secondary" size="xs" testId={`${testIdPrefix}-comment-submit`} disabled={commentBusy || (commentDraft.trim().length === 0 && attachments.length === 0)}>{tr('preview.addNote')}</Button>
+            <Button type="submit" variant="secondary" size="xs" testId={`${testIdPrefix}-comment-submit`} disabled={commentBusy || (commentDraft.trim().length === 0 && attachments.length === 0)} title={!commentBusy && commentDraft.trim().length === 0 && attachments.length === 0 ? tr('preview.addNoteEmpty') : undefined}>{tr('preview.addNote')}</Button>
           </div>
         </form>
       </div>

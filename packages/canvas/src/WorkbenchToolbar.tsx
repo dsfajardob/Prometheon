@@ -55,12 +55,14 @@ export interface WorkbenchToolbarProps {
   readonly onRedo?: (() => void) | undefined;
   readonly canGroupAsLoop?: boolean | undefined;
   readonly onGroupAsLoop?: (() => void) | undefined;
-  readonly onFitView?: (() => void) | undefined;
+  /**
+   * Undo and Redo here only where the canvas HUD that holds them is not drawn (the List view):
+   * every control once (DESIGN.md §5.3). Fit and talk-line visibility live in the HUD alone.
+   */
+  readonly historyInToolbar?: boolean | undefined;
   /** Open and fold every flow drawn inside a flow step; left out when the flow has none. */
   readonly onOpenAllFrames?: (() => void) | undefined;
   readonly onFoldAllFrames?: (() => void) | undefined;
-  readonly hideTalkLines?: boolean | undefined;
-  readonly onToggleHideTalkLines?: (() => void) | undefined;
   readonly runFolderAction?: ReactNode | undefined;
 }
 
@@ -191,11 +193,9 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
     onRedo,
     canGroupAsLoop = false,
     onGroupAsLoop,
-    onFitView,
+    historyInToolbar = false,
     onOpenAllFrames,
     onFoldAllFrames,
-    hideTalkLines = false,
-    onToggleHideTalkLines,
     runFolderAction,
   } = props;
 
@@ -305,19 +305,19 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
           ) : null}
 
           <div role="group" aria-label={t('flowGraph.toolbar.history')} className="ml-1 flex items-center gap-1">
-            <Button variant="ghost" size="sm" disabled={!resolvedCanUndo} onClick={(): void => { resolvedOnUndo(); }} ariaLabel={t('flowGraph.toolbar.undo')} title={t('flowGraph.toolbar.undoTitle')} testId="toolbar-undo-btn">
-              <Icon name="undo-2" aria-hidden="true" />
-            </Button>
-            <Button variant="ghost" size="sm" disabled={!resolvedCanRedo} onClick={(): void => { resolvedOnRedo(); }} ariaLabel={t('flowGraph.toolbar.redo')} title={t('flowGraph.toolbar.redoTitle')} testId="toolbar-redo-btn">
-              <Icon name="redo-2" aria-hidden="true" />
-            </Button>
-            <Button variant="secondary" size="sm" disabled={!canGroupAsLoop || onGroupAsLoop === undefined} onClick={onGroupAsLoop} title={t('flowGraph.toolbar.groupTitle')} testId="toolbar-group-as-loop-btn">
+            {historyInToolbar ? (
+              <>
+                <Button variant="ghost" size="sm" disabled={!resolvedCanUndo} onClick={(): void => { resolvedOnUndo(); }} ariaLabel={t('flowGraph.toolbar.undo')} title={resolvedCanUndo ? t('flowGraph.toolbar.undoTitle') : t('flowCanvas.nothingToUndo')} testId="toolbar-undo-btn">
+                  <Icon name="undo-2" aria-hidden="true" />
+                </Button>
+                <Button variant="ghost" size="sm" disabled={!resolvedCanRedo} onClick={(): void => { resolvedOnRedo(); }} ariaLabel={t('flowGraph.toolbar.redo')} title={resolvedCanRedo ? t('flowGraph.toolbar.redoTitle') : t('flowCanvas.nothingToRedo')} testId="toolbar-redo-btn">
+                  <Icon name="redo-2" aria-hidden="true" />
+                </Button>
+              </>
+            ) : null}
+            <Button variant="secondary" size="sm" disabled={!canGroupAsLoop || onGroupAsLoop === undefined} onClick={onGroupAsLoop} title={canGroupAsLoop ? t('flowGraph.toolbar.groupTitle') : t('flowGraph.toolbar.groupNeedsSelection')} testId="toolbar-group-as-loop-btn">
               <Icon name="repeat" aria-hidden="true" />
               <span>{t('flowGraph.toolbar.group')}</span>
-            </Button>
-            <Button variant="ghost" size="sm" disabled={onFitView === undefined} onClick={onFitView} title={t('flowGraph.toolbar.fitTitle')} testId="toolbar-fit-btn">
-              <Icon name="maximize-2" aria-hidden="true" />
-              <span>{t('flowGraph.toolbar.fit')}</span>
             </Button>
             {onOpenAllFrames !== undefined && onFoldAllFrames !== undefined ? (
               <>
@@ -331,10 +331,6 @@ export function WorkbenchToolbar(props: WorkbenchToolbarProps): ReactElement {
                 </Button>
               </>
             ) : null}
-            <Button variant={hideTalkLines ? 'ghost' : 'secondary'} size="sm" ariaPressed={hideTalkLines} disabled={onToggleHideTalkLines === undefined} onClick={onToggleHideTalkLines} title={hideTalkLines ? t('flowGraph.toolbar.talkLinesShow') : t('flowGraph.toolbar.talkLinesHide')} testId="toolbar-toggle-talk-lines">
-              {hideTalkLines ? <Icon name="eye-off" aria-hidden="true" /> : <Icon name="eye" aria-hidden="true" />}
-              <span>{t('flowGraph.toolbar.talkLines')}</span>
-            </Button>
           </div>
         </div>
 

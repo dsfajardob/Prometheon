@@ -244,6 +244,11 @@ describe('SCORE-03 AgentCard performance card view, flip & picture export', () =
     expect(screen.getByTestId(`agent-card-move-${agent.id}-skill_rust`).textContent).toBe(
       'Rust Check',
     );
+    // One level inside the card: no box or rule around plan health and the figures, pills without outlines.
+    const front = screen.getByTestId(`agent-card-performance-${agent.id}`);
+    expect(front.querySelector('[data-part="well"]')).toBeNull();
+    expect(front.querySelector('[class*="border-border"]')).toBeNull();
+    expect(screen.getByTestId(`agent-card-move-${agent.id}-tool_shell`).className).toContain('border-transparent');
     expect(
       screen.getByTestId(`agent-card-fallback-${agent.id}-claude-haiku-4-5`).textContent,
     ).toBe('claude-haiku-4-5');

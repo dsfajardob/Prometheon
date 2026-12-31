@@ -362,7 +362,7 @@ async function main() {
       await applyPack(packId, 'full', 'light');
       await ui.clickId('sidebar-flow-flw_trading_desk');
       await ui.waitFor('trading desk', `document.querySelectorAll('[data-testid="dedicated-flow-graph-view"] [data-node-kind="Agent"]').length >= 3`, 15000);
-      await ui.clickId('toolbar-fit-btn');
+      await ui.clickId('flow-canvas-fit-view');
       await ui.settle();
       const paneCenter = await ui.evaluate(`(() => {
         const p = document.querySelector('[data-testid="dedicated-flow-graph-view"] .react-flow__pane');
@@ -420,7 +420,7 @@ async function main() {
       await applyPack(packId, 'full', 'light');
       await ui.clickId('sidebar-flow-flw_reach_ports');
       await ui.waitFor('ports flow', `Boolean(document.querySelector('[data-testid="node-card-agent-left"]')) && Boolean(document.querySelector('[data-testid="node-card-agent-right"]'))`, 15000);
-      await ui.clickId('toolbar-fit-btn');
+      await ui.clickId('flow-canvas-fit-view');
       await ui.settle();
       await sleep(350);
       const measureHandles = () => ui.evaluate(`(() => {
@@ -516,7 +516,7 @@ async function main() {
       await applyPack(packId, 'full', 'light');
       await ui.clickId('sidebar-flow-flw_reach_bench_200');
       await ui.waitFor('200 edges rendered', `document.querySelectorAll('[data-testid="dedicated-flow-graph-view"] .react-flow__edge').length >= 200`, 20000);
-      await ui.clickId('toolbar-fit-btn');
+      await ui.clickId('flow-canvas-fit-view');
       await ui.settle();
       const edgeCount = await ui.evaluate(`document.querySelectorAll('[data-testid="dedicated-flow-graph-view"] .react-flow__edge').length`);
       const pane = await ui.evaluate(`(() => {
@@ -572,7 +572,7 @@ async function main() {
       const items = [
         { name: 'home', open: () => ui.clickId('nav-item-home') },
         { name: 'settings', open: async () => { await ui.clickId('nav-item-settings'); await ui.clickId('settings-nav-appearance'); } },
-        { name: 'flow', open: async () => { await ui.clickId('sidebar-flow-flw_trading_desk'); await ui.waitFor('flow', `Boolean(document.querySelector('[data-testid="dedicated-flow-graph-view"]'))`, 10000); await ui.clickId('toolbar-fit-btn'); } },
+        { name: 'flow', open: async () => { await ui.clickId('sidebar-flow-flw_trading_desk'); await ui.waitFor('flow', `Boolean(document.querySelector('[data-testid="dedicated-flow-graph-view"]'))`, 10000); await ui.clickId('flow-canvas-fit-view'); } },
         { name: 'session', open: openSessionBoard },
       ];
       const files = [];
