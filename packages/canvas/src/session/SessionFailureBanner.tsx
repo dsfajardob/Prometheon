@@ -1,9 +1,34 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { describeFailure, sessionFailure } from '@prometheon/contracts';
-import type { Session } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
-import { Button, FailureNotice, FailureReasonLine, useI18n } from '@prometheon/ui';
+import type { FailureInfo, InvocationRecord, Session } from '@prometheon/contracts';
+import { useAttentionStore, useSessionStore } from '@prometheon/domain';
+import type { ProblemView } from '@prometheon/inspectors';
+import { Button, FailureNotice, FailureReasonLine, failureNextText, useI18n } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
+
+/** The failure the session recorded for the run `record` is part of: its agent's own, else its
+ * step's when that step's failure names the same run and node. Pure. */
+export function invocationFailure(session: Pick<Session, 'turns'>, record: Pick<InvocationRecord, 'run_id' | 'node_id' | 'turn_id'>): FailureInfo | null {
+  const same = (f: FailureInfo | null | undefined): f is FailureInfo => f != null && f.run_id === record.run_id && f.node_id === record.node_id;
+  for (const turn of session.turns) {
+    if (turn.status !== 'Failed') continue;
+    const own = turn.agents.map((a) => a.failure).find(same);
+    if (own !== undefined) return own;
+    if (same(turn.failure)) return turn.failure;
+  }
+  return null;
+}
+
+/** A failure in the inspect drawer's three parts, in the same words as the session's banner. */
+export function failureProblem(failure: FailureInfo, t: (key: MessageKey, params?: MessageParams) => string, locale: string): ProblemView {
+  const described = describeFailure(failure);
+  return {
+    summary: t(described.keys.title),
+    why: described.said ?? t(described.keys.why),
+    whatToDo: failureNextText(described, t, locale),
+  };
+}
 
 export interface SessionFailureBannerProps {
   readonly session: Session;
@@ -36,7 +61,12 @@ export function SessionFailureBanner(props: SessionFailureBannerProps): ReactEle
       .retryTurn(session.id, turn.id)
       .then((ok) => {
         setBusy(false);
-        if (!ok) setRetryError(useSessionStore.getState().errorMessage ?? t('turn.retryFailed'));
+        if (!ok) {
+          setRetryError(useSessionStore.getState().errorMessage ?? t('turn.retryFailed'));
+          return;
+        }
+        // The same retry as Home's "Needs you" row: that row has done its work too.
+        useAttentionStore.getState().dropItem(`att_turn_failed_${turn.id}`);
       });
   };
   return (
@@ -47,8 +77,8 @@ export function SessionFailureBanner(props: SessionFailureBannerProps): ReactEle
         testId="session-failure-banner"
         actions={
           <>
-            <Button variant="secondary" size="xs" testId="session-failure-retry" disabled={busy} ariaBusy={busy} onClick={retry}>
-              {t('failure.retry')}
+            <Button variant="primary" size="xs" testId="session-failure-retry" disabled={busy} ariaBusy={busy} onClick={retry}>
+              {t('ui.error.tryAgain')}
             </Button>
             {log !== null && onOpenLog !== undefined ? (
               <Button

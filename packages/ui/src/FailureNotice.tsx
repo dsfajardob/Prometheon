@@ -61,12 +61,13 @@ function FailureDetails(props: { readonly failure: FailureInfo; readonly testId:
   const { failure, testId } = props;
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
-  const raw = [failure.summary, failure.detail ?? null].filter((x): x is string => x !== null && x !== '');
+  // Each line of what it said once: the detail often repeats the summary among its lines.
+  const raw = [failure.summary, ...(failure.detail ?? '').split('\n')].map((x) => x.trim()).filter((x) => x !== '');
   const exitCode = failure.exit_code ?? null;
   const tail = failure.log_tail ?? [];
   const said = [...new Set(raw)].join('\n');
   return (
-    <div data-testid={`${testId}-details`} className="mt-2 flex flex-col gap-2 rounded-md bg-muted/50 p-2.5">
+    <div {...part('well')} data-testid={`${testId}-details`} className="mt-2 flex flex-col gap-2 rounded-md bg-muted/50 p-2.5">
       <pre className="whitespace-pre-wrap break-words font-mono text-2xs leading-relaxed text-foreground/90">
         {said}
       </pre>

@@ -7,9 +7,10 @@
 use std::path::Path;
 
 use flow_contracts::{
-    AgentId, FailureInfo, NodeExecutionSnapshot, NodeKind, NodeRunStatus, RunId, TurnId, now_utc_ms,
+    AgentId, FailureInfo, NodeExecutionSnapshot, NodeKind, NodeRunStatus, QuotaStatus, RunId,
+    TurnId, now_utc_ms,
 };
-use flow_engine::failure_rules::{FailureSignals, classify_failure};
+use flow_engine::failure_rules::{FailureSignals, TOOL_BRIDGE, classify_failure};
 use flow_engine::session_engine::state::UnitKey;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
@@ -37,7 +38,13 @@ impl Driver {
         if let Ok(details) = result {
             let id = &details.summary.run_id;
             run_id = Some(id.clone());
-            for node in (details.nodes.iter()).filter(|n| n.status == NodeRunStatus::Failed) {
+            // A node failed itself when it failed, was rolled back, or its CLI's plan ran out (a
+            // run whose quota is used up can still end as succeeded, with nothing handed in).
+            let own = |n: &&NodeExecutionSnapshot| {
+                matches!(n.status, NodeRunStatus::Failed | NodeRunStatus::RolledBack)
+                    || matches!(n.quota_status, QuotaStatus::Exhausted { .. })
+            };
+            for node in details.nodes.iter().filter(own) {
                 let info = self.node_failure(id, node, at).await;
                 nodes.push((self.agent_of(&node.node_id), info));
             }
@@ -89,6 +96,14 @@ impl Driver {
         });
         info.run_id = Some(run_id.clone());
         info.node_id = Some(node.node_id.clone());
+        // The app's tool bridge is looked for next to the daemon's own program: name that place.
+        if info.hint.as_deref() == Some(TOOL_BRIDGE)
+            && let Some(dir) = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+        {
+            info.hint = Some(dir.join(TOOL_BRIDGE).display().to_string());
+        }
         info
     }
 

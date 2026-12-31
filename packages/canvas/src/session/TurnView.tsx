@@ -52,6 +52,7 @@ import { SpecChecksPanel } from './SpecChecksPanel';
 import { ConversationThreadsPanel, buildConversationLabeler } from './ConversationThreadsPanel';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
+import { invocationFailure } from './SessionFailureBanner';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { launchedStep, stepPlace } from './SessionTurnLine';
 import type { StepPlace } from './SessionTurnLine';
@@ -1174,6 +1175,11 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             const agentLabel = turn.agents.find((a) => a.agent_id === inv.agent_id)?.agent_name ?? agents.find((a) => a.id === inv.agent_id)?.name ?? inv.agent_id;
             // A run that asked ends as a cancelled run: it is never called failed or stopped.
             const asked = !inv.succeeded && invocationAsked(sessionQuestions, inv.id);
+            // A run the step's failure names failed, whatever its process said (a used-up plan
+            // can end "succeeded"); a run of a failed step that the failure came after says so.
+            const runFailure = invocationFailure({ turns: [turn] }, inv);
+            const stepFailedAfter = runFailure === null && turn.status === 'Failed' && turn.failure != null && turn.failure.run_id === inv.run_id && (turn.failure.node_id ?? null) === null ? turn.failure : null;
+            const succeeded = inv.succeeded && runFailure === null;
             return (
               <li key={inv.id} className="border-t border-border first:border-t-0">
                 <button type="button" {...part('row', { state: { disabled: onInspectInvocation === undefined } })} data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
@@ -1186,9 +1192,17 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
                     <span>{inv.duration_ms > 0 ? formatDurationCompact(inv.duration_ms) : '—'}</span>
                     <InvocationKpis kpis={inv.custom_kpis ?? []} />
                     <span>{invocationTokens(inv)}</span>
-                    <span className={inv.succeeded ? 'text-status-success' : asked ? 'text-muted-foreground' : 'text-status-error'}>{inv.succeeded ? t('status.succeeded') : asked ? t('turn.asked') : t('status.failed')}</span>
+                    <span className={succeeded ? 'text-status-success' : asked ? 'text-muted-foreground' : 'text-status-error'}>{succeeded ? t('status.succeeded') : asked ? t('turn.asked') : t('status.failed')}</span>
                   </span>
                 </button>
+                {runFailure !== null ? (
+                  <FailureReasonLine failure={runFailure} testId={`turn-invocation-reason-${inv.id}`} className="px-1.5 pb-2" />
+                ) : stepFailedAfter !== null ? (
+                  <span data-testid={`turn-invocation-reason-${inv.id}`} className="flex min-w-0 gap-1 px-1.5 pb-2 text-2xs text-muted-foreground">
+                    <span className="shrink-0">{t('failure.agent.ran')}:</span>
+                    <FailureReasonLine failure={stepFailedAfter} />
+                  </span>
+                ) : null}
               </li>
             );
           })}</ul>

@@ -63,6 +63,9 @@ describe('failure catalog', () => {
     expect(agentFailureState(failed, own)).toBe('failed');
     expect(agentFailureState(failed, never)).toBe('not_run');
     expect(agentFailureState(failed, ran)).toBe('ran');
+    // The engine puts an agent of a failed step that never started back to Pending.
+    expect(agentFailureState(failed, agent('Reviewer', { status: 'Pending' }))).toBe('not_run');
+    expect(agentFailureState(turn('trn_next', { status: 'Pending' }), agent('Dev', { status: 'Pending' }))).toBe('none');
     expect(agentFailureState(turn('trn_ok', { status: 'Done' }), agent('Dev', { status: 'Done' }))).toBe('none');
   });
 

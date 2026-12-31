@@ -38,7 +38,7 @@ describe('FailureNotice (1440x900)', () => {
 
   it('says what failed, why, what to do and what it said, with the raw details and a copy behind Details', () => {
     const writeText = vi.fn(async (): Promise<void> => undefined);
-    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     const { container } = render(
       <FailureNotice failure={CRASH} heading="Step 'Build' failed" testId="notice" actions={<button type="button">Retry step</button>} />,
     );

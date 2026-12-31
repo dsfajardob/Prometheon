@@ -300,7 +300,7 @@ function runningAgentIds(turn: SessionTurn): readonly AgentId[] {
 
 export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const { session, selectedTurnId, onSelectTurn, onOpenGate } = props;
-  const { t, locale } = useI18n();
+  const { t: say, locale } = useI18n();
   const repeating = sessionRepeat(session) !== null;
   const groups = groupTurnsByPlace(session) ?? groupTurnsForDisplay(session.turns, repeating ? Math.max(1, session.current_round) : null);
   const newestRound = groups.reduce((acc, g) => Math.max(acc, g.roundGroup ?? 0), 0);
@@ -377,7 +377,7 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
         </span>
         {described !== null ? (
           <span data-testid={`turn-line-reason-${turn.id}`} className="mt-0.5 line-clamp-2 text-3xs leading-tight text-status-error">
-            {t(described.keys.short)}
+            {say(described.keys.short)}
           </span>
         ) : (
           <span data-testid={`turn-line-facts-${turn.id}`} className="mt-0.5 line-clamp-2 text-3xs leading-tight tabular-nums text-muted-foreground">
@@ -392,9 +392,9 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
         <TooltipTrigger>{node}</TooltipTrigger>
         <TooltipContent side="bottom" className="max-w-xs">
           <span data-testid={`turn-line-reason-tip-${turn.id}`} className="flex flex-col gap-1 text-left">
-            <span className="font-medium">{t(described.keys.title)}</span>
+            <span className="font-medium">{say(described.keys.title)}</span>
             {described.said !== null ? <span className="line-clamp-3 text-muted-foreground">{described.said}</span> : null}
-            <span>{failureNextText(described, t, locale)}</span>
+            <span>{failureNextText(described, say, locale)}</span>
           </span>
         </TooltipContent>
       </Tooltip>

@@ -39,7 +39,7 @@ export interface FailureCatalogEntry {
 
 /** Kinds whose next step names a detail the failure carries, with the key that names it. */
 export type FailureNextWith =
-  | { readonly key: 'failure.cli_not_found.nextWith'; readonly params: { readonly program: string } }
+  | { readonly key: 'failure.cli_not_found.nextWith' | 'failure.tool_error.nextWith'; readonly params: { readonly program: string } }
   | { readonly key: 'failure.rate_limit.nextWith'; readonly params: { readonly time: number } }
   | {
       readonly key:
@@ -88,6 +88,9 @@ function nextWith(info: FailureInfo): FailureNextWith | null {
   switch (info.kind) {
     case 'cli_not_found':
       return hint === '' ? null : { key: 'failure.cli_not_found.nextWith', params: { program: hint } };
+    // The app's own tool bridge, named by where the app looks for it.
+    case 'tool_error':
+      return hint === '' ? null : { key: 'failure.tool_error.nextWith', params: { program: hint } };
     case 'rate_limit':
       return info.reset_at_utc_ms === undefined || info.reset_at_utc_ms === null
         ? null
@@ -103,7 +106,6 @@ function nextWith(info: FailureInfo): FailureNextWith | null {
     case 'cancelled':
     case 'output_missing':
     case 'output_invalid':
-    case 'tool_error':
     case 'internal':
       return null;
     default:
@@ -164,11 +166,13 @@ export type AgentFailureState =
   /** Its step did not fail, or it is not marked failed. */
   | 'none';
 
-/** How `agent` of `turn` reads when the turn failed (`none` otherwise). An agent marked failed
- * with no failure of its own never ran when it spent nothing; otherwise it ran and the step failed
- * after it. */
+/** How `agent` of `turn` reads when the turn failed (`none` otherwise). The engine puts an agent
+ * of a failed step that never started back to `Pending`; an older session marked it failed, and
+ * then one with no failure of its own that spent nothing never ran either. One that spent
+ * something ran, and the step failed after it. */
 export function agentFailureState(turn: SessionTurn, agent: TurnAgentExecution): AgentFailureState {
   if ((agent.failure ?? null) !== null && agent.status === 'Failed') return 'failed';
+  if (turn.status === 'Failed' && agent.status === 'Pending') return 'not_run';
   if (turn.status !== 'Failed' || agent.status !== 'Failed') return 'none';
   const spent = agent.tokens.input_tokens + agent.tokens.output_tokens + agent.cached_tokens;
   return spent === 0 ? 'not_run' : 'ran';

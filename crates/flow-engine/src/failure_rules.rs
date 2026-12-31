@@ -78,6 +78,16 @@ pub fn classify_failure(signals: &FailureSignals<'_>) -> FailureInfo {
                 .flatten()
         });
     let hint = hint_for(kind, &hay, error);
+    // A CLI that refused (a sign-in, a limit, its provider, a tool) said so in its last plain line.
+    let refused = matches!(
+        kind,
+        FailureKind::CliAuth
+            | FailureKind::RateLimit
+            | FailureKind::ProviderUnavailable
+            | FailureKind::ToolError
+    );
+    let cli_message =
+        cli_message.or_else(|| refused.then(|| last_plain_line(signals.log_tail)).flatten());
     let summary = match (cli_message.as_deref(), kind, exit_code, hint.as_deref()) {
         (Some(said), ..) => first_line(strip_engine_prefix(said)),
         (None, FailureKind::CliExit, Some(code), _) => {
@@ -114,6 +124,10 @@ pub fn classify_failure(signals: &FailureSignals<'_>) -> FailureInfo {
         at_utc_ms: signals.at_utc_ms,
     }
 }
+
+/// The program of the app's tool bridge (`flow_harnesses::tool_transport::HELPER_NAME`): a
+/// `tool_error` that names the app's own MCP server carries it as its hint.
+pub const TOOL_BRIDGE: &str = "prometheon-tool";
 
 /// Activity lines that say a turn waits, not why it failed.
 const WAITING_PREFIX: &str = "On hold:";
@@ -244,7 +258,12 @@ fn kind_from_text(hay: &str, exit_code: Option<i32>) -> FailureKind {
         FailureKind::IntegrationRefused
     } else if has(&["conflict"]) {
         FailureKind::MergeConflict
-    } else if has(&["git operation failed", "git hook", "git signing"]) {
+    } else if has(&[
+        "git operation failed",
+        "git hook",
+        "git signing",
+        "could not be merged",
+    ]) {
         FailureKind::GitError
     } else if has(&[
         "is missing",
@@ -253,6 +272,14 @@ fn kind_from_text(hay: &str, exit_code: Option<i32>) -> FailureKind {
         "nothing was delivered",
         "no output",
         "did not hand",
+        "no git evidence",
+        "made no commit",
+        "no non-empty text",
+        "missing from evidence",
+        "no data value",
+        "no verdict value",
+        "no produced asset",
+        "gave an empty answer",
     ]) {
         FailureKind::OutputMissing
     } else if has(&[
@@ -260,8 +287,22 @@ fn kind_from_text(hay: &str, exit_code: Option<i32>) -> FailureKind {
         "does not meet",
         "must be a",
         "must carry",
+        "must not be empty",
         "check of your output failed",
         "checker rejected",
+        "uncommitted changes",
+        "changed outside the paths",
+        "check command",
+        "clean-code pattern",
+        "not a file inside",
+        "lack size evidence",
+        "lack mime",
+        "no asset matches",
+        "duplicate card",
+        "unknown card dependency",
+        "card cycle",
+        "no owner route",
+        "is empty",
     ]) {
         FailureKind::OutputInvalid
     } else if exit_code.is_some() || has(&["exited with", "the cli reported an error"]) {
@@ -310,6 +351,15 @@ fn cli_error_message(tail: &[String]) -> Option<String> {
         }
     }
     None
+}
+
+/// The last line of `tail` that is the CLI's own plain words (no stream event, no harness note).
+fn last_plain_line(tail: &[String]) -> Option<String> {
+    tail.iter()
+        .rev()
+        .map(|line| line.trim())
+        .find(|line| !line.is_empty() && !line.starts_with('{') && !line.starts_with("[harness]"))
+        .map(str::to_owned)
 }
 
 /// The message of one stream event that reports an error, if it is one.
@@ -373,8 +423,14 @@ fn hint_for(kind: FailureKind, hay: &str, error: Option<&str>) -> Option<String>
     match kind {
         FailureKind::CliNotFound => {
             let (_, after) = error?.split_once("binary '")?;
-            after.split_once('\'').map(|(name, _)| name.to_owned())
+            // The program's name, not where the app looked for it (that stays in the detail).
+            let (path, _) = after.split_once('\'')?;
+            path.rsplit(['/', '\\']).next().map(str::to_owned)
         }
+        // The app's own tool bridge did not attach: named so the person knows what is missing.
+        FailureKind::ToolError => hay
+            .contains("mcp server 'prometheon'")
+            .then(|| TOOL_BRIDGE.to_owned()),
         FailureKind::IntegrationRefused | FailureKind::MergeConflict | FailureKind::GitError => hay
             .split(|c: char| c.is_whitespace() || c == ',' || c == '\'' || c == '"')
             .find(|w| w.starts_with("prometheon/"))
@@ -387,7 +443,6 @@ fn hint_for(kind: FailureKind, hay: &str, error: Option<&str>) -> Option<String>
         | FailureKind::Cancelled
         | FailureKind::OutputMissing
         | FailureKind::OutputInvalid
-        | FailureKind::ToolError
         | FailureKind::Internal => None,
     }
 }
@@ -526,7 +581,7 @@ mod tests {
 
     #[test]
     fn each_known_cause_gets_its_kind() {
-        let cases: [(&str, &[&str], FailureKind); 10] = [
+        let cases: [(&str, &[&str], FailureKind); 16] = [
             (
                 "harness execution failed: failed to spawn harness binary 'claude': No such file or directory (os error 2)",
                 &[],
@@ -561,9 +616,34 @@ mod tests {
                 FailureKind::IntegrationRefused,
             ),
             (
+                "The run started from 1a2b3c4 and prometheon/session-t moved on to 5d6e7f8 meanwhile \
+                 (2 commits); both changed a.txt, so the run's work (9a8b7c6) was not put on \
+                 prometheon/session-t. Retry the step to run it again from prometheon/session-t's \
+                 latest work",
+                &[],
+                FailureKind::IntegrationRefused,
+            ),
+            (
+                "The run's work (9a8b7c6) shares no history with prometheon/session-t (5d6e7f8), \
+                 so it was not put on it; retry the step to run it again from prometheon/session-t",
+                &[],
+                FailureKind::IntegrationRefused,
+            ),
+            (
                 "the work of a and b conflicts",
                 &[],
                 FailureKind::MergeConflict,
+            ),
+            (
+                "The run's work could not be merged into prometheon/session-t: CONFLICT (content): \
+                 Merge conflict in a.txt",
+                &[],
+                FailureKind::MergeConflict,
+            ),
+            (
+                "The run's work could not be merged into prometheon/session-t: fatal: bad object",
+                &[],
+                FailureKind::GitError,
             ),
             (
                 "No cards were provided in the output evidence.",
@@ -575,6 +655,12 @@ mod tests {
                 &[],
                 FailureKind::OutputInvalid,
             ),
+            (
+                "Uncommitted changes are left in the working folder.",
+                &[],
+                FailureKind::OutputInvalid,
+            ),
+            ("The agent made no commit.", &[], FailureKind::OutputMissing),
         ];
         for (error, tail, want) in cases {
             assert_eq!(classify(error, tail, None).kind, want, "{error}");
@@ -608,6 +694,28 @@ mod tests {
         );
         assert_eq!(missing.hint.as_deref(), Some("codex"));
         assert!(!missing.retryable);
+        let away = classify(
+            "harness execution failed: failed to spawn harness binary '/work/bin/pi': No such file or directory",
+            &[],
+            None,
+        );
+        assert_eq!(away.hint.as_deref(), Some("pi"));
+        assert_eq!(away.summary, "The program 'pi' could not be started.");
+        // A CLI that refused says why in its own last plain line.
+        let login = classify(
+            "harness node a exited with status 1",
+            &["Invalid API key · Please run /login"],
+            None,
+        );
+        assert_eq!(login.kind, FailureKind::CliAuth);
+        let bridge = classify(
+            "harness execution failed: tool_server_unreachable: MCP server 'prometheon' failed to attach",
+            &[],
+            None,
+        );
+        assert_eq!(bridge.kind, FailureKind::ToolError);
+        assert_eq!(bridge.hint.as_deref(), Some(TOOL_BRIDGE));
+        assert_eq!(login.summary, "Invalid API key · Please run /login");
         let limit = classify("x", &["Claude AI usage limit reached|1767225600"], None);
         assert_eq!(limit.kind, FailureKind::RateLimit);
         assert_eq!(limit.reset_at_utc_ms, Some(1_767_225_600_000));
