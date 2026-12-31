@@ -196,6 +196,8 @@ pub fn compile_turn_slice(
         }
     }
     keep_usable_talk_lines(&mut slice);
+    // A step that talks for several turns runs them in this one run, each turn hearing the last.
+    super::conversation::unroll(&mut slice, step);
     if let Err(mut errors) = validate_conditions(&slice) {
         let (at, error) = errors.remove(0);
         return Err(SliceError::InvalidCondition { at, error });
@@ -810,6 +812,38 @@ mod tests {
         assert_eq!(fed("s_one", &round_2)?, ["e0 start None", back]);
         let own = "own entry__b__text Some(OutputHandoff)";
         assert_eq!(fed("s_two", &round_2)?, ["e1 entry__a__text None", own]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_step_that_talks_for_three_turns_compiles_them_into_its_slice()
+    -> Result<(), serde_json::Error> {
+        let mut graph = flow();
+        let mut talks = step("s_build", None)?;
+        talks.conversation_turns = Some(3);
+        let line = json!({"id": "pair", "from_node": "build_a", "to_node": "build_b"});
+        graph.ui_meta = Some(FlowGraphUiMeta {
+            turns: vec![step("s_plan", None)?, talks.clone()],
+            talk_lines: Some(vec![serde_json::from_value(line)?]),
+            ..FlowGraphUiMeta::default()
+        });
+        let entry = EntryInputs::from([(
+            (NodeId::from("plan"), PortId::from("text")),
+            FlowValue::Text("the plan".into()),
+        )]);
+        let slice = compile_turn_slice(&graph, &talks, &[], &entry, None);
+        let Ok(slice) = slice else {
+            panic!("{slice:?}");
+        };
+        let nodes = ids(&slice.graph.nodes, |n| n.id.to_string());
+        assert!(nodes.contains(&"build_a__turn3".to_owned()), "{nodes:?}");
+        let said = ids(&slice.graph.edges, |e| {
+            format!("{} {}", e.source_node, e.target_node)
+        });
+        assert!(
+            said.contains(&"build_b build_a__turn3".to_owned()),
+            "{said:?}"
+        );
         Ok(())
     }
 
