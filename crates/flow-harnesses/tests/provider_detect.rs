@@ -388,7 +388,7 @@ fn antigravity_usage_parser_extracts_meters_and_flags_unparsed_output()
     let fixture_path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../tests/fixtures/command-output/agy-usage.txt");
     let raw_fixture = std::fs::read_to_string(fixture_path)?;
-    assert_eq!(AntigravityHarness.output_parsers(), &["usage"]);
+    assert_eq!(AntigravityHarness.output_parsers(), &["usage", "models"]);
 
     let usage_spec = HarnessCommandSpec {
         command: "/usage".to_owned(),

@@ -949,7 +949,7 @@ mod antigravity {
             "../../../definitions/harnesses/Antigravity.json"
         ))
         .unwrap_or_else(|e| panic!("Antigravity.json: {e}"));
-        assert_eq!(file.checked_versions.as_deref(), Some("1.6.4"));
+        assert_eq!(file.checked_versions.as_deref(), Some("1.6.6"));
         assert!(file.sub_agent_token_accounting.is_none());
         assert!(README.contains("| `agy-first.stdout.jsonl` | agy 1.6.1 |"));
         assert!(AntigravityHarness.reports_sub_agents());
@@ -2301,12 +2301,12 @@ mod opencode {
             Some(891 + 888)
         );
 
-        // Descriptor pins `2.6.5` and offers no `sub_agents` switch (`invocation.sub_agents`
+        // Descriptor pins `2.6.7` and offers no `sub_agents` switch (`invocation.sub_agents`
         // changes nothing on `build_invocation`).
         let file: HarnessDefinitionFile =
             serde_json::from_str(include_str!("../../../definitions/harnesses/OpenCode.json"))
                 .unwrap_or_else(|e| panic!("OpenCode.json: {e}"));
-        assert_eq!(file.checked_versions.as_deref(), Some("2.6.5"));
+        assert_eq!(file.checked_versions.as_deref(), Some("2.6.7"));
         assert!(OpenCodeHarness.reports_sub_agents());
         let offers = OpenCodeHarness.harness_capabilities().sub_agents;
         assert!(!offers);
