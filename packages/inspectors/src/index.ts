@@ -139,7 +139,7 @@ export const loadCardDiffViewer = (): Promise<{
   readonly default: ComponentType<CardDiffViewerProps>;
 }> => import('./diff/CardDiffViewer');
 
-export type { InvocationContextView, InvocationInspectorDrawerProps } from './InvocationInspectorDrawer';
+export type { InvocationContextView, InvocationInspectorDrawerProps, InvocationTryView } from './InvocationInspectorDrawer';
 export type { ProblemView } from './inspectorSections';
 
 /** The invocation inspector drawer, loaded lazily when inspecting one invocation. */

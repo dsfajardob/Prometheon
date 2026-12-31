@@ -124,6 +124,45 @@ describe('InvocationInspectorDrawer (1440x900 desktop baseline)', () => {
     expect(screen.getByTestId('invocation-error-banner').textContent).toContain('Cancelled');
   });
 
+  it('lists the agent\'s tries in the step, newest first, each opening its own run, with the step\'s totals of all tries (FINDINGS #21)', () => {
+    const tries = [
+      { invocationId: 'inv_ask', outcome: 'stopped', durationMs: 3_120, tokens: 2_688 },
+      { invocationId: 'inv_1', outcome: 'succeeded', durationMs: 4_238, tokens: 3_043 },
+    ] as const;
+    const onInspect = vi.fn();
+    const context = { stepName: 'Execute', tries, stepTotals: { durationMs: 17_000, tokens: 5_731 } };
+    render(<InvocationInspectorDrawer detail={makeDetail({ duration_ms: 4_238, input_tokens: 2_724, output_tokens: 319 })} context={context} onInspectInvocation={onInspect} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+
+    const section = screen.getByTestId('invocation-tries');
+    expect(section.textContent).toContain('Tries in this step');
+    expect(screen.getByTestId('invocation-tries-totals').textContent).toBe('All tries: 17.0s · 5,731 tokens');
+    const rows = section.querySelectorAll('li');
+    // Newest first, in "Try n of m" words; the open one is marked and is not a button.
+    expect([...rows].map((li) => li.getAttribute('data-testid'))).toEqual(['invocation-try-2', 'invocation-try-1']);
+    expect(screen.getByTestId('invocation-try-2').textContent).toContain('Try 2 of 2');
+    expect(screen.getByTestId('invocation-try-2').getAttribute('data-open')).toBe('true');
+    expect(screen.getByTestId('invocation-try-2').querySelector('[aria-current="true"]')).not.toBeNull();
+    expect(screen.getByTestId('invocation-try-2').querySelector('button')).toBeNull();
+    expect(screen.getByTestId('invocation-try-1').textContent).toContain('Try 1 of 2');
+    expect(screen.getByTestId('invocation-try-1').textContent).toContain('3.1s · 2,688 tokens');
+    // The first try is reachable: it opens its own run.
+    fireEvent.click(screen.getByTestId('invocation-try-open-1'));
+    expect(onInspect).toHaveBeenCalledWith('inv_ask');
+    // The header keeps saying this try's own figures.
+    expect(screen.getByTestId('invocation-header-duration').textContent).toBe('4.2s');
+    expect(screen.getByTestId('invocation-header-tokens').textContent).toBe('3,043 tokens');
+    cleanup();
+
+    // Opened on the try that asked: it says so, never "Ended early"; one run alone lists no tries.
+    const askDetail = makeDetail({ id: 'inv_ask', succeeded: false, error_class: 'cancelled', output_validation: [] });
+    render(<InvocationInspectorDrawer detail={askDetail} asked context={context} onInspectInvocation={onInspect} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    expect(screen.getByTestId('invocation-try-1').textContent).toContain('Asked a question');
+    expect(screen.getByTestId('invocation-try-1').textContent).not.toContain('Ended early');
+    cleanup();
+    render(<InvocationInspectorDrawer detail={makeDetail()} context={{ tries: [tries[1]] }} apiBaseUrl={API_BASE} onClose={vi.fn()} />);
+    expect(screen.queryByTestId('invocation-tries')).toBeNull();
+  });
+
   it('shows inline >64 KB truncation notices with byte sizes, one-click full preview expansion, and download links', async () => {
     const onLoadBlobText = vi.fn((blob: InspectableBlobRef): Promise<string> => Promise.resolve(`FULL CONTENT FOR ${blob.blake3_hash}`));
     const oversized = makeDetail({

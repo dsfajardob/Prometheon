@@ -283,6 +283,89 @@ export interface InvocationContextView {
   readonly modelLabel?: string | null | undefined;
   /** The agent's name, while there is no record and the live picture has none. */
   readonly agentName?: string | null | undefined;
+  /** The agent's runs of this work in the step, oldest first: listed as tries when there are two or more. */
+  readonly tries?: readonly InvocationTryView[] | undefined;
+  /** What the step shows for the agent (its card's figures), when they count exactly these tries. */
+  readonly stepTotals?: { readonly durationMs: number; readonly tokens: number } | null | undefined;
+}
+
+/** One run of the agent's work in a step ("Try 1 of 2"): after a question is answered, or a retry. */
+export interface InvocationTryView {
+  readonly invocationId: string;
+  /** `stopped`: cut before its end, by the person or to wait for their answers. */
+  readonly outcome: 'running' | 'succeeded' | 'failed' | 'stopped';
+  /** `null` while it runs. */
+  readonly durationMs: number | null;
+  /** The tokens it reported; `null` when it reported none, or while it runs. */
+  readonly tokens: number | null;
+}
+
+const TRY_SHAPE: Readonly<Record<InvocationTryView['outcome'], StatusShape>> = { running: 'running', succeeded: 'done', failed: 'failed', stopped: 'idle' };
+
+/**
+ * The agent's tries in this step, newest first, each opening its own run; the open one is marked.
+ * The figures beside the heading are those of every try, as the step's card counts them.
+ */
+function TriesSection(props: {
+  readonly tries: readonly InvocationTryView[]; readonly openId: string | null; readonly asked: boolean;
+  readonly totals: { readonly durationMs: number; readonly tokens: number } | null;
+  readonly onOpen?: ((invocationId: string) => void) | undefined;
+}): ReactElement {
+  const { tries, openId, asked, totals, onOpen } = props;
+  const { locale, t } = useI18n();
+  const facts = (durationMs: number | null, tokens: number | null): string =>
+    [durationMs === null ? null : formatDuration(durationMs), tokens === null ? null : t('inspect.tokens', { n: formatNumber(tokens, locale) })]
+      .filter((v): v is string => v !== null).join(' · ');
+  const totalFacts = totals === null ? '' : facts(totals.durationMs, totals.tokens);
+  const word = (item: InvocationTryView, open: boolean): string => {
+    switch (item.outcome) {
+      case 'running': return t('inspect.agentRunning');
+      case 'succeeded': return t('invocation.succeeded');
+      case 'failed': return t('invocation.failed');
+      case 'stopped': return open && asked ? t('invocation.asked') : t('inspect.try.endedEarly');
+      default: return item.outcome satisfies never;
+    }
+  };
+  const rows = tries.map((item, at) => ({ item, n: at + 1 })).reverse();
+  return (
+    <InspectorSection
+      title={t('inspect.tries')} testId="invocation-tries"
+      actions={totalFacts.length > 0 ? <span data-testid="invocation-tries-totals" className="text-2xs tabular-nums text-muted-foreground">{t('inspect.tries.totals', { facts: totalFacts })}</span> : undefined}
+    >
+      <ol className="min-w-0">
+        {rows.map(({ item, n }) => {
+          const open = item.invocationId === openId;
+          const status = word(item, open);
+          const body = (
+            <>
+              <span title={status} className="flex size-4 shrink-0 items-center justify-center">
+                <StatusIndicator shape={item.outcome === 'stopped' && open && asked ? 'waiting' : TRY_SHAPE[item.outcome]} />
+                <span className="sr-only">{status}</span>
+              </span>
+              <span className={cn('shrink-0 text-xs', open ? 'font-medium text-foreground' : 'text-foreground/90')}>{t('inspect.try', { n, total: tries.length })}</span>
+              <span className="min-w-0 flex-1 truncate text-right text-2xs tabular-nums text-muted-foreground">{item.outcome === 'running' ? status : facts(item.durationMs, item.tokens)}</span>
+            </>
+          );
+          const rowClass = '-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 items-center gap-2 rounded-md px-1.5 py-1 text-left';
+          return (
+            <li key={item.invocationId} data-testid={`invocation-try-${String(n)}`} data-open={open ? 'true' : 'false'} className="min-w-0">
+              {open || onOpen === undefined ? (
+                <div {...part('row', { state: { selected: open } })} aria-current={open ? 'true' : undefined} className={cn(rowClass, open && 'bg-muted/60')}>{body}</div>
+              ) : (
+                <button
+                  type="button" {...part('row')} data-testid={`invocation-try-open-${String(n)}`}
+                  onClick={(): void => { onOpen(item.invocationId); }}
+                  className={cn(rowClass, 'cursor-pointer transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45')}
+                >
+                  {body}
+                </button>
+              )}
+            </li>
+          );
+        })}
+      </ol>
+    </InspectorSection>
+  );
 }
 
 const LazyXtermLogViewer = lazy(() => import('./XtermLogViewer').then((m) => ({ default: m.XtermLogViewer })));
@@ -343,6 +426,17 @@ function problemOf(detail: InvocationDetailResponse): ProblemView {
   return { summary, why: detail.error_message ?? null, whatToDo };
 }
 
+/** Every try's time and tokens together; `null` while one runs or one reported no tokens. */
+function summedTries(tries: readonly InvocationTryView[]): { readonly durationMs: number; readonly tokens: number } | null {
+  let durationMs = 0, tokens = 0;
+  for (const item of tries) {
+    if (item.durationMs === null || item.tokens === null) return null;
+    durationMs += item.durationMs;
+    tokens += item.tokens;
+  }
+  return { durationMs, tokens };
+}
+
 const SEP = <span aria-hidden="true" className="text-muted-foreground/60">·</span>;
 
 /** Facts joined by a quiet middle dot, each its own element (so a reader can find each one). */
@@ -381,6 +475,9 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
   if (wasRunning !== running) { setWasRunning(running); if (!running) setLoaded({ kind: 'idle' }); }
   const promptByLoad = usePromptParts(loadPromptParts, targetId, running);
   const showInside = inside !== undefined && targetId !== null;
+  // After a question was answered (or a retry) the agent ran again in the same step: each run is a try.
+  const tries = context?.tries ?? [];
+  const triesShown = tries.length >= 2 && tries.some((item) => item.invocationId === targetId);
 
   useEffect(() => {
     if (hasMatchingProp || targetId === null || loadInvocationDetail === undefined || running) return undefined;
@@ -682,7 +779,10 @@ export function InvocationInspectorDrawer(props: InvocationInspectorDrawerProps)
       headerActions={headerActions}
     >
       {/* Keyed on the run: another run opens with every section as it starts. */}
-      <div key={targetId ?? ''} className="min-w-0">
+      <div key={targetId ?? ''} className="min-w-0 space-y-5">
+        {triesShown ? (
+          <TriesSection tries={tries} openId={targetId} asked={asked === true} totals={context?.stepTotals ?? summedTries(tries)} onOpen={onInspectInvocation} />
+        ) : null}
         {liveActivity != null ? liveBody(liveActivity)
           : isLoading ? <p data-testid="invocation-inspector-loading" className="text-xs text-muted-foreground">{t('invocation.loading')}</p>
             : loadError !== null ? <ErrorBanner title={t('invocation.loadFailed')} messages={[loadError]} testId="invocation-inspector-error" />
