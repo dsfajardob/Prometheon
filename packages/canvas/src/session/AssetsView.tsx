@@ -104,19 +104,26 @@ function groupItems<T>(items: readonly T[], keyOf: ((item: T) => string) | null)
 }
 
 /**
- * A kept file's path on one line that never hides its name: the first folder, then the folders
- * between cut from their start when the card is narrow ("assets/…sprite_maker/walk.png"), then the
- * file name. The whole path is on the title.
+ * A kept file's path on one line that never hides its name. Room permitting, the whole path; then
+ * the folders between are cut from their start ("assets/…sprite_maker/walk.png"); when even the
+ * first folder does not fit beside the name it leaves the line ("…sprite_maker/walk.png"). The
+ * whole path is on the title and is what a screen reader reads.
  */
 function AssetPathTitle(props: { readonly path: string; readonly testId: string }): ReactElement {
   const { head, middle, name } = assetPathParts(props.path);
   return (
     <span data-testid={props.testId} title={props.path} className="flex min-w-0 font-mono font-medium text-card-foreground">
-      {/* The folders give way before the name: the ones between first, down to "…", cut from their start so the folder nearest the file stays readable. */}
-      {/* Its weight leaves the first folder whole (below a layout unit) until the ones between are down to "…". */}
-      {head.length > 0 ? <span className="min-w-0 truncate">{`${head}/`}</span> : null}
-      {middle.length > 0 ? <span dir="rtl" className="min-w-[1ch] shrink-[100000] truncate">{middle}</span> : null}
-      <span data-testid={`${props.testId}-name`} className="max-w-full shrink-0 truncate">{`${middle.length > 0 ? '/' : ''}${name}`}</span>
+      <span className="sr-only">{props.path}</span>
+      {/*
+        Laid out from the right and wrapped onto a hidden second line: the name is placed first, the
+        folders between keep at least "…" and grow into the room left, and the first folder is the
+        one that wraps away when it does not fit.
+      */}
+      <span aria-hidden="true" data-testid={`${props.testId}-line`} className="flex h-[1lh] min-w-0 flex-row-reverse flex-wrap content-start justify-end overflow-hidden">
+        <span data-testid={`${props.testId}-name`} className="max-w-full shrink-0 truncate">{`${middle.length > 0 ? '/' : ''}${name}`}</span>
+        {middle.length > 0 ? <span dir="rtl" className="min-w-[1ch] max-w-max shrink grow basis-0 truncate">{middle}</span> : null}
+        {head.length > 0 ? <span className="shrink-0">{`${head}/`}</span> : null}
+      </span>
     </span>
   );
 }

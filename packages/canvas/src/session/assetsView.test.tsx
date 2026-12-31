@@ -347,7 +347,12 @@ describe('Assets tab cards keep file names, pixel art and working files readable
     // The title: first folder, the folders between (cut from their start when narrow), the name whole.
     const title = within(sheet).getByTestId('collected-asset-title-asc_sheet');
     expect(title.getAttribute('title')).toBe('assets/agt_studio_sprite_maker/robot_walk_sheet.png');
-    expect(title.textContent).toBe('assets/agt_studio_sprite_maker/robot_walk_sheet.png');
+    expect(within(title).getByText('assets/agt_studio_sprite_maker/robot_walk_sheet.png').className).toBe('sr-only');
+    // Drawn first folder, folders between, name, from the right: the first folder is what wraps away.
+    const line = within(sheet).getByTestId('collected-asset-title-asc_sheet-line');
+    expect(line.getAttribute('aria-hidden')).toBe('true');
+    expect(line.className).toContain('flex-row-reverse');
+    expect(Array.from(line.children).map((el) => el.textContent).reverse().join('')).toBe('assets/agt_studio_sprite_maker/robot_walk_sheet.png');
     expect(within(sheet).getByTestId('collected-asset-title-asc_sheet-name').textContent).toBe('/robot_walk_sheet.png');
     expect(within(title).getByText('agt_studio_sprite_maker').getAttribute('dir')).toBe('rtl');
     // Seen in the app: the name must not give way before the folders do.
