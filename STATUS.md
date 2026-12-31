@@ -1,29 +1,31 @@
 # STATUS
 
-Updated 2026-12-27. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
+Updated 2026-12-31. Live status of **Line A** (Line B: `docs/plan/LANE-B-STATUS.md` on `lane-b`). Read
 `docs/plan/RULES.md` and `docs/plan/PARALLEL-PLAN.md` first. Board of both lines: `docs/plan/PROGRESS.md`.
-History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this file under 6 KB.
+History: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`, `docs/plan/STATUS-ARCHIVE-2026-12-31.md`. Keep this file under 6 KB.
 
-## RESUME HERE (active Line A session, 2026-12-27, Opus builds, Fable reviews)
-- **All 844 plan rows are done** (Lines A and B on dev).
-- **On dev:** epics 006, 015, PRICING, METER, CONSUMPTION, SEEN, the audit's risky follow-ups, and **018 + 016** (`6b8f408d`;
-  reviews `docs/plan/EPC-016-REVIEW.md`, `docs/plan/EPC-018-REVIEW.md`).
-- **Epic 022 BREAKER:** on dev (see the merge after `6b8f408d`); reviews `docs/plan/EPC-022-REVIEW.md`.
-- **Epic 020 PLATFORM:** on dev (`f4fc802b`) with INSTALL-01..04 and its fix round; reviews `docs/plan/EPC-020-REVIEW.md`, `docs/plan/lane-b/reviews/INSTALL-*.md`.
-- **Explicit delete of a project's records** (user decision B3): on dev (`9762e22a`), `docs/plan/FIX-018-RECORDS-REVIEW.md`.
-- **Epic 019 INSTALL + QUALITY:** on dev (`a8603ee4`, Line B's full gate on the dev merge green at `4c16f4c0`).
-- **LANGUAGE-01..08:** on dev (`5ab09905`; review PASS + delta check PASS, `docs/plan/lane-b/reviews/LANGUAGE.md`).
-- **Workspace moved (2026-12-27):** the core is now `Documents/Prometheon/prometheon/`; siblings `../plugins/{knowledge,prompt-lab}`, `../languages/es`, `../themes/` (own repos, initial import from `09f7d58d`), `../theme-proposals/` (the user's 6 designs). Git cleanup done (only dev, main, task/LINEC-CONTRACTS).
-- **TOP PRIORITY (user, 2026-12-27): build ALL themes ASAP, UI perfect**, then finish Line C. Seven themes: bored (today's look, an ordinary pack), ink, ink_2, faceplate, bitfire, galley, kiln (tentative default). Spec `docs/plan/LINE-C-THEMES.md`; build plan from the theme-proposals gap analysis → `docs/plan/LINE-C-THEMES-BUILD.md`. Many agents allowed (watch CPU), Antigravity allowed.
-- **EPC-025 themes build (started 2026-12-27 17:35):** plan `docs/plan/LINE-C-THEMES-BUILD.md`; rules `docs/plan/themes/TASK-RULES.md`; rulings and gaps `docs/plan/themes/GAPS.md`; reviews `docs/plan/themes/reviews/`. Tasks branch from `epic/EPC-025-themes` (features kept only as merge staging); merge task→epic after a Fable review. **On the epic:** NAV-01, ENGINE-01, TOKENS-01, PARTS-08, ALTS-01, CONTRACT-01 (+ dev with the Line C split contracts). **In flight:** GRAPH-01 (passed, hardening), KIT-01 (fix round), ENGINE-04, CONTRACT-02, CONTRACT-03 (contract v1.1), PARTS-01, BASE-01, KIT-05.
-- **Split contracts:** `task/LINEC-CONTRACTS` 1f18318a (full gate green), independent review running → `docs/plan/LINEC-CONTRACTS-REVIEW.md`; then land. Six user questions in its report wait for the user (defaults chosen meanwhile).
-- **Line C step 1 started (user, 2026-12-27):** split core / plugins / languages, community-first: `docs/plan/LINE-C-SPLIT.md` (D-091..D-094). Contracts in `.worktrees/LINEC-CONTRACTS`. Other Line C items wait for the user.
-- **Schema on dev:** workspace step 66 (Line B follow-up batch, `415471aa`), app step 3 (DAEMON_SCHEMA_VERSION 3). Next free: workspace 67, app 4.
+## RESUME HERE (2026-12-31, after the overnight UIFIX run)
+- **UIFIX landed on `dev`:** c7ef0599 (54 merges) + UIFIX-LAST (merging) + the docs commit (`task/UIFIX-DOCS`);
+  `main` untouched (5078c724), nothing pushed. All of it: `docs/plan/UIFIX-OVERNIGHT.md`.
+- **Restart `make dev`** to see it (it rebuilds the daemon). Behavior tests (real CLIs): `~/Documents/behavior_tests`,
+  never run by a gate. Schema on dev: workspace 67, app 3; next free 68 / 4.
 - **Gate (2026-12-27):** quick gates test only what the diff touches, retry a failed target once, clear the vitest cache in
   worktrees; the whole suite runs in the full gate (`docs/plan/RULES.md`, testing strategy). Make every worktree with
   `wt-new.sh` (for a plain `git worktree add`, run `wt-new.sh <slug> x x` after).
-- **Then:** Line B's feature reviews (LANGUAGE, INSTALL 04-05, QUALITY) and dev merges; close-out audits 013, 016, 018-022;
-  full gate on dev + the AGENTS.md section 8 five-part check for the user; **Line C** (`docs/plan/AUDIT-DECISIONS.md`).
+- **Open decisions (tonight's default in brackets):**
+  1. Antigravity `/swarm`: one paid recorded run? [not run; wording only]
+  2. Editor nodes and Library cards turn over like step cards? [later]
+  3. Multi-agent for workers only (no checker, no gate)? [yes]
+  4. A declared file not written: a warning, not a failure? [yes]
+  5. Antigravity's answer = its progress messages joined; final message only is a contract change. [as is]
+  6. "Checkpoint" commits reach `main` on delivery, as you. [as is]
+  7. A failed agent's files are lost on Try again. [as is]
+  8. `/nano-banana` as a picture line, not a command? [yes, next Rust package]
+  9. "Conversation · N turns" badge: build or remove? [remove; still drawn]
+  10. A locked spec QA wants changed: ask after two identical rejections? [later]
+  11. Main checkout's uncommitted RTK edits (AGENTS.md, CLAUDE.md, RTK.md): commit or restore.
+  Kept unless you say: Talk closing words, Run/Round, state words, Sessions-tab chips, the strip under the Graph.
+- The 2026-12-27 resume notes (all done): `docs/plan/STATUS-ARCHIVE-2026-12-31.md`.
 
 ## User directives active
 1. **Two lines (2026-12-19):** Line A owns the core spine and reviews Line B before `dev`; Line B runs `docs/plan/LANE-B.md`.
@@ -31,9 +33,9 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
 3. **Plugins (D-070):** open plugin format, optional, zero cost when off.
 4. **Strict GET rule (2026-12-19):** a GET never changes state and never starts a process.
 5. **Routing & CPU caps (`RULES.md`):** 16 shared cores; start nothing while 5-min load > 12; at most 3 building agents, 2 fast gates, 1 full gate; independent review on contracts, engine, storage, or security.
+6. **Dev, never main (2026-12-31):** all finished work lands on `dev`; `main` is never touched.
 
 ## Line A state & active user decisions
-- **On `dev`:** EPC-007 (`a5c678f4`), EPC-008 (`ff6bede5`; H2, schema 35), EPC-012 `EVENTS` + `INSPECT` (`45c6b6da`; H3, schema 37), EPC-018 `ENVIRONMENT` (`e7397636`, **workspace schema 38**). Line B: M1 on `dev` (`a1bccaea`), B4 done on `lane-b` (`19a61b69`), B5 unblocked.
 - **All 5 product decisions settled (2026-12-21 23:36):**
   1. Chat-made cards wait as drafts until user click before any agent takes them; returning a running card to Backlog asks for confirmation first (`ORCHESTRATOR`).
   2. Codex allowed in chat under its read-only sandbox (`holds_tool_limits = true`) with UI note that local Codex MCP/plugins remain reachable (`ORCHESTRATOR`).
@@ -41,7 +43,6 @@ History up to 2026-12-19: `docs/plan/STATUS-ARCHIVE-2026-12-19.md`. Keep this fi
   4. Single `agy` recording run approved for `ASSET-07B` only.
   5. Compact rounds > 200 (configurable in Settings), keeping one-line summary, pinned KPIs, and usage totals (`ROUND-03D`).
 - **Earlier 2026-12-21 rulings still binding:** only the user resumes a session (`resume_session` unserved); unreadable project `settings.json` refuses the run; Settings app-level env-name tick for Builder (`ENVIRONMENT-06B`, merged); process watch shows program name only (`INSIDE`); run texts masked before storage with `[secret removed]` (`MASKING`); "Size" replaces "Appetite" on screen.
-- **Handoffs:** H1-H4 and H6 delivered (H6 2026-12-24). H8 delivered 2026-12-24. H9 delivered 2026-12-26.
 
 ## Waiting on the user
 1. Merge `dev` into `main` when ready (nothing is pushed).
