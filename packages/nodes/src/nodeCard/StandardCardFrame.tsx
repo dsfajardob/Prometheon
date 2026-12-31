@@ -4,7 +4,7 @@ import { extractQuotaUiProps } from '../telemetry';
 import {
   NodeCardBodyContent,
   NodeCardHeaderContent,
-  NodeCardPorts,
+  NodeCardSurface,
   getStatusBorderClass,
   resolveNodeCardBoxClasses,
   resolveNodeCardDataProps,
@@ -24,8 +24,9 @@ export function StandardCardFrame(props: NodeCardFrameProps): ReactElement {
   const borderClass = props.selected ? 'border-primary' : statusBorder;
 
   return (
-    <div
-      {...resolveNodeCardDataProps(props, 'standard')}
+    <NodeCardSurface
+      frame={props}
+      attributes={resolveNodeCardDataProps(props, 'standard')}
       className={joinClassNames(
         'prometheon-node-card relative flex flex-col justify-between gap-1 rounded-xl border px-3 py-2 text-card-foreground shadow-2xs transition-[border-color,box-shadow,background-color]',
         resolveNodeCardBoxClasses(
@@ -37,8 +38,6 @@ export function StandardCardFrame(props: NodeCardFrameProps): ReactElement {
         borderClass,
       )}
     >
-      <NodeCardPorts frame={props} />
-
       <header
         {...part('node-header', {
           variant: 'standard',
@@ -55,6 +54,6 @@ export function StandardCardFrame(props: NodeCardFrameProps): ReactElement {
       </header>
 
       <NodeCardBodyContent frame={props} quotaUi={quotaUi} />
-    </div>
+    </NodeCardSurface>
   );
 }

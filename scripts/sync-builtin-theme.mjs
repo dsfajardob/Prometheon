@@ -748,9 +748,24 @@ function checkStylesCss(stylesText, contract, root, theme, isThemeVariable, prob
     if (!expectedPlain.has(name)) problems.push(`styles.css: @theme declares disallowed ${name}`);
   }
 
-  // 3. Check `@theme inline`: only `--color-<k>: var(--<k>)` for contract color tokens.
+  // 3. Check `@theme inline`: only `--color-<k>: var(--<k>)` for contract color tokens, plus the
+  //    `text-*` colors of the status words: `--text-color-<k>: var(--<k>-text)` and the status marks,
+  //    `--text-color-<k>-glyph: var(--<k>)`, for each status token <k> that has a `<k>-text` token.
   const inlineProps = themeInlineRules[0]?.props ?? new Map();
   for (const [name, value] of inlineProps) {
+    if (name.startsWith('--text-color-')) {
+      const key = name.slice('--text-color-'.length);
+      const status = key.endsWith('-glyph') ? key.slice(0, -'-glyph'.length) : key;
+      const word = contract.tokens.color[`${status}-text`];
+      const mark = contract.tokens.color[status];
+      if (!word || !mark) {
+        problems.push(`styles.css: @theme inline ${name} names no status color with a text color in the contract`);
+        continue;
+      }
+      const expected = `var(${key === status ? word.css : mark.css})`;
+      if (value !== expected) problems.push(`styles.css: @theme inline ${name} is "${value}", expected "${expected}"`);
+      continue;
+    }
     if (!name.startsWith('--color-')) {
       problems.push(`styles.css: @theme inline declares non-color ${name}`);
       continue;

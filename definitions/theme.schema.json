@@ -4246,11 +4246,17 @@
             "sidebar-border",
             "sidebar-foreground",
             "status-accent",
+            "status-accent-text",
             "status-error",
+            "status-error-text",
             "status-idle",
+            "status-idle-text",
             "status-running",
+            "status-running-text",
             "status-success",
+            "status-success-text",
             "status-warning",
+            "status-warning-text",
             "term-ansi-0",
             "term-ansi-1",
             "term-ansi-10",
@@ -4874,6 +4880,24 @@
               "$ref": "#/$defs/color"
             },
             "status-accent": {
+              "$ref": "#/$defs/color"
+            },
+            "status-idle-text": {
+              "$ref": "#/$defs/color"
+            },
+            "status-running-text": {
+              "$ref": "#/$defs/color"
+            },
+            "status-success-text": {
+              "$ref": "#/$defs/color"
+            },
+            "status-warning-text": {
+              "$ref": "#/$defs/color"
+            },
+            "status-error-text": {
+              "$ref": "#/$defs/color"
+            },
+            "status-accent-text": {
               "$ref": "#/$defs/color"
             },
             "destructive": {

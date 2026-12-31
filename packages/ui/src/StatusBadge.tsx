@@ -44,7 +44,7 @@ interface QuotaPresentation {
   readonly tone: BadgeTone;
   readonly label: MessageKey;
   readonly dotClass: string;
-  readonly textClass: string;
+  readonly glyphClass: string;
   readonly shape: StatusShape;
 }
 
@@ -176,7 +176,7 @@ function getQuotaPresentation(kind: UiQuotaKind): QuotaPresentation {
         tone: 'success',
         label: 'status.quotaHealthy',
         dotClass: 'bg-status-success',
-        textClass: 'text-status-success',
+        glyphClass: 'text-status-success-glyph',
         shape: 'done',
       };
     case 'Warning':
@@ -184,7 +184,7 @@ function getQuotaPresentation(kind: UiQuotaKind): QuotaPresentation {
         tone: 'warning',
         label: 'status.quotaWarning',
         dotClass: 'bg-status-warning',
-        textClass: 'text-status-warning',
+        glyphClass: 'text-status-warning-glyph',
         shape: 'blocked',
       };
     case 'Exhausted':
@@ -192,7 +192,7 @@ function getQuotaPresentation(kind: UiQuotaKind): QuotaPresentation {
         tone: 'danger',
         label: 'status.quotaExhausted',
         dotClass: 'bg-status-error',
-        textClass: 'text-status-error',
+        glyphClass: 'text-status-error-glyph',
         shape: 'failed',
       };
     default:
@@ -267,7 +267,7 @@ export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
           shape={presentation.shape}
           effectsLevel={effectsLevel}
           partAttrs={part('status-glyph', { variant: family, tone: presentation.tone })}
-          colorClass={presentation.textClass}
+          colorClass={presentation.glyphClass}
         />
       )}
       <span data-status-label={labelMode}>{t(presentation.label)}</span>

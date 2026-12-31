@@ -87,6 +87,7 @@ impl LiveWorkerState {
                 Some(Self::CheckingOutput)
             }
             HarnessStreamEvent::LogLine { .. }
+            | HarnessStreamEvent::MessageEnded
             | HarnessStreamEvent::Usage { .. }
             | HarnessStreamEvent::Asset { .. }
             | HarnessStreamEvent::Conversation { .. }
