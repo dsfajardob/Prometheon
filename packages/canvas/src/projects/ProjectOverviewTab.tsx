@@ -560,7 +560,7 @@ export function ProjectOverviewTab(props: ProjectOverviewTabProps): ReactElement
           {usageTiles.length > 0 ? (
             <div
               data-testid="project-overview-usage-totals"
-              className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] gap-3"
+              className="grid grid-cols-2 gap-3 sm:grid-cols-4"
             >
               {usageTiles.map((tile) => (
                 <StatTile key={tile.key} label={tile.label} value={tile.value} valueTestId={tile.valueTestId} />
