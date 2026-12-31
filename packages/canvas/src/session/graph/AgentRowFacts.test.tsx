@@ -4,7 +4,7 @@ import { getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { formatAgentRowFigures, formatAgentRowIds } from './AgentRowFacts';
-import { canTalkNamesOf, multiAgentSentenceOf, stepOutputLabelOf, triesOf } from './agentSnapshot';
+import { agentRowFactsOf, canTalkNamesOf, multiAgentSentenceOf, stepOutputLabelOf, triesOf } from './agentSnapshot';
 
 const FLOW: FlowConfigFile = {
   schema_version: 1, flow_id: 'flw_t', name: 'T', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
@@ -70,6 +70,25 @@ describe('what an agent row reads from the session it ran in', () => {
     expect(multiAgentSentenceOf(undefined)).toEqual({ kind: 'unknown' });
     expect(multiAgentSentenceOf(descriptor)).toEqual({ kind: 'none', cli: 'Codex' });
     expect(multiAgentSentenceOf({ ...descriptor, multi_agent: { prompt_line: '/swarm', quota_heavy: true } })).toEqual({ kind: 'asked', cli: 'Codex', quotaHeavy: true });
+  });
+
+  it('reads the Multi-agent switch as the daemon does: sub-agents off wins', () => {
+    const factsWith = (changes: { multi_agent?: boolean; sub_agents?: boolean }): boolean => {
+      const session = makeSession({
+        launch_snapshot: {
+          flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1,
+          node_overrides: [{ node_id: 'n_a', changes }],
+        },
+        turns: [makeTurn({ id: 'trn_1', step_id: 'step_a', agents: [makeExec({ agent_id: 'agt_a', agent_name: 'Asker' })] })],
+      });
+      const turn = session.turns[0];
+      const exec = turn?.agents[0];
+      if (turn === undefined || exec === undefined) throw new Error('fixture');
+      return agentRowFactsOf({ session, turn, exec, profile: undefined, harnessNames: new Map(), tries: 1, ran: true }).multiAgent;
+    };
+    expect(factsWith({ multi_agent: true })).toBe(true);
+    expect(factsWith({ multi_agent: true, sub_agents: false })).toBe(false);
+    expect(factsWith({})).toBe(false);
   });
 
   it('writes the ids and the figures that exist, and "Try N" only from the second', () => {

@@ -1077,6 +1077,15 @@ pub trait CliHarnessBackend: Send + Sync {
         false
     }
 
+    /// Whether an agent of this CLI commits its own work in a run's Git worktree. `true` (the
+    /// default): it can run git there, and work it leaves uncommitted is its leftovers. `false`:
+    /// it cannot (Antigravity's sandbox does not reach the repository's `.git` folder, and its
+    /// prompt tells it not to try), so the app commits a code agent's work when it hands it in,
+    /// as for an agent with no shell, and never asks it to commit or merge.
+    fn commits_own_work(&self) -> bool {
+        true
+    }
+
     /// Pure. What one line this CLI printed says about its sub-agents: their start, what they
     /// do and their end. It is called on the same lines as `parse_stream_line`, whose result
     /// it never changes: the run's own events, turns and usage are read there as before.
