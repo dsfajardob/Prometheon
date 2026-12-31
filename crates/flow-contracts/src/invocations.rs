@@ -145,6 +145,10 @@ pub struct InvocationRecord {
     /// going, or from before tracing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_agent_count: Option<u32>,
+    /// Those of its kept sub-agents that failed, read from the store with the record. `None`:
+    /// none failed, or the record holds no sub-agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sub_agents_failed: Option<u32>,
 }
 
 /// A fallback move of one invocation: what it was meant to run on and what it ran on.
@@ -222,6 +226,7 @@ mod tests {
             turn_id: None,
             card_id: None,
             sub_agent_count: Some(3),
+            sub_agents_failed: Some(1),
             reported_tokens: None,
         };
         let encoded = serde_json::to_string(&full)?;

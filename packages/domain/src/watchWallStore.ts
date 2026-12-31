@@ -271,7 +271,11 @@ export function createWatchWallStore(): UseBoundStore<StoreApi<WatchWallState>> 
               });
             } else if (payload.type === 'inside_changed') {
               flushEphemerals();
-              const seen: InsideChangedEvent = { active_subagents: payload.active_subagents, working: payload.working ?? [] };
+              const seen: InsideChangedEvent = {
+                active_subagents: payload.active_subagents, working: payload.working ?? [],
+                ...(payload.total_subagents != null ? { total_subagents: payload.total_subagents } : {}),
+                ...(payload.failed_subagents != null ? { failed_subagents: payload.failed_subagents } : {}),
+              };
               set((st) => ({ inside: { ...st.inside, [id]: seen } }));
             }
           },

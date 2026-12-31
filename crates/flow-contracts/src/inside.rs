@@ -468,6 +468,20 @@ pub struct SubRunLive {
     /// The last thing it did, in one line (`live_line`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_action: Option<String>,
+    /// Its name, else its kind, as the CLI gives them (one line), so a screen can name it from
+    /// the frame alone. `None`: the CLI gave neither, or a sender older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// What it was asked to do, in one line ([`SubRunRecord::task`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// When its start was seen ([`SubRunRecord::started_at_utc_ms`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub started_at_utc_ms: Option<i64>,
+    /// Its tool calls so far; `None`: none seen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<u32>,
 }
 
 /// The body of the ephemeral frame `inside.changed` (`EphemeralPayload::InsideChanged`): the
@@ -486,6 +500,13 @@ pub struct InsideChangedEvent {
     /// reads the inside again. `None`: none is kept, or a sender older than this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub processes_kept: Option<u32>,
+    /// Sub-agents of this attempt seen so far, at every depth, at work or ended (the kept ones
+    /// and those over the bound). `None`: none seen yet, or a sender older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_subagents: Option<u32>,
+    /// Those of them that failed. `None`: none failed, or a sender older than this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_subagents: Option<u32>,
 }
 
 /// The inside of one invocation (`GET /api/invocations/{id}/inside`).
@@ -747,11 +768,25 @@ mod tests {
                     tool_name: "Read".to_owned(),
                 },
                 last_action: Some("Read src/lib.rs".to_owned()),
+                label: Some("Explore".to_owned()),
+                task: Some("Map the parser".to_owned()),
+                started_at_utc_ms: Some(1_000),
+                tool_calls: Some(3),
             }],
             processes_kept: Some(2),
+            total_subagents: Some(3),
+            failed_subagents: Some(1),
         });
         let json = serde_json::to_value(&frame)?;
         assert_eq!(json["working"][0]["state"]["tool_name"], "Read");
+        assert_eq!(json["working"][0]["label"], "Explore");
+        assert_eq!(
+            (
+                json["total_subagents"].as_u64(),
+                json["failed_subagents"].as_u64()
+            ),
+            (Some(3), Some(1))
+        );
         assert_eq!(serde_json::from_value::<EphemeralPayload>(json)?, frame);
         Ok(())
     }

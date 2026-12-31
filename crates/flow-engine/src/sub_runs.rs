@@ -165,11 +165,24 @@ impl SubRunFold {
                 sub_run_id: record.id.clone(),
                 state: live.state.clone(),
                 last_action: live.last_action.clone(),
+                label: record.name.clone().or_else(|| record.kind.clone()),
+                task: record.task.clone(),
+                started_at_utc_ms: Some(record.started_at_utc_ms),
+                tool_calls: record.tool_calls,
             });
+        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let total = count(self.records.len()).saturating_add(self.omitted());
+        let failed = count(
+            (self.records.iter())
+                .filter(|r| r.state == SubRunState::Failed)
+                .count(),
+        );
         InsideChangedEvent {
-            active_subagents: u32::try_from(active().count()).unwrap_or(u32::MAX),
+            active_subagents: count(active().count()),
             working: working.collect(),
             processes_kept: None,
+            total_subagents: (total > 0).then_some(total),
+            failed_subagents: (failed > 0).then_some(failed),
         }
     }
 
@@ -970,8 +983,18 @@ mod tests {
             (live.active_subagents, live.working.len()),
             (19, INSIDE_LIVE_WINDOW)
         );
+        // Every sub-agent seen is counted, at work or ended; none failed yet.
+        assert_eq!(
+            (live.total_subagents, live.failed_subagents),
+            (Some(20), None)
+        );
         let first = live.working.first().unwrap();
         assert_eq!(first.sub_run_id, SubRunId::new("sub_2"));
+        // A frame names each one by itself: its start and its calls.
+        assert_eq!(
+            (first.started_at_utc_ms, first.tool_calls),
+            (Some(1), Some(1))
+        );
         let reading = LiveWorkerState::ToolCall {
             tool_name: "Read".to_owned(),
         };
@@ -1019,8 +1042,35 @@ mod tests {
                 (fold.finish(false, 101), by_ref(&fold, "a")),
                 (vec![], &closed)
             );
-            assert_eq!(fold.live(), InsideChangedEvent::default());
+            // Nobody works any more; the two it saw stay counted.
+            let after = fold.live();
+            assert_eq!(
+                (
+                    after.active_subagents,
+                    after.working.len(),
+                    after.total_subagents
+                ),
+                (0, 0, Some(2))
+            );
         }
+        let named = Ev::Started(SubAgentStart {
+            cli_ref: "a".to_owned(),
+            kind: Some("Explore".to_owned()),
+            task: Some("Map the level files".to_owned()),
+            ..SubAgentStart::default()
+        });
+        let (fold, _) = fold_all([named, start("b", None), end("b", Some(false), None)]);
+        let live = fold.live();
+        assert_eq!((live.active_subagents, live.failed_subagents), (1, Some(1)));
+        let a = live.working.first().unwrap();
+        assert_eq!(
+            (a.label.as_deref(), a.task.as_deref()),
+            (Some("Explore"), Some("Map the level files"))
+        );
+        assert_eq!(
+            SubRunFold::new("inv_none").live(),
+            InsideChangedEvent::default()
+        );
     }
 
     #[test]

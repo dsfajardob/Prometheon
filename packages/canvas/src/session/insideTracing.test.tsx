@@ -83,60 +83,80 @@ describe('sub-agents of a node on the session Graph (INSIDE-07B, 1440x900)', () 
     useRunTelemetryStore.setState({ watchInvocationInside: realWatch, insideByInvocationId: {}, liveInsideByInvocationId: {} });
   });
 
-  it.each([[0, 0, null], [3, 3, null], [7, 0, '7']] as const)('counts %i sub-agents at work as %i dots or the number %s, reading nothing', (count, dots, number) => {
+  it.each([
+    [0, undefined, undefined, null],
+    [3, undefined, undefined, '3 sub-agents · 3 running'],
+    [1, 3, 1, '3 sub-agents · 1 running · 1 failed'],
+  ] as const)('says %i at work (of %s, %s failed) in one badge under the row, reading nothing', (active, total, failed, text) => {
     renderGraph();
-    setStore(null, { active_subagents: count, working: [] });
-    expect(screen.queryAllByTestId(`${ID}-dot`)).toHaveLength(dots);
-    expect(screen.queryByTestId(`${ID}-number`)?.textContent ?? null).toBe(number);
-    expect(screen.queryByTestId(`${ID}-count`)?.className.includes('tabular-nums') ?? null).toBe(count === 0 ? null : true);
+    setStore(null, { active_subagents: active, working: [], ...(total === undefined ? {} : { total_subagents: total }), ...(failed === undefined ? {} : { failed_subagents: failed }) });
+    expect(screen.queryByTestId(`${ID}-open-count`)?.textContent ?? null).toBe(text);
+    if (text !== null) {
+      const dot = screen.getByTestId(`${ID}-open-dot`);
+      expect([dot.getAttribute('data-tone'), dot.className.includes('animate-pulse')]).toEqual(['running', true]);
+      expect(screen.getByTestId(`${ID}-open-count`).className).toContain('tabular-nums');
+    }
     expect(watch).not.toHaveBeenCalled();
   });
 
   it('counts a finished run\'s sub-agents from its record before the frame is opened, reading nothing', () => {
-    renderGraph({ ...RECORD, sub_agent_count: 4 });
-    const dots = screen.getAllByTestId(`${ID}-dot`);
-    expect(dots.map((d) => d.getAttribute('data-tone'))).toEqual(['other', 'other', 'other', 'other']);
-    expect(screen.getByTestId(`${ID}-open`).getAttribute('aria-label')).toBe('Show the 4 sub-agents of Architect in 1 Build');
+    renderGraph({ ...RECORD, sub_agent_count: 4, sub_agents_failed: 1 });
+    const badge = screen.getByTestId(`${ID}-open`);
+    expect(badge.tagName).toBe('BUTTON');
+    expect(screen.getByTestId(`${ID}-open-count`).textContent).toBe('4 sub-agents · 1 failed');
+    expect(badge.getAttribute('aria-label')).toBe('Show the sub-agents of Architect in 1 Build: 4 sub-agents, 1 failed');
+    const dot = screen.getByTestId(`${ID}-open-dot`);
+    expect([dot.getAttribute('data-tone'), dot.className.includes('animate-pulse')]).toEqual(['failed', false]);
     expect(watch).not.toHaveBeenCalled();
-    setStore(ready(inside([subRun('sr_1'), subRun('sr_2', { state: 'failed' })])));
-    expect(screen.getAllByTestId(`${ID}-dot`).map((d) => d.getAttribute('data-tone'))).toEqual(['done', 'failed']);
+    // A read another view keeps is better than the record.
+    setStore(ready(inside([subRun('sr_1'), subRun('sr_2')])));
+    expect(screen.getByTestId(`${ID}-open-count`).textContent).toBe('2 sub-agents');
+    expect(screen.getByTestId(`${ID}-open-dot`).getAttribute('data-tone')).toBe('done');
   });
 
-  it('colours each dot by its state and pulses only the one at work; a run from before tracing has no mark', () => {
+  it.each([
+    ['a CLI that does not report', inside([], { cli_reports_sub_agents: false })],
+    ['a run from before tracing', inside([], { recorded: false })],
+    ['a run that started none', inside([])],
+  ])('shows nothing of sub-agents on the node for %s', (_case, value) => {
     renderGraph();
-    setStore(ready(inside([subRun('sr_1', { state: 'working', ended_at_utc_ms: null }), subRun('sr_2'), subRun('sr_3', { state: 'failed' })])));
-    const dots = screen.getAllByTestId(`${ID}-dot`);
-    expect(dots.map((d) => d.getAttribute('data-tone'))).toEqual(['working', 'done', 'failed']);
-    expect(dots.map((d) => d.className.includes('animate-pulse'))).toEqual([true, false, false]);
-    expect(dots.map((d) => /bg-status-(running|success|error)/.exec(d.className)?.[1])).toEqual(['running', 'success', 'error']);
-    setStore(ready(inside([], { recorded: false })));
-    expect(screen.queryByTestId(`${ID}-count`)).toBeNull();
+    setStore(ready(value));
+    expect(screen.queryByTestId(`${ID}-mark`)).toBeNull();
+    expect(screen.queryByTestId(`${ID}-open`)).toBeNull();
   });
 
-  it('unfolds two levels over the canvas, counts the deeper ones, and moves no node either way', () => {
+  it('opens their lanes over the canvas, three levels deep with the deeper ones counted, and moves no node either way', () => {
     renderGraph();
     setStore(
       ready(inside([
-        subRun('sr_a', { name: 'reader', tokens: { input_tokens: 1_000, output_tokens: 200 } }),
-        subRun('sr_b', { parent_sub_run_id: 'sr_a', depth: 2, kind: 'checker', state: 'working', ended_at_utc_ms: null }),
-        subRun('sr_c', { parent_sub_run_id: 'sr_b', depth: 3 }),
+        subRun('sr_a', { name: 'reader', task: 'Read the layout', tool_calls: 3, tokens: { input_tokens: 1_000, output_tokens: 200 } }),
+        subRun('sr_b', { parent_sub_run_id: 'sr_a', depth: 2, kind: 'checker', state: 'working', ended_at_utc_ms: null, started_at_utc_ms: Date.now() - 5_000 }),
+        subRun('sr_c', { parent_sub_run_id: 'sr_b', depth: 3, state: 'failed' }),
         subRun('sr_d', { parent_sub_run_id: 'sr_c', depth: 4 }),
       ])),
-      { active_subagents: 1, working: [{ sub_run_id: 'sr_b', state: { kind: 'tool_call', tool_name: 'Read' }, last_action: 'Read src/app.ts' }] },
+      { active_subagents: 1, working: [{ sub_run_id: 'sr_b', state: { kind: 'tool_call', tool_name: 'Read' }, last_action: 'Read {"file_path":"src/app.ts"}' }] },
     );
+    expect(screen.getByTestId(`${ID}-open-count`).textContent).toBe('4 sub-agents · 1 running · 1 failed');
     const before = layout();
     expect(before.filter((t) => t.startsWith('translate')).length).toBeGreaterThan(1);
     const frame = openFrame();
     expect(watch).toHaveBeenCalledWith(SESSION_ID, INV);
+    expect(screen.getByTestId(`${ID}-open`).getAttribute('aria-expanded')).toBe('true');
+    expect(within(frame).getByRole('heading').textContent).toBe('Sub-agents of Architect in 1 Build');
     const top = within(frame).getByTestId(`${ID}-row-sr_a`);
     expect(within(top).getByText('reader')).toBeTruthy();
-    expect(screen.getByTestId(`${ID}-meta-sr_a`).textContent).toBe('Done · 12 s · 1.2k tok');
+    expect(within(top).getByText('Read the layout')).toBeTruthy();
+    expect(screen.getByTestId(`${ID}-meta-sr_a`).textContent).toBe('3 tool calls · 12 s');
+    expect(screen.getByTestId(`${ID}-line-sr_a`).textContent).toBe('Done · 1.2k tok');
     const second = within(top).getByTestId(`${ID}-row-sr_b`);
     expect(within(second).getByText('checker')).toBeTruthy();
-    expect(screen.getByTestId(`${ID}-meta-sr_b`).textContent).toBe('Working · calling Read');
-    expect(within(second).getByText('Read src/app.ts')).toBeTruthy();
-    expect(screen.getByTestId(`${ID}-more-sr_b`).textContent).toBe('and 2 more inside');
-    expect(screen.queryByTestId(`${ID}-row-sr_c`)).toBeNull();
+    expect(screen.getByTestId(`${ID}-line-sr_b`).textContent).toBe('Read src/app.ts');
+    expect(screen.getByTestId(`${ID}-meta-sr_b`).textContent).toMatch(/^[56] s$/);
+    // Only the one at work pulses; the failed one is said in its colour.
+    expect(['sr_a', 'sr_b', 'sr_c'].map((id) => screen.getByTestId(`${ID}-dot-${id}`).className.includes('animate-pulse'))).toEqual([false, true, false]);
+    expect(screen.getByTestId(`${ID}-line-sr_c`).className).toContain('text-status-error');
+    expect(screen.getByTestId(`${ID}-more-sr_c`).textContent).toBe('and 1 more inside');
+    expect(screen.queryByTestId(`${ID}-row-sr_d`)).toBeNull();
     // Read-only and outside the graph: no port, no node of the canvas, no engine word or id as a label.
     expect(frame.closest('.react-flow')).toBeNull();
     expect(frame.querySelector('.react-flow__handle, input, textarea, [draggable="true"]')).toBeNull();
@@ -150,38 +170,16 @@ describe('sub-agents of a node on the session Graph (INSIDE-07B, 1440x900)', () 
     expect(onSelectTurn).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['a CLI that does not report', inside([], { cli_reports_sub_agents: false }), 'This CLI does not report its sub-agents'],
-    ['a run from before tracing', inside([], { recorded: false }), 'Not recorded for this run'],
-    ['a run that started none', inside([]), 'It started no sub-agents'],
-  ])('says it in a sentence for %s, with no mark on the node', (_case, value, sentence) => {
-    renderGraph();
-    setStore(ready(value));
-    expect(screen.queryByTestId(`${ID}-count`)).toBeNull();
-    openFrame();
-    expect(screen.getAllByTestId(`${ID}-notice`).map((el) => el.textContent)).toEqual([sentence]);
-  });
-
-  it('says that tokens were not reported in words, never as 0', () => {
-    renderGraph();
-    setStore(ready(inside([subRun('sr_x', { name: 'reader', tokens: null }), subRun('sr_y', { name: 'writer', tokens: {} })])));
-    openFrame();
-    expect(screen.getByTestId(`${ID}-meta-sr_x`).textContent).toBe('Done · 12 s · Tokens not reported');
-    expect(screen.getByTestId(`${ID}-meta-sr_y`).textContent).toBe('Done · 12 s · Tokens not reported');
-  });
-
-  it('closes on Escape with the focus back on the chevron, on a click outside and on unmount, ending its watch each time', () => {
+  it('closes on Escape with the focus back on the badge, on a click outside and on unmount, ending its watch each time', () => {
     const view = renderGraph();
-    setStore(ready(inside([])));
-    const chevron = screen.getByTestId(`${ID}-open`);
-    expect(chevron.tagName).toBe('BUTTON');
-    expect(chevron.getAttribute('aria-label')).toBe('Show the sub-agents of Architect in 1 Build');
+    setStore(ready(inside([subRun('sr_1')])));
+    const badge = screen.getByTestId(`${ID}-open`);
     const frame = openFrame();
-    expect(chevron.getAttribute('aria-expanded')).toBe('true');
+    expect(badge.getAttribute('aria-expanded')).toBe('true');
     expect(document.activeElement).toBe(frame);
     fireEvent.keyDown(frame, { key: 'Escape' });
     expect(screen.queryByTestId(`${ID}-frame`)).toBeNull();
-    expect(document.activeElement).toBe(chevron);
+    expect(document.activeElement).toBe(badge);
     expect(release).toHaveBeenCalledTimes(1);
 
     openFrame();
@@ -197,7 +195,7 @@ describe('sub-agents of a node on the session Graph (INSIDE-07B, 1440x900)', () 
   });
 
   it('shows one sentence and a way to try again when the read failed', () => {
-    renderGraph();
+    renderGraph({ ...RECORD, sub_agent_count: 2 });
     setStore({ status: 'failed', message: 'HTTP 500' });
     const frame = openFrame();
     expect(screen.getByTestId(`${ID}-failed`).textContent).toBe('The sub-agents could not be read.');
@@ -491,15 +489,15 @@ describe('sub-agents on the Watch wall (INSIDE-08C, 1440x900)', () => {
       sub('s1', 'Read {"path":"src/old.ts"}'), sub('s2', 'Grep {"pattern":"login","path":"src"}'),
       sub('s3', null, { kind: 'tool_call', tool_name: 'Edit' }), sub('s4', null, { kind: 'starting' }),
     ]);
-    expect(screen.getByTestId('wall-subagents-inv_w1').textContent).toBe('4 sub-agents');
+    expect(screen.getByTestId('wall-subagents-inv_w1').textContent).toBe('4 sub-agents · 4 running');
     const lines = [...screen.getByTestId('wall-subagent-lines-inv_w1').children].map((line) => line.textContent);
-    expect(lines).toEqual(['↳ Grep "login" in src', '↳ Working, calling Edit', '↳ Starting']);
+    expect(lines).toEqual(['Grep "login" in src', 'Working, calling Edit', 'Starting']);
     expect(header()).toBe('2 agents at work, with 4 sub-agents');
 
     changed('inv_w2', 1, [sub('s9', 'Bash ls')]);
-    expect(screen.getByTestId('wall-subagents-inv_w2').textContent).toBe('1 sub-agent');
+    expect(screen.getByTestId('wall-subagents-inv_w2').textContent).toBe('1 sub-agent · 1 running');
     expect(header()).toBe('2 agents at work, with 5 sub-agents');
-    expect([screen.getByTestId('wall-at-work'), screen.getByTestId('wall-subagents-inv_w1')].every((el) => el.classList.contains('tabular-nums'))).toBe(true);
+    expect([screen.getByTestId('wall-at-work'), screen.getByTestId('wall-subagents-inv_w1-count')].every((el) => el.classList.contains('tabular-nums'))).toBe(true);
 
     // The run that ended takes its count with it; one with none left shows nothing of them.
     finished('inv_w1');
@@ -519,6 +517,22 @@ describe('sub-agents on the Watch wall (INSIDE-08C, 1440x900)', () => {
     expect(header()).toBe('13 agents at work, with 2 sub-agents in the 12 shown');
     expect(screen.getByTestId('wall-row-inv_w13')).toBeTruthy();
     expect([follows.size, follows.has('inv_w13')]).toEqual([12, false]);
+  });
+
+  it('names each sub-agent at work with its task and how long it runs, and counts the failed ones', async () => {
+    await renderWall(1);
+    send('inv_w1', {
+      type: 'inside_changed', active_subagents: 1, total_subagents: 3, failed_subagents: 1,
+      working: [{ sub_run_id: 's1', state: { kind: 'thinking' }, label: 'Explore', task: 'List the sound cues', started_at_utc_ms: Date.now() - 65_000 }],
+    });
+    expect(screen.getByTestId('wall-subagents-inv_w1').textContent).toBe('3 sub-agents · 1 running · 1 failed');
+    expect(screen.getByTestId('wall-subagent-s1').textContent).toMatch(/^ExploreList the sound cues1:0[3-7]$/);
+    // Its last action, once it has one, says more than its task.
+    send('inv_w1', {
+      type: 'inside_changed', active_subagents: 1, total_subagents: 3, failed_subagents: 1,
+      working: [{ sub_run_id: 's1', state: { kind: 'tool_call', tool_name: 'Read' }, label: 'Explore', task: 'List the sound cues', last_action: 'Read {"file_path":"src/level.rs"}' }],
+    });
+    expect(screen.getByTestId('wall-subagent-s1').textContent).toBe('ExploreRead src/level.rs');
   });
 
   it('keeps the tile still as the lines come and go, in the design tokens only', async () => {

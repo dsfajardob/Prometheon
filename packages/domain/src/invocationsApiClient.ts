@@ -151,7 +151,7 @@ export function parseInvocationRecord(value: unknown, field = 'invocation'): Inv
   const str = (key: string): string => expectString(rec[key], `${field}.${key}`);
   const num = (key: string): number => expectNumber(rec[key], `${field}.${key}`);
   const flag = (key: string): boolean => expectBoolean(rec[key], `${field}.${key}`);
-  const { cost_usd: cost, error_class: errorClass, error_message: message, stuck, moved, kind, session_id: sessionId, turn_id: turnId, card_id: cardId, sub_agent_count: subAgents, reported_tokens: reported } = rec;
+  const { cost_usd: cost, error_class: errorClass, error_message: message, stuck, moved, kind, session_id: sessionId, turn_id: turnId, card_id: cardId, sub_agent_count: subAgents, sub_agents_failed: subFailed, reported_tokens: reported } = rec;
   const parsedKind = kind === 'work' || kind === 'consult' ? kind : null;
   return {
     id: str('id'), run_id: str('run_id'), node_id: str('node_id'), agent_id: str('agent_id'),
@@ -170,6 +170,7 @@ export function parseInvocationRecord(value: unknown, field = 'invocation'): Inv
     ...(turnId != null ? { turn_id: expectString(turnId, `${field}.turn_id`) } : {}),
     ...(cardId != null ? { card_id: expectString(cardId, `${field}.card_id`) } : {}),
     ...(subAgents != null ? { sub_agent_count: expectNumber(subAgents, `${field}.sub_agent_count`) } : {}),
+    ...(subFailed != null ? { sub_agents_failed: expectNumber(subFailed, `${field}.sub_agents_failed`) } : {}),
   };
 }
 

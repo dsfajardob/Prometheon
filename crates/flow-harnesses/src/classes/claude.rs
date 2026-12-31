@@ -859,7 +859,15 @@ fn claude_result_usage(map: &Map<String, Value>) -> Option<HarnessStreamEvent> {
 /// partial and the last message of a foreground sub-agent is never printed, so its true figure
 /// stands only inside the run's `result` total. The end's `total_tokens` is the size of its last
 /// call, not what it spent, and is not read. No recording holds a nested sub-agent
-/// (`max_depth: 1`), so `parent_cli_ref` is never set.
+/// (`max_depth: 1`), so `parent_cli_ref` is never set from them.
+///
+/// The `task_*` lines are not the only witness: the call itself (an `assistant` `tool_use` named
+/// `Agent`, or `Task` as older builds name it, with `description`, `prompt`, `subagent_type` and
+/// `run_in_background` in its input) starts the sub-agent at once, and the `tool_use_result` of a
+/// call that waited for it (`status` `completed`, with `agentId`) ends it. So a build that prints
+/// no `task_*` line still shows its sub-agents, and a recorded run reads the same: a second start
+/// only fills in what the first left out, a second end changes no state. A background call's
+/// result (`async_launched`) ends nothing. A call made by a sub-agent starts one below it.
 fn claude_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent> {
     if let Some(parent) = first_non_empty_str(map, &["parent_tool_use_id"]) {
         let cli_ref = live_line(parent);
@@ -868,6 +876,7 @@ fn claude_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent>
             Some("user") => parse_claude_user(map),
             Some(_) | None => Vec::new(),
         };
+        let nested = claude_sub_agent_calls(map, Some(&cli_ref));
         return events
             .into_iter()
             .filter(|event| !matches!(event, HarnessStreamEvent::Usage { .. }))
@@ -875,7 +884,13 @@ fn claude_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent>
                 cli_ref: cli_ref.clone(),
                 event,
             })
+            .chain(nested)
             .collect();
+    }
+    match map.get("type").and_then(Value::as_str) {
+        Some("assistant") => return claude_sub_agent_calls(map, None),
+        Some("user") => return claude_sub_agent_result(map).into_iter().collect(),
+        Some(_) | None => {}
     }
     let agent_task = map.get("task_type").and_then(Value::as_str) == Some("local_agent")
         || map.get("usage").is_some_and(Value::is_object);
@@ -917,6 +932,99 @@ fn claude_sub_agent_events(map: &Map<String, Value>) -> Vec<SubAgentStreamEvent>
         })],
         Some(_) | None => Vec::new(),
     }
+}
+
+/// The content blocks of an `assistant` or `user` line's message.
+fn claude_content_blocks(map: &Map<String, Value>) -> impl Iterator<Item = &Map<String, Value>> {
+    map.get("message")
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+}
+
+/// The sub-agents an `assistant` line starts: each `tool_use` block of the sub-agent tool, under
+/// `parent` when a sub-agent made the call.
+fn claude_sub_agent_calls(
+    map: &Map<String, Value>,
+    parent: Option<&str>,
+) -> Vec<SubAgentStreamEvent> {
+    if map.get("type").and_then(Value::as_str) != Some("assistant") {
+        return Vec::new();
+    }
+    claude_content_blocks(map)
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .filter(|block| {
+            matches!(
+                block.get("name").and_then(Value::as_str),
+                Some("Agent" | CLAUDE_SUB_AGENT_TOOL)
+            )
+        })
+        .filter_map(|block| {
+            let cli_ref = live_line(first_non_empty_str(block, &["id"])?);
+            let input = block.get("input").and_then(Value::as_object);
+            let text = |key: &str| input.and_then(|i| first_non_empty_str(i, &[key]));
+            Some(SubAgentStreamEvent::Started(SubAgentStart {
+                parent_cli_ref: parent.filter(|p| *p != cli_ref).map(str::to_owned),
+                kind: text("subagent_type").map(live_line),
+                task: text("description").map(live_line),
+                prompt: text("prompt").map(str::to_owned),
+                mode: input
+                    .and_then(|i| i.get("run_in_background"))
+                    .and_then(Value::as_bool)
+                    .map(|bg| {
+                        if bg {
+                            SubRunMode::Background
+                        } else {
+                            SubRunMode::Sync
+                        }
+                    }),
+                cli_ref,
+                ..SubAgentStart::default()
+            }))
+        })
+        .collect()
+}
+
+/// The end a `user` line of the run's own gives a sub-agent its starter waited for: the result
+/// of the call, told from any other tool's by its `tool_use_result` (`agentId`, or the totals an
+/// agent result carries). `None`: no such result, or the sub-agent runs on in the background.
+fn claude_sub_agent_result(map: &Map<String, Value>) -> Option<SubAgentStreamEvent> {
+    let meta = map.get("tool_use_result").and_then(Value::as_object)?;
+    let is_agent = ["agentId", "totalToolUseCount"]
+        .iter()
+        .any(|key| meta.contains_key(*key));
+    let status = meta.get("status").and_then(Value::as_str);
+    let launched = status == Some("async_launched")
+        || meta.get("isAsync").and_then(Value::as_bool) == Some(true);
+    if !is_agent || launched {
+        return None;
+    }
+    let block = claude_content_blocks(map)
+        .find(|block| block.get("type").and_then(Value::as_str) == Some("tool_result"))?;
+    let cli_ref = live_line(first_non_empty_str(block, &["tool_use_id"])?);
+    let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
+    let ok = !is_error && status.is_none_or(|s| s == "completed");
+    // The answer is the last text block of the result's own content, where a harness note
+    // stands apart before it; else of the message the run was given back.
+    let last_text = |content: Option<&Value>| match content {
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|part| part.get("text").and_then(Value::as_str))
+            .rfind(|text| !text.trim().is_empty())
+            .map(str::to_owned),
+        Some(_) | None => None,
+    };
+    let answer = last_text(meta.get("content")).or_else(|| last_text(block.get("content")));
+    Some(SubAgentStreamEvent::Ended(SubAgentEnd {
+        cli_ref,
+        ok: Some(ok),
+        result: answer.filter(|text| !text.trim().is_empty()),
+        model: first_non_empty_str(meta, &["resolvedModel"]).map(live_line),
+        ..SubAgentEnd::default()
+    }))
 }
 
 #[cfg(test)]
