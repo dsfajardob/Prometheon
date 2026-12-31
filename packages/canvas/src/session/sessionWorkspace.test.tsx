@@ -1460,7 +1460,20 @@ describe('Session delivery status bar', () => {
     expect(line.textContent).toContain('1 waiting: waits for your review');
     status = folder(null, ['crd_a']);
     onEvent?.({ seq: 3, stream: 'session', type: 'change_set_recorded' });
-    await waitFor(() => { expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered'); });
+    // Read again: nothing waits any more, so the row goes and the header's Delivery menu says what was delivered.
+    await waitFor(() => { expect(screen.queryByTestId('delivery-status-bar')).toBeNull(); });
+    expect(screen.getByTestId('session-delivery-trigger').textContent).toContain('Delivered');
+  });
+
+  it('draws no delivery row for a session with nothing waiting, and one while a delivery waits', async () => {
+    let status = folder(null, ['crd_a']);
+    stubDaemon({ 'GET /delivery-status': () => json(status) });
+    render(<Harness initialSessionId="ses_dlv" />);
+    await waitFor(() => { expect(useSessionStore.getState().deliveries['ses_dlv']?.folders).toHaveLength(1); });
+    expect(screen.queryByTestId('delivery-status-bar')).toBeNull();
+    status = folder({ wait: 'due' });
+    onEvent?.({ seq: 4, stream: 'session', type: 'card_merged' });
+    expect((await screen.findByTestId('delivery-folder-fld_starter_primary')).textContent).toContain('1 waiting: due now');
   });
 
   it('reads the status one at a time, so an older answer never replaces a newer one', async () => {
@@ -1477,11 +1490,12 @@ describe('Session delivery status bar', () => {
     status = folder(null, ['crd_a']);
     onEvent?.({ seq: 1, stream: 'session', type: 'card_merged' });
     onEvent?.({ seq: 2, stream: 'session', type: 'delivery_finished' });
-    // Every read waiting is answered newest first, until the bar settles.
+    // Every read waiting is answered newest first, until the status settles on the newest answer.
     await waitFor(() => {
       for (const answer of pending.splice(0).reverse()) answer();
-      expect(screen.getByTestId('delivery-folder-fld_starter_primary').textContent).toContain('1 delivered');
+      expect(useSessionStore.getState().deliveries['ses_dlv']?.folders?.[0]?.delivered).toEqual(['crd_a']);
     });
+    expect(screen.queryByTestId('delivery-status-bar')).toBeNull();
   });
 
   it.each([
