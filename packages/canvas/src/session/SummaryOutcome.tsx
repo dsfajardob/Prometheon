@@ -50,12 +50,22 @@ export function workDurationMs(session: Session): number | null {
   return end !== null && end > session.created_at_utc_ms ? end - session.created_at_utc_ms : null;
 }
 
-/** "2 of 4 cards were done", for a session that stopped with cards left; null without cards. */
-function cardsDone(session: Session, t: Translate): string | null {
+/**
+ * For a session that ended with cards left: "2 of 4 cards were done" and the cards left whose
+ * latest QA verdict did not pass (newest first); null when every card is done or there are none.
+ */
+export function cardsLeft(session: Session, t: Translate): string | null {
   const total = session.cards.length;
-  if (total === 0) return null;
   const done = session.cards.filter((card) => card.column === 'Done').length;
-  return done === total ? null : t(total === 1 ? 'summary.outcome.cardsDone.one' : 'summary.outcome.cardsDone.other', { done, total });
+  if (total === 0 || done === total) return null;
+  const notPassed = session.cards
+    .filter((card) => card.column !== 'Done' && card.qa_passed === false)
+    .toSorted((a, b) => b.updated_at_utc_ms - a.updated_at_utc_ms);
+  const [only] = notPassed;
+  const qa = only === undefined
+    ? []
+    : [t('summary.outcome.qaNotPassed', { cards: notPassed.length === 1 ? `${only.code} (${only.title})` : notPassed.map((card) => card.code).join(', ') })];
+  return [t(total === 1 ? 'summary.outcome.cardsDone.one' : 'summary.outcome.cardsDone.other', { done, total }), ...qa].join(' · ');
 }
 
 function stoppedState(session: Session, t: Translate): OutcomeState {
@@ -63,27 +73,29 @@ function stoppedState(session: Session, t: Translate): OutcomeState {
   // No stop record: `Stopped` is the person's "Stop here", `StoppedAtLimit` the round limit (the status says so).
   const cause = stop?.cause ?? (session.status === 'StoppedAtLimit' ? { cause: 'limit' as const, kind: 'rounds' as const } : { cause: 'gate' as const });
   const byYou = t('summary.outcome.stoppedByYou');
+  const left = cardsLeft(session, t);
   switch (cause.cause) {
     case 'user':
-      return { text: byYou, detail: null, tone: 'quiet', shape: 'skipped' };
+      return { text: byYou, detail: left, tone: 'quiet', shape: 'skipped' };
     case 'gate': {
       const step = turnTitle(session, stop?.turn_id);
-      return { text: step === null ? byYou : t('summary.outcome.stoppedByYouAt', { step }), detail: null, tone: 'quiet', shape: 'skipped' };
+      return { text: step === null ? byYou : t('summary.outcome.stoppedByYouAt', { step }), detail: left, tone: 'quiet', shape: 'skipped' };
     }
     case 'rule': {
-      const detail = [stop?.reason.trim() ?? '', cardsDone(session, t) ?? ''].filter((bit) => bit.length > 0).join(' · ');
+      // The rule's own sentence, as the session stored it, says which rule and why.
+      const detail = [stop?.reason.trim() ?? '', left ?? ''].filter((bit) => bit.length > 0).join(' · ');
       return { text: t('summary.outcome.stoppedByRule'), detail: detail.length > 0 ? detail : null, tone: 'quiet', shape: 'skipped' };
     }
     case 'limit':
-      return { text: t(LIMIT_KEYS[cause.kind]), detail: cardsDone(session, t), tone: 'warning', shape: 'blocked' };
+      return { text: t(LIMIT_KEYS[cause.kind]), detail: left, tone: 'warning', shape: 'blocked' };
     default:
       return cause satisfies never;
   }
 }
 
 /**
- * The session's state in plain words: finished, stopped (by the person, a rule or a limit),
- * waiting, working. A failed session that a failure banner already announces (`failureShown`)
+ * The session's state in plain words: finished, stopped (by the person, a rule or a limit,
+ * with the cards left and the ones QA did not pass), cancelled, waiting, working. A failed session that a failure banner already announces (`failureShown`)
  * gets no line here, so the failure is said once; without a banner the line names the step only.
  */
 export function outcomeState(session: Session, failureShown: boolean, t: Translate): OutcomeState | null {
@@ -106,7 +118,7 @@ export function outcomeState(session: Session, failureShown: boolean, t: Transla
     case 'StoppedAtLimit':
       return stoppedState(session, t);
     case 'Cancelled':
-      return { text: t('summary.outcome.cancelled'), detail: null, tone: 'quiet', shape: 'skipped' };
+      return { text: t('summary.outcome.cancelled'), detail: cardsLeft(session, t), tone: 'quiet', shape: 'skipped' };
     case 'NeedsYou':
     case 'BlockedNeedsYou': {
       const step = firstTurn(session, 'WaitingForYou')?.title ?? null;

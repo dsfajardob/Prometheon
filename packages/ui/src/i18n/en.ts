@@ -1211,6 +1211,7 @@ export const en = {
   'summary.outcome.openFolder': 'Open folder',
   'summary.outcome.paused': 'Paused',
   'summary.outcome.pausing': 'Pausing',
+  'summary.outcome.qaNotPassed': 'QA did not pass {cards}',
   'summary.outcome.stoppedByRule': 'Stopped by one of its rules',
   'summary.outcome.stoppedByYou': 'Stopped by you',
   'summary.outcome.stoppedByYouAt': 'Stopped by you at {step}',

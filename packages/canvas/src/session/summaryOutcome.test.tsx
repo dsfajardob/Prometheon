@@ -82,12 +82,24 @@ describe('SummaryOutcome: the state in words (1440x900)', () => {
     expect(stateText()).toBe('Stopped by you at Build');
   });
 
-  it('says it stopped at its round limit, with the cards left, and never shows the engine word', () => {
-    const cards = [makeCard({ code: 'K-1', column: 'Done' }), makeCard({ code: 'K-2', column: 'InProgress' }), makeCard({ code: 'K-3', column: 'Backlog' })];
+  it('says it stopped at its round limit, the cards left and the one QA did not pass, never the engine word', () => {
+    // As the night's threejs run ended: no stop record, two cards done, QA's last verdict on the Integration card rejected.
+    const cards = [
+      makeCard({ code: 'C1', column: 'Done', qa_passed: false }),
+      makeCard({ code: 'C2', column: 'Done', qa_passed: false }),
+      makeCard({ code: 'C3', column: 'Backlog' }),
+      makeCard({ code: 'C-1', title: 'Integration, round 1', column: 'Backlog', qa_passed: false, qa_not_passed_flag: true }),
+    ];
     show(session({ status: 'StoppedAtLimit', cards }));
     expect(stateText()).toBe('Stopped at its round limit');
-    expect(screen.getByTestId('summary-outcome-detail').textContent).toBe('1 of 3 cards were done');
+    expect(screen.getByTestId('summary-outcome-detail').textContent).toBe('2 of 4 cards were done · QA did not pass C-1 (Integration, round 1)');
     expect(screen.getByTestId('summary-outcome').textContent).not.toContain('StoppedAtLimit');
+  });
+
+  it('says a cancelled session was cancelled, with the cards it left', () => {
+    show(session({ status: 'Cancelled', cards: [makeCard({ code: 'K-1', column: 'Done' }), makeCard({ code: 'K-2', column: 'Backlog' })] }));
+    expect(stateText()).toBe('Cancelled by you');
+    expect(screen.getByTestId('summary-outcome-detail').textContent).toBe('1 of 2 cards were done');
   });
 
   it('names the limit that stopped a session that repeats', () => {
