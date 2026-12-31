@@ -605,15 +605,9 @@ function getTurnHeatBorder(
   }
 }
 
+/** An agent's status inside a step card: a glyph shape as well as a colour (`turnHeaderShape`). */
 function renderAgentStatusIndicator(status: TurnStatus): ReactElement {
-  if (status === 'Done') {
-    return <Icon name="check-circle-2" className="h-3 w-3 shrink-0 text-status-success" />;
-  }
-  return (
-    <span
-      className={`h-1.5 w-1.5 shrink-0 rounded-full ${getAgentStatusDotClass(status)}`}
-    />
-  );
+  return <StatusIndicator shape={turnHeaderShape(status)} />;
 }
 
 interface AgentProfileIndex {
