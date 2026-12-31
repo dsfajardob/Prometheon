@@ -72,17 +72,18 @@ export function resolveAnnotationText(
   return translate(locale, ANNOTATION_MESSAGE_KEYS[anchor]);
 }
 
-/** Picks the turn-header progress annotation anchor using exact thirds over `totalTurns`. */
+/**
+ * Picks the turn-header progress annotation anchor from how far the session got: `finishedTurns`
+ * of its `totalTurns` are done, in thirds. None once every turn is finished, or for no turns.
+ */
 export function turnProgressAnchor(
-  turnIndex: number,
+  finishedTurns: number,
   totalTurns: number,
 ): TurnProgressAnchor | null {
-  if (!Number.isFinite(turnIndex) || !Number.isFinite(totalTurns) || totalTurns <= 0) return null;
-  if (turnIndex < 0 || turnIndex >= totalTurns) return null;
-  if (totalTurns === 1) return 'turns.started';
-  const span = totalTurns - 1;
-  if (turnIndex * 3 < span) return 'turns.started';
-  if (turnIndex * 3 <= span * 2) return 'turns.halfway';
+  if (!Number.isFinite(finishedTurns) || !Number.isFinite(totalTurns) || totalTurns <= 0) return null;
+  if (finishedTurns < 0 || finishedTurns >= totalTurns) return null;
+  if (finishedTurns * 3 < totalTurns) return 'turns.started';
+  if (finishedTurns * 3 < totalTurns * 2) return 'turns.halfway';
   return 'turns.nearly-done';
 }
 

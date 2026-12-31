@@ -95,6 +95,7 @@ import {
 } from '@prometheon/ui';
 import type { CreateFolderOptions, GlossaryTermId } from '@prometheon/ui';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
+import { NotificationPrompt } from './NotificationPrompt';
 import { connectionErrorText } from './connectionErrorText';
 import { validationErrorText } from './flows/validationWords';
 import { LimitHoldStrip } from './components/LimitHoldStrip';
@@ -1900,6 +1901,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             <StartupWarningStrip apiBaseUrl={resolvedApiBaseUrl} />
             <ExecutionDisclaimerDialog />
             <ConnectedLimitHoldStrip client={limitsClient} />
+            <NotificationPrompt settingsClient={workerClient ?? null} />
             <Suspense fallback={null}>
             {deferredActivePage === 'flows' ? (
               <ErrorBoundary key={`flows-${deferredFlowsSubView}`} resetKey={flowId} page onHome={(): void => { setActivePage('home'); }} testId="page-error-boundary">

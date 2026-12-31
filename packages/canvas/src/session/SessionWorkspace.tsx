@@ -61,6 +61,7 @@ import {
   selectPendingTotal,
   selectSessionQuestions,
   sessionYoloSwitches,
+  useAgentRosterStore,
   useAttentionStore,
   useConnectionStore,
   useDisclaimerStore,
@@ -597,9 +598,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   );
   // The step, role and model the inspector's header names, from the session's own turns.
   const runningNow = useRunningInvocations(session.id);
+  const rosterHarnesses = useAgentRosterStore((s) => s.harnesses);
   const inspectedFacts = useMemo(
-    () => (inspectedInvocationId === null ? null : inspectedInvocationFacts(session, inspectedInvocationId, resolvedInvocations, runningNow)),
-    [session, inspectedInvocationId, resolvedInvocations, runningNow],
+    () => (inspectedInvocationId === null ? null : inspectedInvocationFacts(session, inspectedInvocationId, resolvedInvocations, runningNow, agents, rosterHarnesses)),
+    [session, inspectedInvocationId, resolvedInvocations, runningNow, agents, rosterHarnesses],
   );
   // The inspector closes when the turn it was opened in goes away (removed from the session).
   const inspectedTurnSeen = useRef<{ readonly invocationId: string; readonly turnId: string } | null>(null);
@@ -1239,6 +1241,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       </header>
       <SessionFailureBanner
         session={session}
+        view={activeView?.id}
         onOpenStep={(turnId) => {
           selectTurn(turnId);
           handleOpenView('turn');
@@ -1355,8 +1358,10 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         })}
       </nav>
 
-      {/* Active View Panel; from 1280px the chat and the drawers sit beside it, below it they overlay its right edge. */}
-      <div className="relative flex min-h-0 min-w-0 flex-1">
+      {/* Active View Panel; from 1280px the chat and the drawers sit beside it, below it they overlay its right edge.
+          It never gets shorter than a view needs to be usable (the Graph's least canvas with its bar):
+          under a tall header and a failure banner the page scrolls instead (#34). */}
+      <div className="relative flex min-h-[22.5rem] min-w-0 flex-1">
       <AnswerContext value={answerContext}>
       <div data-testid="session-view-region" className={diffExpanded ? 'flex min-h-0 min-w-0 flex-1 flex-col' : 'min-h-0 min-w-0 flex-1 overflow-y-auto'}>
         {deferredActiveView === undefined || diffExpanded ? null : (

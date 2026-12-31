@@ -79,6 +79,10 @@ describe('New session: the short form (1440x900)', () => {
     const filled = [...modal.querySelectorAll('[data-variant="primary"]')].filter((el) => el.closest('[hidden]') === null);
     expect(filled).toEqual([screen.getByTestId('new-session-submit')]);
     expect(modal.textContent).not.toContain('Appetite');
+    // Cancel and Start keep to the right, also on a line of their own under a long info row.
+    const actions = screen.getByTestId('new-session-actions');
+    expect(actions.contains(screen.getByTestId('new-session-submit'))).toBe(true);
+    expect(actions.className).toContain('ml-auto');
   });
 
   it('names the size "Size", never "Appetite", inside More options', () => {

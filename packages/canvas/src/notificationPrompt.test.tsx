@@ -56,7 +56,7 @@ describe('the one question about notifications (1440x900)', () => {
     useAppSettingsStore.setState({ settings: {} });
   });
 
-  it('never at the first visit: only once a session has run for over a minute, quietly in a corner', () => {
+  it('never at the first visit: only once a session has run for over a minute, quietly in a line above the page', () => {
     mount(fakePort('default'));
     expect(screen.queryByText(QUESTION)).toBeNull();
     pass(NOTIFICATION_PROMPT_DELAY_MS - 1);
@@ -65,7 +65,9 @@ describe('the one question about notifications (1440x900)', () => {
     expect(screen.getByText(QUESTION)).toBeTruthy();
     const region = screen.getByTestId('notification-prompt-region');
     expect(region.getAttribute('role')).toBe('status');
-    expect(region.className).toContain('fixed');
+    // In the page's flow with the other strips, never floating over what is below (#38).
+    expect(region.className).not.toMatch(/\b(fixed|absolute)\b/);
+    expect(screen.getByTestId('notification-prompt').className).toContain('border-b');
     expect(region.contains(document.activeElement)).toBe(false);
     expect(FORBIDDEN_CLASSES.test(region.outerHTML)).toBe(false);
   });

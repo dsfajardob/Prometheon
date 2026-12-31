@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type {
   FlowTurnDef,
@@ -16,6 +16,11 @@ export interface TurnGroupContainerProps {
   readonly tone: TurnGroupTone;
   readonly width: number;
   readonly height: number;
+  /**
+   * Where the step's first card starts, from the frame's top. Given, the frame grows upward when a
+   * theme's step title is taller than that room, so the title never runs into the card.
+   */
+  readonly bodyTop?: number | undefined;
   readonly memberCount: number;
   readonly completedCount?: number | undefined;
   readonly subtitle?: string | undefined;
@@ -35,6 +40,18 @@ export interface TurnGroupContainerProps {
   readonly onRenameTurn?: ((turnId: string, nextTitle: string) => string | null) | undefined;
   /** Run status for the step frame and title (`data-status`); defaults to `done` when all members completed, else `idle`. */
   readonly status?: ThemePartStatus<'step-frame'> | undefined;
+}
+
+/** Room kept between the step's title and its first card. */
+const HEADER_CARD_GAP_PX = 8;
+
+/**
+ * How far the frame must grow upward so a header ending `headerBottom` px below the frame's top
+ * keeps `HEADER_CARD_GAP_PX` above a body starting at `bodyTop`. Pure.
+ */
+export function stepFrameRise(headerBottom: number, bodyTop: number): number {
+  if (!Number.isFinite(headerBottom) || !Number.isFinite(bodyTop)) return 0;
+  return Math.max(0, Math.ceil(headerBottom + HEADER_CARD_GAP_PX - bodyTop));
 }
 
 interface ToneStyles {
@@ -139,6 +156,7 @@ export function TurnGroupContainer(
     tone,
     width,
     height,
+    bodyTop,
     memberCount,
     completedCount,
     subtitle,
@@ -162,6 +180,30 @@ export function TurnGroupContainer(
   const [titleDraft, setTitleDraft] = useState<string>(turn.title);
   const [renameError, setRenameError] = useState<string | null>(null);
   const skipNextBlurCommitRef = useRef<boolean>(false);
+  const frameRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLDivElement>(null);
+  // A theme may set the step title at a display size (up to 54 px): the frame then grows upward
+  // by what the header needs past the room above the first card, which stays where it is.
+  const [rise, setRise] = useState<number>(0);
+  useLayoutEffect(() => {
+    const frame = frameRef.current;
+    const header = headerRef.current;
+    if (bodyTop === undefined || frame === null || header === null) return undefined;
+    const measure = (): void => {
+      // Layout boxes, not screen ones, so the canvas zoom does not count. The legend sits
+      // centred on the top border, so only its lower half reaches into the frame.
+      const top = header.offsetParent === frame ? header.offsetTop : header.offsetTop - frame.offsetTop;
+      const tall = header.offsetHeight;
+      setRise(stepFrameRise(top + (isLegend ? tall / 2 : tall), bodyTop));
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(header);
+    return (): void => {
+      observer.disconnect();
+    };
+  }, [bodyTop, isLegend]);
 
   const toneStyles = getToneStyles(tone);
   const { numberLabel, cleanTitle } = extractTurnHeaderParts(turn);
@@ -278,9 +320,12 @@ export function TurnGroupContainer(
       data-turn-active={active === true ? 'true' : 'false'}
       data-turn-highlighted={highlighted === true ? 'true' : 'false'}
       data-drop-target={isDropTarget === true ? 'true' : 'false'}
+      {...(rise > 0 ? { 'data-title-rise': String(rise) } : {})}
+      ref={frameRef}
       style={{
         width: `${String(width)}px`,
-        height: `${String(height)}px`,
+        height: `${String(height + rise)}px`,
+        ...(rise > 0 ? { marginTop: `${String(-rise)}px` } : {}),
       }}
       className={joinClassNames(
         'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 pb-2 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
@@ -296,6 +341,7 @@ export function TurnGroupContainer(
     >
       {/* Top Step Header — single clean typographic row (or set into top border when group.header is legend) */}
       <div
+        ref={headerRef}
         onClick={(event) => {
           event.stopPropagation();
           if (!isEditing) {

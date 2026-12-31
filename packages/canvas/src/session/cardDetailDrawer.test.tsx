@@ -35,7 +35,7 @@ const LISTING: ConversationsListing = {
   conversations: [{ id: 'talk_1', run_id: 'run_1', session_id: SESSION_ID, talk_line_id: 'tl_1', step_id: 'trn_build', from_node: 'agent-dev', to_node: 'agent-qa', from_agent_id: 'agt_dev', to_agent_id: 'agt_qa', max_messages: 4, used: 2, created_at_utc_ms: 10 }],
   messages: [
     { id: 'm1', conversation_id: 'talk_1', thread_id: 'th_1', sender: 'agent-dev', recipient: 'agent-qa', kind: 'question', content: 'Does the form check its input?', created_at_utc_ms: 11 },
-    { id: 'm2', conversation_id: 'talk_1', thread_id: 'th_1', sender: 'agent-qa', recipient: 'agent-dev', kind: 'answer', content: 'Only on submit.', created_at_utc_ms: 12 },
+    { id: 'm2', conversation_id: 'talk_1', thread_id: 'th_1', sender: 'agent-qa', recipient: 'agent-dev', kind: 'answer', content: 'Only on submit.', invocation_id: 'inv_consult', created_at_utc_ms: 12 },
   ],
 };
 const run = (id: string, cardId: string | null): InvocationRecord => ({
@@ -96,7 +96,7 @@ describe('Card detail drawer (1440x900)', () => {
 
     const { container } = render(
       <Viewport>
-        <CardDetailDrawer session={session} card={card} client={client()} artifactsClient={artifacts} invocations={[run('inv_1', 'crd_1'), run('inv_other', 'crd_9')]} onInspectInvocation={onInspect} onClose={noop} />
+        <CardDetailDrawer session={session} card={card} client={client()} artifactsClient={artifacts} invocations={[run('inv_1', 'crd_1'), run('inv_other', 'crd_9'), { ...run('inv_consult', 'crd_1'), kind: 'consult', started_at_utc_ms: 6_000 }]} onInspectInvocation={onInspect} onClose={noop} />
       </Viewport>,
     );
     const drawer = screen.getByTestId('card-detail-drawer');
@@ -114,6 +114,9 @@ describe('Card detail drawer (1440x900)', () => {
     expect(screen.getByTestId('card-detail-message-m1').textContent).toContain('Developer asked Tester');
     fireEvent.click(screen.getByTestId('card-detail-tab-invocations'));
     expect(screen.queryByTestId('card-detail-invocation-inv_other')).toBeNull();
+    // A consultation says so instead of looking like a work run (night 2026-12-30 notes).
+    await waitFor(() => { expect(screen.getByTestId('card-detail-invocation-inv_consult').textContent).toContain('Answered Developer\'s question'); });
+    expect(screen.getByTestId('card-detail-invocation-inv_1').textContent).toContain('iteration 1');
     fireEvent.click(screen.getByTestId('card-detail-invocation-inv_1'));
     expect(onInspect).toHaveBeenLastCalledWith('inv_1');
     expect(drawer.isConnected).toBe(true);

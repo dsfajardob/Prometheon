@@ -100,4 +100,29 @@ describe('Multi-agent in the New session dialog (1440x900)', () => {
     fireEvent.click(screen.getByTestId('new-session-node-n_dev'));
     expect(screen.queryByTestId('new-session-node-multi-agent-n_dev-switch')).toBeNull();
   });
+
+  it('offers no switch on a gate (the run adds no line there); a checker agent keeps it', async () => {
+    const gates: FlowGraph = {
+      ...FLOW,
+      nodes: [
+        { id: 'n_check', label: 'QA', position: { x: 0, y: 0 }, kind: { Agent: { agent_id: 'agt_dev', output_globs: [] } }, inputs: [], outputs: [], ui_meta: { turn_id: 's0' } },
+        ...(['AutoDecision', 'LoopRouter', 'HumanReview'] as const).map((role) => ({
+          id: `n_${role}`, label: role, position: { x: 0, y: 0 }, kind: { Agent: { agent_id: 'agt_dev', output_globs: [] } },
+          inputs: [], outputs: [], ui_meta: { turn_id: 's0', gate_role: role },
+        })),
+      ],
+    };
+    render(
+      <NewSessionModal isOpen projects={[PROJECT]} defaultProjectId="prj_a" agents={[agent('agt_dev', 'ClaudeCode')]} flows={[gates]}
+        spec002Client={createSpec002ApiClient('http://127.0.0.1:4999')} spec003Client={createSpec003ApiClient('http://127.0.0.1:4999')}
+        onClose={vi.fn()} onCreated={vi.fn()} />,
+    );
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_ma' } });
+    await screen.findByTestId('new-session-input-in_goal');
+    fireEvent.click(screen.getByTestId('new-session-change-toggle'));
+    expect(screen.getByTestId('new-session-node-multi-agent-n_check-switch')).toBeTruthy();
+    for (const role of ['AutoDecision', 'LoopRouter', 'HumanReview']) {
+      expect(screen.queryByTestId(`new-session-node-multi-agent-n_${role}-switch`)).toBeNull();
+    }
+  });
 });

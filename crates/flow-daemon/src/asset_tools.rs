@@ -304,8 +304,51 @@ async fn read_plain(at: &Path, rel: &str) -> Result<Vec<u8>, String> {
         })
 }
 
-/// The file at `rel` in the agent's folder, inside `folder` when one is given.
+/// `raw` as a path relative to `root`: as it is when relative; an absolute path only when it
+/// names a place below `root` (as written, or below the folder's real path), with no `..` on
+/// the way. What it then names is checked as any relative path is (no link on its way).
+async fn relative_inside(root: &Path, raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let path = Path::new(trimmed);
+    if !path.is_absolute() {
+        return Ok(trimmed.to_owned());
+    }
+    let outside = || {
+        format!(
+            "'{trimmed}' is not inside your folder {}: give a path inside it, relative to it (like assets/hero.png).",
+            root.display()
+        )
+    };
+    let real = tokio::fs::canonicalize(root).await.ok();
+    let below = (path.strip_prefix(root).ok())
+        .or_else(|| {
+            real.as_deref()
+                .and_then(|real| path.strip_prefix(real).ok())
+        })
+        .ok_or_else(outside)?;
+    let mut parts = Vec::new();
+    for part in below.components() {
+        match part {
+            std::path::Component::Normal(name) => parts.push(name.to_str().ok_or_else(outside)?),
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+            | std::path::Component::RootDir
+            | std::path::Component::Prefix(_) => return Err(outside()),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!(
+            "'{trimmed}' is your folder itself, not a file in it."
+        ));
+    }
+    Ok(parts.join("/"))
+}
+
+/// The file at `rel` in the agent's folder, inside `folder` when one is given. An absolute path
+/// inside the agent's folder is taken as the relative path it names.
 async fn handed_in(ctx: &ToolContext, rel: &str, folder: Option<&str>) -> Result<HandedIn, String> {
+    let rel = relative_inside(&ctx.working_dir, rel).await?;
+    let rel = rel.as_str();
     let at = checked(&ctx.working_dir, rel).await?;
     if let Some(folder) = folder {
         let inside = ctx.working_dir.join(folder);
@@ -777,7 +820,8 @@ async fn validated_source_path(
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
-    let clean = validate_source_path_syntax(trimmed)?;
+    let relative = relative_inside(&ctx.working_dir, trimmed).await?;
+    let clean = validate_source_path_syntax(&relative)?;
     let at = checked(&ctx.working_dir, &clean).await?;
     let meta = tokio::fs::symlink_metadata(&at)
         .await
@@ -945,4 +989,73 @@ async fn save(
         tries_left: config.max_tries.get().saturating_sub(made.try_number),
         note,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn an_absolute_path_inside_the_folder_is_taken_as_its_relative_path() -> Result<(), String>
+    {
+        let dir = TempDir::new().map_err(|e| e.to_string())?;
+        let root = dir.path().join("work");
+        let outside = dir.path().join("elsewhere");
+        for d in [root.join("assets/sprites"), outside.clone()] {
+            std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(root.join("assets/sprites/hero.png"), b"png").map_err(|e| e.to_string())?;
+        let at = |p: &Path| p.to_string_lossy().into_owned();
+
+        // Relative paths are left to the usual check; an absolute one inside is made relative,
+        // also when written below the folder's real path (macOS: /var is /private/var).
+        assert_eq!(
+            relative_inside(&root, " assets/hero.png ").await?,
+            "assets/hero.png"
+        );
+        let hero = root.join("assets/./sprites/hero.png");
+        assert_eq!(
+            relative_inside(&root, &at(&hero)).await?,
+            "assets/sprites/hero.png"
+        );
+        let real = std::fs::canonicalize(&root).map_err(|e| e.to_string())?;
+        let real_hero = real.join("assets/sprites/hero.png");
+        assert_eq!(
+            relative_inside(&root, &at(&real_hero)).await?,
+            "assets/sprites/hero.png"
+        );
+        assert_eq!(
+            checked(&root, &relative_inside(&root, &at(&hero)).await?).await?,
+            root.join("assets/sprites/hero.png")
+        );
+
+        // Outside, out by `..`, or the folder itself: refused, naming the folder.
+        let out = relative_inside(&root, &at(&outside.join("x.png"))).await;
+        assert!(
+            out.as_ref()
+                .is_err_and(|e| e.contains("is not inside your folder")),
+            "{out:?}"
+        );
+        let escape = format!("{}/assets/../../elsewhere/x.png", at(&root));
+        assert!(relative_inside(&root, &escape).await.is_err());
+        assert!(relative_inside(&root, &at(&root)).await.is_err());
+
+        // A link inside the folder that points out is not followed: the usual check refuses it.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, root.join("assets/out"))
+                .map_err(|e| e.to_string())?;
+            std::fs::write(outside.join("secret.png"), b"no").map_err(|e| e.to_string())?;
+            let linked = relative_inside(&root, &at(&root.join("assets/out/secret.png"))).await?;
+            assert_eq!(linked, "assets/out/secret.png");
+            let refused = checked(&root, &linked).await;
+            assert!(
+                refused.as_ref().is_err_and(|e| e.contains("symbolic link")),
+                "{refused:?}"
+            );
+        }
+        Ok(())
+    }
 }

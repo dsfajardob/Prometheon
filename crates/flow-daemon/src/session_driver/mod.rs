@@ -128,6 +128,13 @@ struct Driver {
     replan: bool,
     /// Why a card's unit runs again: its work could not be merged (said to its agent once).
     merge_repairs: BTreeMap<UnitSlot, String>,
+    /// What the driver says on a card's next move that has no comment of its own (a card that
+    /// passed with no new commit, its checkers having found the work already done).
+    card_notes: BTreeMap<CardId, String>,
+    /// Where each unit's first run of a round started, by folder: the commits a later run of
+    /// it may rewrite are those made since ([`UnitBranch::first_base`]). Not kept across a
+    /// rebuild: a run after one counts from its own start.
+    first_bases: BTreeMap<(UnitSlot, u32), BTreeMap<String, String>>,
     /// The delivery commands routes asked of this session.
     asks: Arc<AskQueue>,
     /// When the session was reopened, if it was after it last finished: a finish the user
@@ -242,6 +249,11 @@ pub(super) struct UnitBranch {
     /// a run that does not follow `base` rewrote commits it started on
     /// (`git_merge::move_unit_branch`).
     pub(super) fresh: bool,
+    /// Where the unit's first run of this round started on this branch (`None`: at `base`).
+    /// A fresh run's work that does not follow `base` is put on as its own tree only when the
+    /// history it kept still holds this commit: it rewrote only the unit's own commits (an
+    /// amend of its checkpoint), never an earlier step's.
+    pub(super) first_base: Option<String>,
 }
 
 /// A unit's branch with the branches of its other folders, or why they cannot be made.

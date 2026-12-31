@@ -91,7 +91,7 @@ import {
   parseFlowConfigFileDocument,
   scanFlowConfigExportWarnings,
 } from './harnessApiClient';
-import { detectLoopExecutionGroups } from './loopGroups';
+import { detectLoopExecutionGroups, ESTIMATED_NODE_CARD_HEIGHT } from './loopGroups';
 import { createStarterAgents } from './sessionRules';
 import { validateFlowGraph } from './validation';
 
@@ -302,14 +302,16 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(turn5.consultAgentNames).toEqual(['Architect', 'PM']);
 
     // Footer height adds TURN_GROUP_CONSULT_FOOTER_HEIGHT (48px) when consultAgentNames.length > 0
-    expect(turn2.height).toBe(TURN_GROUP_MIN_HEIGHT);
-    expect(turn4.height).toBe(TURN_GROUP_MIN_HEIGHT);
-    // Integration is one row of loop members: the loop's header lane (80), a card (96) and
-    // the loop's bottom padding (44), then the footer.
+    // A step of one card is as tall as that card with the step's padding, or the step's least.
+    const oneCard = Math.max(TURN_GROUP_MIN_HEIGHT, TURN_GROUP_PAD_TOP + ESTIMATED_NODE_CARD_HEIGHT + TURN_GROUP_PAD_BOTTOM);
+    expect(turn2.height).toBe(oneCard);
+    expect(turn4.height).toBe(oneCard);
+    // Integration is one row of loop members: the loop's header lane (80), a card and the
+    // loop's bottom padding (44), then the footer.
     expect(turn5.height).toBe(
       TURN_GROUP_PAD_TOP +
         80 +
-        96 +
+        ESTIMATED_NODE_CARD_HEIGHT +
         44 +
         TURN_GROUP_PAD_BOTTOM +
         TURN_GROUP_CONSULT_FOOTER_HEIGHT,
@@ -389,7 +391,7 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     });
     expect(getNodeCardDimensions(agentNode)).toEqual({
       width: 212,
-      height: 96,
+      height: ESTIMATED_NODE_CARD_HEIGHT,
     });
 
     const scrambled: FlowGraph = {

@@ -1045,6 +1045,18 @@ impl Driver {
         };
         self.event(brought, None).await?;
         let takes_cards = self.state.turns.iter().any(PlannedTurn::per_card);
+        // A fix card asks its builder to bring the target in: one on a CLI that cannot run git
+        // (Antigravity) never could, so none is added and the person settles it by hand.
+        let first_card_step = (self.state.turns.iter().filter(|t| t.per_card()))
+            .min_by_key(|t| t.step.order_index)
+            .map(|t| t.turn_id.clone());
+        let no_git = match first_card_step {
+            Some(turn_id) if matches!(outcome, MergeOutcome::Conflict { .. }) => {
+                Box::pin(self.writer_without_git(&turn_id)).await
+            }
+            Some(_) | None => None,
+        };
+        let takes_cards = takes_cards && no_git.is_none();
         let (card_id, code) = match &outcome {
             MergeOutcome::Conflict { files } if takes_cards => {
                 let added = add_fix_card(self.store.db(), &session, &folder, files).await?;
@@ -1100,9 +1112,13 @@ impl Driver {
             BringTargetStep::SettleByHand { files } => {
                 let (target, branch) = (&folder.target, &folder.session_branch);
                 let files = files.join(", ");
+                let why = match &no_git {
+                    Some(cli) => format!("{cli} cannot merge branches"),
+                    None => "No step of this flow takes cards".to_owned(),
+                };
                 self.note(format!(
-                    "{target} conflicts with {branch} in {files}. No step of this flow takes \
-                     cards, so no card was added. Settle it in Git on {branch}, then deliver again."
+                    "{target} conflicts with {branch} in {files}. {why}, so no card was added. \
+                     Settle it in Git on {branch}, then deliver again."
                 ))
                 .await;
             }

@@ -29,7 +29,7 @@ import {
 } from '@prometheon/ui';
 import { cleanup, render, screen } from '@testing-library/react';
 import { ReactFlowProvider } from '@xyflow/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { LoopPackageContainer } from './LoopPackageContainer';
 import {
   DEFAULT_PORT_SHAPE,
@@ -38,7 +38,7 @@ import {
   resolveNodePartStatus,
   resolvePortShape,
 } from './NodeCardShell';
-import { TurnGroupContainer } from './TurnGroupContainer';
+import { TurnGroupContainer, stepFrameRise } from './TurnGroupContainer';
 import {
   BaseFlowSlotNode,
   BaseFlowTerminalNode,
@@ -389,6 +389,34 @@ describe('TurnGroupContainer theme contract parts (GRAPH-03)', () => {
       expect(frame.getAttribute('data-status')).toBe(status);
       expect(frame.querySelector('[data-part="step-title"]')?.getAttribute('data-status')).toBe(status);
       expect(frame.hasAttribute('data-state')).toBe(false);
+    }
+  });
+
+  it('grows upward when a theme sets the step title taller than the room above the first card (N4)', () => {
+    // Room enough: nothing moves. A 48 px display title in a 58 px header row, 10 px down: 22 px.
+    expect(stepFrameRise(30, 54)).toBe(0);
+    expect(stepFrameRise(68, 54)).toBe(22);
+    expect(stepFrameRise(Number.NaN, 54)).toBe(0);
+    // The header measures 58 px high, 10 px below the frame's top: the frame rises 22 px and
+    // grows by as much, so the cards (54 px down from where it was) stay clear of the title.
+    const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('turn-group-drag-handle') ? 58 : 0;
+    });
+    const top = vi.spyOn(HTMLElement.prototype, 'offsetTop', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains('turn-group-drag-handle') ? 10 : 0;
+    });
+    try {
+      renderWithFlow(<TurnGroupContainer turn={turn} tone="slate" width={380} height={200} bodyTop={54} memberCount={1} />);
+      const frame = screen.getByTestId('turn-group-container-step-1');
+      expect(frame.getAttribute('data-title-rise')).toBe('22');
+      expect([frame.style.height, frame.style.marginTop]).toEqual(['222px', '-22px']);
+      cleanup();
+      // Without a body offset (no cards to keep clear of) the frame keeps its box.
+      renderWithFlow(<TurnGroupContainer turn={turn} tone="slate" width={380} height={200} memberCount={1} />);
+      expect(screen.getByTestId('turn-group-container-step-1').style.height).toBe('200px');
+    } finally {
+      height.mockRestore();
+      top.mockRestore();
     }
   });
 });

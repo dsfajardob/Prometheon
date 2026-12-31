@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FailureInfo, SessionTurn, TurnAgentExecution } from './bindings';
-import { agentFailureState, describeFailure, failureDetailsText, sessionFailure } from './failureCatalog';
+import { agentFailureState, describeFailure, failureDetailsText, refusedPermission, sessionFailure } from './failureCatalog';
 
 const AT = 1_700_000_000_000;
 
@@ -48,6 +48,26 @@ describe('failure catalog', () => {
     expect(describeFailure(failure({ kind: 'rate_limit', reset_at_utc_ms: AT + 3_600_000 })).nextWith)
       .toEqual({ key: 'failure.rate_limit.nextWith', params: { time: AT + 3_600_000 } });
     expect(describeFailure(failure({ kind: 'rate_limit' })).nextWith).toBeNull();
+  });
+
+  it('names the permission a CLI stopped on, from its own words, and says to allow it rather than retry as it is', () => {
+    // The record of the Antigravity run in the background that could not ask to use read_file.
+    const refused = failure({
+      summary: 'Antigravity stopped without an answer: it was not allowed to use read_file, and a run in the background cannot ask you to allow it.',
+      log_tail: ['a tool required the "read_file" permission but no one could answer, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json'],
+    });
+    expect(refusedPermission(refused)).toBe('read_file');
+    const described = describeFailure(refused);
+    expect(described.keys.why).toBe('failure.cli_exit.permissionWhy');
+    expect(described.keys.title).toBe('failure.cli_exit.title');
+    expect(described.nextWith).toEqual({ key: 'failure.cli_exit.permissionWith', params: { tool: 'read_file' } });
+    // Only the CLI's own line: still found.
+    expect(refusedPermission(failure({ summary: 'stopped', log_tail: ['the `Bash` permission was auto-denied'] }))).toBe('Bash');
+    expect(refusedPermission(failure({ summary: 'Codex was not allowed to use shell.' }))).toBe('shell');
+    // A crash names no permission; another kind keeps its own words even when one is named.
+    expect(refusedPermission(failure())).toBeNull();
+    expect(describeFailure(failure()).keys.why).toBe('failure.cli_exit.why');
+    expect(describeFailure(failure({ kind: 'timeout', summary: 'it was not allowed to use read_file' })).keys.why).toBe('failure.timeout.why');
   });
 
   it('copies the raw words, exit status, ids and log tail as one text', () => {

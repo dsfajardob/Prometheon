@@ -10,6 +10,7 @@ import {
 import type {
   CompiledThemePack,
   Session,
+  SessionTurn,
   ThemeAnnotationAnchor,
   ThemeSlotValues,
   UserQuestion,
@@ -197,18 +198,21 @@ describe('FX-03 margin notes (Annotation)', () => {
     expect(resolveAnnotationText('empty.sessions', 'qps')).toBe('aquí llegarán tus sesiones');
   });
 
-  it('computes turn progress anchors across exact thirds', () => {
+  it('picks the turn progress anchor from the finished turns, in thirds, and none once all are finished', () => {
     expect(turnProgressAnchor(-1, 3)).toBeNull();
-    expect(turnProgressAnchor(3, 3)).toBeNull();
     expect(turnProgressAnchor(0, 0)).toBeNull();
+    // Every turn finished: nothing more to say.
+    expect(turnProgressAnchor(1, 1)).toBeNull();
+    expect(turnProgressAnchor(3, 3)).toBeNull();
+    // A one-turn session under way has just started; turn 2 of 2 under way is halfway.
     expect(turnProgressAnchor(0, 1)).toBe('turns.started');
-    expect([0, 1].map((i) => turnProgressAnchor(i, 2))).toEqual(['turns.started', 'turns.nearly-done']);
-    expect([0, 1, 2].map((i) => turnProgressAnchor(i, 3))).toEqual([
+    expect([0, 1].map((done) => turnProgressAnchor(done, 2))).toEqual(['turns.started', 'turns.halfway']);
+    expect([0, 1, 2].map((done) => turnProgressAnchor(done, 3))).toEqual([
       'turns.started',
       'turns.halfway',
       'turns.nearly-done',
     ]);
-    expect([0, 1, 2, 3, 4, 5].map((i) => turnProgressAnchor(i, 6))).toEqual([
+    expect([0, 1, 2, 3, 4, 5].map((done) => turnProgressAnchor(done, 6))).toEqual([
       'turns.started',
       'turns.started',
       'turns.halfway',
@@ -432,31 +436,40 @@ describe('FX-03 margin notes (Annotation)', () => {
     expect(screen.getByTestId('e-guarded').querySelector('[data-part="annotation"]')).toBeNull();
   });
 
-  it('wires turns.started, turns.halfway, and turns.nearly-done into TurnView header', () => {
+  it('notes in the TurnView header how far the session got, beside a step under way only', () => {
     setActiveThemePack(makeAnnotationsPack({ enabled: true, maxPerView: 3 }));
-    const turns = [
-      makeTurn({ id: 't1', order_index: 0, title: 'First', status: 'Done' }),
-      makeTurn({ id: 't2', order_index: 1, title: 'Middle', status: 'Running' }),
-      makeTurn({ id: 't3', order_index: 2, title: 'Last', status: 'Pending' }),
-    ];
-    const session = makeSession({ id: 'ses_turn_notes', turns });
-    const baseProps = {
+    const sessionOf = (statuses: readonly SessionTurn['status'][]) => makeSession({
+      id: 'ses_turn_notes',
+      turns: statuses.map((status, i) => makeTurn({ id: `t${String(i + 1)}`, order_index: i, title: `Step ${String(i + 1)}`, status })),
+    });
+    const props = (session: Session, selectedTurnId: string) => ({
       session,
+      selectedTurnId,
       agents: createStarterAgents(),
       flows: [],
       visibleViewIds: ['turn'] as const,
       onOpenView: vi.fn(),
       onSelectTurn: vi.fn(),
       onAddTurn: vi.fn(),
-    };
+    });
+    const note = (): string | null => document.querySelector('[data-testid^="annotation-turn-"]')?.textContent ?? null;
 
-    const { rerender } = render(<TurnView {...baseProps} selectedTurnId="t1" />);
+    // A one-turn session: just started while it runs; nothing once it is done or failed.
+    const { rerender } = render(<TurnView {...props(sessionOf(['Running']), 't1')} />);
     expect(screen.getByTestId('annotation-turn-turns.started').textContent).toBe('just started');
+    rerender(<TurnView {...props(sessionOf(['Done']), 't1')} />);
+    expect(note()).toBeNull();
+    rerender(<TurnView {...props(sessionOf(['Failed']), 't1')} />);
+    expect(note()).toBeNull();
 
-    rerender(<TurnView {...baseProps} selectedTurnId="t2" />);
+    // Turn 2 of 2 waits for you after turn 1 is done: halfway, not nearly done.
+    rerender(<TurnView {...props(sessionOf(['Done', 'WaitingForYou']), 't2')} />);
     expect(screen.getByTestId('annotation-turn-turns.halfway').textContent).toBe('halfway there');
 
-    rerender(<TurnView {...baseProps} selectedTurnId="t3" />);
+    // Two of three done and the last one runs: nearly done; a step still to come says nothing.
+    rerender(<TurnView {...props(sessionOf(['Done', 'Done', 'Running']), 't3')} />);
     expect(screen.getByTestId('annotation-turn-turns.nearly-done').textContent).toBe('nearly done');
+    rerender(<TurnView {...props(sessionOf(['Done', 'Running', 'Pending']), 't3')} />);
+    expect(note()).toBeNull();
   });
 });

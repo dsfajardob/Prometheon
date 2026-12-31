@@ -89,7 +89,8 @@ export function agentRowFactsOf(input: AgentRowFactsInput): AgentRowFactsData {
     durationMs: ran ? exec.duration_ms : 0,
     tokens: exec.tokens.input_tokens + exec.tokens.output_tokens,
     tries,
-    multiAgent: topValue(layers, 'multi_agent') === true,
+    // As the daemon's rule: sub-agents off wins, and then no line is sent.
+    multiAgent: topValue(layers, 'multi_agent') === true && topValue(layers, 'sub_agents') !== false,
   };
 }
 

@@ -1138,7 +1138,8 @@ function NewSessionModalBody(
                 </p>
               ) : null}
             </div>
-            <div className="flex items-center gap-2">
+            {/* Its own line when the info above takes the row (wide fonts): still at the right. */}
+            <div data-testid="new-session-actions" className="ml-auto flex items-center gap-2">
               <Button variant="ghost" onClick={onClose} disabled={submitting}>
                 {tr('ui.common.cancel')}
               </Button>

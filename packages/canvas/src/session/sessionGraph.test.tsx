@@ -1896,17 +1896,28 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
       }),
     ],
   });
-  const work = (id: string, startedAt: number): InvocationRecord => ({
+  const work = (id: string, startedAt: number, over: Partial<InvocationRecord> = {}): InvocationRecord => ({
     id, run_id: 'run_cards', node_id: 'n_pm', agent_id: 'agt_pm', iteration: 1, succeeded: true, started_at_utc_ms: startedAt,
-    duration_ms: 1, input_tokens: 0, output_tokens: 0, is_demo: false, incomplete_metrics: false, turn_id: 'trn_spec', kind: 'work',
+    duration_ms: 1, input_tokens: 0, output_tokens: 0, is_demo: false, incomplete_metrics: false, turn_id: 'trn_spec', kind: 'work', ...over,
   });
+  // The PM's first try failed; its second took 92 s. The turn's row says 192 s: the step's time.
+  const PM_RUNS: readonly InvocationRecord[] = [
+    work('inv_1', 1, { succeeded: false, error_class: 'timeout', duration_ms: 100_000, input_tokens: 30_000, output_tokens: 100 }),
+    work('inv_2', 2, { duration_ms: 92_000, input_tokens: 40_000, output_tokens: 8_000 }),
+    // The Reviewer answered the PM once: a consultation is not the Reviewer's own work.
+    work('inv_consult', 3, { node_id: 'n_rev', agent_id: 'agt_rev', kind: 'consult', duration_ms: 7_000, input_tokens: 5_000, output_tokens: 300 }),
+    work('inv_rev', 4, { node_id: 'n_rev', agent_id: 'agt_rev', duration_ms: 24_000, input_tokens: 15_600, output_tokens: 2_700 }),
+  ];
 
   it('writes the CLI, model and effort in mono with the time, tokens and tries, the step\'s output on its line and its spine arrow, and the talk lines\' peers', () => {
     useAgentRosterStore.setState({ agents: [profile('agt_pm', 'PM'), profile('agt_rev', 'Reviewer'), profile('agt_dev', 'Dev')], harnesses: [claudeCode(true)] });
-    render(<SessionGraphView session={session()} selectedTurnId="trn_spec" invocations={[work('inv_1', 1), work('inv_2', 2)]} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    render(<SessionGraphView session={session()} selectedTurnId="trn_spec" invocations={PM_RUNS} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
     // The session's layer and the flow node's own changes win over the agent's settings.
     expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_pm-ids').textContent).toBe('Claude Code · opus · high');
-    expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_pm-figures').textContent).toBe('3 min 12 s · 48k tok · Try 2');
+    // Its own latest try's time and tokens, not the step's 3 min 12 s (FINDINGS #42).
+    expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_pm-figures').textContent).toBe('1 min 32 s · 48k tok · Try 2');
+    // The Reviewer's row carries no tokens on the turn: its run's are shown, its consultation left out.
+    expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_rev-figures').textContent).toBe('24 s · 18.3k tok');
     expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_pm-figures').className).toContain('tabular-nums');
     expect(screen.getByTestId('graph-agent-facts-trn_spec-agt_rev-ids').textContent).toBe('Claude Code · sonnet · low');
     expect(screen.getByTestId('graph-agent-face-trn_spec-agt_pm')).toBeTruthy();
@@ -1933,9 +1944,12 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
 
   it('shows the Multi-agent switch read-only in the agent panel, in the words of its CLI', () => {
     useAgentRosterStore.setState({ agents: [profile('agt_pm', 'PM'), profile('agt_rev', 'Reviewer')], harnesses: [claudeCode(true)] });
-    const view = render(<SessionGraphView session={session()} selectedTurnId="trn_spec" onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    const view = render(<SessionGraphView session={session()} selectedTurnId="trn_spec" invocations={PM_RUNS} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
     fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_pm'));
     const panel = screen.getByTestId('graph-agent-detail-panel');
+    // The step panel says what the agent's own runs spent (FINDINGS #42).
+    expect(within(panel).getByTestId('graph-agent-detail-time').textContent).toBe('1 min 32 s');
+    expect(within(panel).getByTestId('graph-agent-detail-tokens').textContent).toContain('40,000');
     expect(within(panel).getByTestId('graph-agent-detail-ids').textContent).toBe('Claude Code · opus · high');
     expect(within(panel).getByTestId('graph-agent-multi-agent').textContent).toBe('Multi-agent · on · Claude Code is asked to split the work between sub-agents.');
     expect(within(panel).getByTestId('graph-consult-target-Reviewer')).toBeTruthy();
@@ -1944,7 +1958,7 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
 
     act(() => { useAgentRosterStore.setState({ harnesses: [claudeCode(false)] }); });
     fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_pm'));
-    expect(screen.getByTestId('graph-agent-multi-agent').textContent).toBe('Multi-agent · on · Claude Code has no sub-agents of its own, so nothing is added.');
+    expect(screen.getByTestId('graph-agent-multi-agent').textContent).toBe('Multi-agent · on · Claude Code cannot be asked to use several agents yet.');
     view.unmount();
   });
 
@@ -1952,7 +1966,7 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
     useAgentRosterStore.setState({ agents: [profile('agt_pm', 'PM'), profile('agt_rev', 'Reviewer')], harnesses: [claudeCode(true)] });
     const onSelectTurn = vi.fn();
     const onOpenTurnTab = vi.fn<(id: string) => void>();
-    const graph = (s: Session): ReactElement => <SessionGraphView session={s} selectedTurnId={null} invocations={[work('inv_1', 1), work('inv_2', 2)]} onSelectTurn={onSelectTurn} onOpenTurnTab={onOpenTurnTab} onOpenAddTurn={vi.fn()} />;
+    const graph = (s: Session): ReactElement => <SessionGraphView session={s} selectedTurnId={null} invocations={PM_RUNS} onSelectTurn={onSelectTurn} onOpenTurnTab={onOpenTurnTab} onOpenAddTurn={vi.fn()} />;
     const view = render(graph(session()));
     const root = screen.getByTestId('graph-node-trn_spec');
     const handles = (): number => root.querySelectorAll(':scope > .react-flow__handle').length;
@@ -1965,6 +1979,9 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
     // The back says, per agent, what the front's row says: its CLI, model and effort, and its tries.
     expect(screen.getByTestId('graph-back-trn_spec-agent-agt_pm-runs').textContent).toBe('Claude Code · opus · high');
     expect(screen.getByTestId('graph-back-trn_spec-agent-agt_pm-spent').textContent).toContain('2 tries');
+    // Its own runs' time and tokens there too, and the Reviewer's tokens the turn's row dropped.
+    expect(screen.getByTestId('graph-back-trn_spec-agent-agt_pm-spent').textContent).toBe('40k in · 8k out · 1 min 32 s · 2 tries');
+    expect(screen.getByTestId('graph-back-trn_spec-agent-agt_rev-spent').textContent).toBe('15.6k in · 2.7k out · 24 s');
     expect(handles()).toBe(6);
 
     // A live frame rebuilds every node: the card stays turned.
@@ -1976,11 +1993,14 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
     view.unmount();
   });
 
-  it('fits the canvas into the room its scroll area leaves, between its least and largest heights', () => {
+  it('fits the canvas into the room its scroll area leaves above the step panel, between its least and largest heights', () => {
     expect(fittedCanvasHeight(0, 0)).toBeNull();
     expect(fittedCanvasHeight(607, 48)).toBe(535);
-    // A tall banner above: the Graph keeps a usable height, and the area scrolls to the rest.
+    // The step panel opens below (#40): the canvas makes room for it, so both are in view.
+    expect(fittedCanvasHeight(700, 48, 12 + 180 + 24)).toBe(436);
+    // A tall banner above (#34): the Graph keeps a usable height, and the area scrolls to the rest.
     expect(fittedCanvasHeight(607, 520)).toBe(GRAPH_CANVAS_MIN_HEIGHT);
+    expect(fittedCanvasHeight(583, 48, 12 + 226 + 24)).toBe(GRAPH_CANVAS_MIN_HEIGHT);
     expect(fittedCanvasHeight(1400, 40)).toBe(GRAPH_CANVAS_MAX_HEIGHT);
   });
 });

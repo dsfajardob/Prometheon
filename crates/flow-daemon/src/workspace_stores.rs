@@ -570,6 +570,20 @@ impl WorkspaceStores {
         self.evict_key_locked(&gate, key).await
     }
 
+    /// Evicts the store cached for `workspace` when its `store.db` is still missing once
+    /// `open_gate` is held; `false` when the file is there. A caller that saw the file missing
+    /// before taking the gate may have raced an `open` that created it: that store is in use
+    /// and stays open.
+    async fn evict_if_store_missing(&self, workspace: &WorkspacePaths) -> bool {
+        let gate = self.open_gate.lock().await;
+        if store_db_is_regular_file(workspace).await {
+            return false;
+        }
+        self.evict_key_locked(&gate, &workspace.workspace_root)
+            .await;
+        true
+    }
+
     /// Removes `key` from `self.stores` and closes its SQLite pool + directory lock while holding
     /// `self.open_gate` (preserving strict lock order `open_gate -> stores`), so concurrent `open`
     /// calls never observe a half-released `.writer.lock`.
@@ -767,8 +781,9 @@ impl WorkspaceStores {
                         .to_owned(),
                 }));
             }
-            self.evict_key(&workspace.workspace_root).await;
-            return Ok(WorkspaceLookup::Uninitialized(workspace));
+            if self.evict_if_store_missing(&workspace).await {
+                return Ok(WorkspaceLookup::Uninitialized(workspace));
+            }
         }
         let root = workspace.workspace_root.clone();
         match self.open_readonly(workspace.clone()).await {
@@ -1207,7 +1222,7 @@ impl WorkspaceStores {
             } else if store_db_is_regular_file(&store.paths).await {
                 live.push(store);
             } else if !self.has_active_runs(&store.paths.workspace_root) {
-                self.evict_key(&store.paths.workspace_root).await;
+                self.evict_if_store_missing(&store.paths).await;
             }
         }
         live
@@ -1452,6 +1467,32 @@ mod tests {
         sqlx::query("INSERT INTO pool01_probe (x) VALUES (1)")
             .execute(written.db().pool())
             .await?;
+        Ok(())
+    }
+
+    /// A look (a background sweep) that found no `store.db` just before an `open` created it
+    /// keeps the store that open handed out: closing it failed the work writing through it
+    /// with "a closed pool". A store whose file is really gone is still evicted.
+    #[tokio::test]
+    async fn a_store_opened_after_a_look_found_none_stays_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = tempfile::TempDir::new()?;
+        let ws_dir = tokio::fs::canonicalize(tmp.path()).await?;
+        let paths = WorkspacePaths::of(&ws_dir);
+        let stores = WorkspaceStores::new();
+        assert!(!store_db_is_regular_file(&paths).await, "the look's check");
+        let store = stores.open(&ws_dir).await?;
+        assert!(!stores.evict_if_store_missing(&paths).await, "its eviction");
+        assert!(!store.db().pool().is_closed());
+        let WorkspaceLookup::Open(cached) = stores.lookup(&ws_dir).await? else {
+            return Err("the opened store is not cached".into());
+        };
+        assert!(Arc::ptr_eq(&cached, &store));
+        drop(cached);
+
+        tokio::fs::remove_file(&paths.store_db).await?;
+        assert!(stores.evict_if_store_missing(&paths).await);
+        assert!(store.db().pool().is_closed());
         Ok(())
     }
 

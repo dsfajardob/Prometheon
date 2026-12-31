@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { InvocationRecord } from '@prometheon/contracts';
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
-import { agentTries, inspectedInvocationFacts } from './inspectorFacts';
+import { agentTries, consultRunWords, inspectedInvocationFacts } from './inspectorFacts';
+import { translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 
 const SESSION = 'ses_tries';
 function rec(id: string, over: Partial<InvocationRecord> = {}): InvocationRecord {
@@ -34,7 +36,7 @@ describe('the agent\'s tries in a step (FINDINGS #21)', () => {
     expect(agentTries({ id: SESSION }, 'inv_live', [rec('inv_fail', { succeeded: false, error_class: 'timeout' })], [live]).map((t) => t.outcome)).toEqual(['failed', 'running']);
   });
 
-  it('hands the step\'s own figures as the total only when the tries are all the agent did there', () => {
+  it('hands the agent\'s own runs as the total only when they are exactly these tries (FINDINGS #42)', () => {
     const session = makeSession({
       id: SESSION,
       turns: [makeTurn({
@@ -44,9 +46,22 @@ describe('the agent\'s tries in a step (FINDINGS #21)', () => {
     });
     const facts = inspectedInvocationFacts(session, 'inv_after', [ASKED, AFTER], []);
     expect(facts.context.tries?.map((t) => t.invocationId)).toEqual(['inv_ask', 'inv_after']);
-    expect(facts.context.stepTotals).toEqual({ durationMs: 17_000, tokens: 5_731 });
+    // Its runs' time, not the step's 17 s (which held the wait for the answer).
+    expect(facts.context.stepTotals).toEqual({ durationMs: 7_358, tokens: 5_731 });
     // Another card's run of the same agent counts in the step too: no step total then (the tries are summed instead).
     const withCard = inspectedInvocationFacts(session, 'inv_after', [ASKED, AFTER, rec('inv_card', { card_id: 'crd_9' })], []);
     expect(withCard.context.stepTotals).toBeNull();
+    // A retry after a failed run starts a new try: the Graph counts the latest, the drawer sums both.
+    const retried = inspectedInvocationFacts(session, 'inv_after', [rec('inv_failed', { run_id: 'run_a', succeeded: false, error_class: 'timeout' }), AFTER], []);
+    expect(retried.context.stepTotals).toBeNull();
+  });
+});
+
+describe('a consultation in a list of runs', () => {
+  const t = (key: MessageKey, params?: MessageParams): string => translate('en', key, params);
+  it('says whose question it answered; a work run says nothing here (it keeps its round)', () => {
+    expect(consultRunWords({ kind: 'consult' }, 'Writer', t)).toBe('Answered Writer\'s question');
+    expect(consultRunWords({ kind: 'consult' }, null, t)).toBe('Answered a question');
+    expect(consultRunWords({ kind: 'work' }, 'Writer', t)).toBeNull();
   });
 });
