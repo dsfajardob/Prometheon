@@ -88,7 +88,7 @@ export function TalkingLine(props: TalkingLineProps): ReactElement | null {
         if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
       }}
       className={cn(
-        'inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 rounded-full text-4xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+        'inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 self-start rounded-full text-4xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
         live === undefined
           ? 'px-0.5 text-muted-foreground hover:text-foreground'
           : 'bg-status-accent/14 px-1.5 py-px font-medium text-status-accent hover:bg-status-accent/22',
@@ -102,8 +102,8 @@ export function TalkingLine(props: TalkingLineProps): ReactElement | null {
         />
       )}
       <AgentFace agentId={peer.agentId} name={peer.name} size={12} />
-      <span className="max-w-[70%] shrink-0 truncate">{words}</span>
-      {preview.length > 0 ? <span className="min-w-0 truncate font-normal opacity-85">{`· ${preview}`}</span> : null}
+      <span className="min-w-0 truncate">{words}</span>
+      {preview.length > 0 ? <span className="min-w-0 flex-1 truncate font-normal opacity-85">{`· ${preview}`}</span> : null}
       {others.length > 0 ? <span className="shrink-0 tabular-nums">{`+${String(others.length)}`}</span> : null}
     </button>
   );
