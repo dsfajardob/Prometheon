@@ -8,6 +8,7 @@ use std::{
 
 use flow_contracts::{
     APP_BRANCH_PREFIX, ChangeSetCommit, ContractError, ContractResult, UndeliveredBranch,
+    card_branch_prefix_of_session_branch,
 };
 
 use super::{
@@ -426,6 +427,7 @@ impl GitDeliveryDriver {
         repo: &Path,
         target_branch: &str,
         branches: &[String],
+        asked: bool,
     ) -> ContractResult<Vec<String>> {
         let target_ref = validate_branch_ref(target_branch)?;
         let lock = self.repo_lock(repo).await?;
@@ -444,7 +446,11 @@ impl GitDeliveryDriver {
                 continue;
             };
             let mut delivered = is_ancestor(repo, &head, &target_head).await?;
-            for tip in &squashed {
+            // A session branch whose work reached the target only as a squash keeps its full
+            // history, unless the person asked: the target holds none of its commits. A card
+            // branch's commits live on in the session branch.
+            let kept = !asked && card_branch_prefix_of_session_branch(name).is_some();
+            for tip in squashed.iter().filter(|_| !kept) {
                 delivered = delivered || is_ancestor(repo, &head, tip).await?;
             }
             if full == target_ref

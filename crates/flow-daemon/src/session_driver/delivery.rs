@@ -12,8 +12,8 @@ use flow_contracts::{
     FlowTurnDef, FolderAccessMode, FolderDeliveryResult, GitIdentitySource, LinkedFolder,
     MergeOutcome, NewEvent, NotificationKind, Session, SessionBranch, SessionCard, SessionCommand,
     SessionEvent, SessionId, SessionStatus, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
-    TakenBackMark, TurnStatus, card_branch_name, generate_prefixed_ulid, now_utc_ms,
-    session_branch_name, session_runtime::OpenGate,
+    TakenBackMark, TurnStatus, card_branch_name, generate_prefixed_ulid, meeting_branch_name,
+    now_utc_ms, session_branch_name, session_runtime::OpenGate,
 };
 use flow_contracts::{ChangeSetId, ChangeSetRecord};
 use flow_engine::session_engine::{
@@ -196,8 +196,9 @@ impl Driver {
             let folder = delivery_folder(&self.store, &session, &folder_id).await?;
             let folder = folder.map_err(DaemonError::Unprocessable)?;
             let delivery = self.runs.delivery_driver();
+            // The person asked: a squashed session branch goes too.
             Ok(Answer::Tidied(
-                tidy_folder(self.store.db(), &delivery, &session, &folder).await?,
+                tidy_folder(self.store.db(), &delivery, &session, &folder, true).await?,
             ))
         } else if let SessionCommand::CommitDocuments { turn_id, title } = command {
             self.commit_documents_out(&turn_id, &title).await;
@@ -360,7 +361,7 @@ impl Driver {
             let tidy = (project.and_then(|p| p.settings)).and_then(|s| s.tidy_up) == Some(true);
             if tidy && recorded {
                 let db = self.store.db();
-                if let Err(err) = tidy_folder(db, &delivery, &session, &folder).await {
+                if let Err(err) = tidy_folder(db, &delivery, &session, &folder, false).await {
                     self.note(format!("Tidy-up left the branches: {err}")).await;
                 }
             }
@@ -1060,7 +1061,18 @@ impl Driver {
         let takes_cards = takes_cards && no_git.is_none();
         let (card_id, code) = match &outcome {
             MergeOutcome::Conflict { files } if takes_cards => {
-                let added = add_fix_card(self.store.db(), &session, &folder, files).await?;
+                // After a squash the target itself would merge from before the first delivery.
+                let meeting = meeting_branch_name(&folder.session_branch);
+                let mut merge_from = folder.target.clone();
+                if let Some(name) = meeting {
+                    let full = format!("refs/heads/{name}");
+                    let args = ["rev-parse", "--verify", "--quiet", full.as_str()];
+                    if git_text(&folder.repo, &args).await.is_ok() {
+                        merge_from = name;
+                    }
+                }
+                let db = self.store.db();
+                let added = add_fix_card(db, &session, &folder, files, &merge_from).await?;
                 // The fix card is new work: the estimate takes it in.
                 Box::pin(self.refresh_estimate()).await;
                 added
@@ -1507,12 +1519,14 @@ pub(crate) async fn last_outcomes(
 /// and that the session no longer works on (until it has ended, completed, stopped or
 /// otherwise: its session branch and open cards), and those of every session inside it, each
 /// attempt's (a session inside is tidied with its top, never alone); logs `BranchesTidied` and
-/// returns them.
+/// returns them. A session branch whose work reached the target only as a squash is deleted
+/// only when the person `asked`.
 pub(super) async fn tidy_folder(
     db: &WorkspaceDb,
     delivery: &GitDeliveryDriver,
     session: &Session,
     folder: &DeliveryFolder,
+    asked: bool,
 ) -> Result<Vec<String>, DaemonError> {
     let mut names = tidy_names(session, folder.session_branch.clone());
     for inside in db.session_tree(&session.id, None).await?.iter().skip(1) {
@@ -1524,7 +1538,7 @@ pub(super) async fn tidy_folder(
         ));
     }
     let deleted = delivery
-        .tidy_branches(&folder.repo, &folder.target, &names)
+        .tidy_branches_asked(&folder.repo, &folder.target, &names, asked)
         .await?;
     if !deleted.is_empty() {
         let tidied = SessionEvent::BranchesTidied {
@@ -1553,7 +1567,10 @@ pub(super) fn tidy_names(session: &Session, own: String) -> Vec<String> {
     let kept =
         |c: &&SessionCard| c.keep_unfinished_branch == Some(true) && c.column != BoardColumn::Done;
     let cards = session.cards.iter().filter(|c| !kept(c));
-    let names = std::iter::once(own).chain(cards.filter_map(|c| c.branch_name.clone()));
+    let meeting = meeting_branch_name(&own);
+    let names = std::iter::once(own)
+        .chain(meeting)
+        .chain(cards.filter_map(|c| c.branch_name.clone()));
     names.filter(|n| !in_use.contains(n)).collect()
 }
 

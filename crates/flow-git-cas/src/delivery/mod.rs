@@ -47,6 +47,23 @@ pub struct GitDeliveryDriver {
 }
 
 impl GitDeliveryDriver {
+    /// [`DeliveryDriver::tidy_branches`], which keeps a session branch whose work reached the
+    /// target only as a squash (its history is nowhere else); with `asked` (the person asked
+    /// for this tidy-up) such a branch is deleted too.
+    ///
+    /// # Errors
+    /// When Git cannot read or delete the branches.
+    pub async fn tidy_branches_asked(
+        &self,
+        repo: &Path,
+        target_branch: &str,
+        branches: &[String],
+        asked: bool,
+    ) -> ContractResult<Vec<String>> {
+        self.tidy_branches_impl(repo, target_branch, branches, asked)
+            .await
+    }
+
     /// A driver that reads and commits with the daemon's own Git configuration.
     #[must_use]
     pub fn new(repo_locks: SharedRepoLocks) -> Self {
@@ -203,7 +220,8 @@ impl DeliveryDriver for GitDeliveryDriver {
         target_branch: &str,
         branches: &[String],
     ) -> ContractResult<Vec<String>> {
-        self.tidy_branches_impl(repo, target_branch, branches).await
+        self.tidy_branches_impl(repo, target_branch, branches, false)
+            .await
     }
 
     async fn list_local_branches(&self, repo: &Path) -> ContractResult<Vec<String>> {

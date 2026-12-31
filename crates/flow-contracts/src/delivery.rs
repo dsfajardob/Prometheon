@@ -66,6 +66,24 @@ pub fn card_branch_prefix_of_session_branch(session_branch: &str) -> Option<Stri
         .then(|| format!("{APP_BRANCH_PREFIX}{CARD_BRANCH_KIND}{hash}-"))
 }
 
+/// What follows [`APP_BRANCH_PREFIX`] in a meeting branch, before the session's short hash.
+const MEETING_BRANCH_KIND: &str = "target-";
+
+/// `prometheon/target-<8hex>` for the session branch `prometheon/session-<8hex>`: the target as
+/// the session last met it, for a fix card to merge after a squash delivery. It holds the
+/// target's files, with the target's head and the session tip the last squash recorded as its
+/// parents, so Git merges it from where the session's work last reached the target (merging the
+/// target itself would start from before the first delivery). `None` for any other name.
+#[must_use]
+pub fn meeting_branch_name(session_branch: &str) -> Option<String> {
+    let hash = session_branch
+        .trim()
+        .strip_prefix(APP_BRANCH_PREFIX)?
+        .strip_prefix(SESSION_BRANCH_KIND)?;
+    (hash.len() == 8 && hash.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .then(|| format!("{APP_BRANCH_PREFIX}{MEETING_BRANCH_KIND}{hash}"))
+}
+
 /// `prometheon/card-<8hex>-<code>`: the branch of one card. Not nested under the session
 /// branch, because Git cannot hold a ref that is both a file and a folder. Characters of the
 /// code other than ASCII letters, digits, `-` and `_` become `-`; `None` when nothing of the

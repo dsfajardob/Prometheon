@@ -127,7 +127,8 @@ pub use delivery::{
     PullRequestOutcome, RequeueTakenBackRequest, SessionBranch, SessionDocumentItem,
     SessionDocumentKind, TakeBackBlocked, TakeBackOutcome, TakeBackPreview, TakeBackRequest,
     TakenBackMark, UpdateViewedFilesRequest, ViewedFile, card_branch_name,
-    documents_of_record_paths, session_branch_name, session_short_hash,
+    card_branch_prefix_of_session_branch, documents_of_record_paths, meeting_branch_name,
+    session_branch_name, session_short_hash,
 };
 pub use disclaimer::{
     AcceptDisclaimerRequest, DISCLAIMER_SCHEMA_VERSION, DisclaimerAcceptance,

@@ -338,6 +338,100 @@ async fn a_delivery_is_one_squash_and_checkpoints_never_reach_the_target() -> Te
     Ok(())
 }
 
+/// After a squash, the session and its target last met at the session tip the squash recorded:
+/// bringing the target in merges from there, so a line the session changed again is no false
+/// conflict and a file it deleted after delivering it stays deleted, there and on the next
+/// delivery.
+#[tokio::test]
+async fn after_a_squash_the_target_is_brought_in_from_the_delivered_tip() -> TestResult {
+    if !in_isolated_home("after_a_squash_the_target_is_brought_in_from_the_delivered_tip").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    let DeliveryOutcome::Delivered { .. } = fx.deliver("main").await? else {
+        return Err("not delivered".into());
+    };
+    fx.commit_on(&fx.session, &[("a.txt", "AGAIN\n2\n3\n")], "again")
+        .await?;
+    fx.on_session(&["rm", "-q", "b.txt"]).await?;
+    let user = commit(&fx.repo, &[("u.txt", "user\n")], "user work").await?;
+    let before = fx.head(&fx.session).await?;
+    let outcome = fx
+        .driver
+        .bring_target_in(&fx.repo, &fx.session_branch(), "Bring main in")
+        .await?;
+    let MergeOutcome::Merged { commit: merged } = outcome else {
+        return Err(format!("a false conflict: {outcome:?}").into());
+    };
+    let parents = git(&fx.repo, &["show", "-s", "--format=%P", &merged]).await?;
+    assert_eq!(parents, format!("{before} {user}"));
+    let listed = git(&fx.repo, &["ls-tree", "--name-only", &merged]).await?;
+    assert_eq!(listed, ".gitignore\na.txt\nbuild.log\nu.txt");
+    let a = git(&fx.repo, &["show", &format!("{merged}:a.txt")]).await?;
+    assert_eq!(a, "AGAIN\n2\n3");
+    let DeliveryOutcome::Delivered { delivered_head, .. } = fx.deliver("main").await? else {
+        return Err("not delivered again".into());
+    };
+    let listed = git(&fx.repo, &["ls-tree", "--name-only", "main"]).await?;
+    assert_eq!(listed, ".gitignore\na.txt\nbuild.log\nu.txt");
+    assert_eq!(git(&fx.repo, &["rev-parse", "main^"]).await?, user);
+    assert_eq!(delivered_head, fx.head("main").await?);
+    Ok(())
+}
+
+/// After a squash, a real conflict bringing the target in leaves the meeting branch for the fix
+/// card: the target's files, merged by Git from the tip the squash recorded, so the card's own
+/// `git merge` conflicts only where the work really does and a deleted file stays deleted.
+#[tokio::test]
+async fn after_a_squash_a_fix_card_merges_the_target_as_the_session_last_met_it() -> TestResult {
+    if !in_isolated_home("after_a_squash_a_fix_card_merges_the_target_as_the_session_last_met_it")
+        .await?
+    {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    let DeliveryOutcome::Delivered { .. } = fx.deliver("main").await? else {
+        return Err("not delivered".into());
+    };
+    fx.commit_on(&fx.session, &[("a.txt", "AGAIN\n2\n3\n")], "again")
+        .await?;
+    fx.on_session(&["rm", "-q", "b.txt"]).await?;
+    let theirs = commit(&fx.repo, &[("a.txt", "theirs\n2\n3\n")], "their edit").await?;
+    let outcome = fx
+        .driver
+        .bring_target_in(&fx.repo, &fx.session_branch(), "Bring main in")
+        .await?;
+    let conflict = MergeOutcome::Conflict {
+        files: vec!["a.txt".to_owned()],
+    };
+    assert_eq!(outcome, conflict);
+    let meeting = flow_contracts::meeting_branch_name(&fx.session).ok_or("no name")?;
+    let parents = git(&fx.repo, &["show", "-s", "--format=%P", &meeting]).await?;
+    assert!(parents.starts_with(&format!("{theirs} ")), "{parents}");
+    let tree = |rev: &str| format!("{rev}^{{tree}}");
+    assert_eq!(
+        fx.head(&tree(&meeting)).await?,
+        fx.head(&tree("main")).await?
+    );
+    git(&fx.repo, &["switch", "-q", &fx.session]).await?;
+    let merged = Command::new("git")
+        .arg("-C")
+        .arg(&fx.repo)
+        .args(["merge", "-q", "--no-edit", &meeting])
+        .output()
+        .await?;
+    assert_eq!(merged.status.code(), Some(1), "a real conflict");
+    let unmerged = git(&fx.repo, &["diff", "--name-only", "--diff-filter=U"]).await?;
+    assert_eq!(unmerged, "a.txt");
+    assert!(
+        !fx.repo.join("b.txt").exists(),
+        "a deleted file stays deleted"
+    );
+    git(&fx.repo, &["merge", "--abort"]).await?;
+    git(&fx.repo, &["switch", "-q", "main"]).await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn changes_in_the_way_refuse_with_their_files_and_change_nothing() -> TestResult {
     if !in_isolated_home("changes_in_the_way_refuse_with_their_files_and_change_nothing").await? {
@@ -555,10 +649,11 @@ async fn tidy_deletes_only_app_branches_the_target_contains() -> TestResult {
     let deleted = fx.driver.tidy_branches(&fx.repo, "main", &all).await?;
     assert_eq!(deleted, [merged]);
     git(&fx.repo, &["worktree", "remove", "../wt"]).await?;
+    // A session branch that reached main only as a squash keeps its full history.
     let deleted = fx.driver.tidy_branches(&fx.repo, "main", &all).await?;
-    assert_eq!(deleted, [fx.session.clone(), open]);
+    assert_eq!(deleted, [open]);
     let left = git(&fx.repo, &["branch", "--format=%(refname:short)"]).await?;
-    assert_eq!(left, format!("main\n{ahead}\nrelease"));
+    assert_eq!(left, format!("main\n{ahead}\n{}\nrelease", fx.session));
     // An app branch that points at a user branch is never followed: tidying it, or bringing
     // the target into it, leaves the user branch where it was.
     git(&fx.repo, &["branch", "feature", "main"]).await?;
@@ -597,7 +692,8 @@ async fn a_tidied_session_branch_is_recreated_from_the_target() -> TestResult {
         return Ok(());
     }
     let fx = Fixture::new().await?;
-    fx.deliver("main").await?;
+    // main holds the session branch itself (the person merged it), so tidy-up may delete it.
+    git(&fx.repo, &["merge", "-q", "--ff-only", &fx.session]).await?;
     let tidy = [fx.session.clone()];
     assert_eq!(
         fx.driver.tidy_branches(&fx.repo, "main", &tidy).await?,

@@ -1415,8 +1415,8 @@ async fn back_to_backlog_with_no_round_left_is_refused_and_changes_nothing() -> 
     Ok(())
 }
 
-/// EPC009-FIX: with tidy-up on, delivering a completed session deletes its merged session
-/// branch. The delivery is still taken back, on `main` alone, with a note on the turn; its
+/// EPC009-FIX: a delivered session's branch that is gone (deleted by the person; tidy-up keeps a
+/// squashed one). The delivery is still taken back, on `main` alone, with a note on the turn; its
 /// cards cannot go back to the Backlog (`session_branch_gone`), and nothing else changes.
 #[cfg(unix)]
 #[tokio::test]
@@ -1437,8 +1437,14 @@ async fn a_tidied_away_session_branch_takes_back_on_the_target_alone() -> TestRe
     let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), Value::Null).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(shown(&ws, "main:one.txt")?.as_deref(), Some("one"));
+    // A squash leaves the session branch's history on it: tidy-up keeps it. The person
+    // deletes it here.
     let branch = flow_contracts::session_branch_name(&sid);
-    assert_eq!(shown(&ws, &format!("refs/heads/{branch}"))?, None, "tidied");
+    assert!(
+        shown(&ws, &format!("refs/heads/{branch}"))?.is_some(),
+        "kept"
+    );
+    git(&ws, &["branch", "-q", "-D", &branch])?;
 
     let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
     let d1 = records[0]["delivery_id"].as_str().ok_or("no delivery")?;

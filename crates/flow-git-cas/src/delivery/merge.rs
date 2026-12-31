@@ -4,13 +4,13 @@ use std::{collections::BTreeMap, path::Path};
 
 use flow_contracts::{
     CommitAuthorMode, ContractError, ContractResult, DeliverRequest, DeliveryOutcome,
-    MergeCardRequest, MergeOutcome, SessionBranch,
+    MergeCardRequest, MergeOutcome, SessionBranch, meeting_branch_name,
 };
 
 use super::{
     GitDeliveryDriver,
     refs::{
-        advance_target, app_branch_ref, busy, holds, is_ancestor, refuse_symbolic,
+        advance_target, app_branch_ref, busy, holds, is_ancestor, ref_head, refuse_symbolic,
         refuse_symbolic_or_checked_out, require_head, worktree_branches,
     },
 };
@@ -205,7 +205,18 @@ pub(crate) async fn squashed_session_heads(repo: &Path, tip: &str) -> ContractRe
     let format =
         format!("--format=%(trailers:key={SESSION_HEAD_TRAILER},valueonly,separator=%x1f)%x1e");
     let grep = format!("--grep={SESSION_HEAD_TRAILER}: ");
-    let args = ["log", "--topo-order", "-F", &grep, &format, tip, "--"];
+    // Only the branch's own line: a squash is always a first-parent commit of the branch it
+    // was delivered into, never one that came in with a merged branch.
+    let args = [
+        "log",
+        "--first-parent",
+        "--no-merges",
+        "-F",
+        &grep,
+        &format,
+        tip,
+        "--",
+    ];
     let log = read_only_git(repo, &args, 4 << 20).await?;
     let mut heads: Vec<String> = Vec::new();
     for head in String::from_utf8_lossy(&log).split(['\x1e', '\x1f']) {
@@ -501,6 +512,49 @@ impl GitDeliveryDriver {
         )
     }
 
+    /// After a conflict bringing the target in: points the session's meeting branch
+    /// ([`meeting_branch_name`]) at the target's files with `target_head` and `last` (the
+    /// session tip the last squash recorded) as parents, for the fix card to merge; without a
+    /// squash in between (`last` is `None`) the fix card merges the target itself, and a meeting
+    /// branch left from before is deleted.
+    async fn set_meeting_branch(
+        &self,
+        repo: &Path,
+        session_branch: &str,
+        target_head: &str,
+        last: Option<&str>,
+    ) -> ContractResult<()> {
+        let Some(name) = meeting_branch_name(session_branch) else {
+            return Ok(());
+        };
+        let full = app_branch_ref(&name)?;
+        let Some(last) = last else {
+            if let Some(head) = ref_head(repo, &full).await? {
+                let args = [
+                    "update-ref",
+                    "--no-deref",
+                    "-d",
+                    full.as_str(),
+                    head.as_str(),
+                ];
+                git_raw(repo, args).await?;
+            }
+            return Ok(());
+        };
+        refuse_symbolic(repo, &full).await?;
+        let tree = git(repo, ["rev-parse", &format!("{target_head}^{{tree}}")]).await?;
+        let message = format!("The target as {session_branch} last met it");
+        let commit = self
+            .commit_tree(repo, &tree, &[target_head, last], &message)
+            .await?;
+        git(
+            repo,
+            ["update-ref", "--no-deref", full.as_str(), commit.as_str()],
+        )
+        .await?;
+        Ok(())
+    }
+
     /// Works in memory like `merge_card`: the merge commit has the session head as first and
     /// the target head as second parent, whatever the delivery mode, so the next delivery sees
     /// the target as merged. Refused, changing nothing, while a worktree has the session branch
@@ -529,9 +583,15 @@ impl GitDeliveryDriver {
             return Ok(MergeOutcome::NothingToMerge);
         }
         // Even a merge that changes no file is committed: the session branch must contain the
-        // target's head for later deliveries to go through.
-        let tree = match merge_tree(repo, &session_head, &target_head).await? {
-            Merged::Conflict(files) => return Ok(MergeOutcome::Conflict { files }),
+        // target's head for later deliveries to go through. After a squash delivery the two
+        // branches last met at the session tip that squash recorded, not where Git finds.
+        let base = delivery_merge_base(repo, &target_head, &session_head).await?;
+        let tree = match merge_tree_on(repo, base.as_deref(), &session_head, &target_head).await? {
+            Merged::Conflict(files) => {
+                self.set_meeting_branch(repo, &session_branch.name, &target_head, base.as_deref())
+                    .await?;
+                return Ok(MergeOutcome::Conflict { files });
+            }
             Merged::Unchanged => {
                 let session_tree = format!("{session_head}^{{tree}}");
                 git(repo, ["rev-parse", session_tree.as_str()]).await?
