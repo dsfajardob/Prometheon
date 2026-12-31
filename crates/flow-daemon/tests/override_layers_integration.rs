@@ -485,7 +485,8 @@ async fn ran(d: &RunningDaemon, launch: Value, bin: &TempDir) -> TestResult<Ran>
 /// UIFIX-MULTI: a node's Multi-agent switch, from any layer, ends its work run's prompt with the
 /// CLI's own line (Claude Code's here), and its record ends with that line exactly when the CLI
 /// got it. Unset, off, or with the CLI's own sub-agents off, the CLI gets no line, and with the
-/// switch unset or off it gets the same arguments and prompt, byte for byte.
+/// switch unset or off it gets the same arguments and prompt, byte for byte. A checker (its
+/// node's output is a Verdict) is never told to split its work, its own switch on (UIFIX-FIX6).
 #[tokio::test]
 async fn a_nodes_multi_agent_switch_ends_its_prompt_with_its_clis_line() -> TestResult {
     let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
@@ -493,9 +494,9 @@ async fn a_nodes_multi_agent_switch_ends_its_prompt_with_its_clis_line() -> Test
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let fixture = std::fs::canonicalize(fixture.join("fake-cli-provider.mjs"))?;
     // A work run's arguments, NUL-separated, in a file of its own, and its prompt (Claude Code
-    // reads it on stdin) beside it.
+    // reads it on stdin) beside it. Its answer is also a verdict, so a checker's run is its only.
     let script = format!(
-        "#!/bin/sh\nexport FAKE_CLI_NO_DELIVERABLE=1 FAKE_CLI_RESULT_TEXT=Done.\nwork=''\nfor a in \"$@\"; do [ \"$a\" = --print ] && work=1; done\n[ -z \"$work\" ] && exec node '{fixture}' --provider claude \"$@\"\nf=\"$(mktemp '{bin}/call.XXXXXX')\"\nprintf '%s\\000' \"$@\" > \"$f\"\ncat > \"$f.in\"\nexec node '{fixture}' --provider claude \"$@\" < \"$f.in\"\n",
+        "#!/bin/sh\nexport FAKE_CLI_NO_DELIVERABLE=1 FAKE_CLI_RESULT_TEXT=Approved.\nwork=''\nfor a in \"$@\"; do [ \"$a\" = --print ] && work=1; done\n[ -z \"$work\" ] && exec node '{fixture}' --provider claude \"$@\"\nf=\"$(mktemp '{bin}/call.XXXXXX')\"\nprintf '%s\\000' \"$@\" > \"$f\"\ncat > \"$f.in\"\nexec node '{fixture}' --provider claude \"$@\" < \"$f.in\"\n",
         bin = bin.path().display(),
         fixture = fixture.display()
     );
@@ -537,20 +538,29 @@ async fn a_nodes_multi_agent_switch_ends_its_prompt_with_its_clis_line() -> Test
         None,
     );
     saved.await.map_err(|e| format!("{e:?}"))?;
-    // The same one-step flow twice: its node's own switch unset, and on.
-    for (flow_id, own) in [
-        ("flw_multi", json!(null)),
-        ("flw_multi_on", json!({"multi_agent": true})),
+    // The same one-step flow three times: its node's own switch unset, on, and on for a checker.
+    for (flow_id, own, (step, kind)) in [
+        ("flw_multi", json!(null), ("Text", json!(null))),
+        (
+            "flw_multi_on",
+            json!({"multi_agent": true}),
+            ("Text", json!(null)),
+        ),
+        (
+            "flw_multi_check",
+            json!({"multi_agent": true}),
+            ("Verdict", json!("Verdict")),
+        ),
     ] {
         let flow: FlowConfigFile = serde_json::from_value(json!({
             "schema_version": 1, "flow_id": flow_id, "name": flow_id, "description": "", "is_template": false,
             "engine_class": "TurnRoundFlowEngine",
             "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
             "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-            "turns": [{"id": "one", "order_index": 1, "title": "one", "description": "", "output_kind": "Text"}],
+            "turns": [{"id": "one", "order_index": 1, "title": "one", "description": "", "output_kind": step}],
             "inputs": [], "loops": [],
             "agents": [{"node_id": "a", "label": "a", "agent_id": "agt_c", "turn_id": "one", "position": {"x": 1, "y": 0},
-                "overrides": own}],
+                "overrides": own, "output_kind": kind}],
             "connections": [{"id": "e_a", "from_node": "start", "from_port": "out", "to_node": "a", "to_port": "prompt",
                 "kind": "Forward", "interaction": "OutputHandoff"}],
         }))?;
@@ -598,6 +608,15 @@ async fn a_nodes_multi_agent_switch_ends_its_prompt_with_its_clis_line() -> Test
     let by_node = ran(&d, launch_of("flw_multi_on", json!({})), &bin).await?;
     assert_eq!((&by_node.args, &by_node.prompt), (&on.args, &on.prompt));
     assert_eq!(the_line(&by_node), 1);
+    // A checker with its own switch on, and the session's: workers only, so no line.
+    let checker = ran(
+        &d,
+        launch_of("flw_multi_check", json!({"multi_agent": true})),
+        &bin,
+    )
+    .await?;
+    assert!(!checker.prompt.contains(&line), "{}", checker.prompt);
+    assert_eq!(the_line(&checker), 0, "{:?}", checker.parts);
 
     // The project turns it on for every agent: it counts, and the session's off wins over it.
     let updates = json!({"updates": [{"agent_id": null, "override_patch": {"multi_agent": true},
