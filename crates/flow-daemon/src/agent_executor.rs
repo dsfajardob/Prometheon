@@ -919,8 +919,9 @@ pub fn apply_art_direction(
 /// (`CliHarnessBackend::multi_agent_way`), by the rule [`invocation_multi_agent`] over what its
 /// layers say (every layer, the session's included): its last template slot, and its record's
 /// part. Called after every other part of the prompt is in place, so the line comes last; a
-/// node whose switch is off or unset, or whose CLI has no way, is left exactly as it was. The
-/// command line is not changed.
+/// node whose switch is off or unset, or whose CLI has no way, is left exactly as it was, and so
+/// is a gate (it decides, routes or waits for the person: the switch is never shown for one, so
+/// only the project's every-agent switch could reach it). The command line is not changed.
 ///
 /// [`invocation_multi_agent`]: flow_engine::agent_binding::invocation_multi_agent
 pub fn apply_multi_agent(
@@ -941,6 +942,9 @@ pub fn apply_multi_agent(
         else {
             continue;
         };
+        if (node.ui_meta.as_ref()).is_some_and(|m| m.gate_role.is_some()) {
+            continue;
+        }
         let way = (registry.get(&plan.snapshot.provider)).and_then(|cli| cli.multi_agent_way());
         let (multi, sub) = (plan.multi_agent, plan.sub_agents);
         let on = flow_engine::agent_binding::invocation_multi_agent(
@@ -2235,6 +2239,7 @@ mod tests {
     fn one_node(
         provider: &str,
         (multi_agent, sub_agents): (Option<bool>, Option<bool>),
+        gate_role: Option<FlowGateRole>,
     ) -> Result<(FlowGraph, BTreeMap<NodeId, PlannedNode>), serde_json::Error> {
         let snapshot: AgentConfigFile = serde_json::from_value(serde_json::json!({
             "schema_version": 1, "agent_id": "agt_dev", "name": "Dev", "role": "Developer",
@@ -2266,7 +2271,10 @@ mod tests {
             },
             inputs: Vec::new(),
             outputs: Vec::new(),
-            ui_meta: None,
+            ui_meta: gate_role.map(|role| FlowNodeUiMeta {
+                gate_role: Some(role),
+                ..Default::default()
+            }),
         };
         let flow = FlowGraph {
             id: FlowId::new("flw_multi"),
@@ -2297,21 +2305,24 @@ mod tests {
     fn the_multi_agent_line_ends_the_prompt_only_when_the_switch_is_on()
     -> Result<(), Box<dyn std::error::Error>> {
         let id = NodeId::new("dev");
-        // Unset, off, sub-agents off, a CLI without a way: the node is left exactly as it was.
-        for (cli, layers) in [
-            ("ClaudeCode", (None, None)),
-            ("ClaudeCode", (Some(false), Some(true))),
-            ("ClaudeCode", (Some(true), Some(false))),
-            ("Pi", (Some(true), None)),
+        // Unset, off, sub-agents off, a CLI without a way, a gate's decider: the node is left
+        // exactly as it was.
+        let decider = Some(FlowGateRole::AutoDecision);
+        for (cli, layers, gate) in [
+            ("ClaudeCode", (None, None), None),
+            ("ClaudeCode", (Some(false), Some(true)), None),
+            ("ClaudeCode", (Some(true), Some(false)), None),
+            ("Pi", (Some(true), None), None),
+            ("ClaudeCode", (Some(true), None), decider),
         ] {
-            let (mut flow, mut planned) = one_node(cli, layers)?;
+            let (mut flow, mut planned) = one_node(cli, layers, gate)?;
             let before = (flow.clone(), planned.get(&id).map(|p| p.prompt.clone()));
             apply_multi_agent(&mut flow, &mut planned, &TwoClis);
             let after = (flow, planned.get(&id).map(|p| p.prompt.clone()));
             assert_eq!(after, before, "{cli} {layers:?}");
         }
         // On: the CLI's line is the prompt's last words and the record's last part.
-        let (mut flow, mut planned) = one_node("ClaudeCode", (Some(true), None))?;
+        let (mut flow, mut planned) = one_node("ClaudeCode", (Some(true), None), None)?;
         apply_multi_agent(&mut flow, &mut planned, &TwoClis);
         let line = (ClaudeCodeHarness.multi_agent_way()).map(|w| w.prompt_line);
         let line = line.ok_or("Claude Code has a way")?;
