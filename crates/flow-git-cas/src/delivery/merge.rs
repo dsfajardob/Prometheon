@@ -251,7 +251,7 @@ pub(crate) async fn squash_session_head(
 /// squash in the target's history recorded that `session_head` holds (where the session's
 /// work last reached the target), unless the two branches met later (a take-back's shared
 /// base, the target brought in): then `None`, Git's own merge base.
-async fn delivery_merge_base(
+pub(super) async fn delivery_merge_base(
     repo: &Path,
     target: &str,
     session_head: &str,

@@ -21,7 +21,10 @@ use tokio::sync::Mutex;
 
 use super::{
     GitDeliveryDriver,
-    merge::{Merged, merge_tree, merge_tree_on, missing_identity, squash_session_head},
+    merge::{
+        Merged, delivery_merge_base, merge_tree, merge_tree_on, missing_identity,
+        squash_session_head,
+    },
     refs::{
         advance_target, app_branch_ref, in_the_way, is_ancestor, open_checkout, ref_head,
         unwritable, worktree_branches,
@@ -461,6 +464,19 @@ async fn shared_base(
     else {
         return Ok(Ok(None));
     };
+    let tree_of = |commit: &str| format!("{commit}^{{tree}}");
+    // After an earlier squash delivery the code before this one is where the session's work
+    // last reached the target (the session tip that squash recorded): Git's merge base is from
+    // before the first delivery.
+    if let Some(last) = delivery_merge_base(repo, previous, &brought).await? {
+        let tree = git(repo, ["rev-parse", "--verify", tree_of(&last).as_str()]).await?;
+        let message = format!(
+            "Take back {}: the delivered work removed",
+            record.delivery_id.as_str()
+        );
+        let made = commit_as(repo, &tree, &[brought.as_str()], &message, env).await?;
+        return Ok(made.map(Some));
+    }
     // After the target was brought into the session, the two may have several merge bases:
     // the code before the delivery is then their merge.
     let found = git_ceiled(repo, &["merge-base", "--all", previous, brought.as_str()]).await?;
@@ -470,7 +486,6 @@ async fn shared_base(
         .map(str::trim)
         .filter(|base| !base.is_empty())
         .collect();
-    let tree_of = |commit: &str| format!("{commit}^{{tree}}");
     let unknown = "the code before this delivery cannot be worked out";
     let tree = match bases.as_slice() {
         [] => return Ok(Ok(None)),

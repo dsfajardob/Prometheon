@@ -1407,6 +1407,43 @@ impl Fixture {
     }
 }
 
+/// Two squash deliveries, the second taken back: the shared base is where the first reached the
+/// target, so delivering again keeps the person's later edit of a line the first delivered and
+/// a file the first delivered that the session deleted again stays gone.
+#[tokio::test]
+async fn a_second_take_back_meets_where_the_first_delivery_reached_the_target() -> TestResult {
+    if !in_isolated_home("a_second_take_back_meets_where_the_first_delivery_reached_the_target")
+        .await?
+    {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    let DeliveryOutcome::Delivered { .. } = fx.deliver("main").await? else {
+        return Err("first delivery".into());
+    };
+    fx.on_session(&["rm", "-q", "b.txt"]).await?;
+    fx.commit_on(&fx.session, &[("c.txt", "c\n")], "c").await?;
+    let req = fx.delivered("main").await?;
+    let flow_contracts::TakeBackOutcome::TakenBack { .. } = fx.driver.take_back(&req).await? else {
+        return Err("not taken back".into());
+    };
+    let show = |rev: &str| format!("main:{rev}");
+    assert_eq!(git(&fx.repo, &["show", &show("b.txt")]).await?, "b");
+    commit(&fx.repo, &[("a.txt", "mine\n2\n3\n")], "mine").await?;
+    fx.on_session(&["rm", "-q", "b.txt"]).await?;
+    let outcome = fx.deliver("main").await?;
+    let DeliveryOutcome::Delivered { .. } = outcome else {
+        return Err(format!("a false conflict: {outcome:?}").into());
+    };
+    assert_eq!(
+        git(&fx.repo, &["show", &show("a.txt")]).await?,
+        "mine\n2\n3"
+    );
+    let listed = git(&fx.repo, &["ls-tree", "--name-only", "main"]).await?;
+    assert_eq!(listed, ".gitignore\na.txt\nbuild.log");
+    Ok(())
+}
+
 #[tokio::test]
 async fn take_back_refuses_and_moves_nothing() -> TestResult {
     if !in_isolated_home("take_back_refuses_and_moves_nothing").await? {
