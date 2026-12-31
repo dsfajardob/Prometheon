@@ -34,6 +34,8 @@ import { NewSessionModal } from '../session/NewSessionModal';
 import { describeSessionRounds } from '../session/describeSessionRounds';
 import { formatSessionStand, formatSessionStatusLabel, getSessionStatusTone } from '../session/sessionFormatters';
 import { formatUtcTimestamp } from './shared';
+import { STATE_GROUP_WORDS, filterByStateGroup, stateChips } from './sessionStateFilter';
+import type { SessionStateGroup } from './sessionStateFilter';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -111,11 +113,18 @@ export function ProjectSessionsTab(
     [listed, project.id],
   );
 
+  // State chips only on a list long enough to need them; the choice lives in this view only, so a
+  // reload shows every session again. A chosen state that no session holds any more shows all.
+  const chips = useMemo(() => stateChips(projectSessions), [projectSessions]);
+  const [chosenState, setChosenState] = useState<SessionStateGroup | null>(null);
+  const shownState = chosenState !== null && chips.includes(chosenState) ? chosenState : null;
+  const shownSessions = useMemo(() => filterByStateGroup(projectSessions, shownState), [projectSessions, shownState]);
+
   const groups = useMemo(() => {
-    if (!groupBySpec) return [{ key: '__all__', testId: 'project-sessions-list', label: '', items: projectSessions }];
+    if (!groupBySpec) return [{ key: '__all__', testId: 'project-sessions-list', label: '', items: shownSessions }];
     const bySpec = new Map<string, Session[]>();
     const unlinked: Session[] = [];
-    for (const s of projectSessions) {
+    for (const s of shownSessions) {
       if (s.spec_id != null && s.spec_id.length > 0) {
         const list = bySpec.get(s.spec_id) ?? [];
         list.push(s);
@@ -125,7 +134,7 @@ export function ProjectSessionsTab(
     const res = Array.from(bySpec.entries()).map(([specId, items]) => ({ key: specId, testId: `project-sessions-group-${specId}`, label: specById.get(specId)?.title ?? specId, items }));
     if (unlinked.length > 0) res.push({ key: '__unlinked__', testId: 'project-sessions-group-unlinked', label: tr('projectSessions.unlinked'), items: unlinked });
     return res;
-  }, [groupBySpec, projectSessions, specById]);
+  }, [groupBySpec, shownSessions, specById]);
 
   function handleOpenSession(
     sessionId: SessionId,
@@ -193,9 +202,30 @@ export function ProjectSessionsTab(
       <PageContainer width="wide" className="gap-5 [&>*]:max-w-5xl">
         <SectionHeading
           title={tr('project.tab.sessions')}
-          count={projectSessions.length}
+          count={shownSessions.length}
+          className={chips.length > 0 ? 'flex-wrap' : undefined}
           actions={
             <div className="flex items-center gap-2">
+              {chips.length > 0 ? (
+                <div role="group" aria-label={tr('projectSessions.filterByState')} data-testid="project-sessions-state-chips" className="flex items-center gap-1">
+                  {chips.map((group) => {
+                    const pressed = group === shownState;
+                    return (
+                      <button
+                        key={group}
+                        {...part('chip', { state: { pressed, selected: pressed } })}
+                        type="button"
+                        data-testid={`project-sessions-state-${group}`}
+                        aria-pressed={pressed}
+                        onClick={(): void => { setChosenState(pressed ? null : group); }}
+                        className={`inline-flex h-6 cursor-pointer items-center rounded-pill px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${pressed ? 'bg-primary/14 text-foreground' : 'bg-muted/60 text-muted-foreground hover:bg-accent hover:text-accent-foreground'}`}
+                      >
+                        {formatSessionStatusLabel(STATE_GROUP_WORDS[group])}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
               {spec003Client !== undefined ? (
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
                   <input {...part('checkbox')} type="checkbox" className="size-3.5 accent-primary" data-testid="project-sessions-show-archived" checked={showArchived} onChange={(): void => { useNavigationStore.getState().toggleArchivedShown('sessions'); }} />
