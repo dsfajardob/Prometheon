@@ -125,7 +125,7 @@ import { WorkspacePages } from './pages/WorkspacePages';
 import { createShellPluginRegistry } from './shellRegistry';
 import type { GlobalCommandPaletteProps, PaletteEntry } from './search/GlobalCommandPalette';
 import { KeyboardShortcutsModal } from './search/KeyboardShortcutsModal';
-import { useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/appShortcuts';
+import { openNextNeedsYou, useAppShortcuts, useOpenKeyboardShortcutsRequest } from './search/appShortcuts';
 import { daemonAgentAvatarUrls } from './agentAvatarUrls';
 import type { NewSessionModalProps } from './session/NewSessionModal';
 import type { SessionWorkspaceProps } from './session/SessionWorkspace';
@@ -1778,6 +1778,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     onSidebar: triggerNavFromKeyboard,
     onSafeTheme: enterSafeTheme,
     onGo: setActivePage,
+    onNextNeedsYou: openNextNeedsYou,
   });
   const searchClient = useMemo(() => createSearchApiClient(resolvedApiBaseUrl), [resolvedApiBaseUrl]);
   const paletteSearch = useCallback((q: string) => searchClient.search({ q }), [searchClient]);

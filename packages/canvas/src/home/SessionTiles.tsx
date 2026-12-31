@@ -4,12 +4,15 @@ import type {
 } from '@prometheon/contracts';
 import type { RunningNowStrip } from '@prometheon/domain';
 import { Segments, StatusIndicator, part, useI18n } from '@prometheon/ui';
-import { AgentAvatarStack, formatElapsed, turnSegmentState } from './runningNowPrimitives';
+import type { RunningLine } from './runningLine';
+import { AgentAvatarStack, RunningLineText, formatElapsed, turnSegmentState } from './runningNowPrimitives';
 
 export interface SessionTilesProps {
   readonly strips: readonly RunningNowStrip[];
   readonly agents: readonly AgentProfile[];
   readonly columns: ThemeSlotValues['tiles.columns'];
+  /** What each session's agents do now, by session id; a tile without one keeps the line's room. */
+  readonly lines?: ReadonlyMap<SessionId, RunningLine> | undefined;
   readonly onOpenSession: (sessionId: SessionId, tab?: SessionViewTab) => void;
 }
 
@@ -41,7 +44,7 @@ function sessionTileStatus(status: SessionStatus): ThemePartStatus<'session-tile
 
 /** Running sessions rendered as a 2-, 3-, or 4-column grid of `session-tile` cards (`home.sessions: tiles`). */
 export function SessionTiles(props: SessionTilesProps): ReactElement {
-  const { strips, agents, columns, onOpenSession } = props;
+  const { strips, agents, columns, lines, onOpenSession } = props;
   const { t } = useI18n();
 
   return (
@@ -51,6 +54,8 @@ export function SessionTiles(props: SessionTilesProps): ReactElement {
         const percent = Math.round(strip.progressRatio * 100);
         const completedTurns = strip.turnDots.filter((dot) => dot.status === 'Done' || dot.status === 'Skipped').length;
         const attention = session.status === 'NeedsYou' || session.status === 'BlockedNeedsYou';
+        const line = lines?.get(session.id);
+        const lineId = `running-line-${session.id}`;
 
         return (
           <li
@@ -64,15 +69,20 @@ export function SessionTiles(props: SessionTilesProps): ReactElement {
           >
             <div className="flex items-start gap-2">
               <StatusIndicator shape={session.status === 'Running' ? 'running' : 'waiting'} className="mt-1 shrink-0" />
-              <button
-                type="button"
-                {...part('session-tile-title')}
-                title={session.title}
-                onClick={(): void => { onOpenSession(session.id); }}
-                className="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-left text-mid font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 after:absolute after:inset-0"
-              >
-                {session.title}
-              </button>
+              <div className="min-w-0 flex-1">
+                <button
+                  type="button"
+                  {...part('session-tile-title')}
+                  // The button covers the tile, its line too: its hover text carries the line's.
+                  title={line === undefined ? session.title : `${session.title}\n${line.title}`}
+                  aria-describedby={lineId}
+                  onClick={(): void => { onOpenSession(session.id); }}
+                  className="block w-full min-w-0 cursor-pointer truncate rounded-sm text-left text-mid font-medium text-card-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 after:absolute after:inset-0"
+                >
+                  {session.title}
+                </button>
+                <RunningLineText id={lineId} line={line} testId={`home-running-line-${session.id}`} className="mt-0.5" />
+              </div>
               <span data-testid={`home-running-elapsed-${session.id}`} title={t('home.running.since')} className="shrink-0 text-xs tabular-nums text-muted-foreground">
                 {strip.elapsedMs === null ? null : formatElapsed(strip.elapsedMs)}
               </span>
