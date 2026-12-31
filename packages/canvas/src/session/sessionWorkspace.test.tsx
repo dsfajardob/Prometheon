@@ -13,7 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Mock } from 'vitest';
 import { DEFAULT_CORE_INSTRUCTION, SESSION_VIEW_TABS, createPluginRegistry } from '@prometheon/contracts';
 import type { CopySessionDocsRequest, CopySessionDocsResponse, LinkedFolder, Project, ProjectSpecSummary, Session, SessionDocumentItem, SessionId, SessionViewPlugin, SessionViewProps, SessionViewTab, UpdateProjectRequest } from '@prometheon/contracts';
-import { Spec002ApiError, createEventStreamClient, describeSessionStand, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useConnectionStore, useDisclaimerStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
+import { Spec002ApiError, createEventStreamClient, describeSessionStand, createGitDeliveryApiClient, createSpec003ApiClient, createStarterAgents, createTakeBackApiClient, isKanbanBoardAvailable, useAttentionStore, useConnectionStore, useDisclaimerStore, useNavigationStore, useProjectStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, EventWebSocketLike, GitDeliveryApiClient } from '@prometheon/domain';
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
@@ -1310,6 +1310,19 @@ describe('Session-wide pause banner and header controls', () => {
     expect(body).toEqual({ name: done.title, kind: { kind: 'local_call' }, overlap: 'queue', daily_ceiling: 1 });
     expect(fetchSpy.mock.calls.some(([input]) => typeof input === 'string' && input.endsWith('/triggers'))).toBe(false);
     useProjectStore.getState().focusTrigger(null);
+  });
+
+  it('a failed session: its failure banner is the one announcement, with no Needs you and no chip in the header', () => {
+    const failure = { kind: 'cli_exit', summary: 'Error: the build tool crashed', exit_code: 3, retryable: true, at_utc_ms: 1 } as const;
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_fail', status: 'Failed', turns: [makeTurn({ id: 'trn_f', session_id: 'ses_fail', title: 'Build', status: 'Failed', failure })] })]);
+    const row = { id: 'att_turn_failed_trn_f', kind: 'FailedTurn', session_id: 'ses_fail', session_title: 'F', project_name: 'P', sentence: "Step 'Build' failed", action_label: 'Try again', waiting_since_utc_ms: 1 } as const;
+    useAttentionStore.setState({ items: [row], notices: [], activity: [], loaded: true });
+    render(<Harness initialSessionId="ses_fail" />);
+    expect(screen.getByTestId('session-failure-banner')).toBeTruthy();
+    expect(screen.queryByTestId('session-needs-you')).toBeNull();
+    expect(screen.queryByTestId('session-answer-chip')).toBeNull();
+    expect(screen.getByTestId('session-ended').textContent).toBe('Failed');
+    useAttentionStore.setState({ items: [], notices: [], activity: [], loaded: false });
   });
 
   it('shows no banner for a Paused session that nothing paused (between turns)', () => {
