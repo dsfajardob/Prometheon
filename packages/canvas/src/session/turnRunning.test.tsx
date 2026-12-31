@@ -63,7 +63,7 @@ describe('a question that waits holds the step', () => {
     useQuestionStore.setState({ sessions: { [SESSION_ID]: { questions: [], loaded: false, error: null, refusal: null } } });
     const view = render(<TurnView {...VIEW} session={session([WRITE])} selectedTurnId="trn_write" onSelectTurn={vi.fn()} />);
     expect(screen.queryByText('Approve & Continue')).toBeNull();
-    act(() => { useQuestionStore.setState({ sessions: { [SESSION_ID]: { questions: [{ ...QUESTION, answered_by: 'person', answered_at_utc_ms: 2 }], loaded: true, error: null, refusal: null } } }); });
+    act(() => { useQuestionStore.setState({ sessions: { [SESSION_ID]: { questions: [{ ...QUESTION, answered_by: 'human', answered_at_utc_ms: 2 }], loaded: true, error: null, refusal: null } } }); });
     view.rerender(<TurnView {...VIEW} session={session([WRITE])} selectedTurnId="trn_write" onSelectTurn={vi.fn()} />);
     expect(screen.getByText('Approve & Continue')).toBeTruthy();
   });
@@ -76,7 +76,7 @@ describe('a running step that agents do', () => {
   });
 
   it('shows its agents first, fills no button and keeps completing it by hand behind one closed disclosure that still works', () => {
-    const executeOrAdvanceTurn = vi.fn(async () => {});
+    const executeOrAdvanceTurn = vi.fn(async (): Promise<Session | null> => null);
     useSessionStore.setState({ executeOrAdvanceTurn });
     render(<TurnView {...VIEW} session={session([CODE])} selectedTurnId="trn_code" onSelectTurn={vi.fn()} />);
     const view = screen.getByTestId('session-view-turn');

@@ -59,6 +59,7 @@ import {
   Popover,
   PopoverContent,
   PopoverTrigger,
+  StatusIndicator,
   getLocale,
   part,
   toast,
@@ -66,7 +67,7 @@ import {
   useI18n,
   useTheme,
 } from '@prometheon/ui';
-import type { MessageKey, MessageParams } from '@prometheon/ui';
+import type { MessageKey, MessageParams, StatusShape } from '@prometheon/ui';
 import {
   Background,
   Handle,
@@ -763,24 +764,28 @@ function getAgentButtonSurfaceClass(params: {
   return baseClass;
 }
 
-function renderTurnHeaderIcon(status: TurnStatus): ReactElement {
+/** A step's status as a glyph shape: packs may give two statuses one colour, so the shape tells them apart. */
+function turnHeaderShape(status: TurnStatus): StatusShape {
   switch (status) {
     case 'Done':
-      return <Icon name="check-circle-2" className="h-3.5 w-3.5 text-status-success" />;
+      return 'done';
     case 'Running':
-      return <span className="h-2 w-2 rounded-full bg-status-running" />;
+      return 'running';
     case 'WaitingForYou':
-      return <span className="h-2 w-2 rounded-full bg-status-warning" />;
+      return 'blocked';
     case 'Failed':
-      return <span className="h-2 w-2 rounded-full bg-status-error" />;
+      return 'failed';
     case 'Pending':
+      return 'idle';
     case 'Skipped':
-      return <span className="h-2 w-2 rounded-full bg-status-idle" />;
-    default: {
-      const unreachable: never = status;
-      return unreachable;
-    }
+      return 'skipped';
+    default:
+      return status satisfies never;
   }
+}
+
+function renderTurnHeaderIcon(status: TurnStatus, testId: string): ReactElement {
+  return <StatusIndicator shape={turnHeaderShape(status)} testId={testId} />;
 }
 
 const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
@@ -819,6 +824,10 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
       turn.agents,
       verdictAgentKeys,
     );
+    // The well replaces the agents only while the step waits for the person (an open gate, or the
+    // step itself waiting at a gate YOLO does not decide); a step that has a gate and runs shows
+    // its agents, with the gate as one line under them.
+    const waitsForPerson = data.needsYou || (turn.human_gate && turn.status === 'WaitingForYou' && data.autoGate !== true);
     const renderedChipTargetsInTurn = new Set<string>();
 
     const isSharedAgentAppearance = (exec: TurnAgentExecution): boolean => {
@@ -878,7 +887,9 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
               data.onInspectAgent(turn.id, agentKey);
             }
           }}
-          className={`w-full cursor-pointer text-left text-3xs transition-colors hover:bg-accent/70 ${offRound ? 'opacity-50' : ''} ${
+          // The row owns the ink (a theme may set the part's colour, e.g. on the selected row): the
+          // agent's name inherits it, so a recoloured or inverted row keeps it readable.
+          className={`w-full cursor-pointer text-left text-3xs text-card-foreground transition-colors hover:bg-accent/70 ${offRound ? 'opacity-50' : ''} ${
             isLoopVariant
               ? 'min-w-0 rounded-md px-2 py-1.5'
               : 'rounded-lg px-2.5 py-1.5'
@@ -891,7 +902,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           <div
             className={`flex items-center justify-between ${isLoopVariant ? 'gap-1' : 'gap-2'}`}
           >
-            <span className="truncate font-medium text-card-foreground">
+            <span className="truncate font-medium">
               {exec.agent_name}
             </span>
             {working !== undefined ? (
@@ -1059,7 +1070,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
 
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
-            {renderTurnHeaderIcon(turn.status)}
+            {renderTurnHeaderIcon(turn.status, `graph-turn-status-${turn.id}`)}
             <span className="truncate text-xs font-semibold text-card-foreground">
               {turn.title}
             </span>
@@ -1091,22 +1102,13 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           <FailureReasonLine failure={turn.failure} testId={`graph-turn-reason-${turn.id}`} className="mt-0.5 text-3xs" />
         ) : null}
 
-        {data.autoGate === true && !data.needsYou ? (
-          <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2.5 flex items-center gap-2 rounded-md bg-status-warning/10 px-2.5 py-2 text-2xs text-status-warning">
-            <Icon name="diamond" aria-hidden="true" className="h-3.5 w-3.5 fill-status-warning/25" />
-            <span>{t('graph.autoGate')}</span>
-          </div>
-        ) : turn.human_gate || data.needsYou ? (
+        {waitsForPerson ? (
           <div {...part('well')} data-testid={`graph-gate-${turn.id}`} className="mt-2.5 flex items-center justify-between gap-2 rounded-md bg-secondary/70 px-2.5 py-2 text-2xs text-secondary-foreground">
             <div className="flex items-center gap-2">
               <Icon name="user" className="h-3.5 w-3.5 text-status-warning" />
               <span>{t(data.needsYou ? 'palette.needsYou' : 'graph.waitsForYou')}</span>
             </div>
-            {data.needsYou ? (
-              <span aria-hidden="true" className="size-2 rounded-full bg-status-warning" />
-            ) : (
-              renderAgentStatusIndicator(turn.status)
-            )}
+            <StatusIndicator shape="blocked" />
           </div>
         ) : hasLoop ? (
           <div {...part('loop-frame')} className="mt-2.5 rounded-lg border border-dashed border-border-strong bg-muted/50 p-2.5">
@@ -1173,6 +1175,18 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             {turn.agents.map((exec) => renderAgentCardButton(exec, 'standard'))}
           </div>
         )}
+        {/* A gate the step has but does not wait at yet follows its agents: one line. */}
+        {waitsForPerson ? null : data.autoGate === true ? (
+          <div data-testid={`graph-auto-gate-${turn.id}`} className="mt-2 flex items-center gap-1.5 text-3xs text-status-warning">
+            <Icon name="diamond" aria-hidden="true" className="h-3 w-3 shrink-0 fill-status-warning/25" />
+            <span className="truncate">{t('graph.autoGate')}</span>
+          </div>
+        ) : turn.human_gate ? (
+          <div data-testid={`graph-gate-note-${turn.id}`} className="mt-2 flex items-center gap-1.5 text-3xs text-muted-foreground">
+            <Icon name="user" aria-hidden="true" className="h-3 w-3 shrink-0" />
+            <span className="truncate">{t('graph.asksYou')}</span>
+          </div>
+        ) : null}
 
         {data.handovers !== undefined && data.handovers.length > 0 ? (
           <div className="mt-2 flex flex-wrap gap-1">
