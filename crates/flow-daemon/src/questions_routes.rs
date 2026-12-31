@@ -244,7 +244,7 @@ async fn answer_questions(
     let (by_check, by_agents): (Vec<&UserQuestion>, Vec<&UserQuestion>) =
         (answered.iter()).partition(|q| q.invocation_id.starts_with(LOCKED_SPEC_ASKING));
     for q in by_check {
-        crate::sessions_routes::answer_locked_spec(&state, &sid, q).await?;
+        Box::pin(crate::sessions_routes::answer_locked_spec(&state, &sid, q)).await?;
     }
     let remaining = store.db().list_pending_questions(Some(&sid)).await?;
     let pending = remaining.len();

@@ -153,7 +153,7 @@ pub const ACCEPT_THE_WORK: &str = "Accept the work";
 /// every run of whitespace one space.
 fn finding_key(f: &OutputFinding) -> String {
     let words = f.message.split_whitespace().collect::<Vec<_>>().join(" ");
-    let path = f.path.as_deref().map(document_key).unwrap_or_default();
+    let path = f.path.as_deref().map_or_else(String::new, document_key);
     format!("{path}\n{}", words.to_lowercase())
 }
 
