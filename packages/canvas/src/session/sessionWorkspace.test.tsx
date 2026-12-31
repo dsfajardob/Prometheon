@@ -1271,6 +1271,10 @@ describe('Session-wide pause banner and header controls', () => {
     useSessionStore.getState().setSessions([waiting]);
     render(<Harness initialSessionId="ses_pause" />);
 
+    // Pause is a quiet control: the header holds no filled button, the one filled action is where the next step is taken.
+    expect(screen.getByTestId('session-pause-resume-toggle').getAttribute('data-variant')).toBe('ghost');
+    expect(document.querySelector('[data-testid="session-workspace"] header [data-variant="primary"]')).toBeNull();
+    expect(screen.queryByTestId('session-ended')).toBeNull();
     fireEvent.click(screen.getByTestId('session-pause-resume-toggle'));
     expect((await screen.findByTestId('session-control-error')).textContent).toBe('Only a running session pauses; this one is Paused');
     fireEvent.click(screen.getByTestId('session-controls-trigger'));
@@ -1314,9 +1318,14 @@ describe('Session-wide pause banner and header controls', () => {
     expect(screen.queryByTestId('session-pause-banner')).toBeNull();
   });
 
-  it.each(['Completed', 'Failed', 'Stopped', 'StoppedAtLimit', 'Cancelled'] as const)('offers no Pause, Finish or Cancel on a %s session', (status) => {
-    useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status, turns })]);
+  it.each([
+    ['Completed', 'Finished'], ['Failed', 'Failed'], ['Stopped', 'Stopped'], ['StoppedAtLimit', 'Stopped'], ['Cancelled', 'Stopped'],
+  ] as const)('offers no Pause, Finish or Cancel on a %s session, and its header says %s with no time left', (status, word) => {
+    const estimate = { duration_secs: { min: 600, max: 1_500 }, tokens: { min: 1, max: 2 }, usd: { min: 1, max: 2 }, cards: {}, unestimated_card_ids: [], computed_at_utc_ms: 0 };
+    useSessionStore.getState().setSessions([makeSession({ id: 'ses_pause', status, turns, current_estimate: estimate })]);
     render(<Harness initialSessionId="ses_pause" />);
+    expect(screen.getByTestId('session-ended').textContent).toBe(word);
+    expect(screen.getByTestId('session-header-status-strip').textContent).not.toContain('left');
     expect(screen.queryByTestId('session-pause-resume-toggle')).toBeNull();
     // The menu stays for Rename, Archive and Delete; Finish and Cancel leave it.
     fireEvent.click(screen.getByTestId('session-controls-trigger'));

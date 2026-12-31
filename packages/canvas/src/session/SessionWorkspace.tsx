@@ -18,6 +18,7 @@ import type {
 } from 'react';
 import type {
   AgentProfile,
+  AttentionKind,
   CommitAuthorMode,
   CreateSessionTurnInput,
   FlowGraph,
@@ -296,6 +297,9 @@ function getSessionStatusDotClass(status: SessionStatus): string {
     }
   }
 }
+
+/** What the page announces itself (the questions chip, a banner or a row): the header does not count it again. */
+const ANNOUNCED_ON_PAGE: ReadonlySet<AttentionKind> = new Set<AttentionKind>(['AgentQuestion', 'FailedTurn', 'SessionPaused', 'DeliveryWaiting', 'PictureWanted']);
 
 export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const {
@@ -646,8 +650,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const doneTurnsCount = session.turns.filter(
     (turn) => turn.status === 'Done',
   ).length;
-  // The rows Home's "Needs you" lists for this session, as the daemon listed them.
-  const waitingItemsCount = useAttentionStore((state) => state.forSession(session.id).length);
+  // The rows Home's "Needs you" lists for this session, as the daemon listed them, but those the page announces itself.
+  const waitingItemsCount = useAttentionStore((state) => state.forSession(session.id).filter((row) => row.kind === null || !ANNOUNCED_ON_PAGE.has(row.kind)).length);
   const { t, locale } = useI18n();
   // A failed run the session recorded a failure for says so in the drawer as on the banner.
   const inspectedProblem = useMemo(() => {
@@ -968,13 +972,23 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             </div>
           )}
 
+          {/* Waiting questions are the one announcement on every tab: the chip takes the person to the first. */}
+          {pendingQuestions > 0 ? (
+            <button type="button" {...part('chip', { tone: 'warning' })} data-testid="session-answer-chip" onClick={goToFirstQuestion} className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-sm bg-status-warning/14 px-2 py-0.5 text-xs font-medium tabular-nums text-foreground transition-colors hover:bg-status-warning/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+              <Icon name="message-circle-question-mark" className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
+              {t(pendingQuestions === 1 ? 'session.questions.answer.one' : 'session.questions.answer.other', { count: pendingQuestions })}
+            </button>
+          ) : null}
+
           <span
             data-testid="session-header-status-strip"
             className="flex min-w-0 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground"
           >
+            {/* An ended session says how in one word, and no time is left. */}
+            {sessionEnded ? <><span data-testid="session-ended" className="font-medium text-foreground">{t(session.status === 'Completed' ? 'session.ended.finished' : session.status === 'Failed' ? 'session.ended.failed' : 'session.ended.stopped')}</span><span aria-hidden="true">·</span></> : null}
             <span className="tabular-nums">{progressSummaryText}</span>
             {/* Nothing left to estimate (no cards to do, or none with an estimate) shows nothing. */}
-            {session.current_estimate != null && session.current_estimate.duration_secs.max > 0 ? (
+            {!sessionEnded && session.current_estimate != null && session.current_estimate.duration_secs.max > 0 ? (
               <>
                 <span aria-hidden="true">·</span>
                 <span data-testid="session-estimate-left" className="tabular-nums" title={t('session.timeLeftHint')}>
@@ -988,7 +1002,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                 ) : null}
               </>
             ) : null}
-            {waitingItemsCount > 0 ? (
+            {waitingItemsCount > 0 && pendingQuestions === 0 ? (
               <>
                 <span aria-hidden="true">·</span>
                 <span
@@ -1209,7 +1223,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
           {canPause ? (
             <OfflineGuard control="pause">{(offline) => (
-              <Button variant="primary" size="sm" testId="session-pause-resume-toggle" disabled={controlBusy || offline} onClick={() => { runControl('pause'); }}>
+              <Button variant="ghost" size="sm" testId="session-pause-resume-toggle" disabled={controlBusy || offline} onClick={() => { runControl('pause'); }}>
                 <Icon name="pause" />
                 {t('session.pause')}
               </Button>
@@ -1239,15 +1253,6 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         }}
         costLimit={costLimitControls}
       />
-      {pendingQuestions > 0 ? (
-        <div role="status" data-testid="session-questions-banner" className="mx-4 mt-1 flex items-center justify-between gap-3 rounded-md border border-status-warning/30 bg-status-warning/10 px-3 py-1.5 text-xs text-foreground">
-          <span className="flex min-w-0 items-center gap-2">
-            <Icon name="message-circle-question-mark" className="size-3.5 shrink-0 text-status-warning" aria-hidden="true" />
-            <span className="tabular-nums">{t(pendingQuestions === 1 ? 'session.questions.one' : 'session.questions.other', { count: pendingQuestions })}</span>
-          </span>
-          <Button variant="ghost" size="sm" testId="session-questions-go-first" onClick={goToFirstQuestion} className="h-6 shrink-0">{t('session.questions.goFirst')}</Button>
-        </div>
-      ) : null}
       <SessionRoundsBar
         session={session}
         busy={controlBusy}
