@@ -1,4 +1,4 @@
-import type { HarnessCommandSpec, HarnessOverview } from '@prometheon/contracts';
+import type { HarnessCommandSpec, HarnessDescriptor, MultiAgentWay } from '@prometheon/contracts';
 import type { MessageKey } from '@prometheon/ui';
 
 /** `pi auth check` (the `auth` output parser) answers only for a named provider or model. */
@@ -16,21 +16,14 @@ export function answersHere(spec: HarnessCommandSpec): boolean {
   return spec.output_parser !== 'auth' || namesAuthTarget(spec.args);
 }
 
-export interface MultiAgentWayView {
-  readonly promptLine: string;
-  readonly quotaHeavy: boolean;
-}
-
 /**
- * What the daemon adds to a task when Multi-agent is on (`multi_agent` on the harness overview).
- * The field is optional and newer than this page, so it is read only when present and well formed.
+ * What the daemon adds to a task when Multi-agent is on, from the CLI's class
+ * (`descriptor.multi_agent`). Absent or blank: the page says only what the CLI's docs say.
  */
-export function readMultiAgentWay(overview: HarnessOverview): MultiAgentWayView | null {
-  const raw: unknown = Reflect.get(overview, 'multi_agent');
-  if (typeof raw !== 'object' || raw === null) return null;
-  const line: unknown = Reflect.get(raw, 'prompt_line');
-  if (typeof line !== 'string' || line.trim().length === 0) return null;
-  return { promptLine: line.trim(), quotaHeavy: Reflect.get(raw, 'quota_heavy') === true };
+export function readMultiAgentWay(descriptor: HarnessDescriptor): MultiAgentWay | null {
+  const way = descriptor.multi_agent;
+  if (way === undefined || way === null || way.prompt_line.trim().length === 0) return null;
+  return way;
 }
 
 /** How each CLI runs several agents at once and what a session can read of them, from its own docs and recordings. */

@@ -9,6 +9,7 @@ import type {
   HarnessReportSection,
   HarnessScreenModule,
   HarnessScreenPlugin,
+  MultiAgentWay,
 } from '@prometheon/contracts';
 import { Spec002ApiError } from '@prometheon/domain';
 import {
@@ -33,7 +34,7 @@ import {
   renderReportSection,
 } from './DefaultHarnessScreen';
 import { answersHere, inTerminalNote, readMultiAgentWay, severalAgentsKey } from './harnessCommands';
-import type { InTerminalNote, MultiAgentWayView } from './harnessCommands';
+import type { InTerminalNote } from './harnessCommands';
 
 export interface HarnessScreenShellProps {
   readonly overview: HarnessOverview;
@@ -143,7 +144,7 @@ interface CommandNotesProps {
   readonly insideCommands: readonly HarnessCommandSpec[];
   readonly terminalNote: InTerminalNote | null;
   readonly severalKey: MessageKey | null;
-  readonly multiAgentWay: MultiAgentWayView | null;
+  readonly multiAgentWay: MultiAgentWay | null;
 }
 
 /**
@@ -156,8 +157,8 @@ function CommandNotes(props: CommandNotesProps): ReactElement | null {
   const [detailsOpen, setDetailsOpen] = useState<boolean>(false);
   const several = [
     severalKey !== null ? t(severalKey) : null,
-    multiAgentWay !== null ? t('harnessScreen.severalAgents.withSwitch', { line: multiAgentWay.promptLine }) : null,
-    multiAgentWay?.quotaHeavy === true ? t('harnessScreen.severalAgents.quotaHeavy') : null,
+    multiAgentWay !== null ? t('harnessScreen.severalAgents.withSwitch', { line: multiAgentWay.prompt_line.trim() }) : null,
+    multiAgentWay?.quota_heavy === true ? t('harnessScreen.severalAgents.quotaHeavy') : null,
   ].filter((text): text is string => text !== null).join(' ');
   if (insideCommands.length === 0 && terminalNote === null && several.length === 0) return null;
 
@@ -313,7 +314,7 @@ export function HarnessScreenShell(props: HarnessScreenShellProps): ReactElement
   const insideCommands = descriptor.commands.filter((spec) => !answersHere(spec));
   const severalKey = severalAgentsKey(descriptor.harness_id);
   const terminalNote = inTerminalNote(descriptor.harness_id);
-  const multiAgentWay = readMultiAgentWay(overview);
+  const multiAgentWay = readMultiAgentWay(descriptor);
   const orderedCapabilities = [
     ...CAPABILITY_KEYS.filter((key) => descriptor.capabilities[key]),
     ...CAPABILITY_KEYS.filter((key) => !descriptor.capabilities[key]),

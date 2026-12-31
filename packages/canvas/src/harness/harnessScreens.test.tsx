@@ -540,10 +540,11 @@ describe('Harness screens, shell, default display, and Antigravity usage', () =>
     expect(screen.getByTestId('harness-in-terminal').textContent).toContain('agy -p "/quota"');
     expect(screen.queryByTestId('harness-command-run-/quota')).toBeNull();
 
-    // A newer daemon serves the line it adds when Multi-agent is on; this page quotes it.
-    const withWay = {
-      ...makeDefaultOverview(),
-      multi_agent: { prompt_line: 'Split the work between sub-agents.', quota_heavy: true },
+    // When the CLI's class has a Multi-agent way, the page quotes the line it adds to a task.
+    const base = makeDefaultOverview();
+    const withWay: HarnessOverview = {
+      ...base,
+      descriptor: { ...base.descriptor, multi_agent: { prompt_line: 'Split the work between sub-agents.', quota_heavy: true } },
     };
     rerender(<HarnessScreenShell overview={withWay} plugin={defaultHarnessScreenPlugin} runCommand={runCommand} />);
     const several = screen.getByTestId('harness-several-agents').textContent;
