@@ -128,6 +128,7 @@ import { inspectedInvocationFacts } from './inspectorFacts';
 import { SessionTreeBreadcrumb } from './SessionTreeBreadcrumb';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
 import type { SessionInvocationContextValue } from './sessionInvocationContext';
+import { turnToShow } from './turnToShow';
 
 export { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
 export type { SessionInvocationContextValue } from './sessionInvocationContext';
@@ -455,11 +456,17 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const pluginsClient = useMemo(() => defaultPluginsClient(), []);
   const pluginScopes = usePluginScopes(pluginsClient, session.project_id ?? null);
   const sessionWorkspace = effectiveProjects.find((p) => p.id === session.project_id)?.root_path ?? null;
-  // The turn picked last (kept in the address as `?turn=`) when it is one of this session's.
+  // The turn picked last (kept in the address as `?turn=`) when it is one of this session's; else,
+  // after a step failed, the failed step rather than the next one the daemon points at.
   const [selectedTurnId, setSelectedTurnId] = useState<TurnId | null>(() => {
     const kept = useNavigationStore.getState().activeTurnId;
-    return session.turns.some((t) => t.id === kept) ? kept : (session.active_turn_id ?? session.turns[0]?.id ?? null);
+    if (session.turns.some((t) => t.id === kept)) return kept;
+    const first = session.active_turn_id ?? session.turns[0]?.id ?? null;
+    return turnToShow(session, first, false)?.id ?? first;
   });
+  // Whether the person picked a turn of this session (the address keeps it): their pick wins.
+  const pickedTurnId = useNavigationStore((state) => state.activeTurnId);
+  const turnPicked = session.turns.some((t) => t.id === pickedTurnId);
   const selectTurn = useCallback((turnId: TurnId): void => {
     setSelectedTurnId(turnId);
     useNavigationStore.getState().setActiveTurnId(turnId);
@@ -637,15 +644,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const loadBlobText = useMemo<((blob: InspectableBlobRef) => Promise<string>) | undefined>(() => (fetchBlob === undefined ? undefined : (blob) => fetchBlob(blob.download_url || blob.blake3_hash)), [fetchBlob]);
 
   const resolvedSelectedTurn = useMemo<SessionTurn | null>(() => {
-    const matched = session.turns.find((t) => t.id === selectedTurnId);
-    if (matched !== undefined) {
-      return matched;
-    }
-    const activeMatched = session.turns.find(
-      (t) => t.id === session.active_turn_id,
-    );
-    return activeMatched ?? session.turns[0] ?? null;
-  }, [session.turns, session.active_turn_id, selectedTurnId]);
+    const base = session.turns.find((t) => t.id === selectedTurnId)
+      ?? session.turns.find((t) => t.id === session.active_turn_id)
+      ?? session.turns[0]
+      ?? null;
+    // Unpicked, the failed step comes before the pending one after it (the turns may arrive later).
+    return base === null ? null : turnToShow(session, base.id, turnPicked);
+  }, [session, selectedTurnId, turnPicked]);
 
   const doneCardsCount = session.cards.filter(
     (card) => card.column === 'Done',
