@@ -1,7 +1,9 @@
 import type { AgentProfile, HarnessOverview, InvocationRecord, Session, TurnId } from '@prometheon/contracts';
 import type { RunningInvocation } from '@prometheon/domain';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
 import type { InvocationContextView, InvocationTryView } from '@prometheon/inspectors';
 import { cliThatRan } from './cliThatRan';
+import { agentRunTotalsOf } from './graph/agentRunTotals';
 
 /** What the session knows about an inspected invocation: the step it ran in and its agent's words. */
 export interface InspectedInvocationFacts {
@@ -32,11 +34,11 @@ export function inspectedInvocationFacts(
   const exec = turn?.agents.find((a) => a.agent_id != null && a.agent_id === agentId)
     ?? session.turns.flatMap((t) => t.agents).find((a) => a.agent_id != null && a.agent_id === agentId);
   const tries = agentTries(session, invocationId, records, running);
-  // The step's figures for the agent count every one of its runs there: shown as the tries' total
-  // only when the tries are all of them (no other card, round or node of that agent in the step).
-  const allRuns = turnId === null ? [] : records.filter((r) => r.turn_id === turnId && r.agent_id === agentId && r.kind !== 'consult');
-  const triesAreAll = tries.length >= 2 && allRuns.length === tries.length && !tries.some((item) => item.outcome === 'running');
-  const inTurn = turn?.agents.find((a) => a.agent_id != null && a.agent_id === agentId);
+  // The Graph's figures for the agent (its own runs there, its latest try): shown as the tries'
+  // total only when they count exactly these tries (no other card, round or node, no earlier try).
+  const totals = turnId === null || agentId === null ? null : agentRunTotalsOf(records, turnId, new Set([agentId]));
+  const triesAreAll = tries.length >= 2 && totals !== null && !tries.some((item) => item.outcome === 'running')
+    && totals.invocationIds.length === tries.length && tries.every((item) => totals.invocationIds.includes(item.invocationId));
   // A CLI agent ("Claude Code") the launch sent to another CLI goes by the CLI that ran (#37).
   const ranOn = cliThatRan(session, record?.node_id ?? live?.nodeId ?? null, agentId, agents, harnesses);
   return {
@@ -49,8 +51,8 @@ export function inspectedInvocationFacts(
       agentName: exec?.agent_name ?? null,
       ...(ranOn?.agentIsTheCli === true ? { cliName: ranOn.name } : {}),
       tries,
-      stepTotals: triesAreAll && inTurn !== undefined && inTurn.duration_ms > 0
-        ? { durationMs: inTurn.duration_ms, tokens: inTurn.tokens.input_tokens + inTurn.tokens.output_tokens }
+      stepTotals: triesAreAll && totals !== null && totals.durationMs > 0
+        ? { durationMs: totals.durationMs, tokens: totals.inputTokens + totals.outputTokens }
         : null,
     },
   };
@@ -95,4 +97,17 @@ export function agentTries(
       && same({ turn: r.turnId, agent: r.agentId, node: r.nodeId, card: r.cardId }))
     .map((r): InvocationTryView => ({ invocationId: r.invocationId, outcome: 'running', durationMs: null, tokens: null }));
   return [...ended, ...going];
+}
+
+/**
+ * How a consultation reads in a list of runs, where a work run says its round: whose question it
+ * answered (the asker's name when known). `null` for a work run. Pure.
+ */
+export function consultRunWords(
+  run: Pick<InvocationRecord, 'kind'>,
+  askerName: string | null,
+  t: (key: MessageKey, params?: MessageParams) => string,
+): string | null {
+  if (run.kind !== 'consult') return null;
+  return askerName === null || askerName.trim().length === 0 ? t('invocation.answeredAQuestion') : t('invocation.answeredQuestion', { name: askerName });
 }

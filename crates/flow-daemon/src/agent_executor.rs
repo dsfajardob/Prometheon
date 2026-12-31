@@ -166,9 +166,11 @@ fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
         .collect()
 }
 
+/// Plans one agent node; `prompt_template` `None` takes the main prompt its layers resolve to (an
+/// answer-only peer, which no graph node carries, keeps its own words for its consults).
 fn plan_one_node(
     agent_id: &AgentId,
-    prompt_template: &str,
+    prompt_template: Option<&str>,
     layers: &[(OverrideLayer, &AgentOverride)],
     agents: &BTreeMap<AgentId, AgentProfile>,
     registry: &dyn HarnessRegistry,
@@ -182,6 +184,10 @@ fn plan_one_node(
     }
     let sub_agents = layers.iter().rev().find_map(|(_, ov)| ov.sub_agents);
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
+    let main_parts = parts(
+        PromptPartOrigin::MainTemplate,
+        prompt_template.unwrap_or(&resolved.main_prompt),
+    );
     snapshot.provider = resolved.harness_id;
     snapshot.model = resolved.model.unwrap_or_default();
     snapshot.effort = resolved.effort;
@@ -194,7 +200,7 @@ fn plan_one_node(
     }
     let prompt = ComposedPromptBundle {
         system_parts,
-        main_parts: parts(PromptPartOrigin::MainTemplate, prompt_template),
+        main_parts,
         warnings: Vec::new(),
     };
     Some(PlannedNode {
@@ -279,7 +285,8 @@ pub fn plan_nodes(
             (None, None) => None,
         };
         let layers = changes.layers(&node.id, Some(agent_id), merged_ov.as_ref());
-        if let Some(plan) = plan_one_node(agent_id, prompt_template, &layers, agents, registry) {
+        let template = Some(prompt_template.as_str());
+        if let Some(plan) = plan_one_node(agent_id, template, &layers, agents, registry) {
             planned.insert(node.id.clone(), plan);
         }
     }
@@ -287,7 +294,8 @@ pub fn plan_nodes(
 }
 
 /// Plans the answer-only peers handed alongside a slice: never graph nodes, never scheduled,
-/// and given no work grants.
+/// and given no work grants. Each keeps the main prompt its node's layers resolve to, which its
+/// consults are told as its part in the flow.
 #[must_use]
 pub fn plan_answer_only_peers(
     peers: &[AnswerOnlyPeer],
@@ -301,7 +309,7 @@ pub fn plan_answer_only_peers(
             continue;
         };
         let layers = changes.layers(&peer.node_id, Some(agent_id), peer.overrides.as_ref());
-        if let Some(plan) = plan_one_node(agent_id, "", &layers, agents, registry) {
+        if let Some(plan) = plan_one_node(agent_id, None, &layers, agents, registry) {
             planned.insert(peer.node_id.clone(), plan);
         }
     }
@@ -384,7 +392,7 @@ fn replace_main_template(main: &mut Vec<ComposedPromptPart>, mut with: Vec<Compo
 /// The template slots whose text a part of its own records: the session's context, pinned and
 /// plugin context, the files made before, the peers, the asset tools, the art direction and the
 /// card. A brief is one too when the prompt has its handoff part.
-fn slot_recorded_apart(key: &str, has_brief_part: bool) -> bool {
+pub(crate) fn slot_recorded_apart(key: &str, has_brief_part: bool) -> bool {
     [
         SESSION_CONTEXT_VAR,
         PLUGIN_CONTEXT_VAR,
@@ -1355,6 +1363,11 @@ impl InvocationBridge {
 }
 
 impl InvocationBridge {
+    /// Whether an agent of the CLI `harness` commits its own work (an unknown CLI is taken to).
+    fn cli_commits_own_work(&self, harness: &HarnessId) -> bool {
+        (self.runner.harnesses.get(harness)).is_none_or(|backend| backend.commits_own_work())
+    }
+
     fn ensure_harness_matches(
         &self,
         req: &HarnessRequest,
@@ -1703,13 +1716,16 @@ impl InvocationBridge {
                         .unwrap_or_else(|| "The CLI did not run.".to_owned()),
                 ))
             }
-            // A code agent that cannot run a shell has its work committed on submit, through the
-            // worktree driver's checkpoint, in its run worktree and in each other folder's.
+            // A code agent that cannot run a shell, or whose CLI does not commit its own work
+            // (Antigravity, told to leave Git to the app), has its work committed on submit,
+            // through the worktree driver's checkpoint, in its run worktree and in each other
+            // folder's: its edits are then the node's work, never leftovers.
             (None, Some(outcome))
                 if self.submit_commits
                     && outcome.exit_code == 0
                     && !matches!(outcome.quota_status, QuotaStatus::Exhausted { .. })
-                    && !snapshot.tools.shell
+                    && (!snapshot.tools.shell
+                        || !self.cli_commits_own_work(&snapshot.provider))
                     && snapshot.output_contract.kind() == OutputKind::Code =>
             {
                 let suffix = format!("submit_{iteration}");
