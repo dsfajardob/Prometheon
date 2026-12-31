@@ -69,7 +69,7 @@ async fn send(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResul
 fn fake_cli(root: &Path) -> TestResult<std::path::PathBuf> {
     let (cli, r) = (root.join("hermes"), root.display());
     let script = format!(
-        r#"#!/usr/bin/env node
+        r"#!/usr/bin/env node
 const fs = require('node:fs');
 const p = process.argv.slice(2).join(' ');
 const role = p.includes('ROLE_W') ? 'writer' : 'critic';
@@ -81,7 +81,7 @@ const heard = (said[0] || '-') + ' x' + said.length;
 const turn = (p.match(/turn (\d) of (\d)/) || ['', '1', '-']).slice(1).join('/');
 fs.appendFileSync(log, role + ' ' + turn + ' heard ' + heard + '\n');
 console.log(role[0].toUpperCase() + '-SAYS-' + n);
-"#
+"
     );
     std::fs::write(&cli, script)?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
