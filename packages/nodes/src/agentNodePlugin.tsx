@@ -8,11 +8,13 @@ import {
 } from '@prometheon/contracts';
 import type {
   AgentOverride,
+  AgentProfile,
   FieldProvenance,
   FlowGateRole,
   FlowNode,
   FlowNodeUiMeta,
   FlowTurnDef,
+  HarnessOverview,
   NodeAgentDescription,
   NodeCardProps,
   NodeConfigEditorProps,
@@ -41,8 +43,9 @@ import { Handle, Position } from '@xyflow/react';
 import { AssetWayBadges } from './AgentCard';
 import { PlanMeterRing } from './PlanMeterRing';
 import { flowNodeHarnessId } from '@prometheon/contracts';
-import { getOutputKindBadgeStyle } from './agentHelpers';
+import { getDefaultProviderDisplayName, getOutputKindBadgeStyle } from './agentHelpers';
 import { ModelControl } from './ModelControl';
+import { MultiAgentControl, useNodeHarnesses } from './MultiAgentControl';
 import { NodeFallbackBadge } from './NodeFallbackBadge';
 import {
   NodeCardShell,
@@ -131,6 +134,26 @@ function applyStepTaskOverride(
 
 function compactOverridePatch(next: AgentOverride): AgentOverride | null {
   return Object.values(next).some((entry) => entry !== undefined && entry !== null) ? next : null;
+}
+
+/** The node's CLI, model and effort as one line (`Claude Code · opus · high`); null without a CLI. */
+function cliModelLine(
+  node: FlowNode,
+  rosterAgents: readonly AgentProfile[],
+  harnesses: readonly HarnessOverview[],
+): { readonly text: string; readonly override: string | null } | null {
+  const harnessId = flowNodeHarnessId(node, rosterAgents);
+  if (harnessId === null || harnessId.length === 0) return null;
+  const agentId = getFlowNodeAgentId(node);
+  const runtime = rosterAgents.find((agent) => agent.id === agentId)?.runtime;
+  const own = runtime?.runtime_kind === 'cli_harness' ? runtime : null;
+  const set = getFlowNodeModelOverride(node);
+  const parts = [
+    getDefaultProviderDisplayName(harnessId, harnesses),
+    set.model ?? own?.model ?? null,
+    set.effort ?? own?.effort ?? null,
+  ].filter((entry): entry is string => entry !== null && entry.trim().length > 0);
+  return { text: parts.join(' · '), override: set.summary };
 }
 
 function getFlowNodeModelOverride(node: FlowNode): {
@@ -475,6 +498,8 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
   const ports = agentNodePlugin.getPorts(node);
   const zoomTier = useZoomDetailTier();
   const isDisabled = isNodeCardDisabled(node);
+  const harnesses = useNodeHarnesses();
+  const flowSteps = useContext(FlowStepsContext);
 
   if (!('Agent' in node.kind) && !('Harness' in node.kind)) {
     return (
@@ -531,7 +556,13 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
   const turnId = node.ui_meta?.turn_id?.trim() ?? '';
   const outputStyle = getOutputKindBadgeStyle(described.outputKind);
   const gateRole = node.ui_meta?.gate_role ?? null;
-  const modelOverrideSummary = getFlowNodeModelOverride(node).summary;
+  // Near zoom names the step, its output and the CLI in words (AGENTS.md §6.3); the step's own
+  // title and output name when the flow's steps are known, else its id and the agent's kind.
+  const step = turnId.length > 0 ? flowSteps.find((entry) => entry.id === turnId) : undefined;
+  const stepLabel = step !== undefined && step.title.trim().length > 0 ? step.title.trim() : turnId;
+  const outputName = step?.output_name?.trim() ?? '';
+  const outSpec = outputName.length > 0 ? `${outputName} · ${outputStyle.label}` : outputStyle.label;
+  const cliLine = cliModelLine(node, rosterAgents ?? [], harnesses);
 
   if (gateRole !== null) {
     return (
@@ -571,12 +602,14 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
       headerRight={
         <span className="inline-flex items-center gap-1.5">
           <PlanMeterRing harnessId={flowNodeHarnessId(node, rosterAgents ?? [])} testId={`agent-node-plan-ring-${node.id}`} />
-          <span
-            title={t('nodes.agent.produces', { kind: outputStyle.label })}
-            className="font-mono text-2xs font-medium leading-none text-muted-foreground"
-          >
-            {`→ ${outputStyle.label}`}
-          </span>
+          {zoomTier === 'near' ? null : (
+            <span
+              title={t('nodes.agent.produces', { kind: outputStyle.label })}
+              className="font-mono text-2xs font-medium leading-none text-muted-foreground"
+            >
+              {`→ ${outputStyle.label}`}
+            </span>
+          )}
         </span>
       }
       middleSlot={
@@ -600,6 +633,25 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
             {described.subtitle}
           </span>
         </div>
+
+        {cliLine !== null ? (
+          <p
+            data-testid={`agent-node-cli-${node.id}`}
+            data-node-override={cliLine.override !== null ? 'true' : undefined}
+            title={cliLine.override !== null ? t('nodes.agent.nodeOverrideTitle', { summary: cliLine.override }) : cliLine.text}
+            className={joinClassNames('truncate font-mono text-2xs leading-4', cliLine.override !== null ? 'text-card-foreground' : 'text-muted-foreground')}
+          >
+            {cliLine.text}
+          </p>
+        ) : null}
+        {turnId.length > 0 ? (
+          <p data-testid="agent-node-turn-badge" title={t('nodes.stepPrefix', { step: stepLabel })} className="truncate text-2xs leading-4 text-muted-foreground">
+            {t('nodes.stepPrefix', { step: stepLabel })}
+          </p>
+        ) : null}
+        <p data-testid="agent-node-output-kind" title={t('nodes.agent.produces', { kind: outSpec })} className="truncate text-2xs leading-4 text-muted-foreground">
+          {t('nodes.agent.out', { spec: outSpec })}
+        </p>
 
         {rosterAgent !== undefined ? (
           <AssetWayBadges
@@ -630,19 +682,6 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
           </p>
         ) : null}
 
-        {modelOverrideSummary !== null ? (
-          <div className="pt-0.5">
-            <Badge
-              tone="accent"
-              testId={`agent-node-override-badge-${node.id}`}
-              title={t('nodes.agent.nodeOverrideTitle', { summary: modelOverrideSummary })}
-              className="max-w-full truncate px-1.5 py-0 text-2xs"
-            >
-              {t('nodes.agent.nodeOverride', { summary: modelOverrideSummary })}
-            </Badge>
-          </div>
-        ) : null}
-
         <GuardWarningBadge runtime={runtime} nodeId={node.id} />
         <NodeFallbackBadge
           agent={rosterAgent}
@@ -651,15 +690,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
           status={runtime?.status}
         />
 
-        <div className="sr-only">
-          <span data-testid="agent-node-output-kind">
-            {`Output: ${outputStyle.label}`}
-          </span>
-          {turnId.length > 0 ? (
-            <span data-testid="agent-node-turn-badge">{t('nodes.stepPrefix', { step: turnId })}</span>
-          ) : null}
-          <span data-testid={`harness-globs-${node.id}`}>{globLabel}</span>
-        </div>
+        <span data-testid={`harness-globs-${node.id}`} className="sr-only">{globLabel}</span>
       </div>
     </NodeCardShell>
   );
@@ -1005,6 +1036,21 @@ function AgentNodeConfigEditor(props: NodeConfigEditorProps): ReactElement {
           />
         </div>
       ) : null}
+
+      <MultiAgentControl
+        harnessId={flowNodeHarnessId(node, rosterAgents ?? [])}
+        checked={(agentPayload.overrides?.multi_agent ?? node.ui_meta?.override_patch?.multi_agent) === true}
+        subAgentsOff={(agentPayload.overrides?.sub_agents ?? node.ui_meta?.override_patch?.sub_agents) === false}
+        idBase={`agent-node-multi-agent-${node.id}`}
+        testId={`agent-node-multi-agent-${node.id}`}
+        onCheckedChange={(next): void => {
+          // Off at the bottom: off clears this layer, unless an older patch on the node says on.
+          const fromPatch = node.ui_meta?.override_patch?.multi_agent === true;
+          emitAgentUpdate({
+            overrides: compactOverridePatch({ ...(agentPayload.overrides ?? {}), multi_agent: next ? true : fromPatch ? false : null }),
+          });
+        }}
+      />
 
       <div className="space-y-1">
         <label htmlFor={`harness-globs-${node.id}`} className={EDITOR_LABEL_CLASS}>

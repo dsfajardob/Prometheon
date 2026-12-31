@@ -93,14 +93,13 @@ describe('an asset worker looks like one (1440x900 desktop baseline)', () => {
       if (c.badges === null) {
         expect(screen.queryByTestId('agent-node-asset-frame-agent_art'), c.name).toBeNull();
         expect(screen.queryByTestId('agent-node-asset-ways-agent_art'), c.name).toBeNull();
-        expect(outputKind, c.name).toEqual(['Output: Text']);
+        expect(outputKind, c.name).toEqual(['Out: Text']);
       } else {
         const frame = screen.getByTestId('agent-node-asset-frame-agent_art');
         expect(frame.getAttribute('data-agent-kind'), c.name).toBe('asset_worker');
         expect(frame.contains(screen.getByTestId('node-card-agent_art')), c.name).toBe(true);
         expect(badgeTexts('agent-node-asset-ways-agent_art'), c.name).toEqual(c.badges);
-        expect(outputKind, c.name).toEqual(['Output: Asset']);
-        expect(screen.getByTestId('node-card-agent_art').textContent, c.name).toContain('→ Asset');
+        expect(outputKind, c.name).toEqual(['Out: Asset']);
       }
       unmount();
     }

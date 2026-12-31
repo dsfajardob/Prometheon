@@ -6,14 +6,14 @@ import type {
 } from '@prometheon/contracts';
 import {
   Badge,
-  NodeStatusBadge,
   QuotaStatusBadge,
   StatusIndicator,
-  TokenChip,
+  formatNumber,
   part,
   joinClassNames,
+  useI18n,
 } from '@prometheon/ui';
-import type { StatusShape, UiQuotaKind } from '@prometheon/ui';
+import type { MessageKey, StatusShape, UiQuotaKind } from '@prometheon/ui';
 import {
   extractQuotaUiProps,
   formatBreakReason,
@@ -155,6 +155,20 @@ function formatCompactTokens(runtime: NodeRuntimeState | undefined): string | nu
   return totalTokens > 0 ? String(totalTokens) : null;
 }
 
+/** The run status in one word, as the status badge says it. */
+function statusWordKey(status: NodeRunStatus): MessageKey {
+  switch (status) {
+    case 'Pending': return 'status.pending';
+    case 'Running': return 'status.running';
+    case 'Succeeded': return 'status.succeeded';
+    case 'Failed': return 'status.failed';
+    case 'RolledBack': return 'status.rolledBack';
+    case 'Skipped': return 'status.skipped';
+    case 'Cancelled': return 'status.cancelled';
+    default: return status satisfies never;
+  }
+}
+
 export function resolveNodeCardBoxClasses(
   widthClass: string | undefined,
   minHeightClass: string | undefined,
@@ -230,7 +244,7 @@ export function NodeCardHeaderContent(props: {
             Disabled
           </Badge>
         ) : null}
-        {frame.zoomTier !== 'far' && compactTokensLabel !== null ? (
+        {frame.zoomTier === 'middle' && compactTokensLabel !== null ? (
           <span className="font-mono text-2xs leading-none tabular-nums text-muted-foreground">
             {compactTokensLabel}
           </span>
@@ -245,11 +259,64 @@ export function NodeCardHeaderContent(props: {
   );
 }
 
+/** The run at near zoom, in plain words on one line: its status, round and tokens; a limit or a stop as its pill. */
+function RunRow(props: {
+  readonly frame: NodeCardFrameProps;
+  readonly runtime: NodeRuntimeState;
+  readonly quotaUi: ReturnType<typeof extractQuotaUiProps> | undefined;
+  readonly locale: ReturnType<typeof useI18n>['locale'];
+  readonly t: ReturnType<typeof useI18n>['t'];
+}): ReactElement {
+  const { frame, runtime, quotaUi, locale, t } = props;
+  const id = frame.nodeId;
+  const input = Math.max(0, runtime.tokenUsage.input_tokens), output = Math.max(0, runtime.tokenUsage.output_tokens);
+  const tokens = input + output;
+  const words = [
+    <span key="status" data-testid={`node-status-${id}`}>{t(statusWordKey(runtime.status))}</span>,
+    <span key="iteration" data-testid={`node-iteration-${id}`}>
+      {frame.maxIterations !== undefined
+        ? t('nodes.run.iterOf', { n: runtime.iteration, max: frame.maxIterations })
+        : t('nodes.run.iter', { n: runtime.iteration })}
+    </span>,
+    ...(tokens > 0 ? [
+      <span
+        key="tokens" data-testid={`node-tokens-${id}`} className="font-mono"
+        title={t('ui.tokens.breakdown', { input: formatNumber(input, locale), output: formatNumber(output, locale), total: formatNumber(tokens, locale) })}
+      >
+        {t('ui.tokens.total', { count: formatNumber(tokens, locale) })}
+      </span>,
+    ] : []),
+  ];
+  return (
+    <div data-testid={`node-telemetry-${id}`} className="flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5 text-2xs leading-4 tabular-nums text-muted-foreground">
+      {words.map((word, index) => (
+        <span key={word.key ?? index} className="inline-flex items-center gap-1">
+          {index > 0 ? <span aria-hidden="true">·</span> : null}
+          {word}
+        </span>
+      ))}
+      {quotaUi !== undefined && quotaUi.kind !== 'Healthy' ? (
+        <QuotaStatusBadge
+          kind={quotaUi.kind}
+          testId={`node-quota-${id}`}
+          {...(quotaUi.detail !== undefined ? { detail: quotaUi.detail } : {})}
+        />
+      ) : null}
+      {runtime.breakReason !== null ? (
+        <Badge tone={getBreakReasonTone(runtime.breakReason)} testId={`node-break-reason-${id}`}>
+          {formatBreakReason(runtime.breakReason)}
+        </Badge>
+      ) : null}
+    </div>
+  );
+}
+
 export function NodeCardBodyContent(props: {
   readonly frame: NodeCardFrameProps;
   readonly quotaUi: ReturnType<typeof extractQuotaUiProps> | undefined;
 }): ReactElement | null {
   const { frame, quotaUi } = props;
+  const { locale, t } = useI18n();
   if (frame.zoomTier === 'far') {
     return null;
   }
@@ -281,32 +348,7 @@ export function NodeCardBodyContent(props: {
               {trimmedError}
             </p>
           ) : null}
-          <div data-testid={`node-telemetry-${frame.nodeId}`} className="sr-only">
-            <NodeStatusBadge status={frame.runtime.status} testId={`node-status-${frame.nodeId}`} />
-            <span data-testid={`node-iteration-${frame.nodeId}`}>
-              {frame.maxIterations !== undefined
-                ? `iter ${String(frame.runtime.iteration)} / ${String(frame.maxIterations)}`
-                : `iter ${String(frame.runtime.iteration)}`}
-            </span>
-            <TokenChip
-              inputTokens={frame.runtime.tokenUsage.input_tokens}
-              outputTokens={frame.runtime.tokenUsage.output_tokens}
-              compact
-              testId={`node-tokens-${frame.nodeId}`}
-            />
-            {quotaUi !== undefined && quotaUi.kind !== 'Healthy' ? (
-              <QuotaStatusBadge
-                kind={quotaUi.kind}
-                testId={`node-quota-${frame.nodeId}`}
-                {...(quotaUi.detail !== undefined ? { detail: quotaUi.detail } : {})}
-              />
-            ) : null}
-            {frame.runtime.breakReason !== null ? (
-              <Badge tone={getBreakReasonTone(frame.runtime.breakReason)} testId={`node-break-reason-${frame.nodeId}`}>
-                {formatBreakReason(frame.runtime.breakReason)}
-              </Badge>
-            ) : null}
-          </div>
+          <RunRow frame={frame} runtime={frame.runtime} quotaUi={quotaUi} locale={locale} t={t} />
         </>
       ) : null}
       {frame.footerSlot !== undefined ? (

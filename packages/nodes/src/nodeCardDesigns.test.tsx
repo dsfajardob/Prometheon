@@ -317,7 +317,7 @@ describe('NodeCardShell slot-driven designs (GRAPH-04 / ALTS-03)', () => {
     const agCard = screen.getByTestId('node-card-ag-ban');
     expect(agCard.getAttribute('data-variant')).toBe('banner');
     expect(agCard.className).toContain('border-primary');
-    expect(agCard.textContent).toContain('1.5k');
+    expect(agCard.textContent).toContain('1,500 tok');
     expect(screen.getByTestId('agent-node-output-kind')).toBeTruthy();
     expect(screen.getByTestId('can-talk-chip')).toBeTruthy();
     expect(screen.getByTestId('node-status-dot-ag-ban')).toBeTruthy();
