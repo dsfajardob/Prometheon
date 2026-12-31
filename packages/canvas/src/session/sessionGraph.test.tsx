@@ -1418,7 +1418,7 @@ describe('live consult animation, counters, and invocation drill-down (INSPECT-0
     );
     const row = await screen.findByTestId('turn-invocation-row-inv_arch_1');
     expect(row.textContent).toContain('Architect');
-    expect(row.textContent).toContain('Iteration 1');
+    expect(row.textContent).toContain('Round 1');
     fireEvent.click(row);
     await waitFor(() => { expect(screen.getByTestId('invocation-inspector-drawer').textContent).toContain('Output from Architect'); });
     expect(TOKEN_VIOLATION.test(document.body.innerHTML)).toBe(false);

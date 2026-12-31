@@ -405,7 +405,7 @@ describe('@prometheon/inspectors (1440x900 desktop baseline)', () => {
       'Rolled Back',
     );
     expect(screen.getByTestId('inspector-iteration').textContent).toContain(
-      'Iteration 3',
+      'Round 3',
     );
     expect(screen.getByTestId('inspector-token-chip').textContent).toContain(
       '2,400 in',
