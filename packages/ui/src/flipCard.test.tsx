@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FlipCard } from './FlipCard';
+import { FlipCard, flipTipSide } from './FlipCard';
 
 // The card that turns over (UIFIX-CARDSB): a controlled primitive, at 1440x900.
 
@@ -129,5 +129,11 @@ describe('FlipCard', () => {
     expect(root.getAttribute('data-turned')).toBe('true');
     expect(root.getAttribute('data-flip-moved')).toBeNull();
     expect(screen.getByText('Back action')).toBeTruthy();
+  });
+
+  it('keeps the turn button\'s tip inside the area that clips the card: below it when the button sits at that area\'s top (#40)', () => {
+    expect(flipTipSide(400, 200)).toBe('top');
+    // A card mostly above a graph canvas's top edge: "Turn back" would sit on the tab bar.
+    expect(flipTipSide(210, 200)).toBe('bottom');
   });
 });
