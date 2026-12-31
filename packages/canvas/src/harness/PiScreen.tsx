@@ -15,12 +15,12 @@ import {
   Button,
   Card,
   CardContent,
-  part,
   useI18n,
 } from '@prometheon/ui';
 import type { BadgeTone, MessageKey } from '@prometheon/ui';
 import { createCommandDisplay, extractDaemonError } from './HarnessScreenShell';
 import type { CommandDisplayOptions } from './HarnessScreenShell';
+import { namesAuthTarget } from './harnessCommands';
 
 export type PiBillingMode = 'plan' | 'billed' | 'unknown';
 
@@ -60,11 +60,6 @@ export function derivePiBillingMode(report: HarnessCommandReport | null | undefi
   return 'unknown';
 }
 
-/** `pi auth check` answers only for a named provider or model. */
-function namesAuthTarget(args: readonly string[]): boolean {
-  return args.some((arg) => ['--provider', '--model'].some((flag) => arg === flag || arg.startsWith(`${flag}=`)));
-}
-
 function createPiBillingCommandDisplay(options: CommandDisplayOptions): ComponentType<HarnessCommandDisplayProps> {
   const BaseDisplay = createCommandDisplay(options);
   return function PiBillingCommandDisplay(props: HarnessCommandDisplayProps): ReactElement {
@@ -96,9 +91,6 @@ export function PiScreen(props: HarnessScreenProps): ReactElement {
   const billingMode = derivePiBillingMode(latestReport);
   const loginArgs = descriptor.commands.find((cmd) => cmd.command === '/login')?.args ?? null;
   const canRunLogin = detection.installed && loginArgs !== null && namesAuthTarget(loginArgs);
-  const interactiveCommands = descriptor.commands.filter(
-    (cmd) => cmd.args === undefined || cmd.args === null,
-  );
   const missingWebTools = descriptor.capabilities.web_tools !== true;
   const missingPermissionRules = descriptor.capabilities.permission_rules !== true;
 
@@ -174,17 +166,6 @@ export function PiScreen(props: HarnessScreenProps): ReactElement {
           ) : null}
         </div>
       ) : null}
-
-      {interactiveCommands.length > 0 ? (
-        <div {...part('well')} data-testid="pi-interactive-commands" className="flex flex-wrap items-center gap-2 rounded-lg border border-border bg-muted/40 px-3.5 py-2.5 text-xs">
-          <span className="font-medium text-foreground">{t('piScreen.commands')}</span>
-          {interactiveCommands.map((cmd) => (
-            <Badge key={cmd.command} variant="outline" className="font-mono">
-              {cmd.command}
-            </Badge>
-          ))}
-        </div>
-      ) : null}
     </section>
   );
 }
@@ -194,16 +175,6 @@ export const PI_COMMAND_DISPLAYS: HarnessScreenModule['commandDisplays'] = {
     testId: 'pi-login-display',
     badgeLabel: 'harnessBadge.authBilling',
     preferredKinds: ['facts', 'text'],
-  }),
-  '/status': createPiBillingCommandDisplay({
-    testId: 'pi-status-display',
-    badgeLabel: 'harnessBadge.piStatus',
-    preferredKinds: ['facts', 'text'],
-  }),
-  '/usage': createPiBillingCommandDisplay({
-    testId: 'pi-usage-display',
-    badgeLabel: 'harnessBadge.usageTokens',
-    preferredKinds: ['facts', 'table', 'text'],
   }),
   '/model': createCommandDisplay({
     testId: 'pi-model-display',
