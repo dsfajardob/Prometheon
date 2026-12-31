@@ -364,7 +364,7 @@ function TurnAgentRow(props: {
           <span className="font-medium text-foreground">
             {exec.agent_name}
           </span>
-          <span className="font-mono text-2xs text-muted-foreground">
+          <span className="whitespace-nowrap font-mono text-2xs text-muted-foreground">
             {exec.model_label}
           </span>
           {exec.note !== null && exec.note !== undefined ? (

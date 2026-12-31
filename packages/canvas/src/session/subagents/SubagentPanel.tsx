@@ -88,8 +88,8 @@ export function SubagentPanel(props: SubagentPanelProps): ReactElement {
   return (
     <section data-testid={testId} aria-label={t('subagents.of', { name: agentName })} className={cn('min-w-0 space-y-2', className)}>
       {heading ? (
-        <div className="flex min-w-0 items-baseline justify-between gap-3">
-          <h3 className="truncate text-xs font-medium text-foreground">{t('subagents.of', { name: agentName })}</h3>
+        <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
+          <h3 className="max-w-full truncate text-xs font-medium text-foreground">{t('subagents.of', { name: agentName })}</h3>
           {counts !== null ? (
             <span data-testid={`${testId}-counts`} className="shrink-0 text-2xs tabular-nums text-muted-foreground">
               {subagentCountParts(locale, counts).map((piece, i) => (

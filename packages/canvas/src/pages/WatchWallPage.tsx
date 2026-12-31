@@ -142,7 +142,7 @@ function WallTile(props: {
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
         <span aria-hidden="true" data-testid={`wall-dot-${id}`} className={`size-2 shrink-0 rounded-full ${stateDot(agent.state)}`} />
         <span className="truncate">{agent.state == null ? t('watch.working') : formatLiveStateLabel(agent.state)}</span>
-        {counts !== null ? <SubagentBadge counts={counts} name={agent.agent_name} testId={`wall-subagents-${id}`} className="shrink-0" /> : null}
+        {counts !== null ? <SubagentBadge counts={counts} name={agent.agent_name} testId={`wall-subagents-${id}`} bare className="shrink-0" /> : null}
         <span className="ml-auto tabular-nums">{formatLiveElapsed(elapsed)}</span>
       </div>
       {card !== null ? <div className="truncate text-xs">{card}</div> : null}

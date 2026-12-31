@@ -13,6 +13,8 @@ export interface SubagentBadgeProps {
   readonly expanded?: boolean | undefined;
   /** `xs`: on a graph node, where the text is smaller; `sm` elsewhere. */
   readonly size?: 'xs' | 'sm' | undefined;
+  /** Plain text with its dot, no pill: a count among other facts of a line (a Watch wall tile). */
+  readonly bare?: boolean | undefined;
   readonly className?: string | undefined;
 }
 
@@ -24,7 +26,7 @@ const PART_TONE = { running: 'info', failed: 'danger', done: 'neutral', other: '
  * does not open too.
  */
 export function SubagentBadge(props: SubagentBadgeProps): ReactElement {
-  const { counts, testId, name, onToggle, expanded = false, size = 'sm', className } = props;
+  const { counts, testId, name, onToggle, expanded = false, size = 'sm', bare = false, className } = props;
   const { locale, t } = useI18n();
   const tone = countsTone(counts);
   const parts = subagentCountParts(locale, counts);
@@ -42,6 +44,7 @@ export function SubagentBadge(props: SubagentBadgeProps): ReactElement {
   );
   const pill = `inline-flex min-w-0 max-w-full items-center rounded-pill bg-secondary font-medium text-secondary-foreground ${size === 'xs' ? 'gap-1 px-1.5 py-px text-3xs leading-4' : 'gap-1.5 px-2 py-0.5 text-2xs leading-4'}`;
   if (onToggle === undefined) {
+    if (bare) return <span data-testid={testId} className={cn('inline-flex min-w-0 max-w-full items-center gap-1.5', className)}>{body}</span>;
     return <span {...part('pill', { tone: PART_TONE[tone] })} data-testid={testId} className={cn(pill, className)}>{body}</span>;
   }
   const stop = (event: MouseEvent | KeyboardEvent): void => { event.stopPropagation(); };

@@ -17,21 +17,30 @@ import { useSubagentCounts } from './subagents/useSubagents';
 // closes. A run with no sub-agent known shows nothing.
 
 const FRAME_WIDTH = 380;
-const FRAME_STYLE: CSSProperties = { width: FRAME_WIDTH, top: 8, left: 8 };
+/** The frame's tallest; less where the window has less room on the side it opens to. */
+const FRAME_MAX_HEIGHT = 420;
+const FRAME_STYLE: CSSProperties = { width: FRAME_WIDTH, top: 8, left: 8, maxHeight: FRAME_MAX_HEIGHT };
 /** Room under the badge below which the frame opens above it. */
 const FRAME_ROOM_BELOW = 280;
+/** Space kept between the frame and the badge, and between the frame and the window's edge. */
+const FRAME_GAP = 6, FRAME_EDGE = 8;
 
 // The canvas's own handlers (the agent row, the node) never see what happens in the frame.
 const keepInside = (event: SyntheticEvent): void => { event.stopPropagation(); };
 
-/** Puts the frame under the badge and inside the window; above it when the room below is short. */
+/**
+ * Puts the frame under the badge and inside the window, above it when the room below is short;
+ * it is never taller than the room on that side (it scrolls inside instead).
+ */
 function placeFrame(frame: HTMLElement | null, anchor: HTMLElement | null): void {
   if (frame === null || anchor === null) return;
   const rect = anchor.getBoundingClientRect();
-  const below = window.innerHeight - rect.bottom >= FRAME_ROOM_BELOW;
-  frame.style.left = `${String(Math.max(8, Math.min(rect.left, window.innerWidth - FRAME_WIDTH - 8)))}px`;
-  frame.style.top = below ? `${String(rect.bottom + 6)}px` : '';
-  frame.style.bottom = below ? '' : `${String(window.innerHeight - rect.top + 6)}px`;
+  const roomBelow = window.innerHeight - rect.bottom - FRAME_GAP - FRAME_EDGE, roomAbove = rect.top - FRAME_GAP - FRAME_EDGE;
+  const below = roomBelow + FRAME_GAP + FRAME_EDGE >= FRAME_ROOM_BELOW || roomBelow >= roomAbove;
+  frame.style.left = `${String(Math.max(FRAME_EDGE, Math.min(rect.left, window.innerWidth - FRAME_WIDTH - FRAME_EDGE)))}px`;
+  frame.style.top = below ? `${String(rect.bottom + FRAME_GAP)}px` : '';
+  frame.style.bottom = below ? '' : `${String(window.innerHeight - rect.top + FRAME_GAP)}px`;
+  frame.style.maxHeight = `${String(Math.max(120, Math.min(FRAME_MAX_HEIGHT, below ? roomBelow : roomAbove)))}px`;
 }
 
 interface InsideNodeFrameProps {
@@ -89,7 +98,7 @@ function InsideNodeFrame(props: InsideNodeFrameProps): ReactElement {
       onDoubleClick={keepInside}
       onKeyDown={keepInside}
       onContextMenu={keepInside}
-      className="fixed z-50 max-h-96 overflow-y-auto rounded-xl border border-border bg-popover/90 p-3 text-popover-foreground shadow-pop outline-none backdrop-blur-md"
+      className="fixed z-50 overflow-y-auto rounded-xl border border-border bg-popover/90 p-3 text-popover-foreground shadow-pop outline-none backdrop-blur-md"
     >
       <SubagentPanel sessionId={sessionId} invocationId={invocationId} agentName={nodeLabel} running={running} testId={testId} />
     </div>,
