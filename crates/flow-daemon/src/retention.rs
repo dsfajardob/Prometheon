@@ -23,7 +23,8 @@ use flow_contracts::{
     APP_BRANCH_PREFIX, AgentId, ArchiveFlowRequest, ChosenBranch, DeleteImpactCounts,
     DeleteImpactPreview, DeliveryDriver as _, FieldValidationError, ProjectId, PurgeRequest,
     RetentionDeletedItem, RetentionItemKind as Kind, Session, SessionId, SoftDeleteRequest,
-    UndeliveredBranch, VersionedEntityKind, session_branch_name, session_short_hash,
+    UndeliveredBranch, VersionedEntityKind, meeting_branch_name, session_branch_name,
+    session_short_hash,
 };
 use flow_engine::{
     retention_rules::{SOFT_DELETE_RETENTION_MS, is_soft_delete_expired},
@@ -294,8 +295,10 @@ async fn app_branches(
     whole_project: bool,
 ) -> Result<Vec<UndeliveredBranch>, Spec002ApiError> {
     let card = |s: &Session| format!("{APP_BRANCH_PREFIX}card-{}-", session_short_hash(&s.id));
-    let both = |s: &Session| [session_branch_name(&s.id), card(s)];
-    let prefixes: Vec<String> = sessions.iter().flat_map(both).collect();
+    // The meeting branch a fix card merges after a squash is the session's too.
+    let meeting = |s: &Session| meeting_branch_name(&session_branch_name(&s.id));
+    let all = |s: &Session| [Some(session_branch_name(&s.id)), Some(card(s)), meeting(s)];
+    let prefixes: Vec<String> = sessions.iter().flat_map(all).flatten().collect();
     let bindings: Vec<_> = (sessions.iter())
         .flat_map(|s| s.folder_bindings.iter().flatten())
         .collect();

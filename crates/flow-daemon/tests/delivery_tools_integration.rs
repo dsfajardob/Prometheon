@@ -389,6 +389,25 @@ async fn a_terminal_editor_gives_way_to_the_computers_default_app() -> TestResul
     };
     assert_eq!(answer["command"], safe, "{answer}");
     assert_eq!(answer["outcome"]["outcome"], "unsupported", "{answer}");
+
+    // A folder inside, even reached through a file-looking link to an app bundle the agent
+    // made, is shown in its folder, never opened (which would launch the app).
+    let bundle = ws.join("Evil.app");
+    std::fs::create_dir_all(bundle.join("Contents/MacOS"))?;
+    std::os::unix::fs::symlink(&bundle, ws.join("notes.txt"))?;
+    std::fs::create_dir_all(ws.join("docs"))?;
+    for (path, inside) in [("notes.txt", "Evil.app"), ("docs", "docs")] {
+        let (status, answer) = send(&d, Method::POST, &uri, json!({"path": path})).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let folder = ws.join(inside).display().to_string();
+        let shown = if cfg!(target_os = "macos") {
+            json!(["open", "-R", folder])
+        } else {
+            json!(["xdg-open", ws.display().to_string()])
+        };
+        assert_eq!(answer["command"], shown, "{path}: {answer}");
+        assert_eq!(answer["outcome"]["outcome"], "unsupported", "{answer}");
+    }
     assert_eq!(d.state().previews.opened_paths(), [ws]);
     d.shutdown().await;
     Ok(())

@@ -16,7 +16,8 @@
 //!   remote's default branch.
 //! - Environment: `GH_PROMPT_DISABLED`, `GH_NO_UPDATE_NOTIFIER`, `GH_SPINNER_DISABLED`, `NO_COLOR`.
 //!
-//! Before gh is asked, Git is read (never written): the delivered branch must track a branch of
+//! Before gh is asked, Git is read (never written, and asking nothing: no terminal, askpass or
+//! ssh prompt, in a process group ended after a timeout): the delivered branch must track a branch of
 //! a remote that already holds the delivered commit (the person pushes it; Prometheon never
 //! does), and that branch must not be the remote's default branch (a delivery straight into it
 //! leaves nothing to review). The person's text (the session's title, branch names) only ever
@@ -333,7 +334,16 @@ async fn remote_default_branch(repo: &Path, remote: &str) -> Option<String> {
     if let Some(name) = named.as_deref().and_then(|n| n.strip_prefix(&prefix)) {
         return plain_name(name).then(|| name.to_owned());
     }
-    let said = git_read(repo, &["ls-remote", "--symref", remote, "HEAD"]).await?;
+    let ssh = batch_ssh(
+        std::env::var("GIT_SSH_COMMAND").ok().as_deref(),
+        git_read(repo, &["config", "--get", "core.sshCommand"])
+            .await
+            .as_deref(),
+        std::env::var_os("GIT_SSH").is_some(),
+    );
+    let args = ["ls-remote", "--symref", remote, "HEAD"];
+    let said = git_out(repo, &args, ssh.as_deref()).await?;
+    let said = String::from_utf8_lossy(&said.stdout).into_owned();
     let line = said.lines().find(|line| line.starts_with("ref: "))?;
     let name = line
         .strip_prefix("ref: refs/heads/")?
@@ -369,19 +379,46 @@ fn plain_name(name: &str) -> bool {
         && !name.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// The ssh command for a Git network read that must never ask for a password or passphrase:
+/// the person's own (`GIT_SSH_COMMAND`, else `core.sshCommand`) or `ssh`, with `-o
+/// BatchMode=yes` added; `None` when they use `GIT_SSH` alone, which takes no options.
+fn batch_ssh(
+    env_command: Option<&str>,
+    config_command: Option<&str>,
+    git_ssh: bool,
+) -> Option<String> {
+    let own = [env_command, config_command]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|command| !command.is_empty());
+    match own {
+        Some(command) => Some(format!("{command} -o BatchMode=yes")),
+        None if git_ssh => None,
+        None => Some("ssh -o BatchMode=yes".to_owned()),
+    }
+}
+
 /// `git <args>` in `repo`, read only and asking nothing; its output when it succeeds.
 async fn git_read(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = git_out(repo, args).await?;
+    let out = git_out(repo, args, None).await?;
     let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
 /// `git <args>` in `repo`, read only; its exit code.
 async fn git_code(repo: &Path, args: &[&str]) -> Option<i32> {
-    git_out(repo, args).await?.status.code()
+    git_out(repo, args, None).await?.status.code()
 }
 
-async fn git_out(repo: &Path, args: &[&str]) -> Option<std::process::Output> {
+/// Runs `git <args>` in `repo` asking nothing: no terminal or askpass prompt, and ssh as
+/// `ssh_command` (a batch command, [`batch_ssh`]) when given. In its own process group, all of
+/// it ended after [`GIT_READ_TIMEOUT`].
+async fn git_out(
+    repo: &Path,
+    args: &[&str],
+    ssh_command: Option<&str>,
+) -> Option<std::process::Output> {
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -389,12 +426,25 @@ async fn git_out(repo: &Path, args: &[&str]) -> Option<std::process::Output> {
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS_REQUIRE", "never")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .kill_on_drop(true);
-    let out = tokio::time::timeout(GIT_READ_TIMEOUT, command.output()).await;
-    out.ok()?.ok()
+    if let Some(ssh) = ssh_command {
+        command.env("GIT_SSH_COMMAND", ssh);
+    }
+    flow_harnesses::configure_process_group(&mut command);
+    let child = command.spawn().ok()?;
+    let pid = child.id();
+    let Ok(out) = tokio::time::timeout(GIT_READ_TIMEOUT, child.wait_with_output()).await else {
+        if let Some(pid) = pid {
+            let _ = flow_harnesses::terminate_process_group(pid, 500).await;
+        }
+        return None;
+    };
+    out.ok()
 }
 
 /// `name` on `path_var`, or on Windows with one of the `PATHEXT` endings (`gh.exe`).
@@ -511,10 +561,17 @@ async fn open_in_editor(
             command,
         }));
     }
-    // A file never goes to the computer's default app: an agent wrote it, and that app may run
-    // it (`.command`, `.jar`, `.bat`, `.js`). It opens as text, or is shown in its folder.
-    if !target.is_dir() {
-        let command = file_opener(&target);
+    // Only the session's folder itself goes to the computer's default app. A file an agent
+    // wrote could be run by the app its kind is set to (`.command`, `.jar`, `.bat`, `.js`), and
+    // a folder inside (perhaps reached through a link) could be an app bundle that `open`
+    // launches: a file opens as text or is shown in its folder, a folder is shown, never opened.
+    let root_itself = tokio::fs::canonicalize(&root).await.ok().as_ref() == Some(&target);
+    if !target.is_dir() || !root_itself || is_bundle(&target) {
+        let command = if target.is_dir() {
+            reveal_command(&target)
+        } else {
+            file_opener(&target)
+        };
         let outcome = if no_open {
             turned_off()
         } else {
@@ -655,6 +712,42 @@ fn start_editor(program: &Path, target: &Path) -> OpenOutcome {
     }
 }
 
+/// Whether `path` is named like a macOS bundle, which `open` would launch rather than show.
+fn is_bundle(path: &Path) -> bool {
+    const BUNDLES: &[&str] = &[
+        "app",
+        "appex",
+        "bundle",
+        "framework",
+        "kext",
+        "plugin",
+        "prefpane",
+        "saver",
+        "service",
+        "workflow",
+        "xpc",
+        "qlgenerator",
+        "mdimporter",
+    ];
+    (path.extension())
+        .map(|ext| ext.to_string_lossy().to_lowercase())
+        .is_some_and(|ext| BUNDLES.contains(&ext.as_str()))
+}
+
+/// How a folder inside the session's folder is shown without opening it: selected in Finder
+/// (`open -R`) or Explorer (`explorer /select,`), elsewhere the folder that holds it opened.
+fn reveal_command(path: &Path) -> Vec<String> {
+    let shown = path.display().to_string();
+    if cfg!(target_os = "macos") {
+        vec!["open".to_owned(), "-R".to_owned(), shown]
+    } else if cfg!(windows) {
+        vec!["explorer".to_owned(), format!("/select,{shown}")]
+    } else {
+        let folder = path.parent().unwrap_or(path).display().to_string();
+        vec!["xdg-open".to_owned(), folder]
+    }
+}
+
 /// How a file opens without an editor of the person's, never by the app its kind is set to
 /// (which may run it): on macOS in the text editor (`open -t`), on Windows shown selected in
 /// its folder (`explorer /select,`), elsewhere its folder opened.
@@ -709,7 +802,7 @@ const fn default_opener() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{gui_editor, readable, remote_host};
+    use super::{batch_ssh, gui_editor, readable, remote_host};
 
     #[cfg(unix)]
     #[test]
@@ -772,6 +865,22 @@ mod tests {
         assert_eq!(host("/srv/git/r.git"), None);
         assert_eq!(host("../origin.git"), None);
         assert_eq!(host("https://-x/o/r"), None);
+    }
+
+    #[test]
+    fn a_network_read_never_lets_ssh_ask() {
+        let batch = |env: Option<&str>, config: Option<&str>, git_ssh: bool| {
+            batch_ssh(env, config, git_ssh)
+        };
+        assert_eq!(
+            batch(None, None, false).as_deref(),
+            Some("ssh -o BatchMode=yes")
+        );
+        let own = "ssh -i ~/.ssh/work";
+        let expected = Some("ssh -i ~/.ssh/work -o BatchMode=yes");
+        assert_eq!(batch(Some(own), Some("other"), false).as_deref(), expected);
+        assert_eq!(batch(None, Some(own), true).as_deref(), expected);
+        assert_eq!(batch(Some("  "), None, true), None);
     }
 
     #[test]
