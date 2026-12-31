@@ -225,9 +225,9 @@ function NoteLine(props: { readonly line: TalkLine & { readonly type: 'note' }; 
       className="mt-3 flex gap-2.5 first:mt-0"
     >
       <span className="w-5 shrink-0" />
-      <p {...part('chat-bubble', { kind: 'system' })} className={cn('flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs', failed ? 'text-status-error' : 'text-muted-foreground')}>
-        <span className="min-w-0 break-words">{noteText(line.note, t)}</span>
-        {about === null ? null : <span className="tabular-nums text-muted-foreground">{about}</span>}
+      <p {...part('chat-bubble', { kind: 'system' })} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
+        <span className={cn('min-w-0 break-words', failed ? 'text-status-error' : '')}>{noteText(line.note, t)}</span>
+        {about === null ? null : <span className="tabular-nums">{about}</span>}
         {limit === null ? null : (
           <>
             <ConversationCounter conversation={limit} testId={`conversation-counter-${limit.id}`} />

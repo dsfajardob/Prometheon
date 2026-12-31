@@ -29,7 +29,6 @@ export function useClosingWords(runIds: readonly string[], load?: LoadClosingWor
   useEffect(() => {
     const todo = key.length === 0 ? [] : key.split('\n').filter((id) => !asked.current.has(id));
     if (todo.length === 0) return;
-    for (const id of todo) asked.current.add(id);
     const put = (entries: readonly (readonly [string, string | null])[]): void => {
       if (!mounted.current) return;
       setWords((prev) => {
@@ -38,10 +37,12 @@ export function useClosingWords(runIds: readonly string[], load?: LoadClosingWor
         return next;
       });
     };
+    // No client yet: nothing to read, so each run says it ended; a client that comes reads them.
     if (read === undefined) {
       put(todo.map((id) => [id, null] as const));
       return;
     }
+    for (const id of todo) asked.current.add(id);
     queue.current.push(...todo);
     const pump = (): void => {
       while (active.current < AT_ONCE) {
