@@ -1598,11 +1598,13 @@ function parseFolderDeliveryStatus(value: unknown, field: string = 'FolderDelive
   const rec = expectRecord(value, field);
   const waiting = rec['waiting'];
   const changes = rec['undelivered_change_sets'];
+  const brought = rec['delivered_change_sets'];
   return {
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
     delivered: expectStringArray(rec['delivered'], `${field}.delivered`),
     undelivered: expectStringArray(rec['undelivered'], `${field}.undelivered`),
     ...(changes !== undefined && changes !== null ? { undelivered_change_sets: expectStringArray(changes, `${field}.undelivered_change_sets`) } : {}),
+    ...(brought !== undefined && brought !== null ? { delivered_change_sets: expectStringArray(brought, `${field}.delivered_change_sets`) } : {}),
     ...(waiting !== undefined && waiting !== null ? { waiting: parseDeliveryWaitInfo(waiting, `${field}.waiting`) } : {}),
     unverified_by_integration: expectBoolean(rec['unverified_by_integration'], `${field}.unverified_by_integration`),
   };

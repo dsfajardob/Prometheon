@@ -675,6 +675,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
 
   const delivery = useSessionStore((s) => s.deliveries[session.id]);
   const deliveredCount = (delivery?.folders ?? []).reduce((n, f) => n + f.delivered.length, 0);
+  // The work of a step without a card is delivered as a change set.
+  const deliveredChanges = (delivery?.folders ?? []).reduce((n, f) => n + (f.delivered_change_sets?.length ?? 0), 0);
   const handleDeliverNow = (): void => {
     setDeliveryNotice(null);
     // The outcome shows here, where the person clicked, as well as on the status bar.
@@ -809,7 +811,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const deliveryStateLabel =
     deliveredCount > 0
       ? t(deliveredCount === 1 ? 'session.delivered.one' : 'session.delivered.other', { count: deliveredCount })
-      : t('session.notDelivered');
+      : deliveredChanges > 0
+        ? t(deliveredChanges === 1 ? 'session.deliveredSteps.one' : 'session.deliveredSteps.other', { count: deliveredChanges })
+        : t('session.notDelivered');
   const projectFolders = effectiveProjects.find((p) => p.id === session.project_id)?.linked_folders ?? [];
   // No bindings, or an empty list, means every folder of the project.
   const boundFolderIds = new Set((session.folder_bindings ?? []).map((b) => b.folder_id));
@@ -1017,7 +1021,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold tracking-tight text-foreground tabular-nums">
-                    {deliveredCount > 0 ? deliveryStateLabel : t('session.nothingDelivered')}
+                    {deliveredCount + deliveredChanges > 0 ? deliveryStateLabel : t('session.nothingDelivered')}
                   </span>
                   <Button
                     variant="secondary"

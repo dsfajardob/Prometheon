@@ -18,7 +18,7 @@ use flow_contracts::{
 use flow_contracts::{ChangeSetId, ChangeSetRecord};
 use flow_engine::session_engine::{
     cards::Mover,
-    change_sets::{delivered_change_sets, review_holding_delivery},
+    change_sets::{delivered_change_sets as engine_delivered_change_sets, review_holding_delivery},
     decide::decide,
     delivery::{
         BringTargetStep, DeliveryCard, DeliveryDecision, DeliveryTrigger, DeliveryView, Reopen,
@@ -1400,9 +1400,28 @@ pub(crate) fn undelivered_change_sets(
     records: &[DeliveryRecord],
     folder_id: &str,
 ) -> Vec<ChangeSetId> {
-    let brought = delivered_change_sets(records, folder_id);
+    let brought = engine_delivered_change_sets(records, folder_id);
     (changes.iter())
         .filter(|c| c.folder_id == folder_id && !brought.contains_key(&c.id))
+        .map(|c| c.id.clone())
+        .collect()
+}
+
+/// The folder's change sets that a delivery not taken back brought into its target, oldest
+/// first.
+pub(crate) fn delivered_change_sets(
+    changes: &[ChangeSetRecord],
+    records: &[DeliveryRecord],
+    folder_id: &str,
+) -> Vec<ChangeSetId> {
+    let brought = engine_delivered_change_sets(records, folder_id);
+    (changes.iter())
+        .filter(|c| c.folder_id == folder_id)
+        .filter(|c| {
+            brought
+                .get(&c.id)
+                .is_some_and(|(_, taken_back)| !taken_back)
+        })
         .map(|c| c.id.clone())
         .collect()
 }
