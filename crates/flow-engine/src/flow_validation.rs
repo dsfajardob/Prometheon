@@ -587,14 +587,8 @@ impl V<'_> {
                 .iter()
                 .filter_map(|e| non_empty_str(e.when.as_deref()))
                 .collect();
-            // The words a conversation hands its next turn while nobody agreed are no branch:
-            // a turn they skip ends the conversation (`session_engine::conversation`).
-            let said = crate::session_engine::conversation::SAID_PORT;
-            let leaves = (fwd.iter()).any(|e| {
-                non_empty_str(e.when.as_deref()).is_some()
-                    && !in_loop(e)
-                    && e.target_port.as_str() != said
-            });
+            let leaves =
+                (fwd.iter()).any(|e| non_empty_str(e.when.as_deref()).is_some() && !in_loop(e));
             if leaves
                 && !fwd.iter().any(|e| e.is_default == Some(true))
                 && !is_exhaustive_verdict(&conds)
@@ -752,7 +746,7 @@ impl V<'_> {
                 .filter(|s| !s.is_empty());
             let name = prof_name.unwrap_or_else(|| n.label.trim());
             // A later turn of a step's conversation is its speaker again, not a second agent.
-            let turn_copy = crate::session_engine::conversation::copy_of(&n.id).is_some();
+            let turn_copy = crate::session_engine::conversation::is_turn_copy(self.graph, n);
             if !name.is_empty() && !turn_copy {
                 by_name
                     .entry(name.to_ascii_lowercase())

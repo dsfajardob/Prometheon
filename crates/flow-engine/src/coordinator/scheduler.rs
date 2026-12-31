@@ -937,9 +937,8 @@ impl SchedulerState {
             }
         }
 
-        // A conversation's turn that was handed no words (someone agreed) does not run.
-        let said = PortId::from(crate::session_engine::conversation::SAID_PORT);
-        if inputs.get(&said).is_some_and(FlowValue::is_skip) {
+        // A conversation's turn after an agreement does not run.
+        if crate::session_engine::conversation::ends_before(node_id, &inputs) {
             all_skipped = true;
         }
         let workspace_inputs = if direct_workspaces.is_empty() {

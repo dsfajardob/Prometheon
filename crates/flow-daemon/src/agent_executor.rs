@@ -296,8 +296,10 @@ pub fn plan_nodes(
         else {
             continue;
         };
+        // A conversation's later turn is its speaker again (UIFIX-CONVO).
+        let origin = flow_engine::session_engine::conversation::origin_of(&node.id);
         let merged_ov = match (
-            overrides.get(&node.id),
+            overrides.get(&origin),
             node.ui_meta
                 .as_ref()
                 .and_then(|m| m.override_patch.as_ref()),
@@ -306,7 +308,7 @@ pub fn plan_nodes(
             (Some(ov), None) | (None, Some(ov)) => Some(ov.clone()),
             (None, None) => None,
         };
-        let layers = changes.layers(&node.id, Some(agent_id), merged_ov.as_ref());
+        let layers = changes.layers(&origin, Some(agent_id), merged_ov.as_ref());
         let template = Some(prompt_template.as_str());
         if let Some(plan) = plan_one_node(agent_id, template, &layers, agents, registry) {
             planned.insert(node.id.clone(), plan);
@@ -475,8 +477,9 @@ pub fn talk_lines(
     for node in flow.nodes.iter().filter(|n| planned.contains_key(&n.id)) {
         let step_id = node.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref());
         let step = step_id.and_then(|id| steps.iter().find(|s| &s.id == id));
+        let origin = flow_engine::session_engine::conversation::origin_of(&node.id);
         let usable: Vec<_> = (lines.iter().chain(extra_lines.iter()))
-            .filter_map(|l| resolve_talk_line(l, step, &node.id))
+            .filter_map(|l| resolve_talk_line(l, step, &origin))
             .filter(|l| planned.contains_key(&l.peer) || answer_only_peers.contains_key(&l.peer))
             .collect();
         if !usable.is_empty() {
@@ -1190,9 +1193,11 @@ pub fn apply_session_context_with_media(
         else {
             continue;
         };
+        // What the session keys by node, a conversation's later turn reads as its speaker's.
+        let origin = flow_engine::session_engine::conversation::origin_of(&node.id);
         // The session's layer is the top one: what it sets wins, for the CLI's own sub-agents
         // and for the node's Multi-agent switch ([`apply_multi_agent`] decides from both).
-        if let Some(ov) = ctx.node_overrides.get(&node.id) {
+        if let Some(ov) = ctx.node_overrides.get(&origin) {
             plan.sub_agents = ov.sub_agents.or(plan.sub_agents);
             plan.multi_agent = ov.multi_agent.or(plan.multi_agent);
         }
@@ -1209,11 +1214,11 @@ pub fn apply_session_context_with_media(
         if let Some(n) = bound.nodes.iter().find(|n| n.id == node.id) {
             *prompt_template = with_handed_text_slot(&bound, n, prompt_template, vars);
         }
-        let kind = ctx.node_kinds.get(&node.id).copied();
+        let kind = ctx.node_kinds.get(&origin).copied();
         let contract = node_output_contract(&plan.snapshot.output_contract, kind, output_globs);
         let node_lines = talk.get(&node.id).map_or(&[][..], Vec::as_slice);
         let peers = consultable_peers(node_lines, &names);
-        let pin = pinned.get(&node.id);
+        let pin = pinned.get(&origin);
         let plugin_context: Vec<(&str, &str)> = (pin.iter().flat_map(|p| &p.parts))
             .map(|(source, text)| (source.as_str(), text.as_str()))
             .collect();
@@ -1255,7 +1260,7 @@ pub fn apply_session_context_with_media(
         extra.extend(
             ctx.appetite
                 .clone()
-                .filter(|_| !ctx.no_appetite.contains(&node.id)),
+                .filter(|_| !ctx.no_appetite.contains(&origin)),
         );
         extra.extend(ctx.given.clone());
         extra.extend(ctx.round_report.clone());
@@ -1264,7 +1269,7 @@ pub fn apply_session_context_with_media(
                 Some(rework) => {
                     let asset_gen = rework
                         .asset_generation
-                        .get(&node.id)
+                        .get(&origin)
                         .copied()
                         .unwrap_or(false);
                     enhance_feedback_with_media(note, rework, asset_gen)
@@ -1281,10 +1286,10 @@ pub fn apply_session_context_with_media(
         extra.extend(repair.clone());
         extra.extend(
             answered_questions
-                .get(&node.id)
+                .get(&origin)
                 .and_then(|rows| flow_engine::answers_part(rows)),
         );
-        extra.extend(ctx.handed_in.get(&node.id).and_then(|r| handed_in_part(r)));
+        extra.extend(ctx.handed_in.get(&origin).and_then(|r| handed_in_part(r)));
         let vars = static_vars.get_or_insert_with(BTreeMap::new);
         if let Some(card) = &ctx.card {
             let criteria = card.acceptance_criteria.clone().unwrap_or_default();
@@ -1693,11 +1698,10 @@ impl InvocationBridge {
             .await
             .map_err(ContractError::Other)?;
         // The pictures the person handed in for this node are in its folder before its CLI starts.
-        if let Some(pictures) = self
-            .session
-            .as_ref()
-            .and_then(|s| s.handed_in.get(&req.node_id))
-        {
+        if let Some(pictures) = self.session.as_ref().and_then(|s| {
+            let origin = flow_engine::session_engine::conversation::origin_of(&req.node_id);
+            s.handed_in.get(&origin)
+        }) {
             let put =
                 crate::asset_tools::put_handed_in_pictures(&self.store, &req.workdir, pictures);
             put.await.map_err(ContractError::Other)?;
