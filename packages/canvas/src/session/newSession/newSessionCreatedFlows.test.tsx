@@ -37,6 +37,13 @@ describe('Created flows in the New session dialog (1440x900)', () => {
     ]);
   });
 
+  it('says on the off Start button why it is off', () => {
+    render(<NewSessionModal isOpen projects={[]} agents={[]} flows={[]} onClose={vi.fn()} onCreated={vi.fn()} />);
+    const start = screen.getByTestId('new-session-submit');
+    expect(start.hasAttribute('disabled')).toBe(true);
+    expect(start.getAttribute('title')).toBe('Select a project to start');
+  });
+
   it('reads each listed flow, shows its name at once and leaves out archived and deleted ones', async () => {
     const getFlow = vi.fn(async (id: FlowId): Promise<FlowGraph> => graph(id, `Read ${id}`, false));
     const client = { getFlow };

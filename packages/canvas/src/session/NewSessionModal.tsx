@@ -706,6 +706,21 @@ function NewSessionModalBody(
   const repeatRefused = launchReq !== null && !flowSteps.some((s) => s.step_mode === 'per_card_loop') &&
     repeatProblems(launchRepeat(launchReq, selectedFlow?.ui_meta?.repeat ?? null), false).length > 0;
   const cannotStart = submitting || needsDisclaimer || !hasChosenProject || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0) || repeatRefused || (launchReq !== null && preflightRefusal !== null);
+  // Why Start is off, in the order the checks above run: shown as its title.
+  const startOffReason = ((): string | undefined => {
+    if (submitting) return undefined;
+    if (needsDisclaimer) return tr('newSession.startOff.disclaimer');
+    if (!hasChosenProject) return tr('newSession.selectProject');
+    if (folderScopeError !== null) return folderScopeError;
+    if (briefSourceMode === 'spec' && selectedSpec === undefined) return tr('newSession.chooseSpec');
+    if (launchReq !== null && preflight?.report.can_launch === false) {
+      return preflight.report.checks.find((c) => c.status === 'Fail')?.summary ?? tr('newSession.cannotStart');
+    }
+    if (launchReq !== null && missingIdentity.length > 0) return tr('newSession.gitIdentity');
+    if (repeatRefused) return tr('newSession.moreOptionsNeedChange');
+    if (launchReq !== null && preflightRefusal !== null) return preflightRefusal;
+    return undefined;
+  })();
 
   // A refusal that sits inside More options opens it until it is closed for that refusal, so nothing that stops the start is hidden.
   const refusalInside = [
@@ -1156,7 +1171,7 @@ function NewSessionModalBody(
               <Button variant="ghost" onClick={onClose} disabled={submitting}>
                 {tr('ui.common.cancel')}
               </Button>
-              <Button type="submit" variant="primary" testId="new-session-submit" disabled={cannotStart} autoFocus={arrivedBrief !== null && initialMatchedProject !== undefined}>
+              <Button type="submit" variant="primary" testId="new-session-submit" disabled={cannotStart} title={startOffReason} autoFocus={arrivedBrief !== null && initialMatchedProject !== undefined}>
                 {tr('newSession.start')}
               </Button>
             </div>
