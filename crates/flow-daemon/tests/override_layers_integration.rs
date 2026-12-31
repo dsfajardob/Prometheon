@@ -407,3 +407,228 @@ async fn a_sessions_change_of_cli_runs_that_cli_and_refuses_a_model_it_cannot_ru
     d.shutdown().await;
     Ok(())
 }
+
+/// What one session's work run of node `a` got and kept: the arguments its CLI was started with,
+/// its prompt (its stdin), the parts its record holds (origin, source), and the record's last
+/// main part.
+struct Ran {
+    args: Vec<String>,
+    prompt: String,
+    parts: Vec<(String, Option<String>)>,
+    last_kept: String,
+}
+
+/// Starts `launch` as a session over the fake `claude` in `bin`, waits for node `a`'s invocation
+/// to end, and reads what it got (its call file) and what its record keeps.
+async fn ran(d: &RunningDaemon, launch: Value, bin: &TempDir) -> TestResult<Ran> {
+    for old in std::fs::read_dir(bin.path())?.flatten() {
+        if old.file_name().to_string_lossy().starts_with("call.") {
+            std::fs::remove_file(old.path())?;
+        }
+    }
+    let (status, session) = call(d, Method::POST, "/api/sessions", launch).await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let sid = session["id"].as_str().unwrap_or_default();
+    let uri = format!("/api/sessions/{sid}/invocations");
+    let mut id = None;
+    for _ in 0..300 {
+        let (_, records) = call(d, Method::GET, &uri, Value::Null).await?;
+        let of_a = (records.as_array().into_iter().flatten()).find(|r| r["node_id"] == "a");
+        if let Some(record) = of_a {
+            id = record["id"].as_str().map(str::to_owned);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let id = id.ok_or_else(|| format!("{uri}: node a never ran"))?;
+    let calls: Vec<PathBuf> = (std::fs::read_dir(bin.path())?.flatten())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_none_or(|x| x != "in"))
+        .filter(|p| (p.file_name()).is_some_and(|n| n.to_string_lossy().starts_with("call.")))
+        .collect();
+    assert_eq!(calls.len(), 1, "one work run: {calls:?}");
+    let raw = std::fs::read(&calls[0])?;
+    let prompt = std::fs::read_to_string(format!("{}.in", calls[0].display()))?;
+    let raw = raw.strip_suffix(&[0]).unwrap_or(&raw);
+    let args = (raw.split(|b| *b == 0))
+        .map(|a| String::from_utf8_lossy(a).into_owned())
+        .collect();
+    let uri = format!("/api/invocations/{id}/prompt-parts");
+    let (status, counted) = call(d, Method::GET, &uri, Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{counted}");
+    let parts = (counted["parts"].as_array().into_iter().flatten())
+        .map(|p| {
+            let origin = p["origin"].as_str().unwrap_or_default().to_owned();
+            (origin, p["item"].as_str().map(str::to_owned))
+        })
+        .collect();
+    let (status, detail) = call(
+        d,
+        Method::GET,
+        &format!("/api/invocations/{id}"),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let kept = detail["prompt"]["main_parts"]
+        .as_array()
+        .and_then(|p| p.last());
+    let last_kept = kept.and_then(|p| p["content"].as_str()).unwrap_or_default();
+    Ok(Ran {
+        args,
+        prompt,
+        parts,
+        last_kept: last_kept.to_owned(),
+    })
+}
+
+/// UIFIX-MULTI: a node's Multi-agent switch, from any layer, ends its work run's prompt with the
+/// CLI's own line (Claude Code's here), and its record ends with that line exactly when the CLI
+/// got it. Unset, off, or with the CLI's own sub-agents off, the CLI gets no line, and with the
+/// switch unset or off it gets the same arguments and prompt, byte for byte.
+#[tokio::test]
+async fn a_nodes_multi_agent_switch_ends_its_prompt_with_its_clis_line() -> TestResult {
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let cli = bin.path().join("claude");
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
+    let fixture = std::fs::canonicalize(fixture.join("fake-cli-provider.mjs"))?;
+    // A work run's arguments, NUL-separated, in a file of its own, and its prompt (Claude Code
+    // reads it on stdin) beside it.
+    let script = format!(
+        "#!/bin/sh\nexport FAKE_CLI_NO_DELIVERABLE=1 FAKE_CLI_RESULT_TEXT=Done.\nwork=''\nfor a in \"$@\"; do [ \"$a\" = --print ] && work=1; done\n[ -z \"$work\" ] && exec node '{fixture}' --provider claude \"$@\"\nf=\"$(mktemp '{bin}/call.XXXXXX')\"\nprintf '%s\\000' \"$@\" > \"$f\"\ncat > \"$f.in\"\nexec node '{fixture}' --provider claude \"$@\" < \"$f.in\"\n",
+        bin = bin.path().display(),
+        fixture = fixture.display()
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(FakeCli("ClaudeCode", cli));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+    // The line the CLI page and the switch quote: what GET /api/harnesses serves.
+    let (status, served) = call(&d, Method::GET, "/api/harnesses", Value::Null).await?;
+    assert_eq!(status, StatusCode::OK, "{served}");
+    let claude = (served.as_array().into_iter().flatten())
+        .find(|h| h["descriptor"]["harness_id"] == "ClaudeCode")
+        .ok_or("GET /api/harnesses lists Claude Code")?;
+    let way = &claude["descriptor"]["multi_agent"];
+    assert_eq!(way["quota_heavy"], true, "{way}");
+    let line = (way["prompt_line"].as_str())
+        .ok_or("Claude Code has a Multi-agent way")?
+        .to_owned();
+    let agent = serde_json::from_value(json!({
+        "id": "agt_c", "project_id": null, "name": "agt_c", "role": "worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "claude-sonnet-4-6", "effort": null,
+            "system_prompt": "", "main_prompt": "Go", "tools": {"read": true, "edit": true, "shell": true, "web": false, "library_item_ids": []}},
+        "output_contract": {"kind": "any"}, "budgets": {"timeout_secs": 60, "max_turns": null, "max_consults": null},
+        "created_at_utc_ms": 1, "updated_at_utc_ms": 1,
+    }))?;
+    let registry = d.state().harness_registry.as_ref();
+    let saved = persist_global_agent_profile_file_first(
+        &d.state().db,
+        data.path(),
+        &agent,
+        registry,
+        false,
+        None,
+    );
+    saved.await.map_err(|e| format!("{e:?}"))?;
+    // The same one-step flow twice: its node's own switch unset, and on.
+    for (flow_id, own) in [
+        ("flw_multi", json!(null)),
+        ("flw_multi_on", json!({"multi_agent": true})),
+    ] {
+        let flow: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1, "flow_id": flow_id, "name": flow_id, "description": "", "is_template": false,
+            "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+            "turns": [{"id": "one", "order_index": 1, "title": "one", "description": "", "output_kind": "Text"}],
+            "inputs": [], "loops": [],
+            "agents": [{"node_id": "a", "label": "a", "agent_id": "agt_c", "turn_id": "one", "position": {"x": 1, "y": 0},
+                "overrides": own}],
+            "connections": [{"id": "e_a", "from_node": "start", "from_port": "out", "to_node": "a", "to_port": "prompt",
+                "kind": "Forward", "interaction": "OutputHandoff"}],
+        }))?;
+        let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+        let (status, body) = call(&d, Method::POST, "/api/flows", graph).await?;
+        assert!(status.is_success(), "{status} {body}");
+    }
+    let body = json!({"name": "P", "description": "", "root_path": ws.path()});
+    let project = call(&d, Method::POST, "/api/projects", body).await?.1;
+    let pid = project["id"].as_str().unwrap_or_default();
+    let launch_of = |flow_id: &str, changes: Value| {
+        json!({"project_id": pid, "flow_id": flow_id, "title": "multi", "brief": "Goal",
+            "yolo_enabled": false, "turns": [], "max_rounds": 1,
+            "node_overrides": [{"node_id": "a", "changes": changes}]})
+    };
+    let launch = |changes: Value| launch_of("flw_multi", changes);
+    let the_line = |r: &Ran| {
+        let is_line = |(o, s): &&(String, Option<String>)| {
+            o == "RuntimeFooter" && s.as_deref() == Some("multi-agent")
+        };
+        r.parts.iter().filter(is_line).count()
+    };
+
+    let unset = ran(&d, launch(json!({})), &bin).await?;
+    assert!(
+        !unset.prompt.is_empty() && !unset.prompt.contains(&line),
+        "{}",
+        unset.prompt
+    );
+    assert_eq!(the_line(&unset), 0, "{:?}", unset.parts);
+
+    // The session turns it on: the prompt's last words, and the record's last part; the
+    // arguments do not change.
+    let on = ran(&d, launch(json!({"multi_agent": true})), &bin).await?;
+    assert_eq!(on.args, unset.args);
+    assert_eq!(
+        on.prompt,
+        format!("{}\n\n{line}", unset.prompt),
+        "only the line, at the end"
+    );
+    let last = on.parts.last().map(|(o, s)| (o.as_str(), s.as_deref()));
+    assert_eq!(last, Some(("RuntimeFooter", Some("multi-agent"))));
+    assert_eq!(on.last_kept, line);
+    // The flow node's own switch, as the flow editor writes it.
+    let by_node = ran(&d, launch_of("flw_multi_on", json!({})), &bin).await?;
+    assert_eq!((&by_node.args, &by_node.prompt), (&on.args, &on.prompt));
+    assert_eq!(the_line(&by_node), 1);
+
+    // The project turns it on for every agent: it counts, and the session's off wins over it.
+    let updates = json!({"updates": [{"agent_id": null, "override_patch": {"multi_agent": true},
+        "expected_revision": 0, "replace": false}]});
+    let uri = format!("/api/projects/{pid}/agent-overrides");
+    let (status, body) = call(&d, Method::PUT, &uri, updates).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let by_project = ran(&d, launch(json!({})), &bin).await?;
+    assert!(
+        by_project.prompt.ends_with(&format!("\n\n{line}")),
+        "{}",
+        by_project.prompt
+    );
+    assert_eq!(the_line(&by_project), 1);
+    let off = ran(&d, launch(json!({"multi_agent": false})), &bin).await?;
+    // Byte for byte (the folder is not a Git repository, so no run's own folder is named).
+    assert_eq!(
+        (&off.args, &off.prompt),
+        (&unset.args, &unset.prompt),
+        "off is unset"
+    );
+    assert_eq!(the_line(&off), 0);
+    // The CLI's own sub-agents off: no line, whatever the switch says.
+    let no_subs = ran(
+        &d,
+        launch(json!({"multi_agent": true, "sub_agents": false})),
+        &bin,
+    )
+    .await?;
+    assert!(!no_subs.prompt.contains(&line), "{}", no_subs.prompt);
+    assert_eq!(the_line(&no_subs), 0);
+    d.shutdown().await;
+    Ok(())
+}

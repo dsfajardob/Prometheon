@@ -350,8 +350,11 @@ async fn team_with_card_b(root: &Path, criteria: &str) -> TestResult<(RunningDae
 /// The developer's prompts in the Codex wrapper's log, one per round.
 fn developer_rounds(root: &Path) -> Vec<String> {
     let log = std::fs::read_to_string(root.join("codex.log")).unwrap_or_default();
+    // A consult of the developer opens with its node's own words too (UIFIX-CONSULT): it is
+    // not a round.
     (log.split("=====\n"))
         .filter(|call| call.contains("Implement this card"))
+        .filter(|call| !call.contains("consults you while it works"))
         .map(str::to_owned)
         .collect()
 }

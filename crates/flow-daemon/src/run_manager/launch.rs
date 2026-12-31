@@ -42,10 +42,11 @@ use crate::{
     agent_configs::build_harness_overviews,
     agent_executor::{
         AgentExecutor, InvocationBridge, PlannedNode, ReworkMediaContext, SessionPromptContext,
-        SessionRunContext, apply_art_direction, apply_session_context_with_media,
-        apply_talk_roster, grant_asset_tools, grant_question_asking, grant_step_app_tools,
-        grant_talk_lines, plan_answer_only_peers, plan_nodes, refresh_main_parts,
-        resolve_planned_asset_generation, resolve_planned_vision, set_system_prompts, talk_lines,
+        SessionRunContext, apply_art_direction, apply_multi_agent,
+        apply_session_context_with_media, apply_talk_roster, grant_asset_tools,
+        grant_question_asking, grant_step_app_tools, grant_talk_lines, plan_answer_only_peers,
+        plan_nodes, refresh_main_parts, resolve_planned_asset_generation, resolve_planned_vision,
+        set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     db::{WorkspaceDb, now_unix_ms},
@@ -1599,6 +1600,9 @@ impl RunManager {
         let clis = (wiring.planned.values())
             .map(|p| (p.snapshot.provider.clone(), p.snapshot.agent_id.clone()))
             .collect();
+        // A node's Multi-agent line ends its prompt, so it goes in after every other part.
+        let registry = self.harness_registry.as_ref();
+        apply_multi_agent(&mut bound.flow, &mut wiring.planned, registry);
         // The record's main template is the one each node renders, without the library text in
         // front of it, which its system parts already hold.
         refresh_main_parts(&bound.flow, &wiring.injection.prepends, &mut wiring.planned);

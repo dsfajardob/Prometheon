@@ -843,6 +843,8 @@ async fn start_cards_step(
     let offers_switch =
         (reg.get(&resolved.provider)).is_some_and(|b| b.harness_capabilities().sub_agents);
     let sub_agents = flow_engine::invocation_sub_agents(sub_agents, offers_switch);
+    // Never the node's Multi-agent line: that is for the step's own work runs, and this run is
+    // the coordinator's.
     let snap_err = || format!("{name} cannot run on a CLI, so nothing was started.");
     let mut snapshot = export_agent_config_file(profile, reg).ok_or_else(snap_err)?;
     if let Some(b) = reg.get(&resolved.provider) {

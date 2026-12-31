@@ -202,6 +202,18 @@ impl_cli_harness_backend! {
             true
         }
 
+        /// Asked in words, as Codex's sub-agents page asks ("Spawn one agent per point, wait for
+        /// all of them, and summarize the result for each point."); no flag is passed. The page
+        /// warns that "subagent workflows consume more tokens than comparable single-agent runs".
+        fn multi_agent_way(&self) -> Option<flow_contracts::MultiAgentWay> {
+            Some(flow_contracts::MultiAgentWay {
+                prompt_line: "Split this task into independent points. Spawn one agent per \
+                    point, wait for all of them and combine their results."
+                    .to_owned(),
+                quota_heavy: true,
+            })
+        }
+
         fn parse_sub_agent_line(&self, line: &str, _source: StreamSource) -> Vec<SubAgentStreamEvent> {
             parse_sub_agent_object(line, codex_sub_agent_events)
         }
