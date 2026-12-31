@@ -116,7 +116,7 @@ describe('Card detail drawer (1440x900)', () => {
     expect(screen.queryByTestId('card-detail-invocation-inv_other')).toBeNull();
     // A consultation says so instead of looking like a work run (night 2026-12-30 notes).
     await waitFor(() => { expect(screen.getByTestId('card-detail-invocation-inv_consult').textContent).toContain('Answered Developer\'s question'); });
-    expect(screen.getByTestId('card-detail-invocation-inv_1').textContent).toContain('iteration 1');
+    expect(screen.getByTestId('card-detail-invocation-inv_1').textContent).toContain('round 1');
     fireEvent.click(screen.getByTestId('card-detail-invocation-inv_1'));
     expect(onInspect).toHaveBeenLastCalledWith('inv_1');
     expect(drawer.isConnected).toBe(true);
