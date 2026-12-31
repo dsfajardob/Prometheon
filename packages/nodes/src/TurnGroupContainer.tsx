@@ -1,5 +1,5 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { CSSProperties, ReactElement, ReactNode, RefObject } from 'react';
+import { useRef, useState } from 'react';
+import type { ReactElement, ReactNode } from 'react';
 import type {
   FlowTurnDef,
   ThemePartStatus,
@@ -131,42 +131,6 @@ function getConsultDotClass(index: number): string {
   return CONSULT_DOT_CLASSES[normalizedIndex] ?? 'bg-status-idle';
 }
 
-/**
- * How far a legend header may reach into its frame: half of a 40px display title (the steps'
- * first cards start below it). A taller title rises above the border by what it has more.
- */
-const LEGEND_INSIDE_PX = 24;
-// It caps the `-translate-y-1/2` the header's class sets (a renamed variable falls back to the centred legend).
-const LEGEND_HEADER_STYLE: CSSProperties & { readonly '--tw-translate-y': string } = {
-  '--tw-translate-y': `min(-50%, calc(${String(LEGEND_INSIDE_PX)}px - 100%))`,
-};
-
-/** The header row's height at the app's own type (the add button's 20px); a taller title is the rise. */
-const HEADER_ROW_PX = 20;
-
-/**
- * How much taller than its usual row the step header is (a theme's display-size title, up to
- * 54px): the frame grows up by that much, so the header keeps its place above the step's first
- * card, which the canvas lays out at a fixed offset. `0` while off or before layout.
- */
-function useHeaderRise(header: RefObject<HTMLDivElement | null>, on: boolean): number {
-  const [rise, setRise] = useState(0);
-  useLayoutEffect(() => {
-    const el = header.current;
-    if (!on || el === null) return undefined;
-    const measure = (): void => {
-      const next = Math.max(0, Math.ceil(el.offsetHeight - HEADER_ROW_PX));
-      setRise((prev) => (prev === next ? prev : next));
-    };
-    measure();
-    if (typeof ResizeObserver === 'undefined') return undefined;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return (): void => { observer.disconnect(); };
-  }, [header, on]);
-  return on ? rise : 0;
-}
-
 export function TurnGroupContainer(
   props: TurnGroupContainerProps,
 ): ReactElement {
@@ -193,9 +157,6 @@ export function TurnGroupContainer(
   } = props;
   const { t } = useI18n();
   const isLegend = useThemeSlot('group.header') === 'legend';
-  const headerRef = useRef<HTMLDivElement>(null);
-  // A legend sits on the border and rises above it by itself (LEGEND_HEADER_STYLE).
-  const headerRise = useHeaderRise(headerRef, !isLegend);
 
   const [isEditing, setIsEditing] = useState<boolean>(false);
   const [titleDraft, setTitleDraft] = useState<string>(turn.title);
@@ -319,9 +280,7 @@ export function TurnGroupContainer(
       data-drop-target={isDropTarget === true ? 'true' : 'false'}
       style={{
         width: `${String(width)}px`,
-        height: `${String(height + headerRise)}px`,
-        // Grown up, not down: the node's own box (and what the canvas measures) keeps its size.
-        ...(headerRise > 0 ? { marginTop: `${String(-headerRise)}px` } : {}),
+        height: `${String(height)}px`,
       }}
       className={joinClassNames(
         'pointer-events-none select-none flex flex-col justify-between rounded-2xl border px-3.5 pb-2 backdrop-blur-xs transition-[border-color,box-shadow,background-color]',
@@ -337,7 +296,6 @@ export function TurnGroupContainer(
     >
       {/* Top Step Header — single clean typographic row (or set into top border when group.header is legend) */}
       <div
-        ref={headerRef}
         onClick={(event) => {
           event.stopPropagation();
           if (!isEditing) {
@@ -345,9 +303,6 @@ export function TurnGroupContainer(
           }
         }}
         {...(isLegend ? { 'data-group-header': 'legend' } : {})}
-        // Set on the top border, its middle on the line; a title at a theme's largest display size
-        // grows up out of the frame instead of down into the step's first card.
-        style={isLegend ? LEGEND_HEADER_STYLE : undefined}
         className={joinClassNames(
           'turn-group-drag-handle group/turn pointer-events-auto flex items-center justify-between gap-2',
           isLegend ? 'absolute inset-x-3 top-0 -translate-y-1/2 overflow-hidden' : '',
