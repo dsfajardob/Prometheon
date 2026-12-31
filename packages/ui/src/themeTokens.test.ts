@@ -132,6 +132,7 @@ const steps = (prefix: string, count: number): string[] => Array.from({ length: 
 /** Shared tokens declared in both light and dark blocks of `theme.generated.css`. */
 const SHARED_TOKENS: readonly string[] = [
   'canvas-foreground', 'canvas-muted-foreground', 'avatar-foreground',
+  'status-idle-text', 'status-running-text', 'status-success-text', 'status-warning-text', 'status-error-text', 'status-accent-text',
   'font-sans', 'font-mono', 'font-heading', 'font-display', 'font-note',
   'font-heading-min-px', 'font-note-min-px',
   'text-4xs', 'text-3xs', 'text-2xs', 'text-xs', 'text-mid', 'text-sm', 'text-base', 'text-lg', 'text-xl', 'text-2xl', 'text-3xl',
@@ -268,9 +269,19 @@ describe('run-time tokens & layered stylesheet (TOKENS-01, TOKENS-03)', () => {
 
   it('keeps @theme reference complete, @theme transition defaults wired, and @theme inline color-only', () => {
     const inline = declarations(STYLES_CSS, '@theme inline');
-    expect([...inline.keys()].filter((name) => !name.startsWith('color-'))).toEqual([]);
+    expect([...inline.keys()].filter((name) => !name.startsWith('color-') && !name.startsWith('text-color-'))).toEqual([]);
     expect(inline.get('color-canvas-foreground')).toBe('var(--canvas-foreground)');
     expect(inline.get('color-canvas-muted-foreground')).toBe('var(--canvas-muted-foreground)');
+    // `text-status-*` sets words in the status text color; `text-status-*-glyph` keeps the status
+    // color for drawn marks; `bg-`, `border-` and the rest keep the status color too.
+    for (const status of ['idle', 'running', 'success', 'warning', 'error', 'accent']) {
+      expect(inline.get(`text-color-status-${status}`)).toBe(`var(--status-${status}-text)`);
+      expect(inline.get(`text-color-status-${status}-glyph`)).toBe(`var(--status-${status})`);
+      expect(inline.get(`color-status-${status}`)).toBe(`var(--status-${status})`);
+      expect(root.get(`status-${status}-text`)).toBe(`var(--status-${status})`);
+      expect(dark.get(`status-${status}-text`)).toBe(`var(--status-${status})`);
+    }
+    expect([...inline.keys()].filter((name) => name.startsWith('text-color-') && !name.startsWith('text-color-status-'))).toEqual([]);
 
     const reference = declarations(STYLES_CSS, '@theme reference');
     expect([...reference.keys()].sort()).toEqual([...EXPECTED_REFERENCE_TOKENS].sort());

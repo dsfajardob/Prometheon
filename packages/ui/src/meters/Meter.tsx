@@ -110,7 +110,7 @@ const normalizeNotes = (note: string | readonly string[] | undefined): readonly 
 /** Distinct geometric marker so low and critical zones are told by shape as well as color. */
 function ZoneShapeMarker(props: { readonly critical: boolean }): ReactElement {
   return (
-    <svg aria-hidden="true" data-meter-zone-shape={props.critical ? 'critical' : 'low'} viewBox="0 0 12 12" className={cn('size-3 shrink-0', props.critical ? 'text-status-error' : 'text-status-warning')} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+    <svg aria-hidden="true" data-meter-zone-shape={props.critical ? 'critical' : 'low'} viewBox="0 0 12 12" className={cn('size-3 shrink-0', props.critical ? 'text-status-error-glyph' : 'text-status-warning-glyph')} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
       <polygon points={props.critical ? '4,1 8,1 11,4 11,8 8,11 4,11 1,8 1,4' : '6,1.25 11,10.25 1,10.25'} />
       <line x1="6" y1={props.critical ? '3.5' : '4.75'} x2="6" y2={props.critical ? '6.5' : '7.25'} />
       <circle cx="6" cy={props.critical ? '8.5' : '8.8'} r="0.6" fill="currentColor" stroke="none" />
@@ -259,8 +259,8 @@ export function Meter(props: MeterProps): ReactElement {
           ) : null}
           {effectiveLow > 0 ? (
             <svg aria-hidden="true" data-meter-zone-arc="low" viewBox="0 0 116 116" className="pointer-events-none absolute inset-0 size-full text-muted-foreground/60" fill="none">
-              {lowArcPath !== null ? <path d={lowArcPath} stroke="currentColor" strokeWidth="2" strokeDasharray="2 3" className={inCriticalZone ? 'text-status-error' : inLowZone ? 'text-status-warning' : 'text-muted-foreground/50'} /> : null}
-              <line x1={tickIn.x} y1={tickIn.y} x2={tickOut.x} y2={tickOut.y} stroke="currentColor" strokeWidth="2" strokeLinecap="round" className={inCriticalZone ? 'text-status-error' : 'text-status-warning'} />
+              {lowArcPath !== null ? <path d={lowArcPath} stroke="currentColor" strokeWidth="2" strokeDasharray="2 3" className={inCriticalZone ? 'text-status-error-glyph' : inLowZone ? 'text-status-warning-glyph' : 'text-muted-foreground/50'} /> : null}
+              <line x1={tickIn.x} y1={tickIn.y} x2={tickOut.x} y2={tickOut.y} stroke="currentColor" strokeWidth="2" strokeLinecap="round" className={inCriticalZone ? 'text-status-error-glyph' : 'text-status-warning-glyph'} />
             </svg>
           ) : null}
           <div className="absolute inset-0 flex flex-col items-center justify-center px-3">
