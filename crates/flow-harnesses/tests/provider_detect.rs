@@ -833,3 +833,86 @@ async fn antigravity_executes_against_fake_cli_rejecting_allowed_tools()
     assert_eq!(outcome.exit_code, 0);
     Ok(())
 }
+
+/// FINDINGS #27 (night-20261230): headless agy refused to read the worktree's `.git`, stopped
+/// with an empty answer and still reported `SUCCESS` with `denied_actions`. The run fails with
+/// that reason, and agy is handed a settings file that lets it read its own `.git`.
+#[cfg(unix)]
+#[tokio::test]
+async fn antigravity_run_refused_a_permission_fails_and_may_read_its_own_git()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = TempDir::new()?;
+    let bin_dir = tmp.path().join("bin");
+    let workdir = tmp.path().join("work");
+    let scratch = tmp.path().join("scratch");
+    std::fs::create_dir_all(&bin_dir)?;
+    std::fs::create_dir_all(&workdir)?;
+    let seen = tmp.path().join("seen-settings.json");
+    // A fake agy: keeps the settings file it was given, then answers as 1.6.6 did that night.
+    let agy_bin = bin_dir.join("agy");
+    let script = format!(
+        "#!/usr/bin/env sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --settings=*) cp \"${{arg#--settings=}}\" '{seen}' ;;\n  esac\ndone\n\
+         echo '{{\"event\":\"init\",\"conversation_id\":\"c-27\",\"init\":{{\"permission_mode\":\"request-review\"}}}}'\n\
+         echo 'agy: no output produced — a tool required the \"read_file\" permission that headless mode cannot prompt for, so it was auto-denied.' >&2\n\
+         echo '{{\"event\":\"result\",\"result\":{{\"conversation_id\":\"c-27\",\"status\":\"SUCCESS\",\"response\":\"\",\"num_turns\":1,\"usage\":{{\"input_tokens\":15445,\"output_tokens\":375,\"total_tokens\":15820}},\"denied_actions\":[{{\"action\":\"read_file\",\"display_name\":\"ReadFile\"}}]}}}}'\n",
+        seen = seen.display()
+    );
+    std::fs::write(&agy_bin, script)?;
+    std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755))?;
+
+    let mut invocation =
+        flow_harnesses::preview_invocation(None, None, String::new(), "Build it.".to_owned());
+    invocation.permissions = ToolPermissions {
+        read: true,
+        edit: true,
+        shell: true,
+        web: false,
+        library_item_ids: Vec::new(),
+    };
+    invocation.working_dir.clone_from(&workdir);
+    invocation.scratch_dir.clone_from(&scratch);
+    let mut command_line = AntigravityHarness.build_invocation(&invocation);
+    command_line.program = agy_bin.to_string_lossy().into_owned();
+    let req = HarnessRequest {
+        run_id: RunId::from("run-agy-27"),
+        node_id: NodeId::from("worker"),
+        iteration: 1,
+        harness_id: Some(HarnessId::new("Antigravity")),
+        command_line,
+        output_globs: Vec::new(),
+        workdir: workdir.clone(),
+        scratch_dir: scratch,
+        log_file: tmp.path().join("logs/run.log"),
+        inputs: BTreeMap::new(),
+        tool_access: None,
+    };
+    let (log_tx, _log_rx) = mpsc::channel::<RawLogChunk>(64);
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(10),
+        HeadlessHarnessAdapter::default().execute(req, log_tx, CancellationToken::new()),
+    )
+    .await??;
+    assert_eq!(outcome.exit_code, 1, "{outcome:?}");
+    assert!(
+        outcome
+            .stdout_text
+            .contains("it was not allowed to use read_file"),
+        "{}",
+        outcome.stdout_text
+    );
+    assert_eq!(outcome.token_usage.output_tokens, 375);
+    let log = std::fs::read_to_string(tmp.path().join("logs/run.log"))?;
+    assert!(
+        log.contains("[harness] the CLI reported an error and exited 0: Antigravity stopped"),
+        "{log}"
+    );
+    let settings: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&seen)?)?;
+    let rule = format!("read_file({})", workdir.join(".git").display());
+    assert_eq!(
+        settings,
+        serde_json::json!({"permissions": {"allow": [rule]}})
+    );
+    Ok(())
+}
