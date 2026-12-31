@@ -2297,6 +2297,7 @@
   "graph.noAgents": "No agents",
   "graph.noCardThisRound": "No card this round",
   "graph.noOutputs": "No recorded outputs yet.",
+  "graph.noTalkLines": "No agent in this session may talk with another, so there are no talk lines",
   "graph.noteNotWritten": "The note could not be written as text.",
   "graph.openHandover": "Open the handover",
   "graph.openInTurn": "Open in Turn tab",

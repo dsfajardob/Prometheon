@@ -2668,6 +2668,9 @@ function SessionGraphCanvasInner(props: {
 
   const { t } = useI18n();
   const activeConsultEdgeIds = topology.edges.filter((e) => e.id.startsWith('talk-') && e.animated === true).map((e) => e.id).join(',');
+  // Talk lines to show or hide: a talk edge, or an agent with peers it may ask (its card's "Can talk").
+  const hasTalkLines = topology.edges.some((e) => e.id.startsWith('talk-'))
+    || topology.nodes.some((n) => n.type === 'graph-turn' && Object.keys(n.data.canTalk ?? {}).length > 0);
   const canvasRef = useRef<HTMLDivElement>(null);
   const fittedHeight = useFittedCanvasHeight(canvasRef);
   const nodesInitialized = useNodesInitialized();
@@ -2834,13 +2837,16 @@ function SessionGraphCanvasInner(props: {
                   <option value="duration">{t('graph.heat.duration')}</option>
                 </select>
               </label>
+              {/* With no agent that may talk to another, hiding talk lines would hide nothing: said, not offered. */}
               <button
                 type="button"
                 {...part('button', { variant: 'ghost', size: 'sm', state: { pressed: !showTalkLines } })}
                 data-testid="graph-toggle-talk-lines"
                 aria-pressed={!showTalkLines}
+                disabled={showTalkLines && !hasTalkLines}
+                title={showTalkLines && !hasTalkLines ? t('graph.noTalkLines') : undefined}
                 onClick={onToggleTalkLines}
-                className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-popover-foreground"
               >
                 {t(showTalkLines ? 'flowGraph.toolbar.talkLinesHide' : 'flowGraph.toolbar.talkLinesShow')}
               </button>

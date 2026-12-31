@@ -1882,6 +1882,14 @@ describe('a failed step says its reason once (SWEEP5, 1440x900)', () => {
     // Two agents: the row of the one that failed still says why.
     expect(screen.getByTestId('graph-agent-reason-trn_two-agt_a').textContent).toContain('The CLI exited with status 1.');
   });
+
+  it('says there are no talk lines instead of offering to hide them when no agent may talk', () => {
+    render(<SessionGraphView session={makeSession({ id: 'ses_quiet', turns: [makeTurn({ id: 'trn_q', session_id: 'ses_quiet', order_index: 0, title: 'Write', agents: [makeExec({ agent_id: 'agt_w', agent_name: 'Writer' })] })] })} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />);
+    fireEvent.click(screen.getByTestId('session-graph-view-options'));
+    const toggle = screen.getByTestId('graph-toggle-talk-lines');
+    expect(toggle.hasAttribute('disabled')).toBe(true);
+    expect(toggle.getAttribute('title')).toBe('No agent in this session may talk with another, so there are no talk lines');
+  });
 });
 
 describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-CARDSA, 1440x900)', () => {
