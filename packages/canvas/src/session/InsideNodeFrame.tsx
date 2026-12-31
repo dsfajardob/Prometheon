@@ -27,13 +27,28 @@ const FRAME_GAP = 6, FRAME_EDGE = 8;
 const keepInside = (event: SyntheticEvent): void => { event.stopPropagation(); };
 
 /**
- * Puts the frame under the badge and inside the window, above it when what it holds does not fit
- * below and there is more room above; it is never taller than the room on that side (it scrolls
- * inside instead).
+ * Puts the frame beside the card the badge is on, so it never covers that card: on its right,
+ * else on its left, its top level with the badge and inside the window. Where neither side has
+ * room (or the badge is on no card), under the badge, or above it when what it holds does not fit
+ * below and there is more room above. It is never taller than the room it has (it scrolls inside
+ * instead).
  */
 function placeFrame(frame: HTMLElement | null, anchor: HTMLElement | null): void {
   if (frame === null || anchor === null) return;
   const rect = anchor.getBoundingClientRect();
+  const card = anchor.closest<HTMLElement>('.react-flow__node')?.getBoundingClientRect();
+  const sideLeft = card === undefined ? null
+    : card.right + FRAME_GAP + FRAME_WIDTH + FRAME_EDGE <= window.innerWidth ? card.right + FRAME_GAP
+    : card.left - FRAME_GAP - FRAME_WIDTH >= FRAME_EDGE ? card.left - FRAME_GAP - FRAME_WIDTH : null;
+  if (sideLeft !== null) {
+    const room = window.innerHeight - 2 * FRAME_EDGE;
+    const height = Math.min(FRAME_MAX_HEIGHT, frame.scrollHeight, room);
+    frame.style.left = `${String(sideLeft)}px`;
+    frame.style.top = `${String(Math.max(FRAME_EDGE, Math.min(rect.top, window.innerHeight - FRAME_EDGE - height)))}px`;
+    frame.style.bottom = '';
+    frame.style.maxHeight = `${String(Math.max(120, Math.min(FRAME_MAX_HEIGHT, room)))}px`;
+    return;
+  }
   const roomBelow = window.innerHeight - rect.bottom - FRAME_GAP - FRAME_EDGE, roomAbove = rect.top - FRAME_GAP - FRAME_EDGE;
   const below = roomBelow >= Math.min(FRAME_MAX_HEIGHT, frame.scrollHeight) || roomBelow >= roomAbove;
   frame.style.left = `${String(Math.max(FRAME_EDGE, Math.min(rect.left, window.innerWidth - FRAME_WIDTH - FRAME_EDGE)))}px`;
