@@ -3335,6 +3335,7 @@
   "newSession.spec": "Spec",
   "newSession.start": "Start session",
   "newSession.startFailed": "The session could not start.",
+  "newSession.startOff.disclaimer": "Read and accept the notice above to start",
   "newSession.template": "Template",
   "newSession.templateJson": "Session template JSON",
   "newSession.templatesFailed": "Failed to load session templates.",

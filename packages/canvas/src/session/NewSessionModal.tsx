@@ -518,6 +518,15 @@ function NewSessionModalBody(
   const sessionTitle = title.trim().length > 0 ? title.trim() : autoTitle;
 
   const knownFlowIds = useMemo<ReadonlySet<string>>(() => new Set(resolvedFlows.map((f) => f.id)), [resolvedFlows]);
+  // The person's own flows first, then the templates, as on the Flows page.
+  const flowGroups = useMemo(() => {
+    const created = resolvedFlows.filter((f) => f.ui_meta?.is_template !== true);
+    const shipped = resolvedFlows.filter((f) => f.ui_meta?.is_template === true);
+    return [
+      { key: 'flows.created' as const, flows: created },
+      { key: 'flows.templates' as const, flows: shipped },
+    ].filter((group) => group.flows.length > 0);
+  }, [resolvedFlows]);
   const sizesTheFlow = flowSteps.some((s) => s.output_kind === 'Cards' || s.step_mode === 'per_card_loop');
   const preRun = usePreRunEstimate(estimateClient, sizesTheFlow ? estimateFlowId ?? null : null, chosenProject?.id ?? null);
   const agentNodes = (selectedFlow?.nodes ?? []).filter((n) => 'Agent' in n.kind);
@@ -697,6 +706,21 @@ function NewSessionModalBody(
   const repeatRefused = launchReq !== null && !flowSteps.some((s) => s.step_mode === 'per_card_loop') &&
     repeatProblems(launchRepeat(launchReq, selectedFlow?.ui_meta?.repeat ?? null), false).length > 0;
   const cannotStart = submitting || needsDisclaimer || !hasChosenProject || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0) || repeatRefused || (launchReq !== null && preflightRefusal !== null);
+  // Why Start is off, in the order the checks above run: shown as its title.
+  const startOffReason = ((): string | undefined => {
+    if (submitting) return undefined;
+    if (needsDisclaimer) return tr('newSession.startOff.disclaimer');
+    if (!hasChosenProject) return tr('newSession.selectProject');
+    if (folderScopeError !== null) return folderScopeError;
+    if (briefSourceMode === 'spec' && selectedSpec === undefined) return tr('newSession.chooseSpec');
+    if (launchReq !== null && preflight?.report.can_launch === false) {
+      return preflight.report.checks.find((c) => c.status === 'Fail')?.summary ?? tr('newSession.cannotStart');
+    }
+    if (launchReq !== null && missingIdentity.length > 0) return tr('newSession.gitIdentity');
+    if (repeatRefused) return tr('newSession.moreOptionsNeedChange');
+    if (launchReq !== null && preflightRefusal !== null) return preflightRefusal;
+    return undefined;
+  })();
 
   // A refusal that sits inside More options opens it until it is closed for that refusal, so nothing that stops the start is hidden.
   const refusalInside = [
@@ -756,18 +780,22 @@ function NewSessionModalBody(
     seededLaunchRef.current = '';
   };
 
+  // One close handler for the form's life: a new one each render would put the dialog's Escape
+  // listener after an open menu's, so Escape in the YOLO menu after a switch closed the form too.
+  const closeGuardRef = useRef({ submitting, impactOpen, onClose });
+  useEffect(() => {
+    closeGuardRef.current = { submitting, impactOpen, onClose };
+  }, [submitting, impactOpen, onClose]);
+  const handleOpenChange = useCallback((nextOpen: boolean): void => {
+    const guard = closeGuardRef.current;
+    if (!nextOpen && !guard.submitting && !guard.impactOpen) guard.onClose();
+  }, []);
+
   const footerHarnessIds = sessionHarnessIds(agents, flowLaunch ? agentNodes : [], flowLaunch ? [] : turns.flatMap((t) => t.agentNames));
 
   return (
     <>
-      <Dialog
-        open
-        onOpenChange={(nextOpen): void => {
-          if (!nextOpen && !submitting && !impactOpen) {
-            onClose();
-          }
-        }}
-      >
+      <Dialog open onOpenChange={handleOpenChange}>
         <DialogContent
           testId="new-session-modal"
           showCloseButton={false}
@@ -900,8 +928,12 @@ function NewSessionModalBody(
                   className={`${FIELD_CLASS} mt-1 w-full`}
                 >
                   <option value="">{tr('newSession.turnsFromTemplate')}</option>
-                  {resolvedFlows.map((f) => (
-                    <option key={f.id} value={f.id}>{f.name}</option>
+                  {flowGroups.map((group) => (
+                    <optgroup key={group.key} label={tr(group.key)}>
+                      {group.flows.map((f) => (
+                        <option key={f.id} value={f.id}>{f.name}</option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
                 {flowFromPlugin !== null ? (
@@ -1143,7 +1175,7 @@ function NewSessionModalBody(
               <Button variant="ghost" onClick={onClose} disabled={submitting}>
                 {tr('ui.common.cancel')}
               </Button>
-              <Button type="submit" variant="primary" testId="new-session-submit" disabled={cannotStart} autoFocus={arrivedBrief !== null && initialMatchedProject !== undefined}>
+              <Button type="submit" variant="primary" testId="new-session-submit" disabled={cannotStart} title={startOffReason} autoFocus={arrivedBrief !== null && initialMatchedProject !== undefined}>
                 {tr('newSession.start')}
               </Button>
             </div>

@@ -130,6 +130,8 @@ import { openNextNeedsYou, useAppShortcuts, useOpenKeyboardShortcutsRequest } fr
 import { useThisSessionCommands } from './search/sessionCommands';
 import { daemonAgentAvatarUrls } from './agentAvatarUrls';
 import type { NewSessionModalProps } from './session/NewSessionModal';
+import { useCreatedFlowGraphs } from './session/newSession/useCreatedFlowGraphs';
+import type { CreatedFlowReader } from './session/newSession/useCreatedFlowGraphs';
 import type { SessionWorkspaceProps } from './session/SessionWorkspace';
 import { VersionRecoveryOverlay } from './versions/UndoBanner';
 import type { ConflictState, UndoActionState } from './versions/UndoBanner';
@@ -444,18 +446,27 @@ interface ConnectedNewSessionModalProps
   extends Omit<NewSessionModalProps, 'projects' | 'agents' | 'flows'> {
   readonly flowTemplates: readonly FlowGraph[];
   readonly createdFlows: readonly FlowGraph[];
+  /** The person's own flows the daemon lists (`GET /api/flows`); each graph is read when the form opens. */
+  readonly savedFlows: readonly FlowSummary[];
+  readonly flowClient: CreatedFlowReader;
 }
 
 function OpenNewSessionModal(
   props: Omit<ConnectedNewSessionModalProps, 'isOpen'>,
 ): ReactElement {
-  const { flowTemplates, createdFlows, defaultProjectId, ...modalProps } = props;
+  const { flowTemplates, createdFlows, savedFlows, flowClient, defaultProjectId, ...modalProps } = props;
   const workspaceProjects = useProjectStore((state) => state.projects);
   const rosterAgents = useAgentRosterStore((state) => state.agents);
   const activeFlowGraph = useActiveFlowGraph();
+  const listedFlows = useCreatedFlowGraphs(savedFlows, flowClient);
+  // The flows made in this window win over their listed copies; the open flow wins over both.
+  const ownFlows = useMemo(
+    () => [...createdFlows, ...listedFlows.filter((f) => !createdFlows.some((c) => c.id === f.id))],
+    [createdFlows, listedFlows],
+  );
   const knownFlows = useMemo(
-    () => mergeKnownFlows(flowTemplates, createdFlows, activeFlowGraph),
-    [flowTemplates, createdFlows, activeFlowGraph],
+    () => mergeKnownFlows(flowTemplates, ownFlows, activeFlowGraph),
+    [flowTemplates, ownFlows, activeFlowGraph],
   );
   const projects = useMemo(
     () =>
@@ -2023,6 +2034,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
             defaultProjectId={activeBackendProjectId}
             flowTemplates={flowTemplates}
             createdFlows={createdFlows}
+            savedFlows={savedFlows}
+            flowClient={resolvedApiClient}
             spec002Client={resolvedSpec002Client}
             spec003Client={resolvedSpec003Client}
             identityClient={resolvedIdentityClient}

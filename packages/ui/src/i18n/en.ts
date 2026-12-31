@@ -1126,6 +1126,7 @@ export const en = {
   'newSession.selectProject': 'Select a project to start',
   'newSession.sessionTitle': 'Session title',
   'newSession.start': 'Start session',
+  'newSession.startOff.disclaimer': 'Read and accept the notice above to start',
   'newSession.title': 'New session',
   'session.addTurn': 'Add turn',
   'session.attachmentsNotCopied': 'Stored attachments were not copied to the trigger: {names}',
