@@ -48,6 +48,8 @@ import {
 } from '@prometheon/domain/testing';
 import { BoardView, lastMoveAddsSomething, moveReasonWords } from './BoardView';
 import {
+  GRAPH_CANVAS_MAX_HEIGHT,
+  GRAPH_CANVAS_MIN_HEIGHT,
   GRAPH_COLUMN_SPACING,
   GRAPH_FIT_MAX_ZOOM,
   GRAPH_FIT_MIN_ZOOM,
@@ -59,6 +61,7 @@ import {
   SessionGraphView,
   buildSessionGraphTopology,
   consultsAskedNow,
+  fittedCanvasHeight,
   keepMeasuredSizes,
   withKeptLayout,
 } from './SessionGraphView';
@@ -1943,4 +1946,11 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
     view.unmount();
   });
 
+  it('fits the canvas into the room its scroll area leaves, between its least and largest heights', () => {
+    expect(fittedCanvasHeight(0, 0)).toBeNull();
+    expect(fittedCanvasHeight(607, 48)).toBe(535);
+    // A tall banner above: the Graph keeps a usable height, and the area scrolls to the rest.
+    expect(fittedCanvasHeight(607, 520)).toBe(GRAPH_CANVAS_MIN_HEIGHT);
+    expect(fittedCanvasHeight(1400, 40)).toBe(GRAPH_CANVAS_MAX_HEIGHT);
+  });
 });

@@ -1,5 +1,5 @@
-import { Suspense, lazy, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { CSSProperties, ComponentType, ReactElement } from 'react';
+import { Suspense, lazy, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, ComponentType, ReactElement, RefObject } from 'react';
 import type {
   AgentMessageRecord,
   AgentProfile,
@@ -2287,6 +2287,64 @@ export function buildSessionGraphTopology(params: {
   return { nodes, edges: styledEdges };
 }
 
+/** The Graph's least and largest heights; between them it takes the room its scroll area leaves under what sits above it. */
+export const GRAPH_CANVAS_MIN_HEIGHT = 200;
+export const GRAPH_CANVAS_MAX_HEIGHT = 760;
+/** The Graph view's own bottom padding (`pb-6`): the canvas ends where the area's content does. */
+const GRAPH_CANVAS_BOTTOM_GAP = 24;
+/** A change of room smaller than this keeps the view where the person left it. */
+const GRAPH_REFIT_STEP = 24;
+
+/**
+ * The canvas height for a scroll area `areaHeight` tall whose content puts the canvas `canvasTop`
+ * from its top: the room left under it, kept between the least and largest heights. `null` before
+ * anything is laid out.
+ */
+export function fittedCanvasHeight(areaHeight: number, canvasTop: number): number | null {
+  if (!Number.isFinite(areaHeight) || !Number.isFinite(canvasTop) || areaHeight <= 0) return null;
+  return Math.round(Math.min(GRAPH_CANVAS_MAX_HEIGHT, Math.max(GRAPH_CANVAS_MIN_HEIGHT, areaHeight - canvasTop - GRAPH_CANVAS_BOTTOM_GAP)));
+}
+
+function scrollAreaOf(el: HTMLElement): HTMLElement | null {
+  for (let node = el.parentElement; node !== null; node = node.parentElement) {
+    const overflowY = getComputedStyle(node).overflowY;
+    if (overflowY === 'auto' || overflowY === 'scroll') return node;
+  }
+  return null;
+}
+
+/**
+ * The canvas height that keeps the Graph inside the room its scroll area leaves: a look whose
+ * header art and a failure banner take height above it would otherwise leave the cards below the
+ * fold, where a wheel over the canvas zooms instead of scrolling. Measured again when the area or
+ * what it holds changes size; `null` until measured.
+ */
+function useFittedCanvasHeight(canvas: RefObject<HTMLDivElement | null>): number | null {
+  const [height, setHeight] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const el = canvas.current;
+    if (el === null) return undefined;
+    const area = scrollAreaOf(el);
+    const measure = (): void => {
+      const contentTop = area === null ? -window.scrollY : area.getBoundingClientRect().top - area.scrollTop;
+      const next = fittedCanvasHeight(area === null ? window.innerHeight : area.clientHeight, el.getBoundingClientRect().top - contentTop);
+      setHeight((prev) => (prev === next ? prev : next));
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    if (observer !== null) {
+      observer.observe(area ?? document.documentElement);
+      for (const child of Array.from(area?.children ?? [])) observer.observe(child);
+    }
+    window.addEventListener('resize', measure);
+    return (): void => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [canvas]);
+  return height;
+}
+
 function SessionGraphCanvasInner(props: {
   readonly sessionId: SessionId;
   readonly topology: GraphTopology;
@@ -2480,15 +2538,28 @@ function SessionGraphCanvasInner(props: {
 
   const { t } = useI18n();
   const activeConsultEdgeIds = topology.edges.filter((e) => e.id.startsWith('talk-') && e.animated === true).map((e) => e.id).join(',');
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const fittedHeight = useFittedCanvasHeight(canvasRef);
+  const lastFittedHeight = useRef<number | null>(null);
+  // When the room changes (a banner comes or goes) the cards are fitted again into what is left.
+  useEffect(() => {
+    if (fittedHeight === null) return;
+    const last = lastFittedHeight.current;
+    lastFittedHeight.current = fittedHeight;
+    if (last === null || Math.abs(last - fittedHeight) < GRAPH_REFIT_STEP || typeof reactFlow.fitView !== 'function') return;
+    void reactFlow.fitView(GRAPH_FIT_VIEW_OPTIONS);
+  }, [fittedHeight, reactFlow]);
 
   const canvasBgClass =
     graphSkin.backgroundMeta.pattern === 'transparent' ? 'bg-transparent' : 'bg-canvas';
 
   return (
     <div
+      ref={canvasRef}
       data-testid="session-graph-canvas"
       data-active-consult-edges={activeConsultEdgeIds}
-      className={`relative h-[clamp(480px,60vh,760px)] min-h-[480px] w-full overflow-hidden rounded-lg border border-border ${canvasBgClass}`}
+      style={fittedHeight === null ? undefined : { height: fittedHeight }}
+      className={`relative ${fittedHeight === null ? 'h-[clamp(480px,60vh,760px)] min-h-[480px]' : ''} w-full overflow-hidden rounded-lg border border-border ${canvasBgClass}`}
     >
       <div
         {...part('hud')}
