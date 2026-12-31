@@ -1345,6 +1345,20 @@ impl RunManager {
             project: project_changes,
             session: bound.session.as_ref().map(|c| &c.node_overrides),
         };
+        // A node whose layers give its CLI a model of another CLI does not start.
+        let harnesses = flow_engine::descriptors_by_id(self.harness_registry.as_ref());
+        let refused = flow_engine::models_of_other_clis(
+            &bound.flow,
+            &bound.agents_btree,
+            &harnesses,
+            |nid, aid| changes.layers(nid, Some(aid), bound.node_overrides.get(nid)),
+        );
+        if !refused.is_empty() {
+            return Err(StartRunError::Diagnostics {
+                validation_errors: Vec::new(),
+                fields: refused,
+            });
+        }
         let mut planned = plan_nodes(
             &bound.flow,
             &bound.agents_btree,

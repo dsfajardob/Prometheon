@@ -280,7 +280,8 @@ pub(super) async fn apply_local_model_server(
             continue;
         };
         let layers = changes.layers(&node.id, Some(aid), node_overrides.get(&node.id));
-        let resolved = resolve_agent(profile, &layers);
+        let harnesses = flow_engine::descriptors_by_id(harness_registry);
+        let resolved = resolve_agent(profile, &layers, &harnesses);
         let Some(model_id) = resolved
             .model
             .as_deref()
@@ -672,10 +673,12 @@ fn resolve_node_plugins(
     holds: Vec<(PluginId, PluginHold)>,
     notes: &mut Vec<(NodeId, String)>,
 ) -> ResolvedNodePlugins {
+    let harnesses = flow_engine::descriptors_by_id(ctx.harness_registry);
     let res_agent = |p: &AgentProfile, nid: &NodeId| {
         resolve_agent(
             p,
             &(ctx.scope.changes).layers(nid, Some(&p.id), ctx.node_overrides.get(nid)),
+            &harnesses,
         )
     };
     let installed: Vec<InstalledPluginInput<'_>> = (listed.iter())
@@ -1030,6 +1033,7 @@ fn inject_harness_node(
             Some(&profile.id),
             ctx.node_overrides.get(&node.id),
         ),
+        &flow_engine::descriptors_by_id(ctx.harness_registry),
     );
     // Each other writable Git folder is named by this node's worktree of it.
     let node_project = ctx

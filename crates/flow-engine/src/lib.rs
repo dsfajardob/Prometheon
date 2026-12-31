@@ -112,8 +112,8 @@ pub mod validator;
 pub mod version_diff;
 
 pub use agent_binding::{
-    authored_graph, authored_graph_from_json, bind_agent_nodes, detected_binaries, detected_binary,
-    invocation_sub_agents, resolve_agent,
+    authored_graph, authored_graph_from_json, bind_agent_nodes, descriptors_by_id,
+    detected_binaries, detected_binary, invocation_sub_agents, models_of_other_clis, resolve_agent,
 };
 pub use agent_score::{
     AgentRunSample, MIN_RUNS_FOR_STATS, agent_level_scale_tiers, compute_agent_level,
@@ -247,7 +247,8 @@ pub use output_checks::{
     TextOutputCheck, VerdictOutputCheck, contract_met, output_check_for, verdict_approval,
 };
 pub use overrides::{
-    ProjectAgentChanges, RunAgentChanges, node_agent_layers, resolve_agent_settings,
+    CliChoice, ProjectAgentChanges, RunAgentChanges, model_of_other_cli_reason, node_agent_layers,
+    resolve_agent_settings, resolve_cli_choice,
 };
 pub use plugin_enablement::{
     InstalledPluginInput, PluginLayerInputs, PluginOverrides, invalid_plugin_settings,

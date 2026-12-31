@@ -1,9 +1,11 @@
 //! Pure per-invocation agent resolution with immutable [`AgentDefinitionSnapshot`] capture
 //! (INSPECT-02). Zero I/O.
 
+use std::collections::BTreeMap;
+
 use flow_contracts::{
     AgentCategory, AgentConfigFile, AgentDefinitionSnapshot, AgentId, AgentOverride, AgentProfile,
-    OverrideLayer, ResolvedAgent,
+    HarnessDescriptor, HarnessId, OverrideLayer, ResolvedAgent,
 };
 
 const fn category_role_label(category: AgentCategory) -> Option<&'static str> {
@@ -41,16 +43,17 @@ fn resolved_role(profile: &AgentProfile, base_config: Option<&AgentConfigFile>) 
 /// Resolves scoped [`AgentOverride`] layers over `profile` in canonical [`OverrideLayer`] order
 /// (`Agent -> FlowNode -> ProjectAllAgents -> Project -> Session`) and captures an owned,
 /// immutable [`AgentDefinitionSnapshot`] for per-invocation persistence before any later agent
-/// edit can occur.
+/// edit can occur. The CLI, model and effort are resolved over `harnesses`, as a run does.
 #[must_use]
 pub fn resolve_agent_with_snapshot(
     profile: &AgentProfile,
     layers: &[(OverrideLayer, &AgentOverride)],
     base_config: Option<&AgentConfigFile>,
+    harnesses: &BTreeMap<HarnessId, HarnessDescriptor>,
 ) -> (ResolvedAgent, AgentDefinitionSnapshot) {
     let mut sorted_layers: Vec<(OverrideLayer, &AgentOverride)> = layers.to_vec();
     sorted_layers.sort_by_key(|(layer, _)| *layer);
-    let resolved = crate::agent_binding::resolve_agent(profile, &sorted_layers);
+    let resolved = crate::agent_binding::resolve_agent(profile, &sorted_layers, harnesses);
 
     let role = resolved_role(profile, base_config);
     let model = resolved.model.clone().unwrap_or_default();
@@ -202,6 +205,7 @@ mod tests {
                 (OverrideLayer::Project, &project_ov),
             ],
             Some(&base_config),
+            &BTreeMap::new(),
         );
         let direct = snapshot_from_agent_config(&AgentId::from("agt_override"), &base_config);
         let (snapshot_before, direct_before) = (snapshot.clone(), direct.clone());
@@ -315,7 +319,7 @@ mod tests {
         // Role fallback uses category when profile.role is empty and base_config is None.
         let mut roleless = fixtures()?.0;
         roleless.role.clear();
-        let (_, no_cfg) = resolve_agent_with_snapshot(&roleless, &[], None);
+        let (_, no_cfg) = resolve_agent_with_snapshot(&roleless, &[], None, &BTreeMap::new());
         assert_eq!((no_cfg.role.as_str(), no_cfg.config), ("dev", None));
         Ok(())
     }

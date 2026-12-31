@@ -423,7 +423,10 @@ impl<'a> Planner<'a> {
                 agent_id: Some(agent_id),
                 overrides,
                 ..
-            }) if &agent_id == id => Ok(agent_at_node(&saved, overrides.as_ref())),
+            }) if &agent_id == id => {
+                let harnesses = flow_engine::descriptors_by_id(self.st.harness_registry.as_ref());
+                Ok(agent_at_node(&saved, overrides.as_ref(), &harnesses))
+            }
             Some(_) | None => Err(invalid(
                 at,
                 format!(
