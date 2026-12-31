@@ -146,7 +146,8 @@ async fn a_file_asked_for_and_not_written_is_a_warning_and_the_step_is_done() ->
     let sid = ok(&d, Method::POST, "/api/sessions", launch).await?["id"].clone();
     let uri = format!("/api/sessions/{}", sid.as_str().ok_or("no id")?);
     let mut session = None;
-    for _ in 0..600 {
+    // Three steps of fake CLIs; under a full gate's parallel load a minute was not always enough.
+    for _ in 0..1800 {
         let now: Session = serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
         if !matches!(now.status, SessionStatus::Running | SessionStatus::Pausing) {
             session = Some(now);
