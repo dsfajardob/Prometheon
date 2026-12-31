@@ -661,12 +661,12 @@ mod tests {
                     "model-a",
                     "--effort",
                     "max",
-                    "--prompt=Follow DESIGN.md.\n\n\nGenerate hero banner.",
+                    "--prompt=This folder's Git history is managed by the app: do not run git or open `.git`; just edit the files, and the app records your changes.\n\nFollow DESIGN.md.\n\n\nGenerate hero banner.",
                 ],
                 expected_minimal_args: &[
                     "--output-format",
                     "stream-json",
-                    "--prompt=Generate hero banner.",
+                    "--prompt=This folder's Git history is managed by the app: do not run git or open `.git`; just edit the files, and the app records your changes.\n\nGenerate hero banner.",
                 ],
                 expected_stdin: None,
                 expected_env_keys: &[],
@@ -1081,11 +1081,15 @@ mod tests {
                         .get(idx + 1..)
                         .is_some_and(|tail| tail.iter().any(|arg| arg == &expected_prompt))
                 });
+                // A class may put its own paragraph first (agy's git note): the prompt is then
+                // the flag value's last paragraph.
+                let last_paragraph = format!("\n\n{expected_prompt}");
                 let inline_flag = before_marker.iter().any(|arg| {
                     arg.starts_with("--")
-                        && arg
-                            .split_once('=')
-                            .is_some_and(|(flag, val)| flag.len() > 2 && val == expected_prompt)
+                        && arg.split_once('=').is_some_and(|(flag, val)| {
+                            flag.len() > 2
+                                && (val == expected_prompt || val.ends_with(&last_paragraph))
+                        })
                 });
                 let via_stdin = cmd.stdin.as_deref() == Some(expected_prompt.as_str());
 
