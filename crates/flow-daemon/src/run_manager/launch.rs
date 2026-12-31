@@ -1387,11 +1387,21 @@ impl RunManager {
         grant_step_app_tools(&bound.flow, &mut planned);
         let question_parts = Box::new(match bound.authored_session_flow.take() {
             Some(authored) => {
-                let flow_policy = authored.ui_meta.as_ref().and_then(|m| m.question_policy);
-                let peer_part = flow_engine::question_instructions(
-                    flow_engine::effective_question_policy(flow_policy, None),
-                    false,
-                );
+                let ui = authored.ui_meta.as_ref();
+                let flow_policy = ui.and_then(|m| m.question_policy);
+                // A peer that only answers never asks; where agents of the flow do, it hands
+                // open points on to them instead of settling them (night-20261230 #24).
+                let steps = ui.map_or(&[][..], |m| m.turns.as_slice());
+                let peer_part = if (steps.iter())
+                    .any(|step| flow_engine::step_asks_the_person(&authored, step))
+                {
+                    flow_engine::question_instructions_others_ask()
+                } else {
+                    flow_engine::question_instructions(
+                        flow_engine::effective_question_policy(flow_policy, None),
+                        false,
+                    )
+                };
                 for peer in answer_only_peers.values_mut() {
                     peer.prompt.system_parts.push(peer_part.clone());
                     if peer.snapshot.system_prompt.trim().is_empty() {

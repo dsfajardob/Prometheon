@@ -291,7 +291,8 @@ pub use prompt_composer::{
 pub use question_rules::{
     AcceptedAsking, NO_PROSE_QUESTIONS_RULE, QuestionInputError, answers_part,
     effective_question_policy, is_ask_user_enabled, question_cap, question_dedup_key,
-    question_instructions, validate_and_dedup_questions, validate_question_answer,
+    question_instructions, question_instructions_others_ask, step_asks_the_person,
+    validate_and_dedup_questions, validate_question_answer,
 };
 pub use replay_keys::{
     HANDOFF_INLINE_MAX_CHARS, HandoffPayload, RecordedOutput, handoff_hash, lookup_reusable_output,
