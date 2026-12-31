@@ -193,8 +193,8 @@ export function TurnGroupContainer(
       // Layout boxes, not screen ones, so the canvas zoom does not count. The legend sits
       // centred on the top border, so only its lower half reaches into the frame.
       const top = header.offsetParent === frame ? header.offsetTop : header.offsetTop - frame.offsetTop;
-      const height = header.offsetHeight;
-      setRise(stepFrameRise(top + (isLegend ? height / 2 : height), bodyTop));
+      const tall = header.offsetHeight;
+      setRise(stepFrameRise(top + (isLegend ? tall / 2 : tall), bodyTop));
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
