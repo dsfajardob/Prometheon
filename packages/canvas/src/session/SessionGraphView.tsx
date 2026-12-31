@@ -38,7 +38,7 @@ import type { LiveTalk, SettledTalk, TalkPeer } from './talk/TalkingLine';
 import { AgentRowFacts, formatAgentRowIds } from './graph/AgentRowFacts';
 import { agentRowFactsOf, canTalkNamesOf, multiAgentSentenceOf, stepOutputLabelOf, triesOf } from './graph/agentSnapshot';
 import type { AgentRowFactsData, MultiAgentSentence } from './graph/agentSnapshot';
-import { StepCardBack, stepCardBackFromTurn } from './graph/StepCardBack';
+import { STEP_CARD_MIN_HEIGHT, StepCardBack, stepCardBackFromTurn } from './graph/StepCardBack';
 import type { StepBackTalkLine } from './graph/StepCardBack';
 import { agentRunTotalsOf } from './graph/agentRunTotals';
 import type { AgentRunTotals } from './graph/agentRunTotals';
@@ -1116,9 +1116,11 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           className="!h-2 !w-2 !border-status-accent/60 !bg-status-accent/40"
         />
         {/* The whole card turns over on its button; the handles stay outside both faces, and the
-            back takes the front's height, so nothing on the canvas moves. */}
+            back takes the front's height (at least the least step card height, so a one-agent
+            step's back has room), so nothing on the canvas moves. */}
         <FlipCard
           turned={turnedCards?.ids.has(turn.id) === true}
+          minHeight={STEP_CARD_MIN_HEIGHT}
           onTurnedChange={(next) => { turnedCards?.setTurned(turn.id, next); }}
           label={turn.title}
           faceClassName={`prometheon-node-card rounded-xl border p-3 text-card-foreground ${getTurnHeatBorder(turn, heatMode, heatRatio, highlighted)}`}

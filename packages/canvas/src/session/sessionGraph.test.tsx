@@ -47,6 +47,7 @@ import {
   makeTurn,
 } from '@prometheon/domain/testing';
 import { BoardView, lastMoveAddsSomething, moveReasonWords } from './BoardView';
+import { STEP_CARD_MIN_HEIGHT } from './graph/StepCardBack';
 import {
   GRAPH_CANVAS_MAX_HEIGHT,
   GRAPH_CANVAS_MIN_HEIGHT,
@@ -1972,8 +1973,12 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
     const handles = (): number => root.querySelectorAll(':scope > .react-flow__handle').length;
     expect(handles()).toBe(6);
     expect(screen.queryByTestId('graph-back-trn_spec')).toBeNull();
+    // A short card keeps the least step card height on its front, which its back fills (m6).
+    const frontSurface = screen.getByTestId('graph-card-trn_spec-front').firstElementChild;
+    expect(frontSurface instanceof HTMLElement ? frontSurface.style.minHeight : null).toBe(`${String(STEP_CARD_MIN_HEIGHT)}px`);
 
     fireEvent.click(screen.getByTestId('graph-card-trn_spec-turn'));
+    expect(screen.getByTestId('graph-card-trn_spec-back').className).toContain('absolute inset-0');
     expect(onSelectTurn).not.toHaveBeenCalled();
     expect(screen.getByTestId('graph-card-trn_spec').getAttribute('data-turned')).toBe('true');
     // The back says, per agent, what the front's row says: its CLI, model and effort, and its tries.
