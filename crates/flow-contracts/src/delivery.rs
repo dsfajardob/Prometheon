@@ -66,6 +66,24 @@ pub fn card_branch_prefix_of_session_branch(session_branch: &str) -> Option<Stri
         .then(|| format!("{APP_BRANCH_PREFIX}{CARD_BRANCH_KIND}{hash}-"))
 }
 
+/// What follows [`APP_BRANCH_PREFIX`] in a meeting branch, before the session's short hash.
+const MEETING_BRANCH_KIND: &str = "target-";
+
+/// `prometheon/target-<8hex>` for the session branch `prometheon/session-<8hex>`: the target as
+/// the session last met it, for a fix card to merge after a squash delivery. It holds the
+/// target's files, with the target's head and the session tip the last squash recorded as its
+/// parents, so Git merges it from where the session's work last reached the target (merging the
+/// target itself would start from before the first delivery). `None` for any other name.
+#[must_use]
+pub fn meeting_branch_name(session_branch: &str) -> Option<String> {
+    let hash = session_branch
+        .trim()
+        .strip_prefix(APP_BRANCH_PREFIX)?
+        .strip_prefix(SESSION_BRANCH_KIND)?;
+    (hash.len() == 8 && hash.chars().all(|ch| ch.is_ascii_hexdigit()))
+        .then(|| format!("{APP_BRANCH_PREFIX}{MEETING_BRANCH_KIND}{hash}"))
+}
+
 /// `prometheon/card-<8hex>-<code>`: the branch of one card. Not nested under the session
 /// branch, because Git cannot hold a ref that is both a file and a folder. Characters of the
 /// code other than ASCII letters, digits, `-` and `_` become `-`; `None` when nothing of the
@@ -363,16 +381,66 @@ pub enum MergeOutcome {
 ///   `git update-ref refs/heads/<target> <new> <old>` moves it.
 ///
 /// A conflict, changes in the way or a target that moved meanwhile changes nothing.
+///
+/// The target gets the session's work as one commit (decision 3, squash on delivery): its tree
+/// is the session branch's tip (merged in memory with what the target gained, when it moved),
+/// its only parent the target's head, its message `message` followed by the trailers
+/// `Prometheon-Session: <session_id>` (when given) and `Prometheon-Session-Head: <session tip>`.
+/// The session branch keeps its whole history; none of its commits (the engine's checkpoints
+/// among them) becomes part of the target's. A later delivery of the same session merges from
+/// the tip its last squash recorded, so only what the session gained since then comes in.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct DeliverRequest {
     pub delivery_id: DeliveryId,
     pub repo: PathBuf,
     pub session_branch: String,
     pub target_branch: String,
-    /// Message of the merge commit, used when the target branch has moved on since the session
-    /// branch was made from it, so the result is not the session branch's head itself.
+    /// The delivery commit's message (subject and body), before its trailers.
     pub message: String,
     pub author_mode: CommitAuthorMode,
+    /// The session delivered, named in the commit's `Prometheon-Session` trailer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<SessionId>,
+}
+
+/// What asking the person's own GitHub CLI (`gh`) for a pull request of a delivery gave
+/// (decision 9). Probed and asked once per click, never on a read, never stored; no token is
+/// read or kept.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum PullRequestOutcome {
+    /// `gh` opened the pull request at this address.
+    Opened { url: String },
+    /// `gh` is not installed or not signed in: the action is not offered, for `reason`.
+    Unavailable { reason: String },
+    /// `gh` refused; `reason` is its own words.
+    Failed { reason: String },
+}
+
+/// Opens one of the session's folders, or one file inside it, in the person's editor.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OpenInEditorRequest {
+    /// The session's folder; its first Git folder the session writes to when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    /// A file inside that folder, as a relative path; the folder itself when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// A card of the session: `path` is read in that card's own checkout while it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_id: Option<CardId>,
+}
+
+/// What "Open in editor" did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OpenInEditorResponse {
+    pub outcome: crate::OpenOutcome,
+    /// The editor it opened with (`code`, `zed`…), or `None` for the computer's default app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub editor: Option<String>,
+    /// What was started, or, with opening turned off (`FLOW_DISABLE_OS_OPEN`), what would have
+    /// been: the program, then the path.
+    pub command: Vec<String>,
 }
 
 /// How taking a delivery back ended. Only `TakenBack` changed anything.

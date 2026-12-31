@@ -870,6 +870,9 @@ pub struct SummaryAgentUsage {
 /// Where the work was delivered.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct SummaryDelivery {
+    /// The delivery, for an action on it (a pull request of it).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<crate::DeliveryId>,
     pub target_branch: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,

@@ -81,6 +81,17 @@ describe('CardDiffViewer', () => {
     expect(localStorage.getItem('diff-layout')).toBe('split');
   });
 
+  it('opens a file in the editor from its header, never a deleted one, and offers nothing without the callback', async () => {
+    const onOpenFile = vi.fn();
+    mount([file('src/a.ts'), file('gone.ts', { status: 'deleted' })], { onOpenFile });
+    await click('Open src/a.ts in your editor');
+    expect(onOpenFile).toHaveBeenCalledWith('src/a.ts');
+    expect(screen.queryByRole('button', { name: 'Open gone.ts in your editor' })).toBeNull();
+    cleanup();
+    mount([file('src/a.ts')]);
+    expect(screen.queryByRole('button', { name: 'Open src/a.ts in your editor' })).toBeNull();
+  });
+
   it('calls back with the patch hash and collapses a viewed file', () => {
     const view = mount([file('a.txt'), file('b.txt', { viewed: true })]);
     fireEvent.click(screen.getByRole('checkbox', { name: 'Viewed a.txt' }));

@@ -64,6 +64,7 @@ pub mod definition_updates;
 pub mod definitions;
 pub(crate) mod delivery_db;
 pub(crate) mod delivery_routes;
+pub(crate) mod delivery_tools;
 pub mod diagnostics;
 pub(crate) mod diff_routes;
 pub mod disclaimer;

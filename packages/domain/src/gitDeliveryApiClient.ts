@@ -3,13 +3,15 @@ import type {
   MissingGitIdentity, ProjectId, SessionDocumentItem, SessionDocumentKind, SessionId,
 } from '@prometheon/contracts';
 import type {
-  CardId, DeliveryId, DeliveryRecord, DiffFileStat, DiffFileStatus, Session, TakeBackBlocked, TakeBackPreview, TakenBackMark,
+  CardId, DeliveryId, DeliveryRecord, DiffFileStat, DiffFileStatus, OpenInEditorRequest, OpenInEditorResponse, PullRequestOutcome, Session,
+  TakeBackBlocked, TakeBackPreview, TakenBackMark,
 } from '@prometheon/contracts';
 import {
   Spec002ApiError, expectArray, expectBoolean, expectNullableString, expectRecord, expectString, expectStringArray, fetchJson, isRecord,
   normalizeBaseUrl, tryParseApiErrorEnvelope,
 } from './wireHelpers';
 import { expectNumber } from './wireHelpers';
+import { parseOpenOutcome } from './platformApiClient';
 import { parseSession } from './spec003ApiClient';
 import { parseGitIdentitySource } from './wireParsers';
 
@@ -315,4 +317,45 @@ export function refusalText(err: unknown, refusal: DeliveryRefusal<RefusalCode> 
   if (refusal !== null) return { code: refusal.code, said: '', detail: refusal.detail.trim().length > 0 ? refusal.detail : null };
   if (err instanceof Spec002ApiError) return { code: null, said: err.detail, detail: null };
   return err instanceof Error ? { code: null, said: err.message, detail: null } : { code: 'no_answer', said: '', detail: null };
+}
+
+/**
+ * The person's own tools for a session's work (decision 9). Both are POSTs a click starts: the
+ * daemon asks the person's `gh` (installed? signed in?) at that click only, and never stores it.
+ */
+export interface DeliveryToolsClient {
+  /** `POST /api/sessions/{id}/deliveries/{delivery_id}/pull-request`. */
+  readonly openPullRequest: (sessionId: SessionId, deliveryId: DeliveryId) => Promise<PullRequestOutcome>;
+  /** `POST /api/sessions/{id}/open-in-editor`: one of the session's folders, or a file inside it. */
+  readonly openInEditor: (sessionId: SessionId, req: OpenInEditorRequest) => Promise<OpenInEditorResponse>;
+}
+
+export function parsePullRequestOutcome(raw: unknown): PullRequestOutcome {
+  const rec = expectRecord(raw, 'PullRequestOutcome');
+  switch (rec['outcome']) {
+    case 'opened': return { outcome: 'opened', url: expectString(rec['url'], 'PullRequestOutcome.url') };
+    case 'unavailable': return { outcome: 'unavailable', reason: expectString(rec['reason'], 'PullRequestOutcome.reason') };
+    case 'failed': return { outcome: 'failed', reason: expectString(rec['reason'], 'PullRequestOutcome.reason') };
+    default: throw new Error('PullRequestOutcome.outcome is not a known outcome');
+  }
+}
+
+export function parseOpenInEditorResponse(raw: unknown): OpenInEditorResponse {
+  const rec = expectRecord(raw, 'OpenInEditorResponse');
+  const editor = expectNullableString(rec['editor'] ?? null, 'OpenInEditorResponse.editor');
+  return {
+    outcome: parseOpenOutcome(rec['outcome']),
+    ...(editor === null ? {} : { editor }),
+    command: expectStringArray(rec['command'], 'OpenInEditorResponse.command'),
+  };
+}
+
+export function createDeliveryToolsClient(baseUrl: string): DeliveryToolsClient {
+  const sessions = `${normalizeBaseUrl(baseUrl)}/api/sessions`;
+  const post = (body: unknown): RequestInit => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  return {
+    openPullRequest: (sid, did) =>
+      fetchJson(`${sessions}/${encodeURIComponent(sid)}/deliveries/${encodeURIComponent(did)}/pull-request`, { method: 'POST' }, parsePullRequestOutcome),
+    openInEditor: (sid, req) => fetchJson(`${sessions}/${encodeURIComponent(sid)}/open-in-editor`, post(req), parseOpenInEditorResponse),
+  };
 }

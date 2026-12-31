@@ -190,6 +190,60 @@ describe('SummaryOutcome: where the work is', () => {
   });
 });
 
+describe('SummaryOutcome: the person\'s own editor and gh', () => {
+  const delivered = report([{ delivery_id: 'dlv_1', target_branch: 'feature/launch', folder_id: 'fld_root', delivered_head: 'abc', delivered_at_utc_ms: START, taken_back: false }]);
+  type Tools = NonNullable<Parameters<typeof SummaryOutcome>[0]['toolsClient']>;
+  const tools = (over: Partial<Tools> = {}): Tools => ({
+    openPullRequest: vi.fn<Tools['openPullRequest']>(() => Promise.resolve({ outcome: 'opened', url: 'https://github.com/o/r/pull/7' })),
+    openInEditor: vi.fn<Tools['openInEditor']>(() => Promise.resolve({ outcome: { outcome: 'opened' }, editor: 'code', command: ['code', ROOT] })),
+    ...over,
+  });
+  const showWith = (client: Tools, r: SessionSummaryReport | null = delivered): void => {
+    render(<SummaryOutcome session={session()} report={r} platformClient={{ open: opened }} toolsClient={client} />);
+  };
+
+  it('opens a pull request of the latest delivery and shows its address', async () => {
+    const client = tools();
+    showWith(client);
+    fireEvent.click(screen.getByTestId('summary-open-pr-fld_root'));
+    await waitFor(() => { expect(client.openPullRequest).toHaveBeenCalledWith('ses_out', 'dlv_1'); });
+    const note = await screen.findByTestId('summary-pr-note-fld_root');
+    expect(note.querySelector('a')?.getAttribute('href')).toBe('https://github.com/o/r/pull/7');
+    expect(screen.queryByTestId('summary-open-pr-fld_root')).toBeNull();
+  });
+
+  it('turns the action off with the reason when gh is missing, and says gh\'s own words when it refuses', async () => {
+    const reason = 'The GitHub CLI (gh) is not installed. Install it from https://cli.github.com, sign in with gh auth login, then try again.';
+    showWith(tools({ openPullRequest: () => Promise.resolve({ outcome: 'unavailable', reason }) }));
+    fireEvent.click(screen.getByTestId('summary-open-pr-fld_root'));
+    expect((await screen.findByTestId('summary-pr-note-fld_root')).textContent).toBe(reason);
+    const button = screen.getByTestId('summary-open-pr-fld_root');
+    expect(button.hasAttribute('disabled')).toBe(true);
+    expect(button.getAttribute('title')).toBe(reason);
+    cleanup();
+    showWith(tools({ openPullRequest: () => Promise.resolve({ outcome: 'failed', reason: 'No commits between main and feature/launch' }) }));
+    fireEvent.click(screen.getByTestId('summary-open-pr-fld_root'));
+    const note = await screen.findByTestId('summary-pr-note-fld_root');
+    expect(note.getAttribute('role')).toBe('alert');
+    expect(note.textContent).toBe('gh could not open the pull request: No commits between main and feature/launch');
+    expect(screen.getByTestId('summary-open-pr-fld_root').hasAttribute('disabled')).toBe(false);
+  });
+
+  it('offers no pull request before a delivery, and opens the folder in the editor', async () => {
+    const client = tools();
+    showWith(client, null);
+    expect(screen.queryByTestId('summary-open-pr-fld_root')).toBeNull();
+    fireEvent.click(screen.getByTestId('summary-open-editor-fld_root'));
+    await waitFor(() => { expect(client.openInEditor).toHaveBeenCalledWith('ses_out', { folder_id: 'fld_root' }); });
+    expect(screen.queryByTestId('summary-outcome-note')).toBeNull();
+    cleanup();
+    const off = 'Opening apps is turned off on this computer. Open it by hand: /Users/dev/site';
+    showWith(tools({ openInEditor: () => Promise.resolve({ outcome: { outcome: 'unsupported', manual_guidance: off }, command: ['open', ROOT] }) }), null);
+    fireEvent.click(screen.getByTestId('summary-open-editor-fld_root'));
+    expect((await screen.findByTestId('summary-outcome-note')).textContent).toBe(off);
+  });
+});
+
 describe('SummaryOutcome: Deliver now', () => {
   it('is the one filled action while finished work waits for the person, and delivers', async () => {
     const deliverSession = vi.fn((): Promise<DeliveryActionResult> => Promise.resolve({ notice: null, error: null }));

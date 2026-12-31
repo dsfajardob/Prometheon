@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
 import { sessionFailure } from '@prometheon/contracts';
-import type { FolderDeliveryStatus, LimitKind, LinkedFolder, Session, SessionSummaryReport, SessionTurn, TurnStatus } from '@prometheon/contracts';
+import type {
+  FolderDeliveryStatus, LimitKind, LinkedFolder, PullRequestOutcome, Session, SessionSummaryReport, SessionTurn, TurnStatus,
+} from '@prometheon/contracts';
 import { Spec002ApiError, useProjectStore, useSessionStore } from '@prometheon/domain';
-import type { PlatformApiClient } from '@prometheon/domain';
+import type { DeliveryToolsClient, PlatformApiClient } from '@prometheon/domain';
 import { Button, Icon, StatusIndicator, part, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams, StatusShape } from '@prometheon/ui';
 import { normalizeFolderPath } from '../projects/nativeFolderPicker';
@@ -178,6 +180,8 @@ export interface OutcomeFolder {
   readonly branch: string | null;
   /** The branch its latest delivery that was not taken back reached. */
   readonly deliveredTo: string | null;
+  /** That delivery, for a pull request of it. */
+  readonly deliveryId: string | null;
   /** Inside a project folder, so the daemon may open it. */
   readonly openable: boolean;
 }
@@ -206,6 +210,7 @@ export function outcomeFolders(
       path: folder.path,
       branch: branch.length > 0 ? branch : null,
       deliveredTo: latest?.target_branch ?? null,
+      deliveryId: latest?.delivery_id ?? null,
       openable: folder.link_status !== 'NotFound' && insideAnyRoot(folder.path, roots),
     };
   });
@@ -217,9 +222,38 @@ export interface SummaryOutcomeProps {
   readonly report: SessionSummaryReport | null;
   /** Opens a folder with the person's own apps; null where there is no daemon. */
   readonly platformClient: Pick<PlatformApiClient, 'open'> | null;
+  /** The person's editor and `gh` (Open in editor, Open pull request); null or absent where there is no daemon. */
+  readonly toolsClient?: DeliveryToolsClient | null | undefined;
 }
 
+/** A pull request asked for one folder: on its way, or what came of it. */
+type PullRequestState = { readonly outcome: 'asking' } | PullRequestOutcome | { readonly outcome: 'no_answer' };
+
 const NONE: ReadonlySet<string> = new Set();
+
+/** What came of a pull request, under the folder's branch line: its address, or why not in words. */
+function PullRequestNote(props: { readonly folderId: string; readonly state: Exclude<PullRequestState, { readonly outcome: 'asking' }> }): ReactElement {
+  const { folderId, state } = props;
+  const { t } = useI18n();
+  const testId = `summary-pr-note-${folderId}`;
+  switch (state.outcome) {
+    case 'opened':
+      return (
+        <p data-testid={testId} role="status" className="flex min-w-0 items-center gap-1.5 pl-5.5 text-muted-foreground">
+          <span className="shrink-0 text-status-success">{t('summary.outcome.pullRequestOpened')}</span>
+          <a {...part('link')} href={state.url} target="_blank" rel="noreferrer" className="min-w-0 truncate font-mono text-2xs text-foreground underline-offset-2 hover:underline">{state.url}</a>
+        </p>
+      );
+    case 'unavailable':
+      return <p data-testid={testId} role="status" className="pl-5.5 text-muted-foreground">{state.reason}</p>;
+    case 'failed':
+      return <p data-testid={testId} role="alert" className="pl-5.5 text-status-error">{t('summary.outcome.pullRequestFailed', { reason: state.reason })}</p>;
+    case 'no_answer':
+      return <p data-testid={testId} role="alert" className="pl-5.5 text-status-error">{t('summary.outcome.pullRequestNoAnswer')}</p>;
+    default:
+      return state satisfies never;
+  }
+}
 
 /**
  * The Summary's first block: the state in words, where the work is (each folder with `Open
@@ -229,6 +263,7 @@ const NONE: ReadonlySet<string> = new Set();
  */
 export function SummaryOutcome(props: SummaryOutcomeProps): ReactElement | null {
   const { session, report, platformClient } = props;
+  const toolsClient = props.toolsClient ?? null;
   const { t } = useI18n();
   const projects = useProjectStore((s) => s.projects);
   const delivery = useSessionStore((s) => s.deliveries[session.id]);
@@ -236,6 +271,7 @@ export function SummaryOutcome(props: SummaryOutcomeProps): ReactElement | null 
   const [refused, setRefused] = useState<ReadonlySet<string>>(NONE);
   const [note, setNote] = useState<{ readonly text: string; readonly error: boolean } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [pullRequests, setPullRequests] = useState<Readonly<Record<string, PullRequestState>>>({});
 
   const project = projects.find((p) => p.id === session.project_id);
   const projectFolders = project?.linked_folders ?? [];
@@ -280,6 +316,31 @@ export function SummaryOutcome(props: SummaryOutcomeProps): ReactElement | null 
     }
   };
 
+  // The daemon opens only a folder of the session (or a file inside it) and says what came of it.
+  const openInEditor = async (folder: OutcomeFolder): Promise<void> => {
+    if (toolsClient === null) return;
+    setNote(null);
+    try {
+      const done = await toolsClient.openInEditor(session.id, { folder_id: folder.id });
+      if (done.outcome.outcome !== 'opened') setNote({ text: done.outcome.outcome === 'failed' ? done.outcome.reason : done.outcome.manual_guidance, error: true });
+    } catch (err: unknown) {
+      setNote({ text: err instanceof Spec002ApiError ? err.detail : t('summary.outcome.openInEditorFailed'), error: true });
+    }
+  };
+
+  // `gh` is asked at this click only (installed? signed in?): unavailable keeps the button off, with why.
+  const openPullRequest = async (folder: OutcomeFolder): Promise<void> => {
+    const deliveryId = folder.deliveryId;
+    if (toolsClient === null || deliveryId === null) return;
+    const set = (next: PullRequestState): void => { setPullRequests((prev) => ({ ...prev, [folder.id]: next })); };
+    set({ outcome: 'asking' });
+    try {
+      set(await toolsClient.openPullRequest(session.id, deliveryId));
+    } catch (err: unknown) {
+      set(err instanceof Spec002ApiError ? { outcome: 'failed', reason: err.detail } : { outcome: 'no_answer' });
+    }
+  };
+
   const copyBranch = (folder: OutcomeFolder): void => {
     const branch = folder.branch;
     if (branch === null || typeof navigator === 'undefined' || navigator.clipboard === undefined) return;
@@ -318,16 +379,28 @@ export function SummaryOutcome(props: SummaryOutcomeProps): ReactElement | null 
         <ul className="space-y-2 text-xs">
           {folders.map((folder) => {
             const canOpen = platformClient !== null && folder.openable && !refused.has(folder.id);
+            const canEdit = toolsClient !== null && folder.openable;
+            const pr = pullRequests[folder.id] ?? null;
+            const offerPr = toolsClient !== null && folder.deliveryId !== null;
             return (
               <li key={folder.id} data-testid={`summary-outcome-folder-${folder.id}`} className="space-y-1">
                 <div className="flex min-h-7 min-w-0 items-center gap-2">
                   <Icon name="folder-open" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="shrink-0 font-medium text-foreground">{folder.label}</span>
                   <span className="min-w-0 truncate font-mono text-2xs text-muted-foreground" title={folder.path}>{folder.path}</span>
-                  {canOpen ? (
-                    <Button variant="ghost" size="xs" className="ml-auto shrink-0" testId={`summary-open-folder-${folder.id}`} onClick={() => { void openFolder(folder); }}>
-                      {t('summary.outcome.openFolder')}
-                    </Button>
+                  {canEdit || canOpen ? (
+                    <span className="ml-auto flex shrink-0 items-center gap-1">
+                      {canEdit ? (
+                        <Button variant="ghost" size="xs" testId={`summary-open-editor-${folder.id}`} onClick={() => { void openInEditor(folder); }}>
+                          {t('summary.outcome.openInEditor')}
+                        </Button>
+                      ) : null}
+                      {canOpen ? (
+                        <Button variant="ghost" size="xs" testId={`summary-open-folder-${folder.id}`} onClick={() => { void openFolder(folder); }}>
+                          {t('summary.outcome.openFolder')}
+                        </Button>
+                      ) : null}
+                    </span>
                   ) : null}
                 </div>
                 {folder.branch !== null || folder.deliveredTo !== null ? (
@@ -356,8 +429,23 @@ export function SummaryOutcome(props: SummaryOutcomeProps): ReactElement | null 
                         {t('summary.outcome.deliveredTo', { branch: folder.deliveredTo })}
                       </span>
                     ) : null}
+                    {offerPr && pr?.outcome !== 'opened' ? (
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        className="ml-auto shrink-0"
+                        testId={`summary-open-pr-${folder.id}`}
+                        disabled={pr?.outcome === 'asking' || pr?.outcome === 'unavailable'}
+                        ariaBusy={pr?.outcome === 'asking'}
+                        title={pr?.outcome === 'unavailable' ? pr.reason : undefined}
+                        onClick={() => { void openPullRequest(folder); }}
+                      >
+                        {pr?.outcome === 'asking' ? t('summary.outcome.pullRequestAsking') : t('summary.outcome.openPullRequest')}
+                      </Button>
+                    ) : null}
                   </div>
                 ) : null}
+                {pr !== null && pr.outcome !== 'asking' ? <PullRequestNote folderId={folder.id} state={pr} /> : null}
               </li>
             );
           })}

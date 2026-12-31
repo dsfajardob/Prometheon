@@ -3522,18 +3522,25 @@ export type DeleteImpactPreview = {
  *    `git update-ref refs/heads/<target> <new> <old>` moves it.
  * 
  *  A conflict, changes in the way or a target that moved meanwhile changes nothing.
+ * 
+ *  The target gets the session's work as one commit (decision 3, squash on delivery): its tree
+ *  is the session branch's tip (merged in memory with what the target gained, when it moved),
+ *  its only parent the target's head, its message `message` followed by the trailers
+ *  `Prometheon-Session: <session_id>` (when given) and `Prometheon-Session-Head: <session tip>`.
+ *  The session branch keeps its whole history; none of its commits (the engine's checkpoints
+ *  among them) becomes part of the target's. A later delivery of the same session merges from
+ *  the tip its last squash recorded, so only what the session gained since then comes in.
  */
 export type DeliverRequest = {
 	delivery_id: DeliveryId,
 	repo: string,
 	session_branch: string,
 	target_branch: string,
-	/**
-	 *  Message of the merge commit, used when the target branch has moved on since the session
-	 *  branch was made from it, so the result is not the session branch's head itself.
-	 */
+	/**  The delivery commit's message (subject and body), before its trailers. */
 	message: string,
 	author_mode: CommitAuthorMode,
+	/**  The session delivered, named in the commit's `Prometheon-Session` trailer. */
+	session_id?: SessionId | null,
 };
 
 /**  The answer to delivering a session now: one result per folder of the session. */
@@ -7462,6 +7469,28 @@ export type OpenGate = {
 	sends_back?: boolean | null,
 };
 
+/**  Opens one of the session's folders, or one file inside it, in the person's editor. */
+export type OpenInEditorRequest = {
+	/**  The session's folder; its first Git folder the session writes to when absent. */
+	folder_id?: string | null,
+	/**  A file inside that folder, as a relative path; the folder itself when absent. */
+	path?: string | null,
+	/**  A card of the session: `path` is read in that card's own checkout while it has one. */
+	card_id?: CardId | null,
+};
+
+/**  What "Open in editor" did. */
+export type OpenInEditorResponse = {
+	outcome: OpenOutcome,
+	/**  The editor it opened with (`code`, `zed`…), or `None` for the computer's default app. */
+	editor?: string | null,
+	/**
+	 *  What was started, or, with opening turned off (`FLOW_DISABLE_OS_OPEN`), what would have
+	 *  been: the program, then the path.
+	 */
+	command: string[],
+};
+
 /**  What came of an [`OpenRequest`]. */
 export type OpenOutcome = { outcome: "opened" } | 
 /**  The OS was asked and refused; `reason` is safe to show. */
@@ -10462,6 +10491,19 @@ export type ProviderLimitEvent = {
 	 */
 	tokens_before?: number | null,
 };
+
+/**
+ *  What asking the person's own GitHub CLI (`gh`) for a pull request of a delivery gave
+ *  (decision 9). Probed and asked once per click, never on a read, never stored; no token is
+ *  read or kept.
+ */
+export type PullRequestOutcome = 
+/**  `gh` opened the pull request at this address. */
+{ outcome: "opened"; url: string } | 
+/**  `gh` is not installed or not signed in: the action is not offered, for `reason`. */
+{ outcome: "unavailable"; reason: string } | 
+/**  `gh` refused; `reason` is its own words. */
+{ outcome: "failed"; reason: string };
 
 /**
  *  Optional body of `DELETE /api/retention/purge/{kind}/{id}`. With `delete_records`, a
@@ -13545,6 +13587,8 @@ export type SummaryChanges = {
 
 /**  Where the work was delivered. */
 export type SummaryDelivery = {
+	/**  The delivery, for an action on it (a pull request of it). */
+	delivery_id?: DeliveryId | null,
 	target_branch: string,
 	folder_id?: string | null,
 	delivered_head: string,

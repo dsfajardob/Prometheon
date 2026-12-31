@@ -47,8 +47,8 @@ use crate::{
 
 pub(crate) use cards::remove_cards;
 pub(crate) use delivery::{
-    card_repos, delivered_change_sets, delivery_view, last_outcomes, own_card_branch,
-    session_folders, step_work, take_back_branch, undelivered_change_sets,
+    card_repos, delivered_change_sets, delivery_message, delivery_view, last_outcomes,
+    own_card_branch, session_folders, step_work, take_back_branch, undelivered_change_sets,
 };
 pub(crate) use git_merge::{git_text, remove_session_card_worktrees};
 pub(crate) use output_eval::{contract_for, verdict_note};

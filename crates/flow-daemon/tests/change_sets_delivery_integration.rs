@@ -290,19 +290,19 @@ async fn the_default_timing_delivers_a_step_without_cards_with_its_change_set() 
     };
     assert_eq!(record.change_sets, Some(vec![change.record.id.clone()]));
     assert_eq!(record.identity_source, Some(GitIdentitySource::Local));
-    assert_eq!(
-        git(&env.ws, &["rev-parse", "main"])?,
-        change.record.head_sha
-    );
+    let tree = |rev: &str| git(&env.ws, &["rev-parse", &format!("{rev}^{{tree}}")]);
+    assert_eq!(tree("main")?, tree(&change.record.head_sha)?);
     assert_eq!(git(&env.ws, &["show", "main:out.txt"])?, "work");
-    // ENGINE2 review, minor 6: what reached main is the agent's own commit and nothing more,
-    // no empty checkpoint and no merge commit of the step's snapshots.
+    // ENGINE2 review, minor 6, and decision 3: what reached main is one squash commit of the
+    // session's work and nothing more, no checkpoint and no merge commit of the snapshots.
     let first = git(&env.ws, &["rev-list", "--max-parents=0", "main"])?;
-    let history = git(
-        &env.ws,
-        &["log", "--format=%s (%P)", &format!("{first}..main")],
-    )?;
-    assert_eq!(history, format!("work ({first})"), "the history on main");
+    let history = git(&env.ws, &["log", "--format=%P", &format!("{first}..main")])?;
+    assert_eq!(history, first, "the history on main");
+    let message = git(&env.ws, &["log", "-1", "--format=%B", "main"])?;
+    assert!(
+        message.contains(&format!("Prometheon-Session: {sid}")) && !message.contains("Checkpoint:"),
+        "{message}"
+    );
     assert_eq!(change.delivery_id, Some(record.delivery_id.clone()));
     let status = env.status(&sid).await?;
     assert_eq!(

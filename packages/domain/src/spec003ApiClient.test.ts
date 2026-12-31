@@ -9,6 +9,7 @@ import {
   parseReviewComment,
   parseSession,
   parseSessionPreflightResponse,
+  parseSessionSummaryResponse,
 } from './spec003ApiClient';
 import { CHILD_SESSION_EVENT_TYPES } from './sessionStore';
 import { makeSession } from './testing';
@@ -223,5 +224,19 @@ describe('spec003ApiClient card diffs', () => {
     expect((await client.getCardDiff?.('ses_1', 'crd_1', { folder: null, sinceLastReview: true }))?.head_sha).toBe('h');
     await client.getCardDiffLines?.('ses_1', 'crd_1', { folder: null, path: 'a.txt', commit: 'h' }, 1, 2);
     expect(asked).toEqual(['GET /diff', 'POST /diff', 'GET /diff?since=last_review', 'POST /diff/lines?path=a.txt&commit=h&start=1&count=2']);
+  });
+});
+
+describe('the summary keeps which delivery reached a branch', () => {
+  it('reads delivery_id, and a summary from before it still reads', () => {
+    const delivery = { target_branch: 'main', delivered_head: 'abc', delivered_at_utc_ms: 1, taken_back: false };
+    const summary = (d: object): unknown => ({
+      markdown: '#', report: {
+        session_id: 'ses_1', title: 't', brief: 'b', status: 'Completed', completed_cards: [], outputs: [], changes: { files: [], insertions: 0, deletions: 0 },
+        disagreements: [], send_backs: [], fallbacks: [], agents: [], unfinished: [], deliveries: [d], images: [],
+      },
+    });
+    expect(parseSessionSummaryResponse(summary({ ...delivery, delivery_id: 'dlv_1' })).report.deliveries[0]?.delivery_id).toBe('dlv_1');
+    expect(parseSessionSummaryResponse(summary(delivery)).report.deliveries[0]).not.toHaveProperty('delivery_id');
   });
 });
