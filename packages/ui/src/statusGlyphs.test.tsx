@@ -224,6 +224,24 @@ describe('status glyph families (ALTS-04)', () => {
     }
   });
 
+  it('sets status words in the status text color and draws the glyph in the status color itself', () => {
+    render(
+      <ThemePreviewProvider pack={makePack('mark', 'always')} effectsLevel="full">
+        <RunStatusBadge status="Failed" testId="run-failed" />
+        <QuotaStatusBadge kind="Warning" testId="quota-warning" />
+        <StatusIndicator shape="done" testId="glyph-done" />
+      </ThemePreviewProvider>,
+    );
+    // `text-status-*` resolves to --status-*-text (styles.css @theme inline); `-glyph` keeps --status-*.
+    const failed = screen.getByTestId('run-failed');
+    expect(failed.className.split(' ')).toContain('text-status-error');
+    expect(failed.querySelector('[data-part="status-glyph"]')?.getAttribute('class')).toContain('text-status-error-glyph');
+    const quota = screen.getByTestId('quota-warning');
+    expect(quota.className.split(' ')).toContain('text-status-warning');
+    expect(quota.querySelector('[data-part="status-glyph"]')?.getAttribute('class')).toContain('text-status-warning-glyph');
+    expect(screen.getByTestId('glyph-done').getAttribute('class')?.split(' ')).toContain('text-status-success-glyph');
+  });
+
   it('emits part="status" with status facets (never tone) on RunStatusBadge and NodeStatusBadge', () => {
     const runs: readonly (readonly [UiRunStatus, string])[] = [
       ['Queued', 'idle'],

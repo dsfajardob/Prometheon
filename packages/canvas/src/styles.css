@@ -63,6 +63,9 @@
   --default-transition-timing-function: var(--ease-standard);
 }
 
+/* Color utilities. Words in a status color (`text-status-*`) take its text color; a drawn status
+   mark keeps the status color itself (`text-status-*-glyph`): Tailwind reads `--text-color-*`
+   before `--color-*` for `text-*`. */
 @theme inline {
   --color-canvas: var(--canvas);
   --color-canvas-dots: var(--canvas-dots);
@@ -101,6 +104,24 @@
   --color-status-warning: var(--status-warning);
   --color-status-error: var(--status-error);
   --color-status-accent: var(--status-accent);
+  --color-status-idle-text: var(--status-idle-text);
+  --color-status-running-text: var(--status-running-text);
+  --color-status-success-text: var(--status-success-text);
+  --color-status-warning-text: var(--status-warning-text);
+  --color-status-error-text: var(--status-error-text);
+  --color-status-accent-text: var(--status-accent-text);
+  --text-color-status-idle: var(--status-idle-text);
+  --text-color-status-running: var(--status-running-text);
+  --text-color-status-success: var(--status-success-text);
+  --text-color-status-warning: var(--status-warning-text);
+  --text-color-status-error: var(--status-error-text);
+  --text-color-status-accent: var(--status-accent-text);
+  --text-color-status-idle-glyph: var(--status-idle);
+  --text-color-status-running-glyph: var(--status-running);
+  --text-color-status-success-glyph: var(--status-success);
+  --text-color-status-warning-glyph: var(--status-warning);
+  --text-color-status-error-glyph: var(--status-error);
+  --text-color-status-accent-glyph: var(--status-accent);
   --color-destructive: var(--destructive);
   --color-destructive-foreground: var(--destructive-foreground);
   --color-edge-default: var(--edge-default);
