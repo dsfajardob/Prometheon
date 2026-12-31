@@ -18,13 +18,14 @@ import {
   cardDeletable,
   createAssetCatalogApiClient,
   createMediaReviewApiClient,
+  createPlatformApiClient,
   selectQuestionSession,
   selectSessionQuestions,
   useAgentRosterStore,
   useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { AssetCatalogApiClient, MediaReviewApiClient, QuestionApiClient } from '@prometheon/domain';
+import type { AssetCatalogApiClient, MediaReviewApiClient, PlatformApiClient, QuestionApiClient } from '@prometheon/domain';
 import type { SummaryRunInside } from '@prometheon/contracts';
 import { TestResultsPanel } from '@prometheon/inspectors';
 import {
@@ -73,6 +74,7 @@ import { RoundDashboardView } from './RoundDashboardView';
 import { LatestRoundOutputs, RoundsList, useSessionRounds } from './RoundsList';
 import { ChildFlowsPanel, useNestedSummaryFold } from './ChildFlowsPanel';
 import { ShareableReportModal } from './ShareableReportModal';
+import { SummaryOutcome } from './SummaryOutcome';
 
 /** What deleting a card would lose, which the user must agree to first. */
 type DeleteLoss = 'commits' | 'uncommitted';
@@ -272,17 +274,24 @@ export interface SummaryViewProps extends SessionViewProps {
   readonly questionClient?: QuestionApiClient | undefined;
   readonly mediaReviewClient?: MediaReviewApiClient | undefined;
   readonly assetCatalogClient?: AssetCatalogApiClient | undefined;
+  /** Opens a session folder; by default the daemon's, none without a daemon. */
+  readonly platformClient?: Pick<PlatformApiClient, 'open'> | undefined;
   readonly apiBaseUrl?: string | undefined;
 }
 
 
 export { ScreenshotGallery } from './ScreenshotGallery';
 
-/** The server's summary of `session`, read again when the session changes; `null` until in. */
+/**
+ * The server's summary of `session`, read again when the session changes and when its delivery
+ * status is read again (a delivery need not change the session); `null` until in.
+ */
 function useServerSummary(session: Session): SessionSummaryResponse | null {
   const load = useSessionStore((s) => s.client)?.getSessionSummary;
+  // What each folder delivered and holds back, in counts: it changes with every delivery.
+  const delivered = useSessionStore((s) => (s.deliveries[session.id]?.folders ?? []).map((f) => `${String(f.delivered.length)}/${String(f.undelivered.length + (f.undelivered_change_sets?.length ?? 0))}`).join(','));
   const [answer, setAnswer] = useState<{ readonly key: string; readonly summary: SessionSummaryResponse } | null>(null);
-  const key = `${session.id}:${String(session.updated_at_utc_ms)}`;
+  const key = `${session.id}:${String(session.updated_at_utc_ms)}:${delivered}`;
   useEffect(() => {
     if (load === undefined) return undefined;
     let live = true;
@@ -357,6 +366,7 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
     questionClient,
     mediaReviewClient: mediaReviewClientProp,
     assetCatalogClient: assetCatalogClientProp,
+    platformClient: platformClientProp,
     apiBaseUrl,
   } = props;
   const [feedback, setFeedback] = useState<string | null>(null);
@@ -415,6 +425,10 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
   const catalogClient = useMemo<AssetCatalogApiClient | null>(
     () => assetCatalogClientProp ?? (sessionClient !== null ? createAssetCatalogApiClient(baseUrl) : null),
     [assetCatalogClientProp, sessionClient, baseUrl],
+  );
+  const platformClient = useMemo<Pick<PlatformApiClient, 'open'> | null>(
+    () => platformClientProp ?? (sessionClient !== null ? createPlatformApiClient(baseUrl) : null),
+    [platformClientProp, sessionClient, baseUrl],
   );
 
   useEffect(() => {
@@ -615,6 +629,8 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
       data-testid="session-view-summary"
       className="mx-auto max-w-4xl space-y-8 px-6 pt-4 pb-12 text-foreground"
     >
+      <SummaryOutcome session={session} report={server?.report ?? null} platformClient={platformClient} />
+
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="space-y-1 text-xs text-muted-foreground">
           {milestone !== null ? (
@@ -632,7 +648,6 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           <p className="tabular-nums">
             {`${tr('summary.fromTo', { from: formatDateTimeStamp(session.created_at_utc_ms), to: formatDateTimeStamp(session.updated_at_utc_ms) })}.`}
           </p>
-          <SessionEstimateCompare session={session} actuals={actuals} />
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <Button
@@ -908,6 +923,11 @@ export function SummaryView(props: SummaryViewProps): ReactElement {
           </ul>
         </section>
       ) : null}
+
+      {/* What was first said and what is left, after everything that happened. */}
+      <div className="text-xs text-muted-foreground empty:hidden">
+        <SessionEstimateCompare session={session} actuals={actuals} />
+      </div>
     </div>
   );
 }
