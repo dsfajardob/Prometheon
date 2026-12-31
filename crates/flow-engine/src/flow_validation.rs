@@ -187,6 +187,10 @@ impl V<'_> {
         err!(self, code, msg, node_id: Some(node.id.clone()), turn_id: turn_of(node).cloned());
     }
 
+    fn warn_node(&mut self, code: &str, msg: impl Into<String>, node: &FlowNode) {
+        warn!(self, code, msg, node_id: Some(node.id.clone()), turn_id: turn_of(node).cloned());
+    }
+
     fn check_base(&mut self) {
         let mut starts = 0usize;
         for n in &self.graph.nodes {
@@ -880,6 +884,18 @@ impl V<'_> {
                     crate::overrides::model_of_other_cli_reason(&choice, self.ctx.harnesses)
                 {
                     self.err_node("model_of_other_cli", reason, n);
+                } else if let (Some(owner), Some(model)) =
+                    (&choice.model_of_other_cli, choice.model.as_deref())
+                {
+                    // The agent's own CLI and model: it runs as it always did, with a word.
+                    let owner = (self.ctx.harnesses.get(owner))
+                        .map_or_else(|| owner.to_string(), |d| d.display_name.clone());
+                    let cli = &desc.display_name;
+                    let msg = format!(
+                        "The model '{model}' is listed for {owner}, not for {cli}; {cli} is given \
+                         it as the agent sets it"
+                    );
+                    self.warn_node("model_of_other_cli", msg, n);
                 }
                 // The effort asked for, before the run drops one its model does not take. One
                 // asked before a layer changed the CLI was the other CLI's: the run clears it

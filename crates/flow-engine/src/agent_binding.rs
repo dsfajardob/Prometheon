@@ -51,7 +51,8 @@ pub fn descriptors_by_id(registry: &dyn HarnessRegistry) -> BTreeMap<HarnessId, 
 }
 
 /// The agent nodes of a bound `flow` that would send their CLI a model of another CLI
-/// ([`crate::overrides::CliChoice::model_of_other_cli`]), each layered by `layers_of` (node,
+/// ([`crate::overrides::CliChoice::model_of_other_cli`]) that a layer chose (the agent's own
+/// CLI and model run as they are), each layered by `layers_of` (node,
 /// agent) as the run lays it: such a run does not start, and each refusal names the node and
 /// says what to change. Refused rather than swapped for the CLI's default so that nothing runs,
 /// or is billed, on a model nobody chose.
@@ -1295,7 +1296,20 @@ mod tests {
             said.not_runnable_reason.as_deref(),
             messages.first().and_then(|m| m.strip_prefix("Worker: "))
         );
-        // The agent's own CLI and model are no refusal, nor a model no catalogue knows.
+        // The agent's own CLI and model are no refusal, even with a model only the other CLI
+        // lists (its CLI may still run it), nor is a model no catalogue knows.
+        let mut own_foreign = agents.clone();
+        for profile in own_foreign.values_mut() {
+            if let AgentRuntimeConfig::CliHarness {
+                provider, model, ..
+            } = &mut profile.runtime
+            {
+                *provider = HarnessId::new("Codex");
+                *model = "opus".to_owned();
+            }
+        }
+        let none = models_of_other_clis(&graph, &own_foreign, &harnesses, |_, _| Vec::new());
+        assert!(none.is_empty(), "{none:?}");
         let unknown = AgentOverride {
             model: Some("gpt-7-preview".to_owned()),
             provider: Some(HarnessId::new("Codex")),

@@ -201,9 +201,19 @@ pub fn unsupported_effort(
         .then(|| format!("Effort '{effort}' is not supported by model '{}'", mdef.id))
 }
 
+impl CliChoice {
+    /// Whether a layer chose the CLI or the model, so the pair is not the agent's own.
+    #[must_use]
+    pub fn layer_chose_cli_or_model(&self) -> bool {
+        self.provider_layer != OverrideLayer::Agent || self.model_layer != OverrideLayer::Agent
+    }
+}
+
 /// Why an agent whose model belongs to another CLI ([`CliChoice::model_of_other_cli`]) does
 /// not run, in the words a person reads: the run is refused rather than the model swapped, so
-/// nothing runs (or is billed) on a model nobody chose.
+/// nothing runs (or is billed) on a model nobody chose. Only where a layer chose the CLI or the
+/// model: the agent's own pair runs as it always did (a CLI may still run a model its list no
+/// longer names that another CLI lists), and the launch check only warns about it.
 #[must_use]
 pub fn model_of_other_cli_reason(
     choice: &CliChoice,
@@ -211,6 +221,9 @@ pub fn model_of_other_cli_reason(
 ) -> Option<String> {
     let owner = choice.model_of_other_cli.as_ref()?;
     let model = choice.model.as_deref()?;
+    if !choice.layer_chose_cli_or_model() {
+        return None;
+    }
     let name = |id: &HarnessId| {
         harnesses
             .get(id)
