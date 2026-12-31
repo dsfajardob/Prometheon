@@ -236,6 +236,12 @@ pub(super) struct UnitBranch {
     pub(super) folder_id: String,
     /// Another folder than the workspace's own: the run's work there is its `folder_heads`.
     pub(super) extra: bool,
+    /// Every node of the run started at `base` or from work the run itself made: none was
+    /// handed an earlier run's work (a cut run picked up, a retry that kept finished nodes, a
+    /// run whose start was not kept across a restart) or a child's (a flow step). Work of such
+    /// a run that does not follow `base` rewrote commits it started on
+    /// (`git_merge::move_unit_branch`).
+    pub(super) fresh: bool,
 }
 
 /// A unit's branch with the branches of its other folders, or why they cannot be made.

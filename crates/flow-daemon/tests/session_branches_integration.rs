@@ -63,8 +63,18 @@ impl CliProviderDetector for FakeHermes {
 /// keeps its prompt; `STEP_ASK` writes a draft and asks the person; `STEP_FIRST` leaves a file;
 /// `STEP_SECOND`, which starts from FIRST's snapshot, steps back to the commit before it and
 /// marks that snapshot shallow, so Git can no longer read its parent (the step's evidence).
+/// The node `n_leave` (told by its id, as a peer's prompt may name its marker) leaves its page
+/// uncommitted, and when asked to fix its output amends the commit it starts on, the
+/// checkpoint of that page.
 const SCRIPT: &str = r#"#!/bin/sh
 G='git -c user.name=T -c user.email=t@x.invalid'
+if [ "$FLOW_NODE_ID" = n_leave ]; then
+  case "$*" in
+  *'Fix your last output'*) printf 'repaired\n' > page.txt && $G add -A && $G commit -q --amend -m 'Add the page' && echo 'Page fixed' ;;
+  *) printf 'first try\n' > page.txt; echo 'Page written' ;;
+  esac
+  exit 0
+fi
 case "$*" in
 *STEP_REVIEW*) printf '%s' "$*" > '@ROOT@/review.prompt'; echo 'Looks good' ;;
 *STEP_SECOND*) a=$(git rev-parse HEAD); git reset -q --soft HEAD~1
@@ -372,4 +382,44 @@ async fn work_on_the_session_branch_is_recorded_when_its_agent_asks_or_git_canno
         outcome?;
     }
     Ok(())
+}
+
+/// A repair after the agent left its work uncommitted (#33): the engine's checkpoint of that
+/// work is on the session branch, the repair run starts there and its agent amends it, the
+/// reviewer approves. The work lands on the session branch on top of the checkpoint, and the
+/// step and the session complete.
+#[tokio::test]
+async fn a_repair_that_amends_the_checkpoint_it_starts_on_lands_and_the_step_completes()
+-> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, ws, project, ids) =
+        boot(&root, &[("STEP_LEAVE", "code"), ("STEP_REVIEW", "any")]).await?;
+    let outcome = async {
+        let steps = json!([{"id": "build", "order_index": 1, "title": "build", "description": "", "output_kind": "Code"}]);
+        let agents = [("n_leave", "STEP_LEAVE", "build"), ("n_check", "STEP_REVIEW", "build")];
+        let links = [
+            ("start", "out", "n_leave", "prompt"),
+            ("n_leave", "text", "n_check", "prompt"),
+            ("n_leave", "workspace", "n_check", "workspace"),
+        ];
+        save_flow((&d, &ids), ("flw_amend", json!({}), steps), &agents, &links).await?;
+        let (s, _) = session(&d, (&ws, &project, "flw_amend"), |s, _| ended(s)).await?;
+        let said: Vec<&str> = (s.turns.iter().flat_map(|t| &t.activity)).map(|a| a.text.as_str()).collect();
+        assert_eq!(s.status, SessionStatus::Completed, "{said:?}");
+        assert!(said.iter().any(|t| t.starts_with("Asked for a repair")), "{said:?}");
+        assert!(said.iter().any(|t| t.contains("rewrote")), "{said:?}");
+        assert!(!said.iter().any(|t| t.contains("not put on")), "{said:?}");
+        let ses = session_branch_name(&s.id);
+        assert_eq!(git(&ws, &["show", &format!("{ses}:page.txt")])?, "repaired");
+        // The checkpoint stays below the repair: the branch's history is never rewritten.
+        let subjects = git(&ws, &["log", "--format=%s", &format!("main..{ses}")])?;
+        let subjects: Vec<&str> = subjects.lines().collect();
+        assert_eq!(subjects.first().copied(), Some("Add the page"), "{subjects:?}");
+        assert!(subjects.get(1).is_some_and(|s| s.starts_with("Checkpoint:")), "{subjects:?}");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
 }

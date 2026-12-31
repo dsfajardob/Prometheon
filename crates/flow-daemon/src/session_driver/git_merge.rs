@@ -384,7 +384,7 @@ pub(super) async fn move_unit_branch(
             made.insert(snap.commit.clone(), snap.commit.clone());
             parents.push(snap.clone());
             named.push(snap.node_id.clone());
-        } else if let Some(commit) = on_top_of(delivery, repo, name, base, &snap.commit).await? {
+        } else if let Some(commit) = on_top_of(delivery, unit, &snap.commit).await? {
             put_on_top = true;
             made.insert(commit.clone(), snap.commit.clone());
             parents.push(RunResultBranch {
@@ -472,7 +472,7 @@ pub(super) async fn move_unit_branch(
     }
     // Work that started behind the branch's tip goes on top of it as a merge (`None`: the
     // branch already holds it).
-    let (target, merged) = match on_top_of(delivery, repo, name, base, &target).await? {
+    let (target, merged) = match on_top_of(delivery, unit, &target).await? {
         Some(on_top) => {
             let merged = put_on_top || on_top != target;
             (on_top, merged)
@@ -528,10 +528,19 @@ pub(super) async fn move_unit_branch(
     let mut nodes = named;
     nodes.sort_by_key(|n| order.rank(n));
     let merged = merged.then(|| {
-        format!(
-            "The run started before the latest work on {name} ({}), so its work was merged on top",
-            short_commit(base)
-        )
+        if unit.fresh {
+            format!(
+                "The run rewrote commits it started on (an amend or a rebase), so its work was \
+                 put on {name} as a new commit on top of {}",
+                short_commit(base)
+            )
+        } else {
+            format!(
+                "The run started before the latest work on {name} ({}), so its work was merged \
+                 on top",
+                short_commit(base)
+            )
+        }
     });
     let mut moved = Moved {
         note: merged.clone(),
@@ -588,20 +597,23 @@ async fn holds(repo: &Path, tip: &str, commit: &str) -> bool {
     git_text(repo, &args).await.is_ok()
 }
 
-/// Where the run's work `target` goes on the branch `name`, whose tip is `base`: `target`
-/// itself when it follows `base`; `None` when `base` already holds it. Else the run started
-/// behind the tip (the branch moved on while it worked, or it was handed an older commit): its
-/// work goes on top as a merge commit (the tip its first parent, the run's work its second)
-/// when the two changed different lines since the commit they share. Work that changed the same
-/// lines, or shares no history with the branch, is refused with which commits and files, and
-/// what the person can do. Runs under the repository's lock (the caller's).
+/// Where the run's work `target` goes on the unit's branch `name`, whose tip is `base`: `target`
+/// itself when it follows `base`; `None` when `base` already holds it. Work of a run that
+/// started every node at the tip ([`UnitBranch::fresh`]) and does not follow it rewrote commits
+/// it started on (an agent that amended the checkpoint of the work it left uncommitted, or
+/// rebased): what it changed from the tip is its whole work, put on top of the tip as one commit
+/// with its tree and its message, the tip's history kept ([`replayed_on_tip`]). Else the run
+/// started behind the tip (it was handed an older commit): its work goes on top as a merge
+/// commit (the tip its first parent, the run's work its second) when the two changed different
+/// lines since the commit they share. Work that changed the same lines, or shares no history
+/// with the branch, is refused with which commits and files, and what the person can do. Runs
+/// under the repository's lock (the caller's).
 async fn on_top_of(
     delivery: &GitDeliveryDriver,
-    repo: &Path,
-    name: &str,
-    base: &str,
+    unit: &UnitBranch,
     target: &str,
 ) -> Result<Option<String>, String> {
+    let (repo, name, base) = (unit.repo.as_path(), unit.name.as_str(), unit.base.as_str());
     if git_text(repo, &["merge-base", "--is-ancestor", base, target])
         .await
         .is_ok()
@@ -613,6 +625,9 @@ async fn on_top_of(
         .is_ok()
     {
         return Ok(None);
+    }
+    if unit.fresh {
+        return replayed_on_tip(delivery, unit, target).await;
     }
     let (tip, work) = (short_commit(base), short_commit(target));
     let Ok(start) = git_text(repo, &["merge-base", base, target]).await else {
@@ -659,6 +674,34 @@ async fn on_top_of(
             ))
         }
     }
+}
+
+/// The work `target` of a run that started at the tip `base` of the unit's branch and rewrote
+/// commits it started on, put on top of the tip as one new commit: its tree (what the run left,
+/// counted from where it started) with the tip as its only parent, and the message of the
+/// run's own last commit (a checkpoint's message, which names a hidden ref of an earlier run,
+/// is never copied). `None` when its tree is the tip's: it changed nothing.
+async fn replayed_on_tip(
+    delivery: &GitDeliveryDriver,
+    unit: &UnitBranch,
+    target: &str,
+) -> Result<Option<String>, String> {
+    let (repo, name, base) = (unit.repo.as_path(), unit.name.as_str(), unit.base.as_str());
+    let tree = git_text(repo, &["rev-parse", &format!("{target}^{{tree}}")]).await?;
+    let tip_tree = git_text(repo, &["rev-parse", &format!("{base}^{{tree}}")]).await?;
+    if tree == tip_tree {
+        return Ok(None);
+    }
+    let own = git_text(repo, &["log", "-1", "--format=%B", target]).await;
+    let message = match own {
+        Ok(text) if !text.trim().is_empty() && flow_git_cas::checkpoint_ref(&text).is_none() => {
+            text
+        }
+        Ok(_) | Err(_) => format!("Put the run's work on {name}"),
+    };
+    let made = delivery.commit_tree(repo, &tree, &[base], &message).await;
+    made.map(Some)
+        .map_err(|e| format!("The run's work could not be put on {name}: {e}"))
 }
 
 /// The Git evidence of a code step's unit once its run's work is on the unit branch: its
@@ -1704,6 +1747,7 @@ mod merge_tests {
             worktree: None,
             folder_id: folder.to_owned(),
             extra: folder != "f_main",
+            fresh: false,
         };
         let main = branch(&main_repo, "f_main", &main_base);
         let others = [branch(&site_repo, "f_site", &site_base)];
@@ -1852,6 +1896,7 @@ mod merge_tests {
             worktree: None,
             folder_id: "fld".to_owned(),
             extra: false,
+            fresh: false,
         };
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
 
@@ -1904,6 +1949,97 @@ mod merge_tests {
             assert!(reason.contains(part), "{part} in {reason}");
         }
         assert_eq!(git(&repo, &["rev-parse", session])?, ours);
+        Ok(())
+    }
+
+    /// A repair run starts at the tip of the session branch, the checkpoint of the work its
+    /// agent left uncommitted, and the agent amends that checkpoint (#33): its work does not
+    /// follow the tip, yet the run started there, so its tree goes on top of the tip as one
+    /// commit with the agent's message, the checkpoint kept below it. The same work from a run
+    /// that was handed older work is still refused, both having changed the same lines.
+    #[tokio::test]
+    async fn a_fresh_run_that_amended_the_tip_lands_on_top_of_it() -> Res {
+        let name = "session_driver::git_merge::merge_tests::\
+                    a_fresh_run_that_amended_the_tip_lands_on_top_of_it";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        let tmp = tempfile::TempDir::new()?;
+        let repo = std::fs::canonicalize(tmp.path())?.join("repo");
+        std::fs::create_dir_all(&repo)?;
+        let session = "prometheon/session-t";
+        std::fs::write(repo.join("README.md"), "base\n")?;
+        for args in [
+            &["init", "-q", "-b", "main"][..],
+            &["config", "user.name", "T"],
+            &["config", "user.email", "t@example.invalid"],
+            &["add", "README.md"],
+            &["commit", "-q", "-m", "base"],
+        ] {
+            git(&repo, args)?;
+        }
+        let start = git(&repo, &["rev-parse", "HEAD"])?;
+        // The engine's checkpoint of the first try, on the session branch.
+        git(&repo, &["switch", "-q", "-c", session])?;
+        std::fs::write(repo.join("page.txt"), "first try\n")?;
+        git(&repo, &["add", "page.txt"])?;
+        let checkpoint = "Checkpoint: the work coder left uncommitted\n\n\
+                          Prometheon-Checkpoint: refs/flows/r1/coder/iter_1";
+        git(&repo, &["commit", "-q", "-m", checkpoint])?;
+        let tip = git(&repo, &["rev-parse", "HEAD"])?;
+        // The repair amends it from a detached checkout of the tip, as an agent does.
+        git(&repo, &["switch", "-q", "--detach", &tip])?;
+        std::fs::write(repo.join("page.txt"), "repaired\n")?;
+        git(&repo, &["add", "page.txt"])?;
+        git(&repo, &["commit", "-q", "--amend", "-m", "Add the page"])?;
+        let amended = git(&repo, &["rev-parse", "HEAD"])?;
+        git(&repo, &["switch", "-q", "main"])?;
+        assert_eq!(git(&repo, &["rev-parse", &format!("{amended}^")])?, start);
+        let details: RunDetailsResponse = serde_json::from_value(serde_json::json!({
+            "summary": {"run_id": "r2", "flow_id": "f", "status": "Succeeded",
+                "started_at_ms": 0, "finished_at_ms": null,
+                "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+            "nodes": [],
+            "result_branches": [{"node_id": "coder", "branch": "x", "commit": amended}],
+        }))?;
+        let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+            "id": "g", "name": "g", "description": "", "nodes": [], "edges": []
+        }))?;
+        let unit = |fresh: bool| UnitBranch {
+            repo: repo.clone(),
+            name: session.to_owned(),
+            base: tip.clone(),
+            worktree: None,
+            folder_id: "fld".to_owned(),
+            extra: false,
+            fresh,
+        };
+        let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+
+        let handed_older = move_unit_branch(&driver, &unit(false), &details, None, &graph).await;
+        let Err(reason) = handed_older else {
+            return Err("work handed older commits that changed the same lines is refused".into());
+        };
+        assert!(reason.contains("page.txt"), "{reason}");
+        assert_eq!(git(&repo, &["rev-parse", session])?, tip);
+
+        let moved = move_unit_branch(&driver, &unit(true), &details, None, &graph).await?;
+        let head = git(&repo, &["rev-parse", session])?;
+        assert_eq!(moved.head.as_deref(), Some(head.as_str()));
+        assert_eq!(
+            git(&repo, &["rev-list", "--parents", "-n", "1", &head])?,
+            format!("{head} {tip}")
+        );
+        assert_eq!(
+            git(&repo, &["show", &format!("{head}:page.txt")])?,
+            "repaired"
+        );
+        assert_eq!(
+            git(&repo, &["log", "-1", "--format=%s", &head])?,
+            "Add the page"
+        );
+        let note = moved.note.unwrap_or_default();
+        assert!(note.contains(session) && note.contains("rewrote"), "{note}");
         Ok(())
     }
 
@@ -1975,6 +2111,7 @@ mod merge_tests {
             worktree: None,
             folder_id: "fld".to_owned(),
             extra: false,
+            fresh: false,
         };
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
         let files = |head: &str| git(&repo, &["ls-tree", "--name-only", head]);
@@ -2068,6 +2205,7 @@ mod merge_tests {
             worktree: None,
             folder_id: "fld".to_owned(),
             extra: false,
+            fresh: false,
         };
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
         let files = |head: &str| git(&repo, &["ls-tree", "--name-only", head]);
@@ -2238,6 +2376,7 @@ mod merge_tests {
                 worktree: None,
                 folder_id: "fld".to_owned(),
                 extra: false,
+                fresh: false,
             };
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
             let last = NodeId::new(last);
@@ -2508,6 +2647,7 @@ mod merge_tests {
                 worktree: Some(wt.clone()),
                 folder_id: "fld".to_owned(),
                 extra: false,
+                fresh: false,
             };
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
             let note = (move_unit_branch(&driver, &unit, &details, None, &graph).await?).note;
@@ -2567,6 +2707,7 @@ mod merge_tests {
                 worktree: None,
                 folder_id: "fld".to_owned(),
                 extra,
+                fresh: false,
             };
             // In another folder the run's head there is in `folder_heads`, not `commit_sha`.
             let ws = if extra {

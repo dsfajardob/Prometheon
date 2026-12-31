@@ -24,6 +24,8 @@
 //   criteria hold REJECT_ALWAYS with QA_FINDING every round.
 // - A developer fails (exit code 1, CANNOT_BUILD on stderr) on a card whose acceptance criteria
 //   hold CANNOT_BUILD.
+// - A developer changes and commits nothing on a card whose acceptance criteria hold ALREADY_DONE
+//   (an earlier card already did its work); QA approves it as it stands.
 // - A developer whose prompt holds `Write shared.txt with: <line>` also writes `<line>` to
 //   shared.txt; when asked to bring a session branch into its branch, it merges that branch and
 //   resolves shared.txt unless its prompt holds KEEP_CONFLICT.
@@ -52,6 +54,7 @@ const REJECT_ONCE = 'QA sends this card back once.';
 const REJECT_ALWAYS = 'QA rejects this card every round.';
 const QA_FINDING = 'The saved note is not shown after a reload.';
 const CANNOT_BUILD = 'The developer cannot build this card.';
+const ALREADY_DONE = 'An earlier card already did this work.';
 const KEEP_CONFLICT = 'Never resolve a merge conflict.';
 const ASK_ARCHITECT = 'Ask the architect before building.';
 const ADVISER_VERDICT = 'ADVISER_VERDICT:';
@@ -360,6 +363,9 @@ async function play(prompt) {
       return 'Fixed what broke where the approved cards meet, and the project checks pass.';
     }
     return 'All integration checks pass; nothing needed fixing.';
+  }
+  if (prompt.includes(ALREADY_DONE)) {
+    return "Nothing to change: an earlier card already did this card's work, so I committed nothing.";
   }
   commitWork(prompt);
   const reply = ['Done: the card is implemented and the project checks pass.'];
