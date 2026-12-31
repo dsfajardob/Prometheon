@@ -125,7 +125,8 @@ function matchesKeywords(keywords: readonly string[], query: string): boolean {
  * Cmd-K: one place to jump to anything (projects, sessions, flows, agents, turns, cards,
  * documents, chats and settings), start a session and reach what waits. Every row does what a
  * control on a screen does. Renders as a centered dialog (`command.model: palette`) or as a
- * fixed bottom command line (`command.model: line`).
+ * fixed bottom command line (`command.model: line`); both draw the same groups, each listed only
+ * when a row of it matches.
  */
 export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactElement | null {
   const { open, onOpenChange, search, settingsSections, needsYou } = props;
@@ -147,135 +148,135 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
   // The words of the sidebar's entries: the palette's "Go to" mirrors them.
   const pageLabel = (page: AppPage): string => t(`shell.page.${page}`);
   const nextTheme = theme.resolvedTheme === 'dark' ? 'light' : 'dark';
-  // "This session": one list, drawn by both command models. The view on screen is marked, not a jump.
+  // "This session" comes first: the open session's views. The view on screen is marked, not a jump.
   const sessionViews = (props.thisSession?.views ?? []).filter((view) => matchesKeywords(view.keywords, query));
   const openView = (view: SessionViewCommand) => (): void => { if (!view.current) props.thisSession?.onOpenView(view.viewId); };
 
-  if (commandModel === 'line') {
-    const goToCandidates: readonly (CommandLineRow & { readonly keywords: readonly string[] })[] = [
-      ...APP_PAGES.map((page) => ({
-        id: `page-${page}`,
-        testId: `palette-page-${page}`,
-        keywords: [pageLabel(page), page],
-        content: pageLabel(page),
-        onSelect: (): void => { props.onGoTo(page); },
+  const goToCandidates: readonly (CommandLineRow & { readonly keywords: readonly string[] })[] = [
+    ...APP_PAGES.map((page) => ({
+      id: `page-${page}`,
+      testId: `palette-page-${page}`,
+      keywords: [pageLabel(page), page],
+      content: pageLabel(page),
+      onSelect: (): void => { props.onGoTo(page); },
+    })),
+    {
+      id: 'page-glossary',
+      testId: 'palette-page-glossary',
+      keywords: [pageLabel('glossary'), 'Glossary', 'terms', 'words', 'help'],
+      content: pageLabel('glossary'),
+      onSelect: (): void => { props.onGoTo('glossary'); },
+    },
+    {
+      id: 'page-diagnostics',
+      testId: 'palette-page-diagnostics',
+      keywords: [pageLabel('diagnostics'), 'Diagnostics', 'doctor', 'git', 'prerequisites'],
+      content: pageLabel('diagnostics'),
+      onSelect: (): void => { props.onGoTo('diagnostics'); },
+    },
+    {
+      id: 'new-session',
+      testId: 'palette-new-session',
+      keywords: [t('palette.newSession'), 'New session', 'start session'],
+      content: t('palette.newSession'),
+      onSelect: props.onStartSession,
+    },
+    {
+      id: 'toggle-theme',
+      testId: 'palette-toggle-theme',
+      keywords: ['Theme', 'dark', 'light', 'appearance', 'mode'],
+      content: t(nextTheme === 'dark' ? 'palette.darkTheme' : 'palette.lightTheme'),
+      onSelect: (): void => { theme.setPreference(nextTheme); },
+    },
+    ...(props.onEnterSafeTheme !== undefined
+      ? [{
+          id: 'safe-theme',
+          testId: 'palette-safe-theme',
+          keywords: [t('themes.safe.command'), 'safe', 'theme', 'built-in', 'base', 'reset', 'appearance'],
+          content: t('themes.safe.command'),
+          onSelect: props.onEnterSafeTheme,
+        }]
+      : []),
+  ];
+
+  const groups: CommandLineGroup[] = [];
+  if (sessionViews.length > 0) {
+    groups.push({
+      id: 'this-session',
+      heading: t('palette.thisSession'),
+      rows: sessionViews.map((view): CommandLineRow => ({
+        id: view.id,
+        testId: `palette-${view.id}`,
+        content: <span className="min-w-0 truncate">{view.label}</span>,
+        shortcut: view.current ? t('palette.viewShown') : undefined,
+        onSelect: openView(view),
       })),
-      {
-        id: 'page-glossary',
-        testId: 'palette-page-glossary',
-        keywords: [pageLabel('glossary'), 'Glossary', 'terms', 'words', 'help'],
-        content: pageLabel('glossary'),
-        onSelect: (): void => { props.onGoTo('glossary'); },
-      },
-      {
-        id: 'page-diagnostics',
-        testId: 'palette-page-diagnostics',
-        keywords: [pageLabel('diagnostics'), 'Diagnostics', 'doctor', 'git', 'prerequisites'],
-        content: pageLabel('diagnostics'),
-        onSelect: (): void => { props.onGoTo('diagnostics'); },
-      },
-      {
-        id: 'new-session',
-        testId: 'palette-new-session',
-        keywords: [t('palette.newSession'), 'New session', 'start session'],
-        content: t('palette.newSession'),
-        onSelect: props.onStartSession,
-      },
-      {
-        id: 'toggle-theme',
-        testId: 'palette-toggle-theme',
-        keywords: ['Theme', 'dark', 'light', 'appearance', 'mode'],
-        content: t(nextTheme === 'dark' ? 'palette.darkTheme' : 'palette.lightTheme'),
-        onSelect: (): void => { theme.setPreference(nextTheme); },
-      },
-      ...(props.onEnterSafeTheme !== undefined
-        ? [{
-            id: 'safe-theme',
-            testId: 'palette-safe-theme',
-            keywords: [t('themes.safe.command'), 'safe', 'theme', 'built-in', 'base', 'reset', 'appearance'],
-            content: t('themes.safe.command'),
-            onSelect: props.onEnterSafeTheme,
-          }]
-        : []),
-    ];
+    });
+  }
+  const goToRows = goToCandidates.filter((row) => matchesKeywords(row.keywords, query));
+  if (goToRows.length > 0) {
+    groups.push({ id: 'go-to', heading: t('palette.goTo'), rows: goToRows });
+  }
+  const waitingRows = waiting
+    .filter((item) => matchesKeywords([item.sentence, item.session_title, item.project_name], query))
+    .map((item): CommandLineRow => ({
+      id: `needs-you-${item.id}`,
+      testId: `palette-needs-you-${item.id}`,
+      content: <span className="min-w-0 truncate">{item.sentence}</span>,
+      shortcut: t(item.session_id.length > 0 ? 'palette.openSession' : 'palette.openHome'),
+      onSelect: (): void => { props.onOpenNeedsYou(item); },
+    }));
+  if (waitingRows.length > 0) {
+    groups.push({ id: 'needs-you', heading: t('palette.needsYou'), rows: waitingRows });
+  }
+  if (settingHits.length > 0) {
+    groups.push({
+      id: 'settings',
+      heading: pageLabel('settings'),
+      rows: settingHits.slice(0, 8).map((hit): CommandLineRow => ({
+        id: `setting-${hit.sectionId}-${hit.entryId ?? 'section'}`,
+        testId: `palette-setting-${hit.sectionId}-${hit.entryId ?? 'section'}`,
+        content: <span className="min-w-0 truncate">{hit.label}</span>,
+        shortcut: hit.sectionLabel,
+        onSelect: (): void => { props.onOpenSettings(hit.sectionId); },
+      })),
+    });
+  }
+  for (const [heading, rows] of entryGroups) {
+    groups.push({
+      id: `entry-${heading}`,
+      heading,
+      rows: rows.map((entry): CommandLineRow => ({
+        id: `entry-${entry.id}`,
+        testId: `palette-entry-${entry.id}`,
+        content: <span className="min-w-0 truncate">{entry.label}</span>,
+        shortcut: entry.hint,
+        onSelect: entry.onSelect,
+      })),
+    });
+  }
+  for (const kind of KIND_GROUPS) {
+    const ofKind = hits.filter((h) => h.kind === kind);
+    if (ofKind.length === 0) continue;
+    groups.push({
+      id: `kind-${kind}`,
+      heading: t(`palette.kind.${kind}`),
+      rows: ofKind.map((hit, i): CommandLineRow => ({
+        id: `hit-${kind}-${String(i)}`,
+        testId: `palette-hit-${kind}-${String(i)}`,
+        content: (
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate">{hit.title}</span>
+            {hit.snippet !== hit.title ? <SearchSnippet hit={hit} /> : null}
+          </span>
+        ),
+        shortcut: hit.location_label,
+        onSelect: (): void => { props.onOpenHit(hit); },
+      })),
+    });
+  }
 
-    const groups: CommandLineGroup[] = [];
-    if (sessionViews.length > 0) {
-      groups.push({
-        id: 'this-session',
-        heading: t('palette.thisSession'),
-        rows: sessionViews.map((view): CommandLineRow => ({
-          id: view.id,
-          testId: `palette-${view.id}`,
-          content: <span className="min-w-0 truncate">{view.label}</span>,
-          shortcut: view.current ? t('palette.viewShown') : undefined,
-          onSelect: openView(view),
-        })),
-      });
-    }
-    const goToRows = goToCandidates.filter((row) => matchesKeywords(row.keywords, query));
-    if (goToRows.length > 0) {
-      groups.push({ id: 'go-to', heading: t('palette.goTo'), rows: goToRows });
-    }
-    const waitingRows = waiting
-      .filter((item) => matchesKeywords([item.sentence, item.session_title, item.project_name], query))
-      .map((item): CommandLineRow => ({
-        id: `needs-you-${item.id}`,
-        testId: `palette-needs-you-${item.id}`,
-        content: <span className="min-w-0 truncate">{item.sentence}</span>,
-        shortcut: t(item.session_id.length > 0 ? 'palette.openSession' : 'palette.openHome'),
-        onSelect: (): void => { props.onOpenNeedsYou(item); },
-      }));
-    if (waitingRows.length > 0) {
-      groups.push({ id: 'needs-you', heading: t('palette.needsYou'), rows: waitingRows });
-    }
-    if (settingHits.length > 0) {
-      groups.push({
-        id: 'settings',
-        heading: pageLabel('settings'),
-        rows: settingHits.slice(0, 8).map((hit): CommandLineRow => ({
-          id: `setting-${hit.sectionId}-${hit.entryId ?? 'section'}`,
-          testId: `palette-setting-${hit.sectionId}-${hit.entryId ?? 'section'}`,
-          content: <span className="min-w-0 truncate">{hit.label}</span>,
-          shortcut: hit.sectionLabel,
-          onSelect: (): void => { props.onOpenSettings(hit.sectionId); },
-        })),
-      });
-    }
-    for (const [heading, rows] of entryGroups) {
-      groups.push({
-        id: `entry-${heading}`,
-        heading,
-        rows: rows.map((entry): CommandLineRow => ({
-          id: `entry-${entry.id}`,
-          testId: `palette-entry-${entry.id}`,
-          content: <span className="min-w-0 truncate">{entry.label}</span>,
-          shortcut: entry.hint,
-          onSelect: entry.onSelect,
-        })),
-      });
-    }
-    for (const kind of KIND_GROUPS) {
-      const ofKind = hits.filter((h) => h.kind === kind);
-      if (ofKind.length === 0) continue;
-      groups.push({
-        id: `kind-${kind}`,
-        heading: t(`palette.kind.${kind}`),
-        rows: ofKind.map((hit, i): CommandLineRow => ({
-          id: `hit-${kind}-${String(i)}`,
-          testId: `palette-hit-${kind}-${String(i)}`,
-          content: (
-            <span className="flex min-w-0 flex-col">
-              <span className="truncate">{hit.title}</span>
-              {hit.snippet !== hit.title ? <SearchSnippet hit={hit} /> : null}
-            </span>
-          ),
-          shortcut: hit.location_label,
-          onSelect: (): void => { props.onOpenHit(hit); },
-        })),
-      });
-    }
-
+  if (commandModel === 'line') {
     const line = (
       <CommandLine
         open={open}
@@ -295,91 +296,17 @@ export function GlobalCommandPalette(props: GlobalCommandPaletteProps): ReactEle
       <Command query={query} onQueryChange={setQuery}>
         <CommandInput placeholder={t('palette.placeholder')} testId="global-command-input" onKeyDown={runFirstRow} />
         <CommandList>
-          {sessionViews.length > 0 ? (
-            <CommandGroup heading={t('palette.thisSession')}>
-              {sessionViews.map((view) => (
-                <CommandItem key={view.id} testId={`palette-${view.id}`} onSelect={done(openView(view))}>
-                  <span className="min-w-0 truncate">{view.label}</span>
-                  {view.current ? <CommandShortcut>{t('palette.viewShown')}</CommandShortcut> : null}
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          ) : null}
-          <CommandGroup heading={t('palette.goTo')}>
-            {APP_PAGES.map((page) => (
-              <CommandItem key={page} keywords={[pageLabel(page), page]} testId={`palette-page-${page}`} onSelect={done(() => { props.onGoTo(page); })}>
-                {pageLabel(page)}
-              </CommandItem>
-            ))}
-            {/* The glossary's own terms are listed by HELP-02, which brings GLOSSARY_TERMS. */}
-            <CommandItem keywords={[pageLabel('glossary'), 'Glossary', 'terms', 'words', 'help']} testId="palette-page-glossary" onSelect={done(() => { props.onGoTo('glossary'); })}>
-              {pageLabel('glossary')}
-            </CommandItem>
-            <CommandItem keywords={[pageLabel('diagnostics'), 'Diagnostics', 'doctor', 'git', 'prerequisites']} testId="palette-page-diagnostics" onSelect={done(() => { props.onGoTo('diagnostics'); })}>{pageLabel('diagnostics')}</CommandItem>
-            <CommandItem keywords={[t('palette.newSession'), 'New session', 'start session']} testId="palette-new-session" onSelect={done(props.onStartSession)}>
-              {t('palette.newSession')}
-            </CommandItem>
-            <CommandItem keywords={['Theme', 'dark', 'light', 'appearance', 'mode']} testId="palette-toggle-theme" onSelect={done(() => { theme.setPreference(nextTheme); })}>
-              {t(nextTheme === 'dark' ? 'palette.darkTheme' : 'palette.lightTheme')}
-            </CommandItem>
-            {props.onEnterSafeTheme !== undefined ? (
-              <CommandItem
-                keywords={[t('themes.safe.command'), 'safe', 'theme', 'built-in', 'base', 'reset', 'appearance']}
-                testId="palette-safe-theme"
-                onSelect={done(props.onEnterSafeTheme)}
-              >
-                {t('themes.safe.command')}
-              </CommandItem>
-            ) : null}
-          </CommandGroup>
-          {waiting.length > 0 ? (
-            <CommandGroup heading={t('palette.needsYou')}>
-              {waiting.map((item) => (
-                <CommandItem key={item.id} keywords={[item.sentence, item.session_title, item.project_name]} testId={`palette-needs-you-${item.id}`} onSelect={done(() => { props.onOpenNeedsYou(item); })}>
-                  <span className="min-w-0 truncate">{item.sentence}</span>
-                  <CommandShortcut>{t(item.session_id.length > 0 ? 'palette.openSession' : 'palette.openHome')}</CommandShortcut>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          ) : null}
-          {settingHits.length > 0 ? (
-            <CommandGroup heading={pageLabel('settings')}>
-              {settingHits.slice(0, 8).map((hit) => (
-                <CommandItem key={`${hit.sectionId}:${hit.entryId ?? ''}`} testId={`palette-setting-${hit.sectionId}-${hit.entryId ?? 'section'}`} onSelect={done(() => { props.onOpenSettings(hit.sectionId); })}>
-                  <span className="min-w-0 truncate">{hit.label}</span>
-                  <CommandShortcut>{hit.sectionLabel}</CommandShortcut>
-                </CommandItem>
-              ))}
-            </CommandGroup>
-          ) : null}
-          {entryGroups.map(([heading, rows]) => (
-            <CommandGroup key={heading} heading={heading}>
-              {rows.map((entry) => (
-                <CommandItem key={entry.id} testId={`palette-entry-${entry.id}`} onSelect={done(entry.onSelect)}>
-                  <span className="min-w-0 truncate">{entry.label}</span>
-                  {entry.hint !== undefined ? <CommandShortcut>{entry.hint}</CommandShortcut> : null}
+          {groups.map((group) => (
+            <CommandGroup key={group.id} heading={group.heading}>
+              {group.rows.map((row) => (
+                <CommandItem key={row.id} testId={row.testId} onSelect={done(row.onSelect)}>
+                  {row.content}
+                  {row.shortcut !== undefined ? <CommandShortcut>{row.shortcut}</CommandShortcut> : null}
                 </CommandItem>
               ))}
             </CommandGroup>
           ))}
-          {KIND_GROUPS.map((kind) => {
-            const ofKind = hits.filter((h) => h.kind === kind);
-            if (ofKind.length === 0) return null;
-            return (
-              <CommandGroup key={kind} heading={t(`palette.kind.${kind}`)}>
-                {ofKind.map((hit, i) => (
-                  <CommandItem key={`${kind}-${String(i)}`} testId={`palette-hit-${kind}-${String(i)}`} onSelect={done(() => { props.onOpenHit(hit); })}>
-                    <span className="flex min-w-0 flex-col">
-                      <span className="truncate">{hit.title}</span>
-                      {hit.snippet !== hit.title ? <SearchSnippet hit={hit} /> : null}
-                    </span>
-                    <CommandShortcut>{hit.location_label}</CommandShortcut>
-                  </CommandItem>
-                ))}
-              </CommandGroup>
-            );
-          })}
-          {typed && sessionViews.length === 0 && hits.length === 0 && settingHits.length === 0 && entryGroups.length === 0 ? <CommandEmpty>{t('palette.empty')}</CommandEmpty> : null}
+          {typed && groups.length === 0 ? <CommandEmpty>{t('palette.empty')}</CommandEmpty> : null}
           {stale ? <p className="px-2 py-1 text-2xs text-muted-foreground" data-testid="palette-index-stale">{t('palette.stale')}</p> : null}
         </CommandList>
       </Command>

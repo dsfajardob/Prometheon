@@ -155,7 +155,14 @@ describe('global search palette (SEARCH-04)', () => {
     const input = screen.getByTestId('global-command-input');
     fireEvent.change(input, { target: { value: 'boa' } });
     expect(screen.queryByTestId('palette-session-view-turn')).toBeNull();
+    // A group with no matching row is not listed at all; the empty line shows only when nothing is.
+    expect(screen.queryByText('Needs you')).toBeNull();
     expect(screen.queryByText('Nothing found yet.')).toBeNull();
+    fireEvent.change(input, { target: { value: 'zqx' } });
+    expect(screen.queryByText('This session')).toBeNull();
+    expect(screen.queryByText('Go to')).toBeNull();
+    expect(screen.getByText('Nothing found yet.')).toBeTruthy();
+    fireEvent.change(input, { target: { value: 'boa' } });
     fireEvent.keyDown(input, { key: 'Enter' });
     expect(opened).toEqual(['turn', 'board']);
     expect(screen.queryByTestId('global-command-palette')).toBeNull();
