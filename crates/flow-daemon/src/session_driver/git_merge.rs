@@ -634,6 +634,9 @@ async fn on_top_of(
 /// agent that cannot run a shell had its changes committed when it handed them in. A flow
 /// step's `workspace` is no checkpoint but the head of its child's branch, the work the child
 /// delivered from its own base (and checked at its handover): it is never read as leftovers.
+/// Only a node's own checkpoint of this run counts for it: a node that changed nothing stands
+/// on the commit it started from, which may be another node's checkpoint or one a child
+/// session's node made, and that is not its leftovers.
 pub(super) async fn unit_git(
     delivery: &GitDeliveryDriver,
     unit: &UnitBranch,
@@ -669,8 +672,18 @@ pub(super) async fn unit_git(
         };
         let head = head.filter(|h| **h != unit.base);
         if let Some(head) = head.filter(|h| !h.is_empty()) {
-            let left = delivery.left_uncommitted(repo, head).await;
-            tree_clean &= !left.map_err(|e| e.to_string())?;
+            let named = if unit.extra {
+                flow_contracts::folder_worktree_node(&node.node_id, &unit.folder_id)
+            } else {
+                node.node_id.clone()
+            };
+            let own = format!("refs/flows/{}/{named}/", details.summary.run_id);
+            let message = git_text(repo, &["log", "-1", "--format=%B", head, "--"]).await?;
+            let mine = flow_git_cas::checkpoint_ref(&message).is_some_and(|r| r.starts_with(&own));
+            if mine {
+                let left = delivery.left_uncommitted(repo, head).await;
+                tree_clean &= !left.map_err(|e| e.to_string())?;
+            }
         }
     }
     Ok(flow_contracts::GitEvidence {
@@ -2203,7 +2216,8 @@ mod merge_tests {
     /// A flow step's head (the child's delivered commit, its tree unlike its parent's) is the
     /// step's work, never changes left uncommitted, in the workspace's folder (`commit_sha`) and
     /// in another folder (its `folder_heads`); the same commit as an agent's round checkpoint
-    /// (its message names the round's hidden ref) is.
+    /// (its message names the round's hidden ref) is, for that agent only: another agent that
+    /// changed nothing and stands on it (a QA after a maker) left nothing of its own.
     #[tokio::test]
     async fn a_flow_steps_head_is_delivered_work_not_leftovers() -> Res {
         let tmp = tempfile::TempDir::new()?;
@@ -2221,13 +2235,18 @@ mod merge_tests {
             git(&repo, args)?;
         }
         let base = git(&repo, &["rev-parse", "HEAD"])?;
-        std::fs::write(repo.join("hop.js"), "// hop\n")?;
-        git(&repo, &["add", "-A"])?;
-        let checkpoint = flow_git_cas::checkpoint_message("refs/flows/r/game/iter_1");
-        git(&repo, &["commit", "-q", "-m", &checkpoint])?;
-        let head = git(&repo, &["rev-parse", "HEAD"])?;
         let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
         for extra in [false, true] {
+            // The round's checkpoint under the node's own hidden ref (`game@fld` in another
+            // folder).
+            git(&repo, &["reset", "-q", "--hard", &base])?;
+            std::fs::write(repo.join("hop.js"), "// hop\n")?;
+            git(&repo, &["add", "-A"])?;
+            let node = if extra { "game@fld" } else { "game" };
+            let hidden = format!("refs/flows/r/{node}/iter_1");
+            let checkpoint = flow_git_cas::checkpoint_message(&hidden);
+            git(&repo, &["commit", "-q", "-m", &checkpoint])?;
+            let head = git(&repo, &["rev-parse", "HEAD"])?;
             let unit = UnitBranch {
                 repo: repo.clone(),
                 name: card.to_owned(),
@@ -2244,26 +2263,26 @@ mod merge_tests {
                 serde_json::json!({"Workspace": {"repo_root": repo, "commit_sha": head,
                     "hidden_ref": "", "diff_asset": null}})
             };
-            for (kind, clean) in [
+            let agent = serde_json::json!({"Agent": {"agent_id": "agt_x", "output_globs": []}});
+            for (id, kind, clean) in [
                 (
+                    "game",
                     serde_json::json!({"SubFlow": {"flow_id": "flw_game", "output_kind": "Code"}}),
                     true,
                 ),
-                (
-                    serde_json::json!({"Agent": {"agent_id": "agt_x", "output_globs": []}}),
-                    false,
-                ),
+                ("game", agent.clone(), false),
+                ("qa", agent.clone(), true),
             ] {
                 let graph: FlowGraph = serde_json::from_value(serde_json::json!({
                     "id": "g", "name": "g", "description": "", "edges": [],
-                    "nodes": [{"id": "game", "label": "Game", "position": {"x": 0.0, "y": 0.0},
+                    "nodes": [{"id": id, "label": "Game", "position": {"x": 0.0, "y": 0.0},
                         "kind": kind, "inputs": [], "outputs": []}],
                 }))?;
                 let details: RunDetailsResponse = serde_json::from_value(serde_json::json!({
                     "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded",
                         "started_at_ms": 0, "finished_at_ms": null,
                         "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
-                    "nodes": [{"node_id": "game", "status": "Succeeded", "iteration": 1,
+                    "nodes": [{"node_id": id, "status": "Succeeded", "iteration": 1,
                         "token_usage": {"input_tokens": 0, "output_tokens": 0},
                         "quota_status": "Healthy", "break_reason": null,
                         "outputs": {"workspace": ws}, "log_asset": null, "error": null}],
