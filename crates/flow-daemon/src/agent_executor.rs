@@ -143,6 +143,10 @@ pub struct PlannedNode {
     /// Its prompt template as the run renders it, with its static values, for the record of
     /// what each launch sent ([`refresh_main_parts`]); `None` until the run is planned.
     pub template: Option<PlannedTemplate>,
+    /// Whether its main prompt is its node's own words: set on the flow node or by the session's
+    /// change for it. Only those open a consult of it; the agent's own task template (or a
+    /// project's change for the agent) is its work, which a consult is never told.
+    pub own_main_prompt: bool,
 }
 
 /// A node's prompt template as the engine renders it (without library text put in front of it)
@@ -167,7 +171,8 @@ fn parts(origin: PromptPartOrigin, content: &str) -> Vec<ComposedPromptPart> {
 }
 
 /// Plans one agent node; `prompt_template` `None` takes the main prompt its layers resolve to (an
-/// answer-only peer, which no graph node carries, keeps its own words for its consults).
+/// answer-only peer, which no graph node carries, keeps its own words for its consults). Its
+/// consults are told that prompt only when the flow node or the session set it.
 fn plan_one_node(
     agent_id: &AgentId,
     prompt_template: Option<&str>,
@@ -183,6 +188,10 @@ fn plan_one_node(
         backend.class_name().clone_into(&mut snapshot.harness_class);
     }
     let sub_agents = layers.iter().rev().find_map(|(_, ov)| ov.sub_agents);
+    let own_main_prompt = matches!(
+        resolved.origins.main_prompt,
+        OverrideLayer::FlowNode | OverrideLayer::Session
+    );
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
     let main_parts = parts(
         PromptPartOrigin::MainTemplate,
@@ -211,6 +220,7 @@ fn plan_one_node(
         mcp_servers: Vec::new(),
         sub_agents,
         template: None,
+        own_main_prompt,
     })
 }
 
@@ -295,7 +305,7 @@ pub fn plan_nodes(
 
 /// Plans the answer-only peers handed alongside a slice: never graph nodes, never scheduled,
 /// and given no work grants. Each keeps the main prompt its node's layers resolve to, which its
-/// consults are told as its part in the flow.
+/// consults are told as its part in the flow when its node or the session set it.
 #[must_use]
 pub fn plan_answer_only_peers(
     peers: &[AnswerOnlyPeer],

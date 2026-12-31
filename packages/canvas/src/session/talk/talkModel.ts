@@ -1,5 +1,6 @@
 import type {
-  AgentMessageKind, AgentMessageRecord, AgentProfile, ConversationRecord, NodeId, Session, SessionTurn, TurnConversationItem, UserQuestion,
+  AgentMessageKind, AgentMessageRecord, AgentProfile, ConversationRecord, FlowConnectionDef, InvocationRecord, NodeId, Session, SessionTurn,
+  TurnConversationItem, UserQuestion,
 } from '@prometheon/contracts';
 import type { ConversationsListing, RunningInvocation } from '@prometheon/domain';
 import { conversationAgentOf, isConversationAtLimit } from '../ConversationThreadsPanel';
@@ -38,11 +39,35 @@ export interface TalkLive {
   readonly asking: readonly LiveAsking[];
 }
 
+/** What Talk reads of a stored run of the step. */
+export type TalkRunRecord = Pick<
+  InvocationRecord,
+  'id' | 'node_id' | 'agent_id' | 'iteration' | 'succeeded' | 'started_at_utc_ms' | 'duration_ms' | 'error_class' | 'kind' | 'card_id'
+>;
+
+/** The step's runs, for each agent's closing words and the hand-offs between them. */
+export interface TalkRuns {
+  /** The step's stored runs (a run is stored when it ends). */
+  readonly records: readonly TalkRunRecord[];
+  /**
+   * What each closing run (`closingRuns`) said last, as the daemon stored it, secrets already
+   * replaced by its mark; `null`: nothing to show (none, or too long to keep inline). A run not
+   * in the map is not read yet and draws no line.
+   */
+  readonly words: ReadonlyMap<string, string | null>;
+  /** The flow's edges as launched: one from an agent to another agent that ran after it is a hand-off. */
+  readonly connections?: readonly Pick<FlowConnectionDef, 'from_node' | 'from_port' | 'to_node'>[] | undefined;
+}
+
 export interface BuildTalkOptions {
   /** What the session stream said since the view opened. */
   readonly live?: TalkLive | undefined;
   /** The session's runs going on now: a consult run of the asked agent is its answer on the way. */
   readonly running?: readonly RunningInvocation[] | undefined;
+  /** The step's runs: each agent says its closing words when a run of it ends (`closingRuns`). */
+  readonly runs?: TalkRuns | undefined;
+  /** `false` leaves the runs' closing words and hand-offs out (the talk before them). Default `true`. */
+  readonly closingWords?: boolean | undefined;
 }
 
 /** Who says a line: an agent, or the person (`name` as the step recorded it; `null`: the view's own word). */
@@ -59,15 +84,24 @@ export type TalkVerb =
   | { readonly kind: 'answers-for-you'; readonly to: TalkWho }
   | { readonly kind: 'says' };
 
+/** What one agent handed to the next: its answer (`text`), its files (`workspace`), or both. */
+export type TalkHanded = 'answer' | 'files' | 'both';
+
 /** A line nobody says: one muted sentence. */
 export type TalkNote =
   | { readonly kind: 'limit'; readonly conversation: ConversationRecord; readonly from: TalkWho; readonly to: TalkWho }
+  /** An agent's run ended with no words to show (none, data, too long): it finished, failed or was stopped. */
+  | { readonly kind: 'ended'; readonly who: TalkWho; readonly outcome: TalkRunOutcome; readonly work: TalkWork }
+  | { readonly kind: 'handoff'; readonly from: TalkWho; readonly to: TalkWho; readonly handed: TalkHanded }
   | { readonly kind: 'brief'; readonly text: string }
   | { readonly kind: 'no-answer'; readonly who: TalkWho }
   | { readonly kind: 'default'; readonly who: TalkWho; readonly answer: string }
   | { readonly kind: 'left-to'; readonly who: TalkWho };
 
-export type TalkSource = 'talk' | 'questions' | 'notes';
+export type TalkSource = 'talk' | 'questions' | 'notes' | 'runs';
+
+/** How a run ended, as its line says it. */
+export type TalkRunOutcome = 'succeeded' | 'failed' | 'stopped';
 
 interface TalkLineBase {
   readonly id: string;
@@ -93,6 +127,16 @@ export interface TalkSayLine extends TalkLineBase {
   readonly live: boolean;
   /** A question to the person that waits for their answer. */
   readonly waitsForYou: boolean;
+  /** A run's closing words: how that run ended (`failed` draws the failure tone). */
+  readonly outcome?: TalkRunOutcome | undefined;
+  /** A run's closing words: the card it worked on, and its round when the step ran more than one. */
+  readonly work?: TalkWork | undefined;
+}
+
+/** Which piece of work a run's line is about. */
+export interface TalkWork {
+  readonly cardId: string | null;
+  readonly round: number | null;
 }
 
 export interface TalkNoteLine extends TalkLineBase {
@@ -117,7 +161,7 @@ export interface Talk {
 export const TALK_GROUP_MS: number = 2 * 60_000;
 /** A live frame and a stored message of the same thread and kind this close in time are one message. */
 const LIVE_MATCH_MS = 10_000;
-const SOURCE_RANK: Readonly<Record<TalkSource, number>> = { talk: 0, questions: 1, notes: 2 };
+const SOURCE_RANK: Readonly<Record<TalkSource, number>> = { talk: 0, questions: 1, notes: 2, runs: 3 };
 const PERSON_ROLES = new Set(['reviewer', 'operator']);
 
 /**
@@ -328,6 +372,106 @@ function noteLines(items: readonly TurnConversationItem[], turn: SessionTurn): D
   });
 }
 
+/** How a stored run ended: a stop is the person's or the session's; any other end short of success failed. */
+function outcomeOf(run: TalkRunRecord): TalkRunOutcome {
+  return run.succeeded ? 'succeeded' : run.error_class === 'cancelled' ? 'stopped' : 'failed';
+}
+
+const endOf = (run: TalkRunRecord): number => run.started_at_utc_ms + Math.max(0, run.duration_ms);
+
+/** A run that starts this soon before the one before it ended still came after it (rounded clocks). */
+const HANDOFF_SLACK_MS = 2_000;
+
+/**
+ * The runs whose closing words Talk says, by the time they ended: every run that ended well (a
+ * revision after a check sent the work back is a turn of the talk), and of the tries that did
+ * not, only the last of its piece of work (one agent on one node, one card, one round, as the
+ * drawer's tries list counts them), so a try that was tried again says nothing. A consultation is
+ * already its answer line; a try that ended to ask the person is its question. Pure.
+ */
+export function closingRuns(records: readonly TalkRunRecord[], questions: readonly UserQuestion[]): TalkRunRecord[] {
+  const asked = new Set(questions.map((q) => q.invocation_id));
+  const workOf = (run: TalkRunRecord): string => [run.node_id, run.agent_id, run.card_id ?? '', String(run.iteration)].join('|');
+  const last = new Map<string, TalkRunRecord>();
+  for (const run of records) {
+    if (run.kind === 'consult') continue;
+    const held = last.get(workOf(run));
+    if (held === undefined || run.started_at_utc_ms >= held.started_at_utc_ms) last.set(workOf(run), run);
+  }
+  return records
+    .filter((run) => run.kind !== 'consult' && (run.succeeded || (last.get(workOf(run)) === run && !asked.has(run.id))))
+    .toSorted((a, b) => endOf(a) - endOf(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+}
+
+/**
+ * The words Talk shows of a run's closing text: trimmed; none when it is empty or is data (it
+ * parses as JSON, bare or in one fenced block), which the Inspect drawer shows as it is. Pure.
+ */
+export function closingProse(text: string | null | undefined): string | null {
+  const trimmed = (text ?? '').trim();
+  if (trimmed.length === 0) return null;
+  const body = (/^```[\w-]*[ \t]*\n([\s\S]*?)\n?```$/.exec(trimmed)?.[1] ?? trimmed).trim();
+  if (body.length === 0) return null;
+  try {
+    JSON.parse(body);
+    return null;
+  } catch {
+    return trimmed;
+  }
+}
+
+/** Where a run that ended well handed its work: each agent an edge leads to that ran after it, same card. */
+function handoffsOf(
+  run: TalkRunRecord,
+  runs: TalkRuns,
+  running: readonly RunningInvocation[],
+  turnId: SessionTurn['id'],
+): { readonly to: NodeId; readonly handed: TalkHanded }[] {
+  const end = endOf(run);
+  const card = run.card_id ?? null;
+  const sameWork = (other: string | null | undefined): boolean => card === null || other == null || other === card;
+  const ranAfter = (node: NodeId): boolean =>
+    runs.records.some((r) => r.node_id === node && r.kind !== 'consult' && sameWork(r.card_id) && r.started_at_utc_ms >= end - HANDOFF_SLACK_MS)
+    || running.some((r) => r.nodeId === node && r.turnId === turnId && r.kind !== 'consult' && sameWork(r.cardId));
+  const byTarget = new Map<NodeId, Set<'answer' | 'files'>>();
+  for (const edge of runs.connections ?? []) {
+    if (edge.from_node !== run.node_id || edge.to_node === run.node_id) continue;
+    const what = byTarget.get(edge.to_node) ?? new Set<'answer' | 'files'>();
+    what.add(edge.from_port === 'workspace' ? 'files' : 'answer');
+    byTarget.set(edge.to_node, what);
+  }
+  return [...byTarget]
+    .filter(([to]) => ranAfter(to))
+    .map(([to, what]) => ({ to, handed: what.size > 1 ? 'both' : what.has('files') ? 'files' : 'answer' }));
+}
+
+/**
+ * Each agent that ran, when a run of it ended (`closingRuns`): its closing words, or one muted
+ * line that it finished, failed or was stopped; then, for a run that ended well, one muted line
+ * per agent it handed its work to.
+ */
+function runLines(turn: SessionTurn, runs: TalkRuns, questions: readonly UserQuestion[], whoIs: WhoIs, running: readonly RunningInvocation[]): Draft[] {
+  const lines: Draft[] = [];
+  const closing = closingRuns(runs.records, questions);
+  const rounds = new Set(closing.map((run) => run.iteration)).size > 1;
+  for (const run of closing) {
+    if (!runs.words.has(run.id)) continue;
+    const who = whoIs(run.node_id);
+    const at = endOf(run);
+    const outcome = outcomeOf(run);
+    const work: TalkWork = { cardId: run.card_id ?? null, round: rounds ? run.iteration : null };
+    const words = closingProse(runs.words.get(run.id));
+    const handoffs = outcome === 'succeeded' ? handoffsOf(run, runs, running, turn.id) : [];
+    if (words !== null) {
+      lines.push(say({ id: `run-${run.id}`, at, source: 'runs', speaker: { kind: 'agent', who }, verb: { kind: 'says' }, text: words, bubble: 'agent', outcome, work }));
+    } else if (handoffs.length === 0) {
+      lines.push(note(`run-${run.id}`, at, 'runs', { kind: 'ended', who, outcome, work }));
+    }
+    for (const h of handoffs) lines.push(note(`handoff-${run.id}-${h.to}`, at, 'runs', { kind: 'handoff', from: who, to: whoIs(h.to), handed: h.handed }));
+  }
+  return lines;
+}
+
 /** Takes the earliest head of the lists each time, so no list is reordered; ties by source, then id. */
 function mergeByTime(lists: readonly (readonly Draft[])[]): Draft[] {
   const heads = lists.map(() => 0);
@@ -349,6 +493,10 @@ function mergeByTime(lists: readonly (readonly Draft[])[]): Draft[] {
   }
 }
 
+function workKey(work: TalkWork | undefined): string {
+  return work === undefined ? '' : `${work.cardId ?? ''}|${String(work.round ?? '')}`;
+}
+
 function speakerKey(speaker: TalkSpeaker): string {
   return speaker.kind === 'you' ? 'you' : `agent:${speaker.who.agentId ?? speaker.who.name}`;
 }
@@ -361,8 +509,9 @@ function verbKey(verb: TalkVerb): string {
 
 /**
  * A step's talk as one list in time order: what its agents asked and answered each other, what
- * they asked the person and how it was answered, and the step's own notes. Each source keeps its
- * own order; a question to an agent whose answer is on its way ends the talk as a waiting row.
+ * they asked the person and how it was answered, the step's own notes, and (given its runs) each
+ * agent's closing words and hand-offs. Each source keeps its own order; a question to an agent
+ * whose answer is on its way ends the talk as a waiting row.
  */
 export function buildTalk(
   turn: SessionTurn,
@@ -372,10 +521,12 @@ export function buildTalk(
   options: BuildTalkOptions = {},
 ): Talk {
   const consults = consultLines(conversations, whoIs, turn.status === 'Running', options);
+  const runs = options.runs === undefined || options.closingWords === false ? [] : runLines(turn, options.runs, questions, whoIs, options.running ?? []);
   const merged = mergeByTime([
     raised(consults.lines),
     raised(questionLines(questions, whoIs)),
     raised(noteLines(turn.conversation, turn)),
+    raised(runs),
   ]);
   const lines: TalkLine[] = [];
   let previous: TalkLine | undefined;
@@ -386,6 +537,8 @@ export function buildTalk(
       const grouped = previous?.type === 'say'
         && speakerKey(previous.speaker) === speakerKey(line.speaker)
         && verbKey(previous.verb) === verbKey(line.verb)
+        && previous.outcome === line.outcome
+        && workKey(previous.work) === workKey(line.work)
         && line.at - previous.at <= TALK_GROUP_MS;
       lines.push({ ...line, grouped });
     }

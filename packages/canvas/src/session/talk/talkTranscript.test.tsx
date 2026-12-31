@@ -1,10 +1,10 @@
 import type { ReactElement, ReactNode } from 'react';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { FlowConfigFile, Session, UserQuestion } from '@prometheon/contracts';
-import { useQuestionStore, useSessionStore } from '@prometheon/domain';
+import type { FlowConfigFile, InvocationDetailResponse, InvocationRecord, Session, UserQuestion } from '@prometheon/contracts';
+import { createSpec003ApiClient, useQuestionStore, useSessionStore } from '@prometheon/domain';
 import type { ConversationsApiClient, ConversationsListing, DurableEventFrame, EventStreamClient, EventStreamListener } from '@prometheon/domain';
-import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
+import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { ConversationsClientContext } from '../ConversationThreadsPanel';
 import { TurnView } from '../TurnView';
 import { TalkTranscript } from './TalkTranscript';
@@ -88,7 +88,12 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   useQuestionStore.setState({ sessions: {} });
-  useSessionStore.setState({ eventStreamClient: null });
+  useSessionStore.setState({ eventStreamClient: null, client: null });
+});
+
+const record = (id: string, node: string, agent: string, start: number, over: Partial<InvocationRecord> = {}): InvocationRecord => ({
+  id, run_id: 'run_1', node_id: node, agent_id: agent, iteration: 1, is_demo: false, succeeded: true, started_at_utc_ms: start,
+  duration_ms: 60_000, input_tokens: 10, output_tokens: 5, incomplete_metrics: false, kind: 'work', turn_id: TURN_ID, ...over,
 });
 
 describe('Talk in the Turn view (1440x900)', () => {
@@ -121,6 +126,58 @@ describe('Talk in the Turn view (1440x900)', () => {
     expect(within(talk).getByLabelText('Message to this turn')).toBeTruthy();
     expect(FORBIDDEN.test(talk.outerHTML)).toBe(false);
     expect(container.querySelectorAll('time').length).toBe(5);
+  });
+
+  it('lets each agent of a plain two-agent step say its closing words with its face; the empty sentence only until one ended', async () => {
+    const said: Readonly<Record<string, string>> = { inv_dev: 'Built the queue worker and its test.', inv_arch: '{"verdict": "approve"}' };
+    const getInvocationDetail = vi.fn((id: string): Promise<InvocationDetailResponse> => Promise.resolve({ ...record(id, '', '', 0), output_text: said[id] ?? null }));
+    useSessionStore.setState({ client: { ...createSpec003ApiClient('http://127.0.0.1:1'), getInvocationDetail } });
+    const s = session('Done');
+    const turn = s.turns[0];
+    if (turn === undefined) throw new Error('a turn');
+    const empty: ConversationsListing = { conversations: [], messages: [] };
+    const view = (invocations: readonly InvocationRecord[]): ReactElement => withClient(
+      { listConversations: () => Promise.resolve(empty) },
+      <TalkTranscript session={s} turn={turn} questions={[]} agents={[]} invocations={invocations} />,
+    );
+    const { rerender } = render(view([]));
+    expect((await screen.findByTestId('turn-talk-empty')).textContent).toBe("Nothing said yet. Each agent's closing words show here when it finishes.");
+
+    rerender(view([record('inv_dev', 'agent-dev', 'agt_dev', T0), record('inv_arch', 'agent-arch', 'agt_arch', T0 + 120_000)]));
+    const list = await screen.findByTestId('conversation-threads-panel');
+    await waitFor(() => { expect(list.children).toHaveLength(2); });
+    expect(screen.queryByTestId('turn-talk-empty')).toBeNull();
+    const [dev, arch] = [...list.children];
+    expect(dev?.getAttribute('data-talk-kind')).toBe('says');
+    expect(dev?.textContent).toContain('Developer');
+    expect(dev?.querySelector('[data-part="chat-bubble"]')?.textContent).toBe('Built the queue worker and its test.');
+    // A verdict in data is no talk: one muted line says the architect finished, never the raw JSON.
+    expect([arch?.getAttribute('data-talk-kind'), arch?.textContent?.includes('Architect finished.'), arch?.textContent?.includes('{')]).toEqual(['ended', true, false]);
+    expect(dev?.querySelector('[data-part="avatar"]')?.getAttribute('data-seed')).toBe('agt_dev');
+    // Read once each: a stored run never changes.
+    rerender(view([record('inv_dev', 'agent-dev', 'agt_dev', T0), record('inv_arch', 'agent-arch', 'agt_arch', T0 + 120_000)]));
+    expect(getInvocationDetail.mock.calls.map(([id]) => id).toSorted()).toEqual(['inv_arch', 'inv_dev']);
+    expect(FORBIDDEN.test(list.outerHTML)).toBe(false);
+  });
+
+  it('draws a failed agent\'s words in the failure tone, with its card and round', async () => {
+    const getInvocationDetail = vi.fn((id: string): Promise<InvocationDetailResponse> => Promise.resolve({ ...record(id, '', '', 0), output_text: 'The build cannot reach the store.' }));
+    useSessionStore.setState({ client: { ...createSpec003ApiClient('http://127.0.0.1:1'), getInvocationDetail } });
+    const base = session('Failed');
+    const s: Session = { ...base, cards: [makeCard({ id: 'crd_1', session_id: SESSION_ID, code: 'C-1' })] };
+    const turn = s.turns[0];
+    if (turn === undefined) throw new Error('a turn');
+    render(withClient({ listConversations: () => Promise.resolve({ conversations: [], messages: [] }) }, (
+      <TalkTranscript session={s} turn={turn} questions={[]} agents={[]} invocations={[
+        record('inv_r1', 'agent-dev', 'agt_dev', T0, { card_id: 'crd_1' }),
+        record('inv_r2', 'agent-dev', 'agt_dev', T0 + 300_000, { card_id: 'crd_1', iteration: 2, succeeded: false, error_class: 'internal_error' }),
+      ]} />
+    )));
+    const failed = await screen.findByTestId('talk-line-run-inv_r2');
+    expect(failed.getAttribute('data-outcome')).toBe('failed');
+    expect(failed.textContent).toContain('Developer failed');
+    expect(failed.textContent).toContain('C-1 · Round 2');
+    expect(failed.querySelector('.text-status-error')?.textContent).toBe(' failed');
   });
 
   it('shows a question the moment it is asked, the answerer working, then the answer, before any poll', async () => {
