@@ -21,7 +21,10 @@ use tokio::sync::Mutex;
 
 use super::{
     GitDeliveryDriver,
-    merge::{Merged, merge_tree, merge_tree_on, missing_identity},
+    merge::{
+        Merged, delivery_merge_base, merge_tree, merge_tree_on, missing_identity,
+        squash_session_head,
+    },
     refs::{
         advance_target, app_branch_ref, in_the_way, is_ancestor, open_checkout, ref_head,
         unwritable, worktree_branches,
@@ -402,9 +405,11 @@ async fn commit_as(
 }
 
 /// The session commit the delivery brought (`S1`): the delivered head when the session branch
-/// holds it (a fast-forward, or a merge delivery the session brought in since), else the
-/// second parent of a merge delivery when the session branch holds that. `None` for a squash:
-/// the two branches never met at a session commit, so they still meet where they did before.
+/// holds it (a fast-forward, or a merge delivery the session brought in since), the second
+/// parent of a merge delivery when the session branch holds that, or the session tip a
+/// delivery squash recorded (its `Prometheon-Session-Head` trailer) when the session branch
+/// holds it. `None` for an older squash without that trailer: the two branches never met at a
+/// session commit, so they still meet where they did before.
 async fn delivered_session_commit(
     repo: &Path,
     previous: &str,
@@ -416,11 +421,20 @@ async fn delivered_session_commit(
     }
     let line = git(repo, ["rev-list", "--parents", "--max-count=1", delivered]).await?;
     let mut parents = line.split_whitespace().skip(1);
-    if let (Some(first), Some(second), None) = (parents.next(), parents.next(), parents.next())
-        && first == previous
-        && is_ancestor(repo, second, session_head).await?
-    {
-        return Ok(Some(second.to_owned()));
+    match (parents.next(), parents.next(), parents.next()) {
+        (Some(first), Some(second), None)
+            if first == previous && is_ancestor(repo, second, session_head).await? =>
+        {
+            return Ok(Some(second.to_owned()));
+        }
+        (Some(first), None, None) if first == previous => {
+            if let Some(tip) = squash_session_head(repo, delivered).await?
+                && is_ancestor(repo, &tip, session_head).await?
+            {
+                return Ok(Some(tip));
+            }
+        }
+        _ => {}
     }
     Ok(None)
 }
@@ -450,6 +464,19 @@ async fn shared_base(
     else {
         return Ok(Ok(None));
     };
+    let tree_of = |commit: &str| format!("{commit}^{{tree}}");
+    // After an earlier squash delivery the code before this one is where the session's work
+    // last reached the target (the session tip that squash recorded): Git's merge base is from
+    // before the first delivery.
+    if let Some(last) = delivery_merge_base(repo, previous, &brought).await? {
+        let tree = git(repo, ["rev-parse", "--verify", tree_of(&last).as_str()]).await?;
+        let message = format!(
+            "Take back {}: the delivered work removed",
+            record.delivery_id.as_str()
+        );
+        let made = commit_as(repo, &tree, &[brought.as_str()], &message, env).await?;
+        return Ok(made.map(Some));
+    }
     // After the target was brought into the session, the two may have several merge bases:
     // the code before the delivery is then their merge.
     let found = git_ceiled(repo, &["merge-base", "--all", previous, brought.as_str()]).await?;
@@ -459,7 +486,6 @@ async fn shared_base(
         .map(str::trim)
         .filter(|base| !base.is_empty())
         .collect();
-    let tree_of = |commit: &str| format!("{commit}^{{tree}}");
     let unknown = "the code before this delivery cannot be worked out";
     let tree = match bases.as_slice() {
         [] => return Ok(Ok(None)),

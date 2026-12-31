@@ -805,6 +805,7 @@ pub fn build_router(
         .merge(spec002_router())
         .merge(crate::git_identity_routes::git_identity_router())
         .merge(crate::delivery_routes::delivery_router())
+        .merge(crate::delivery_tools::delivery_tools_router())
         .merge(crate::subflow_routes::subflow_router())
         .merge(crate::session_pipeline_routes::session_pipeline_router())
         .merge(crate::handovers_routes::handovers_router())

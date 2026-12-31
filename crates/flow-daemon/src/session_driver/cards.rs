@@ -1629,12 +1629,15 @@ pub(crate) fn remove_cards(session: &mut Session, ids: &[&CardId]) {
 /// Adds a Backlog card that fixes the conflicting `files` on its own branch, and logs its
 /// `CardCreated` and `ConflictFixCardAdded`. Returns its id and code. In a session whose cards
 /// have owners the card gets one ([`resolve_fix_card_owner`] over the session's cards); when no
-/// agent takes it, it is not added and the user is told.
+/// agent takes it, it is not added and the user is told. Its builder merges `merge_from`: the
+/// target, or after a squash delivery the meeting branch that holds the target as the session
+/// last met it.
 pub(super) async fn add_fix_card(
     db: &WorkspaceDb,
     session: &Session,
     folder: &DeliveryFolder,
     files: &[String],
+    merge_from: &str,
 ) -> Result<(CardId, String), DaemonError> {
     let owner_tag = match card_routing(session) {
         None => None,
@@ -1659,9 +1662,16 @@ pub(super) async fn add_fix_card(
     let issued = db.card_code_high(&session.id).await?;
     let card_id = CardId::generate();
     let title = format!("Fix conflicts with {}", folder.target);
+    let what = if merge_from == folder.target {
+        merge_from.to_owned()
+    } else {
+        format!(
+            "{merge_from} (that is {} as this session last met it)",
+            folder.target
+        )
+    };
     let brief = format!(
-        "Merge {} into this branch and resolve the conflicts in: {}",
-        folder.target,
+        "Merge {what} into this branch and resolve the conflicts in: {}",
         files.join(", ")
     );
     let mut code = String::new();

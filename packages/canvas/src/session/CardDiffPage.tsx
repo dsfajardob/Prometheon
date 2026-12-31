@@ -5,8 +5,11 @@ import type {
   NewReviewComment, ReviewComment, ReviewCommentId, ReviewCommentPatch, SelectCandidateRequest, SelectCandidateResponse,
   Session, SessionCard,
 } from '@prometheon/contracts';
-import { createAssetCatalogApiClient, createMediaReviewApiClient, diffRefusal, relatedCards, singleKeyShortcutsEnabled, useSessionStore } from '@prometheon/domain';
-import type { AssetCatalogApiClient, MediaReviewApiClient, Spec003ApiClient } from '@prometheon/domain';
+import {
+  Spec002ApiError, createAssetCatalogApiClient, createDeliveryToolsClient, createMediaReviewApiClient, diffRefusal, relatedCards, singleKeyShortcutsEnabled,
+  useSessionStore,
+} from '@prometheon/domain';
+import type { AssetCatalogApiClient, DeliveryToolsClient, MediaReviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
 import type { CardDiffViewerProps, DiffSide } from '@prometheon/inspectors';
 import { Badge, Button, DrawerLayer, DrawerShell, FIELD_CLASS, Icon, getLocale, isDialogOpen, isEditableElementFocused, part, translate, useI18n } from '@prometheon/ui';
@@ -44,6 +47,8 @@ export interface CardDiffPageProps {
   readonly assetCatalogClient?: AssetCatalogApiClient | undefined;
   /** Optional injected media review client (defaults to daemon origin when `client` is present). */
   readonly mediaReviewClient?: MediaReviewApiClient | undefined;
+  /** Opens a file in the person's editor; by default the daemon's, none without a daemon. */
+  readonly toolsClient?: DeliveryToolsClient | undefined;
 }
 
 function deriveBaseUrl(client: Spec003ApiClient | null, sessionId: Session['id'], cardId: SessionCard['id'], override?: string): string {
@@ -57,7 +62,7 @@ function deriveBaseUrl(client: Spec003ApiClient | null, sessionId: Session['id']
 export function CardDiffPage(props: CardDiffPageProps): ReactElement {
   const {
     session, card, folders, client, expanded, topBar, onCommentsChange, commentsVersion,
-    apiBaseUrl, assetCatalogClient: assetCatalogClientProp, mediaReviewClient: mediaReviewClientProp,
+    apiBaseUrl, assetCatalogClient: assetCatalogClientProp, mediaReviewClient: mediaReviewClientProp, toolsClient: toolsClientProp,
   } = props;
   useI18n();
   const [folder, setFolder] = useState<string | null>(card.folder_id ?? null);
@@ -120,6 +125,21 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     () => mediaReviewClientProp ?? (client !== null ? createMediaReviewApiClient(baseUrl) : null),
     [mediaReviewClientProp, client, baseUrl],
   );
+  const toolsClient = useMemo<DeliveryToolsClient | null>(
+    () => toolsClientProp ?? (client !== null ? createDeliveryToolsClient(baseUrl) : null),
+    [toolsClientProp, client, baseUrl],
+  );
+  // The card's own checkout when it still has one, else the session's folder: what came of it is said in words.
+  const openFile = (path: string): void => {
+    if (toolsClient === null) return;
+    setNotice(null);
+    const req = { path, card_id: card.id, ...(folder === null ? {} : { folder_id: folder }) };
+    void toolsClient.openInEditor(session.id, req).then((done) => {
+      if (done.outcome.outcome !== 'opened') setNotice(done.outcome.outcome === 'failed' ? done.outcome.reason : done.outcome.manual_guidance);
+    }, (err: unknown) => {
+      setNotice(err instanceof Spec002ApiError ? err.detail : tr('summary.outcome.openInEditorFailed'));
+    });
+  };
 
   // Only the latest read of the session's assets lands; the card keeping files reads them again.
   const fetchAssets = useCallback((): void => {
@@ -360,6 +380,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
                 onDeleteComment={client?.deleteCardComment === undefined ? undefined : deleteComment}
                 media={mediaSupport}
                 singleKeysEnabled={singleKeyShortcutsEnabled}
+                onOpenFile={toolsClient === null ? undefined : openFile}
               />
             </Suspense>
           </div>

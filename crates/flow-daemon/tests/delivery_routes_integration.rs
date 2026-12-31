@@ -1167,7 +1167,8 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     let sid = SessionId::new(session["id"].as_str().ok_or("no id")?);
     let uri = format!("/api/sessions/{sid}");
     let branch = flow_contracts::session_branch_name(&sid);
-    // The user commits on `main` once the session branch exists: K-1's delivery is a merge.
+    // The user commits on `main` once the session branch exists: K-1's delivery merges it in,
+    // as one squash commit on `main`.
     let full = format!("refs/heads/{branch}");
     for _ in 0..300 {
         if shown(&ws, &full)?.is_some() {
@@ -1200,7 +1201,17 @@ async fn take_back_waits_for_runs_and_a_requeued_card_reruns_on_a_fresh_branch()
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let parents = git(&ws, &["log", "-1", "--format=%P", &merge])?;
-    assert_eq!(parents.split(' ').count(), 2, "a merge delivery: {parents}");
+    assert_eq!(
+        parents.split(' ').count(),
+        1,
+        "a squash delivery: {parents}"
+    );
+    let message = git(&ws, &["log", "-1", "--format=%B", &merge])?;
+    assert!(
+        message.contains(&format!("Prometheon-Session: {sid}")),
+        "{message}"
+    );
+    assert!(!message.contains("Checkpoint:"), "{message}");
     let taken = format!("{uri}/deliveries/{d1}/take-back");
     let snapshot = || -> TestResult<String> {
         let refs = git(&ws, &["for-each-ref", "--format=%(refname) %(objectname)"])?;
@@ -1404,8 +1415,8 @@ async fn back_to_backlog_with_no_round_left_is_refused_and_changes_nothing() -> 
     Ok(())
 }
 
-/// EPC009-FIX: with tidy-up on, delivering a completed session deletes its merged session
-/// branch. The delivery is still taken back, on `main` alone, with a note on the turn; its
+/// EPC009-FIX: a delivered session's branch that is gone (deleted by the person; tidy-up keeps a
+/// squashed one). The delivery is still taken back, on `main` alone, with a note on the turn; its
 /// cards cannot go back to the Backlog (`session_branch_gone`), and nothing else changes.
 #[cfg(unix)]
 #[tokio::test]
@@ -1426,8 +1437,14 @@ async fn a_tidied_away_session_branch_takes_back_on_the_target_alone() -> TestRe
     let (status, body) = send(&d, Method::POST, &format!("{uri}/deliver"), Value::Null).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(shown(&ws, "main:one.txt")?.as_deref(), Some("one"));
+    // A squash leaves the session branch's history on it: tidy-up keeps it. The person
+    // deletes it here.
     let branch = flow_contracts::session_branch_name(&sid);
-    assert_eq!(shown(&ws, &format!("refs/heads/{branch}"))?, None, "tidied");
+    assert!(
+        shown(&ws, &format!("refs/heads/{branch}"))?.is_some(),
+        "kept"
+    );
+    git(&ws, &["branch", "-q", "-D", &branch])?;
 
     let (_, records) = send(&d, Method::GET, &format!("{uri}/deliveries"), Value::Null).await?;
     let d1 = records[0]["delivery_id"].as_str().ok_or("no delivery")?;

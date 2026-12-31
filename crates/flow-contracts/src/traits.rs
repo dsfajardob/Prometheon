@@ -641,8 +641,9 @@ pub trait DeliveryDriver: Send + Sync {
     async fn deliver(&self, req: &DeliverRequest) -> ContractResult<DeliveryOutcome>;
 
     /// Merges the session branch's target branch into it, so a delivery that conflicted can be
-    /// fixed. A conflict changes nothing and names the files; the session then fixes them on a
-    /// card.
+    /// fixed; after a squash delivery from the session tip that squash recorded. A conflict
+    /// changes nothing on the session branch and names the files; the session then fixes them on
+    /// a card, which merges [`crate::meeting_branch_name`] when a squash came in between.
     async fn bring_target_in(
         &self,
         repo: &Path,
