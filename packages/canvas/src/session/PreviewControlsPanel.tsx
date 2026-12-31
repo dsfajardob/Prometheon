@@ -228,7 +228,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
             </span>
           ) : null}
           {instance !== null && instance.mode === 'command' && instance.status === 'running' ? (
-            <a {...part('link')} data-testid={`${testIdPrefix}-url`} href={instance.url} target="_blank" rel="noreferrer" onClick={(e) => { e.preventDefault(); openInstance(instance); }} className="min-w-0 truncate rounded-sm font-mono text-2xs tabular-nums text-foreground underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{instance.url}</a>
+            <a {...part('link')} data-testid={`${testIdPrefix}-url`} href={instance.url} target="_blank" rel="noreferrer" onClick={(e) => { e.preventDefault(); openInstance(instance); }} className="min-w-0 truncate rounded-sm font-mono text-2xs tabular-nums text-primary underline decoration-primary/40 underline-offset-2 hover:decoration-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{instance.url}</a>
           ) : null}
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
