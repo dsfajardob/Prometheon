@@ -496,7 +496,8 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     fireEvent.change(screen.getByLabelText('Graph heat overlay'), {
       target: { value: 'tokens' },
     });
-    expect(screen.getByTestId('graph-node-trn_calc_r2').className).toContain(
+    // The heat colours the card's face (the surface that turns over).
+    expect(screen.getByTestId('graph-card-trn_calc_r2-front').firstElementChild?.className).toContain(
       'border-status-warning/60',
     );
 
@@ -1943,6 +1944,34 @@ describe('agent rows say who runs, on what, and with whom they may talk (UIFIX-C
     act(() => { useAgentRosterStore.setState({ harnesses: [claudeCode(false)] }); });
     fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_pm'));
     expect(screen.getByTestId('graph-agent-multi-agent').textContent).toBe('Multi-agent · on · Claude Code has no sub-agents of its own, so nothing is added.');
+    view.unmount();
+  });
+
+  it('turns a step card over on its button to what the step did, keeps it turned through live frames, and moves nothing', () => {
+    useAgentRosterStore.setState({ agents: [profile('agt_pm', 'PM'), profile('agt_rev', 'Reviewer')], harnesses: [claudeCode(true)] });
+    const onSelectTurn = vi.fn();
+    const onOpenTurnTab = vi.fn<(id: string) => void>();
+    const graph = (s: Session): ReactElement => <SessionGraphView session={s} selectedTurnId={null} invocations={[work('inv_1', 1), work('inv_2', 2)]} onSelectTurn={onSelectTurn} onOpenTurnTab={onOpenTurnTab} onOpenAddTurn={vi.fn()} />;
+    const view = render(graph(session()));
+    const root = screen.getByTestId('graph-node-trn_spec');
+    const handles = (): number => root.querySelectorAll(':scope > .react-flow__handle').length;
+    expect(handles()).toBe(6);
+    expect(screen.queryByTestId('graph-back-trn_spec')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('graph-card-trn_spec-turn'));
+    expect(onSelectTurn).not.toHaveBeenCalled();
+    expect(screen.getByTestId('graph-card-trn_spec').getAttribute('data-turned')).toBe('true');
+    // The back says, per agent, what the front's row says: its CLI, model and effort, and its tries.
+    expect(screen.getByTestId('graph-back-trn_spec-agent-agt_pm-runs').textContent).toBe('Claude Code · opus · high');
+    expect(screen.getByTestId('graph-back-trn_spec-agent-agt_pm-spent').textContent).toContain('2 tries');
+    expect(handles()).toBe(6);
+
+    // A live frame rebuilds every node: the card stays turned.
+    view.rerender(graph({ ...session(), updated_at_utc_ms: 99 }));
+    expect(screen.getByTestId('graph-card-trn_spec').getAttribute('data-turned')).toBe('true');
+    expect(screen.getByTestId('graph-card-trn_build').getAttribute('data-turned')).toBe('false');
+    fireEvent.click(screen.getByTestId('graph-card-trn_spec-turn'));
+    expect(screen.getByTestId('graph-card-trn_spec').getAttribute('data-turned')).toBe('false');
     view.unmount();
   });
 

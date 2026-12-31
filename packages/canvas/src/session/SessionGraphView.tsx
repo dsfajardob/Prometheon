@@ -1,4 +1,4 @@
-import { Suspense, lazy, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, createContext, lazy, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, ComponentType, ReactElement, RefObject } from 'react';
 import type {
   AgentMessageRecord,
@@ -38,6 +38,8 @@ import type { LiveTalk, SettledTalk, TalkPeer } from './talk/TalkingLine';
 import { AgentRowFacts, formatAgentRowIds } from './graph/AgentRowFacts';
 import { agentRowFactsOf, canTalkNamesOf, multiAgentSentenceOf, stepOutputLabelOf, triesOf } from './graph/agentSnapshot';
 import type { AgentRowFactsData, MultiAgentSentence } from './graph/agentSnapshot';
+import { StepCardBack, stepCardBackFromTurn } from './graph/StepCardBack';
+import type { StepBackTalkLine } from './graph/StepCardBack';
 import { InsideNodeMark } from './InsideNodeFrame';
 import { buildNestedLayer, composeSessionTree, useLiveNestedPipeline } from './useLiveNestedPipeline';
 import type { NestedOpenNode } from './useLiveNestedPipeline';
@@ -61,6 +63,7 @@ import {
   DrawerShell,
   DropdownMenuItem,
   FailureReasonLine,
+  FlipCard,
   Icon,
   Popover,
   PopoverContent,
@@ -335,6 +338,8 @@ export type GraphTurnNodeData = {
   readonly agentProfiles?: readonly AgentProfile[] | undefined;
   /** Opens the step's talk (the Turn view). */
   readonly onOpenTalk?: ((turnId: TurnId) => void) | undefined;
+  /** What its agents said to each other in this step, oldest first (the back's last lines). */
+  readonly talk?: readonly StepBackTalkLine[] | undefined;
   readonly onInspect: (turnId: TurnId) => void;
   readonly onInspectAgent: (turnId: TurnId, agentKey: string) => void;
   readonly onInspectInvocation?: ((invocationId: string) => void) | undefined;
@@ -812,6 +817,13 @@ function renderTurnHeaderIcon(status: TurnStatus, testId: string): ReactElement 
   return <StatusIndicator shape={turnHeaderShape(status)} testId={testId} />;
 }
 
+/** Which step cards are turned over, kept above the nodes (their data is rebuilt on every live frame). */
+interface TurnedCards {
+  readonly ids: ReadonlySet<TurnId>;
+  readonly setTurned: (turnId: TurnId, turned: boolean) => void;
+}
+const TurnedCardsContext = createContext<TurnedCards | null>(null);
+
 const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
   function GraphTurnNodeInner(
     props: NodeProps<GraphTurnFlowNode>,
@@ -819,6 +831,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
     const { data } = props;
     // The run the session's inspector shows: its Inspect reads as pressed, and pressing it again closes it.
     const inspectedInvocationId = useContext(SessionInvocationContext)?.inspectedInvocationId ?? null;
+    const turnedCards = useContext(TurnedCardsContext);
     const {
       turn,
       dimmed,
@@ -1074,7 +1087,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             data.onInspect(turn.id);
           }
         }}
-        className={`prometheon-node-card relative cursor-pointer rounded-xl border p-3 text-left text-card-foreground transition-opacity ${getTurnHeatBorder(turn, heatMode, heatRatio, highlighted)} ${dimmed ? 'opacity-40' : 'opacity-100'}`}
+        className={`relative cursor-pointer text-left transition-opacity ${dimmed ? 'opacity-40' : 'opacity-100'}`}
       >
         <Handle
           type="target"
@@ -1096,7 +1109,16 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
           style={{ left: '32%' }}
           className="!h-2 !w-2 !border-status-accent/60 !bg-status-accent/40"
         />
-
+        {/* The whole card turns over on its button; the handles stay outside both faces, and the
+            back takes the front's height, so nothing on the canvas moves. */}
+        <FlipCard
+          turned={turnedCards?.ids.has(turn.id) === true}
+          onTurnedChange={(next) => { turnedCards?.setTurned(turn.id, next); }}
+          label={turn.title}
+          faceClassName={`prometheon-node-card rounded-xl border p-3 text-card-foreground ${getTurnHeatBorder(turn, heatMode, heatRatio, highlighted)}`}
+          faceAttributes={{ 'data-selected': highlighted ? 'true' : 'false' }}
+          testId={`graph-card-${turn.id}`}
+          front={<>
         <div className="flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-1.5">
             {renderTurnHeaderIcon(turn.status, `graph-turn-status-${turn.id}`)}
@@ -1245,7 +1267,26 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
             ))}
           </div>
         ) : null}
-
+          </>}
+          renderBack={() => (
+            <StepCardBack
+              {...stepCardBackFromTurn(turn, (_exec, key) => {
+                const facts = data.agentFacts?.[key];
+                return {
+                  ...(facts?.cli != null ? { cli: facts.cli } : {}),
+                  ...(facts?.model != null ? { model: facts.model } : {}),
+                  ...(facts?.effort != null ? { effort: facts.effort } : {}),
+                  ...(facts !== undefined ? { tries: facts.tries } : {}),
+                  invocationId: data.live?.invocations[key] ?? agentConsults?.[key]?.invocationId,
+                  running: data.live?.invocations[key] !== undefined,
+                  subAgents: { count: agentConsults?.[key]?.subAgentCount, failed: agentConsults?.[key]?.subAgentsFailed },
+                };
+              })}
+              talk={data.talk}
+              onOpenTalk={data.onOpenTalk === undefined ? undefined : () => { data.onOpenTalk?.(turn.id); }}
+            />
+          )}
+        />
         <Handle
           type="source"
           position={Position.Right}
@@ -1814,6 +1855,7 @@ export function buildSessionGraphTopology(params: {
   // Who talked with whom in each step, both sides, in the order the words were said: the rows' talking lines.
   const talkTallies = new Map<TurnId, Map<string, Map<string, TalkTally>>>();
   let talkSeq = 0;
+  const talkByTurn = new Map<TurnId, StepBackTalkLine[]>();
   const tallyTalk = (self: TurnAgentMatch, peer: TurnAgentMatch, kind: 'question' | 'answer', text: string | undefined): void => {
     const peerKey = `${peer.turn.id}|${peer.agentKey}`;
     if (peerKey === `${self.turn.id}|${self.agentKey}`) return;
@@ -1840,6 +1882,14 @@ export function buildSessionGraphTopology(params: {
     if (pair.to !== null) {
       tallyTalk(pair.from, pair.to, kind, text);
       tallyTalk(pair.to, pair.from, kind, text);
+    }
+    // The step's talk, for the back of its card: who said it (the sender), in the asker's step.
+    const words = text === undefined ? '' : firstWords(text);
+    const askerTurnId = kind === 'question' ? pair.from.turn.id : pair.to?.turn.id;
+    if (words.length > 0 && askerTurnId !== undefined) {
+      const lines = talkByTurn.get(askerTurnId) ?? [];
+      lines.push({ id: dedupKey, speaker: talkPeerOf(pair.from), text: words });
+      talkByTurn.set(askerTurnId, lines);
     }
   };
   const sortedMessages = [...consultMessages].sort((a, b) => a.created_at_utc_ms - b.created_at_utc_ms);
@@ -2132,6 +2182,7 @@ export function buildSessionGraphTopology(params: {
         agentFacts,
         canTalk,
         outputLabel,
+        ...(talkByTurn.has(turn.id) ? { talk: talkByTurn.get(turn.id) } : {}),
         ...(agents !== undefined ? { agentProfiles: agents } : {}),
         ...(onOpenTalk !== undefined ? { onOpenTalk } : {}),
         onInspect,
@@ -2376,6 +2427,18 @@ function SessionGraphCanvasInner(props: {
   const reactFlow = useReactFlow<SessionGraphFlowNode>();
 
   const [zoomPercent, setZoomPercent] = useState<number>(100);
+  // The turned cards, per session: a card stays turned while live frames rebuild its node.
+  const [turnedState, setTurnedState] = useState<{ readonly sessionId: SessionId; readonly ids: ReadonlySet<TurnId> }>(() => ({ sessionId, ids: new Set() }));
+  const turnedCards = useMemo<TurnedCards>(() => ({
+    ids: turnedState.sessionId === sessionId ? turnedState.ids : new Set(),
+    setTurned: (turnId, next) => {
+      setTurnedState((prev) => {
+        const ids = new Set(prev.sessionId === sessionId ? prev.ids : []);
+        if (next) ids.add(turnId); else ids.delete(turnId);
+        return { sessionId, ids };
+      });
+    },
+  }), [turnedState, sessionId]);
   const [customPositionsState, setCustomPositionsState] = useState<{
     readonly sessionId: SessionId;
     readonly map: ReadonlyMap<string, NodePosition>;
@@ -2712,6 +2775,7 @@ function SessionGraphCanvasInner(props: {
       </div>
 
       <div className="absolute inset-0">
+        <TurnedCardsContext.Provider value={turnedCards}>
         <ReactFlow<SessionGraphFlowNode>
           nodes={nodes}
           edges={edges}
@@ -2734,6 +2798,7 @@ function SessionGraphCanvasInner(props: {
         >
           <Background {...graphSkin.background} />
         </ReactFlow>
+        </TurnedCardsContext.Provider>
       </div>
     </div>
   );
