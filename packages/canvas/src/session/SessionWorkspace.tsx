@@ -1239,6 +1239,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       </header>
       <SessionFailureBanner
         session={session}
+        view={activeView?.id}
         onOpenStep={(turnId) => {
           selectTurn(turnId);
           handleOpenView('turn');
