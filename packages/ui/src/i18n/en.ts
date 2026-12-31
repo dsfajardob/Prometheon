@@ -5528,6 +5528,7 @@ export const en = {
   'projectDash.weekOf': 'Week of {date}',
   'projectSessions.emptyBody': 'Start a session to run multi-turn work inside this workspace using its configured defaults.',
   'projectSessions.emptyTitle': 'No sessions in {project}',
+  'projectSessions.filterByState': 'Show only sessions that are',
   'projectSessions.groupBySpec': 'Group by spec',
   'projectSessions.turns': '{done}/{total} turns',
   'projectSessions.unlinked': 'Unlinked sessions',
