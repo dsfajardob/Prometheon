@@ -7,7 +7,7 @@ import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { clearActiveThemePack, setActiveThemePack, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { RunningNowSection } from './RunningNowSection';
-import { agentActivity, runningLine } from './runningLine';
+import { STARTING_WORD_MS, agentActivity, agentStateWord, runningLine } from './runningLine';
 
 const t = (key: MessageKey, params?: MessageParams): string => translate('en', key, params);
 const NOW = Date.now();
@@ -46,8 +46,18 @@ describe('the running line words (UIFIX-LIVE)', () => {
     const one = runningLine({ agents: [atWork(1, 'ses_a', { kind: 'writing' }, 'Bash {"command":"ls src assets"}')], kept: false }, [], t);
     expect(one).toEqual({ text: 'Coder · Writing · Bash ls src assets', title: 'Coder: Writing · Bash ls src assets', tone: 'live' });
     expect(agentActivity(atWork(1, 'ses_a', { kind: 'tool_call', tool_name: 'Edit' }, 'Edit {"file_path":"src/hero.css"}'), t)).toBe('Edit src/hero.css');
-    expect(agentActivity(atWork(1, 'ses_a', null), t)).toBe('Starting');
+    expect(agentActivity(atWork(1, 'ses_a', null), t)).toBe('Working');
     expect(agentActivity(atWork(1, 'ses_a', { kind: 'thinking' }), t)).toBe('Thinking');
+  });
+
+  it('says Starting for the first 10 s of an agent that has not said what it does, then Working', () => {
+    const quiet = atWork(1, 'ses_a', null);
+    const start = quiet.running.started_at_utc_ms;
+    expect(agentStateWord(quiet, start + STARTING_WORD_MS - 1, t)).toBe('Starting');
+    expect(agentStateWord(quiet, start + STARTING_WORD_MS, t)).toBe('Working');
+    expect(runningLine({ agents: [quiet], kept: false }, [], t, start + 1_000).text).toBe('Coder · Starting');
+    expect(runningLine({ agents: [quiet], kept: false }, [], t, start + STARTING_WORD_MS).text).toBe('Coder · Working');
+    expect(agentStateWord(atWork(1, 'ses_a', { kind: 'thinking' }), start, t)).toBe('Thinking');
   });
 
   it('counts several agents and names the stuck one first, in the error tone, with each card in the hover text', () => {
@@ -95,6 +105,18 @@ describe('the running line on Home (UIFIX-LIVE)', () => {
     expect(screen.getByTestId('home-running-ses_a').querySelector('button')?.getAttribute('aria-describedby')).toBe('running-line-ses_a');
     expect(getWatchActive).toHaveBeenCalledTimes(1);
     expect(stream.subscribeGlobal).toHaveBeenCalledTimes(1);
+  });
+
+  it('says Starting for an agent that has not said what it does, and Working once it worked 10 s, by Home\'s next minute', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] });
+    const quiet = atWork(1, 'ses_a', null);
+    const list = [{ ...quiet, running: { ...quiet.running, started_at_utc_ms: Date.now() - 2_000 } }];
+    const getWatchActive = vi.fn((): Promise<WatchActiveResponse> => Promise.resolve({ invocations: list }));
+    render(<RunningNowSection sessions={sessions} agents={agents} onOpenSession={vi.fn()} linesReader={{ getWatchActive }} linesStream={fakeStream()} />);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(screen.getByTestId('home-running-line-ses_a').textContent).toBe('Coder · Starting');
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(screen.getByTestId('home-running-line-ses_a').textContent).toBe('Coder · Working');
   });
 
   it('keeps the last line, dimmed, when its agent ended, and stops reading once Home is left', async () => {
