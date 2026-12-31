@@ -302,10 +302,10 @@ async fn a_sessions_change_of_cli_runs_that_cli_and_refuses_a_model_it_cannot_ru
     let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
     let fixture = std::fs::canonicalize(fixture.join("fake-cli-provider.mjs"))?;
-    // One line per call: which CLI ran, and the model it was given.
+    // One line per call: which CLI ran, and the model and effort it was given.
     for name in ["claude", "codex"] {
         let script = format!(
-            "#!/bin/sh\nout='{name}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = --model ]; then out=\"$out --model $a\"; fi\n  prev=\"$a\"\ndone\necho \"$out\" >> '{calls}/calls'\nexport FAKE_CLI_NO_DELIVERABLE=1 FAKE_CLI_RESULT_TEXT=Done.\nexec node '{fixture}' --provider {name} \"$@\"\n",
+            "#!/bin/sh\nout='{name}'\nprev=''\nfor a in \"$@\"; do\n  if [ \"$prev\" = --model ]; then out=\"$out --model $a\"; fi\n  if [ \"$prev\" = --effort ]; then out=\"$out --effort $a\"; fi\n  case \"$a\" in model_reasoning_effort=*) out=\"$out -c $a\";; esac\n  prev=\"$a\"\ndone\necho \"$out\" >> '{calls}/calls'\nexport FAKE_CLI_NO_DELIVERABLE=1 FAKE_CLI_RESULT_TEXT=Done.\nexec node '{fixture}' --provider {name} \"$@\"\n",
             calls = bin.path().display(),
             fixture = fixture.display()
         );
@@ -379,7 +379,14 @@ async fn a_sessions_change_of_cli_runs_that_cli_and_refuses_a_model_it_cannot_ru
     let ran = session_args(&d, launch.clone(), &bin).await?;
     assert_eq!(
         ran, "codex --model gpt-6-codex",
-        "Codex runs, with its own model"
+        "Codex runs, with its own model and none of Claude's effort"
+    );
+    let with_effort = json!({"provider": "Codex", "effort": "high"});
+    launch["node_overrides"] = json!([{"node_id": "a", "changes": with_effort}]);
+    let ran = session_args(&d, launch.clone(), &bin).await?;
+    assert_eq!(
+        ran, "codex --model gpt-6-codex -c model_reasoning_effort=\"high\"",
+        "an effort the session names goes to Codex"
     );
 
     let foreign = json!({"provider": "Codex", "model": "claude-opus-5-5"});

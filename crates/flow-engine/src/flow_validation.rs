@@ -882,8 +882,9 @@ impl V<'_> {
                     self.err_node("model_of_other_cli", reason, n);
                 }
                 // The effort asked for, before the run drops one its model does not take. One
-                // asked before a layer changed the CLI was the other CLI's: the run leaves it
-                // out and the new CLI's own default applies, so it refuses nothing.
+                // asked before a layer changed the CLI was the other CLI's: the run clears it
+                // (`resolve_cli_choice`) and the new CLI's own default applies, so it refuses
+                // nothing.
                 let (mut cli, mut cli_changed_at) = (provider, OverrideLayer::Agent);
                 for (layer, ov) in &layers {
                     if let Some(p) = ov.provider.as_ref().filter(|p| *p != cli) {
@@ -897,10 +898,12 @@ impl V<'_> {
                     .map(|(_, e)| e)
                     .filter(|e| !e.as_str().trim().is_empty());
                 // An empty model (`None`) means "use the CLI's own live default model".
-                if let Some(mid) = res.model.as_deref()
-                    && let Some(cat) = desc.models.iter().find(|m| m.id == mid)
-                    && let Some(ef) = asked_effort
-                    && (cat.efforts.is_empty() || !cat.efforts.contains(ef))
+                // Refused on what the catalogue says only, as the run drops it
+                // (`unsupported_effort`): a CLI whose catalogue lists no effort for any model
+                // takes the effort asked for.
+                if let Some(ef) = asked_effort
+                    && crate::overrides::unsupported_effort(desc, res.model.as_deref(), ef)
+                        .is_some()
                 {
                     self.err_node("unsupported_effort", format!("Unsupported '{ef}'"), n);
                 }
