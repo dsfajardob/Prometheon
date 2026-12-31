@@ -51,7 +51,7 @@ describe('the shell chords (R8, 1440x900)', () => {
     useNavigationStore.getState().setActivePage('dashboard');
     act(() => { chord('n'); });
     expect(useNavigationStore.getState().activePage).toBe('dashboard');
-    expect(screen.getByTestId('live-announcer').textContent).toContain('Nothing is waiting on you.');
+    expect(screen.getByTestId('live-announcer').textContent).toContain('Nothing needs you.');
 
     useAttentionStore.setState({
       items: [row('c', 30), row('a', 10, { turn_id: 'trn_a2' }), row('quota', 1, { session_id: '' }), row('b', 20, { kind: 'BlockedCard', card_code: 'K-4' })],

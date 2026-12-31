@@ -109,7 +109,7 @@ describe('SummaryOutcome: the state in words (1440x900)', () => {
 
   it('says it waits for the person, at the step that waits', () => {
     show(session({ status: 'NeedsYou', turns: [makeTurn({ id: 'trn_w', title: 'Write', status: 'WaitingForYou' })] }));
-    expect(stateText()).toBe('Waiting for you at Write');
+    expect(stateText()).toBe('Needs you at Write');
     expect(screen.getByTestId('summary-outcome-state').getAttribute('data-tone')).toBe('warning');
   });
 

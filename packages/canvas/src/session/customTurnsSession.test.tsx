@@ -50,7 +50,7 @@ describe('Custom turns in session screens (1440x900)', () => {
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); useSessionStore.getState().reset(); });
 
-  it('TurnView shows Retry turn on a failed turn and Continue / Stop here from an open Wait-for-me gate even with every YOLO switch on', async () => {
+  it('TurnView shows Try again on a failed turn and Continue / Stop here from an open Wait-for-me gate even with every YOLO switch on', async () => {
     expect(yoloCanDecide('pre_turn_wait_for_me')).toBe(false);
     let openGates: OpenGate[] = [];
     const posts: { readonly url: string; readonly body: unknown }[] = [];
@@ -71,7 +71,7 @@ describe('Custom turns in session screens (1440x900)', () => {
     const baseProps = { agents: [], flows: [], selectedTurnId: 'trn_2', onSelectTurn: vi.fn(), onOpenView: vi.fn(), visibleViewIds: ['turn'] as const, onAddTurn: vi.fn() };
     const { container, rerender } = render(<TurnView {...baseProps} session={failedSession} />);
     const retryBtn = screen.getByTestId('turn-retry-button');
-    expect(retryBtn.textContent?.trim()).toBe('Retry turn');
+    expect(retryBtn.textContent?.trim()).toBe('Try again');
     fireEvent.click(retryBtn);
     await waitFor(() => { expect(posts).toHaveLength(1); });
     expect(posts[0]?.url).toBe('http://daemon.test/api/sessions/ses_custom/turns/trn_2/retry');
@@ -80,7 +80,7 @@ describe('Custom turns in session screens (1440x900)', () => {
     const doneSession = sessionForFlow({ wait_for_me: true }, 'Done');
     rerender(<TurnView {...baseProps} session={doneSession} />);
     await waitFor(() => { expect(useSessionStore.getState().gates).toEqual([]); });
-    expect(screen.queryByText('Waiting for you')).toBeNull();
+    expect(screen.queryByText('Waits for you')).toBeNull();
 
     openGates = [{
       gate_id: 'gate_wait', session_id: 'ses_custom', kind: 'pre_turn_wait_for_me', version: 1,
@@ -89,7 +89,7 @@ describe('Custom turns in session screens (1440x900)', () => {
     }];
     await act(async () => { await useSessionStore.getState().loadGates(); });
     rerender(<TurnView {...baseProps} session={doneSession} />);
-    expect(await screen.findByText('Waiting for you')).toBeTruthy();
+    expect(await screen.findByText('Waits for you')).toBeTruthy();
     expect(screen.getByTestId('turn-gate-go-on').textContent).toBe('Continue');
     fireEvent.click(screen.getByTestId('turn-gate-go-on'));
     await waitFor(() => { expect(posts).toHaveLength(2); });

@@ -121,7 +121,7 @@ describe('session handover views (1440x900)', () => {
     render(view());
     const child = await screen.findByTestId('child-handover-ses_child');
     await waitFor(() => { expect(within(child).getByTestId('child-handover-cards-ses_child').textContent).toBe('7 cards inside'); });
-    expect(within(child).getByTestId('child-handover-status-ses_child').textContent).toBe('Completed');
+    expect(within(child).getByTestId('child-handover-status-ses_child').textContent).toBe('Finished');
     expect(within(child).getByTestId('child-handover-note-ses_child').textContent).toBe('Built the app; 3 cards done.');
     grandCards = 6;
     emit('handover_made', { type: 'handover_made', node_id: 'n_build', child_session_id: 'ses_child', status: 'completed' });

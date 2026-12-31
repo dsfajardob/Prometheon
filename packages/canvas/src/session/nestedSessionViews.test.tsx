@@ -111,7 +111,7 @@ describe('nested session views (1440x900)', () => {
     render(<SummaryView {...VIEW} session={SESSION} />);
     const round1 = await screen.findByTestId('child-flows-round-1');
     const active = within(round1).getByTestId('child-handover-ses_a2');
-    expect(within(active).getByTestId('child-handover-status-ses_a2').textContent).toBe('Completed');
+    expect(within(active).getByTestId('child-handover-status-ses_a2').textContent).toBe('Finished');
     expect(within(active).getByTestId('child-flow-usage-ses_a2').textContent).toBe('1.5k tok · 2 min 0 s');
     expect(within(active).getByTestId('child-handover-note-ses_a2').textContent).toBe('Note of ses_a2.');
     expect(within(active).getByTestId('child-flow-earlier-ses_a2').textContent).toContain('Attempt 1 · Failed');

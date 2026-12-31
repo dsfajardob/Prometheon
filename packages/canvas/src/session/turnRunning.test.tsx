@@ -142,7 +142,7 @@ describe('after a step failed', () => {
     expect(facts).not.toBeNull();
     if (facts !== null) expect(screen.getByTestId('turn-agents-section').compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByTestId('turn-agent-reason-Coder').textContent).toContain('exited');
-    // The banner's Try again is the one filled action: Retry turn here is secondary.
+    // The banner's Try again is the one filled action: the step's own retry here is secondary.
     expect(screen.getByTestId('turn-retry-button').getAttribute('data-variant')).toBe('secondary');
     expect(filled()).toEqual([]);
   });

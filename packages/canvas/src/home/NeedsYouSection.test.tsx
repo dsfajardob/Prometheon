@@ -235,7 +235,7 @@ describe('What happened on Home', () => {
     expect(section.querySelector('.border')).toBeNull();
     act(() => { useAttentionStore.setState({ activity: [] }); });
     expect(screen.queryByTestId('home-section-what-happened')).toBeNull();
-    expect(screen.getByTestId('home-needs-you-empty').textContent).toBe('Nothing is waiting on you.');
+    expect(screen.getByTestId('home-needs-you-empty').textContent).toBe('Nothing needs you.');
   });
 
   it('lists a plugin run batch waiting for confirmation under Needs you and lets the user confirm it', async () => {
