@@ -1252,7 +1252,7 @@ impl Driver {
             ..self.round_team(&self.session().await?)
         };
         // In a session that repeats every step runs again: it shows Pending, and its time
-        // counts from its start in this round.
+        // and its agents' figures count from its start in this round.
         let repeats = self.state.repeating().is_some() && round > 1;
         let again: BTreeSet<TurnId> = (self.state.turns.iter())
             .filter(|_| repeats)
@@ -1271,7 +1271,10 @@ impl Driver {
                 apply_turn_status_transition(turn, TurnStatus::Pending, now);
                 (turn.started_at_utc_ms, turn.ended_at_utc_ms) = (None, None);
                 turn.duration_ms = 0;
-                turn.agents.iter_mut().for_each(|a| a.duration_ms = 0);
+                for agent in &mut turn.agents {
+                    (agent.duration_ms, agent.tokens) = (0, flow_contracts::TokenUsage::default());
+                    agent.reported_tokens = None;
+                }
             }
         })
         .await?;

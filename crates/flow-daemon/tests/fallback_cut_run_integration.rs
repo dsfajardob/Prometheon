@@ -503,6 +503,7 @@ async fn a_held_cli_gives_a_flow_node_the_quota_break() -> TestResult {
         grants: ToolGrantSet::default(),
         mcp_servers: Vec::new(),
         sub_agents: None,
+        multi_agent: None,
         template: None,
         own_main_prompt: false,
     };

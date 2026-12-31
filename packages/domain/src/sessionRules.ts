@@ -17,6 +17,7 @@ import type {
   SessionTimelineSpan,
   SessionTreeRow,
   SessionTurn,
+  TurnAgentExecution,
   TurnId,
   TurnStatus,
 } from '@prometheon/contracts';
@@ -172,27 +173,91 @@ function addUsd(total: number | null, usd: number | null): number | null {
   return total === null || usd === null ? null : total + usd;
 }
 
-function turnApiEquivalentUsd(
-  turn: SessionTurn,
-  priceOf: RunPriceLookup,
-): number | null {
+/** What some runs of a turn spent, and what that would cost on the API, for one agent. */
+interface SpendPart {
+  /** The turn's agent they count for; `null` for an agent the turn does not list (a consulted peer). */
+  readonly exec: TurnAgentExecution | null;
+  readonly agentId: AgentId | null;
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedTokens: number;
+  readonly usd: number | null;
+}
+
+/** What a turn spent over every try of it, and its share for each agent. */
+interface TurnSpend {
+  readonly inputTokens: number;
+  readonly outputTokens: number;
+  readonly cachedTokens: number;
+  readonly usd: number | null;
+  readonly parts: readonly SpendPart[];
+}
+
+/** `total` shared out by `weights` (evenly when they are all 0), in whole tokens that add up to it. */
+function shareOut(total: number, weights: readonly number[]): number[] {
+  const sum = weights.reduce((a, b) => a + b, 0);
+  let given = 0;
+  return weights.map((weight, i) => {
+    if (i === weights.length - 1) return total - given;
+    const part = Math.floor(sum > 0 ? (total * weight) / sum : total / weights.length);
+    given += part;
+    return part;
+  });
+}
+
+function rowPart(exec: TurnAgentExecution, inputTokens: number, outputTokens: number, priceOf: RunPriceLookup): SpendPart {
+  return {
+    exec, agentId: exec.agent_id ?? null, inputTokens, outputTokens, cachedTokens: exec.cached_tokens,
+    usd: computeApiEquivalentUsd(inputTokens, outputTokens, exec.cached_tokens, priceOf(exec)),
+  };
+}
+
+/**
+ * What `turn` spent over every try of it, and what that would cost on the API. An agent's row
+ * keeps only its latest try's tokens (FINDINGS #42), so money is never read from the rows alone:
+ * the turn's run records price each run by the CLI and model it ran on, consultations included,
+ * and an agent with no record counts its row. With no record at all, the turn's own tokens (every
+ * try's, never fewer than its rows') are shared among its agents as their rows' tokens are. A turn
+ * with no agent keeps its tokens, with no price.
+ */
+function turnSpend(turn: SessionTurn, priceOf: RunPriceLookup, invocations: readonly InvocationRecord[]): TurnSpend {
+  const { input_tokens, output_tokens } = turn.tokens;
   if (turn.agents.length === 0) {
-    const { input_tokens, output_tokens } = turn.tokens;
-    return computeApiEquivalentUsd(input_tokens, output_tokens, 0, undefined);
+    const usd = computeApiEquivalentUsd(input_tokens, output_tokens, 0, undefined);
+    return { inputTokens: input_tokens, outputTokens: output_tokens, cachedTokens: 0, usd, parts: [] };
   }
-  return turn.agents.reduce<number | null>(
-    (total, exec) =>
-      addUsd(
-        total,
-        computeApiEquivalentUsd(
-          exec.tokens.input_tokens,
-          exec.tokens.output_tokens,
-          exec.cached_tokens,
-          priceOf(exec),
-        ),
-      ),
-    0,
-  );
+  const records = invocations.filter((r) => r.turn_id === turn.id && r.node_id !== COORDINATOR_NODE_ID);
+  let parts: SpendPart[];
+  if (records.length > 0) {
+    const recorded = new Set<AgentId>(records.map((r) => r.agent_id));
+    parts = records.map((r) => ({
+      exec: turn.agents.find((a) => a.agent_id === r.agent_id) ?? null,
+      agentId: r.agent_id,
+      inputTokens: r.input_tokens,
+      outputTokens: r.output_tokens,
+      cachedTokens: (r.usage ?? []).reduce((sum, u) => sum + u.cached_input_tokens, 0),
+      usd: invocationApiEquivalentUsd(r, priceOf),
+    }));
+    for (const exec of turn.agents) {
+      if (exec.agent_id == null || !recorded.has(exec.agent_id)) {
+        parts.push(rowPart(exec, exec.tokens.input_tokens, exec.tokens.output_tokens, priceOf));
+      }
+    }
+  } else {
+    const rowInput = turn.agents.map((a) => a.tokens.input_tokens);
+    const rowOutput = turn.agents.map((a) => a.tokens.output_tokens);
+    const total = (rows: readonly number[], own: number): number => Math.max(own, rows.reduce((a, b) => a + b, 0));
+    const inputs = shareOut(total(rowInput, input_tokens), rowInput);
+    const outputs = shareOut(total(rowOutput, output_tokens), rowOutput);
+    parts = turn.agents.map((exec, i) => rowPart(exec, inputs[i] ?? 0, outputs[i] ?? 0, priceOf));
+  }
+  return {
+    inputTokens: parts.reduce((sum, p) => sum + p.inputTokens, 0),
+    outputTokens: parts.reduce((sum, p) => sum + p.outputTokens, 0),
+    cachedTokens: parts.reduce((sum, p) => sum + p.cachedTokens, 0),
+    usd: parts.reduce<number | null>((sum, p) => addUsd(sum, p.usd), 0),
+    parts,
+  };
 }
 
 /**
@@ -201,16 +266,20 @@ function turnApiEquivalentUsd(
  */
 export const COORDINATOR_NODE_ID: NodeId = '_coordinator';
 
-/** What one reply of the chat would cost on the API, model by model; `null` when a price is missing. */
+/**
+ * What one run would cost on the API, model by model, on the CLI it ran on (the one a fallback
+ * moved it to, else its agent's); `null` when a price is missing.
+ */
 function invocationApiEquivalentUsd(invocation: InvocationRecord, priceOf: RunPriceLookup): number | null {
   const usage = invocation.usage ?? [];
   if (usage.length === 0) {
     return computeApiEquivalentUsd(invocation.input_tokens, invocation.output_tokens, 0, undefined);
   }
+  const ranOn = invocation.moved == null ? {} : { harness_id: invocation.moved.harness_id };
   return usage.reduce<number | null>(
     (total, u) => addUsd(total, computeApiEquivalentUsd(
       u.usage.input_tokens, u.usage.output_tokens, u.cached_input_tokens,
-      priceOf({ agent_id: invocation.agent_id, model_label: u.model }),
+      priceOf({ agent_id: invocation.agent_id, model_label: u.model, ...ranOn }),
     )),
     0,
   );
@@ -439,7 +508,7 @@ export function computeLast30DaysOverview(
     for (const turn of session.turns) {
       totalInputTokens += turn.tokens.input_tokens;
       totalOutputTokens += turn.tokens.output_tokens;
-      const turnUsd = turnApiEquivalentUsd(turn, priceOf);
+      const turnUsd = turnSpend(turn, priceOf, []).usd;
       totalUsd = addUsd(totalUsd, turnUsd);
       if (turn.status === 'Done') {
         turnsCompleted += 1;
@@ -742,6 +811,8 @@ export function computeSessionUsage(
     return created;
   }
 
+  const nameOfAgent = (id: AgentId | null): string => (id === null ? 'unknown' : roster.find((a) => a.id === id)?.name ?? id);
+  let turnsApiEquivalentUsd: number | null = 0;
   for (const turn of session.turns) {
     sumTurnDurationMs += turn.duration_ms;
     if (
@@ -760,32 +831,27 @@ export function computeSessionUsage(
           : Math.max(latestEndMs, turn.ended_at_utc_ms);
     }
 
-    if (turn.agents.length === 0) {
-      inputTokens += turn.tokens.input_tokens;
-      outputTokens += turn.tokens.output_tokens;
+    // Every try of the turn counts, consultations included: the agents' rows hold their latest.
+    const spend = turnSpend(turn, priceOf, invocations);
+    inputTokens += spend.inputTokens;
+    outputTokens += spend.outputTokens;
+    cachedTokens += spend.cachedTokens;
+    turnsApiEquivalentUsd = addUsd(turnsApiEquivalentUsd, spend.usd);
+    for (const part of spend.parts) {
+      const acc = part.exec === null
+        ? ensureAgent(nameOfAgent(part.agentId))
+        : ensureAgent(part.exec.agent_name, part.exec.agent_role, part.exec.model_label);
+      acc.inputTokens += part.inputTokens;
+      acc.outputTokens += part.outputTokens;
+      acc.cachedTokens += part.cachedTokens;
+      acc.apiEquivalentUsd = addUsd(acc.apiEquivalentUsd, part.usd);
     }
 
     for (const exec of turn.agents) {
-      inputTokens += exec.tokens.input_tokens;
-      outputTokens += exec.tokens.output_tokens;
-      cachedTokens += exec.cached_tokens;
-
       const acc = ensureAgent(
         exec.agent_name,
         exec.agent_role,
         exec.model_label,
-      );
-      acc.inputTokens += exec.tokens.input_tokens;
-      acc.outputTokens += exec.tokens.output_tokens;
-      acc.cachedTokens += exec.cached_tokens;
-      acc.apiEquivalentUsd = addUsd(
-        acc.apiEquivalentUsd,
-        computeApiEquivalentUsd(
-          exec.tokens.input_tokens,
-          exec.tokens.output_tokens,
-          exec.cached_tokens,
-          priceOf(exec),
-        ),
       );
       acc.durationMs += exec.duration_ms;
       acc.turnsCount += 1;
@@ -858,7 +924,7 @@ export function computeSessionUsage(
     outputTokens += reply.output_tokens;
     cachedTokens += cached;
     chatApiEquivalentUsd = addUsd(chatApiEquivalentUsd, usd);
-    const acc = ensureAgent(roster.find((a) => a.id === reply.agent_id)?.name ?? reply.agent_id);
+    const acc = ensureAgent(nameOfAgent(reply.agent_id));
     acc.inputTokens += reply.input_tokens;
     acc.outputTokens += reply.output_tokens;
     acc.cachedTokens += cached;
@@ -952,10 +1018,7 @@ export function computeSessionUsage(
     passedOnRetry,
     notPassed,
     cardsSentBack,
-    apiEquivalentUsd: session.turns.reduce<number | null>(
-      (total, turn) => addUsd(total, turnApiEquivalentUsd(turn, priceOf)),
-      chatApiEquivalentUsd,
-    ),
+    apiEquivalentUsd: addUsd(turnsApiEquivalentUsd, chatApiEquivalentUsd),
     incompleteAgentNames,
     agents,
   };

@@ -1,12 +1,14 @@
 //! Rates read from usage records (FTR-USAGE): QA pass rates by iteration, the valid-output rate
 //! and the incomplete-metrics flag. A rate is the counts it comes from; it has a percentage only
-//! when something was checked, and none is made up. Demo records are never counted.
+//! when something was checked, and none is made up. Demo records are never counted. Also what
+//! each agent of a step spent there, from its own runs ([`agent_step_figures`]).
 
 use std::collections::BTreeMap;
 
 use flow_contracts::{
-    BoardColumn, CardId, ColumnDuration, GateId, GateWaitTime, MoneyBreakdown, ReportedTokens,
-    SessionEvent, UsageRecord, UsageTotals,
+    AgentId, BoardColumn, CardId, ColumnDuration, GateId, GateWaitTime, MoneyBreakdown, NodeId,
+    ReportedTokens, SessionEvent, TokenUsage, UsageRecord, UsageTotals, harness::AdapterErrorClass,
+    session_runtime::InvocationKind,
 };
 
 /// How many checked outputs passed, of how many were checked.
@@ -241,6 +243,86 @@ pub fn gate_waits(events: &[(i64, &SessionEvent)], now: i64) -> Vec<GateWaitTime
     out
 }
 
+/// One run of an agent in a step, as its invocation record keeps it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StepRun {
+    pub invocation_id: String,
+    pub agent_id: AgentId,
+    pub node_id: NodeId,
+    pub card_id: Option<CardId>,
+    /// The round of the node's loop, from 1.
+    pub iteration: u32,
+    /// `None` on a record kept before kinds: a work run.
+    pub kind: Option<InvocationKind>,
+    pub succeeded: bool,
+    pub error_class: Option<AdapterErrorClass>,
+    pub started_at_utc_ms: i64,
+    pub duration_ms: u64,
+    pub tokens: TokenUsage,
+    /// The counts its CLI reported (FTR-USAGE); `None` when it has no usage record.
+    pub reported: Option<ReportedTokens>,
+}
+
+impl StepRun {
+    /// It stopped to wait for the person's answers: the run after it goes on with its try.
+    fn waited_for_answers(&self) -> bool {
+        !self.succeeded && self.error_class == Some(AdapterErrorClass::Cancelled)
+    }
+}
+
+/// What one agent spent in a step: its time, its tokens and the runs they count.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AgentStepFigures {
+    pub duration_ms: u64,
+    pub tokens: TokenUsage,
+    /// The counted runs' reported counts; `None` when none of them has a usage record.
+    pub reported: Option<ReportedTokens>,
+    pub runs: u32,
+}
+
+/// What each agent of a step spent there, from its own runs in it (FINDINGS #42), never the
+/// step's wall time or every attempt's tokens: the latest try of each piece of its work (per
+/// node, card and loop round). A run after one that ended, done or failed, starts a new try; a
+/// run after one that stopped for the person's answers goes on with that try. The pieces add
+/// up; consultations are other agents' questions and count for none.
+#[must_use]
+pub fn agent_step_figures(runs: &[StepRun]) -> BTreeMap<AgentId, AgentStepFigures> {
+    let mut work: Vec<&StepRun> = (runs.iter())
+        .filter(|r| r.kind != Some(InvocationKind::Consult))
+        .collect();
+    work.sort_by(|a, b| {
+        (a.started_at_utc_ms, &a.invocation_id).cmp(&(b.started_at_utc_ms, &b.invocation_id))
+    });
+    let mut tries: BTreeMap<(&AgentId, &NodeId, Option<&CardId>, u32), Vec<&StepRun>> =
+        BTreeMap::new();
+    for run in work {
+        let key = (
+            &run.agent_id,
+            &run.node_id,
+            run.card_id.as_ref(),
+            run.iteration,
+        );
+        let tried = tries.entry(key).or_default();
+        if !tried.last().is_some_and(|last| last.waited_for_answers()) {
+            tried.clear();
+        }
+        tried.push(run);
+    }
+    let mut out: BTreeMap<AgentId, AgentStepFigures> = BTreeMap::new();
+    for ((agent_id, ..), counted) in tries {
+        let figures = out.entry(agent_id.clone()).or_default();
+        for run in counted {
+            figures.duration_ms = figures.duration_ms.saturating_add(run.duration_ms);
+            figures.tokens = figures.tokens.saturating_add(&run.tokens);
+            if let Some(reported) = &run.reported {
+                add_reported(figures.reported.get_or_insert_default(), reported);
+            }
+            figures.runs = figures.runs.saturating_add(1);
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use flow_contracts::{AgentId, NodeId, ReportedTokens, RunId};
@@ -373,5 +455,130 @@ mod tests {
             waits,
             [("g1".to_owned(), 60, false), ("g2".to_owned(), 60, true)]
         );
+    }
+
+    fn run(id: &str, agent: &str, at: i64, ms: u64, tokens: (u64, u64)) -> StepRun {
+        StepRun {
+            invocation_id: id.to_owned(),
+            agent_id: AgentId::new(agent),
+            node_id: NodeId::from(format!("node-{agent}")),
+            card_id: None,
+            iteration: 1,
+            kind: Some(InvocationKind::Work),
+            succeeded: true,
+            error_class: None,
+            started_at_utc_ms: at,
+            duration_ms: ms,
+            tokens: TokenUsage {
+                input_tokens: tokens.0,
+                output_tokens: tokens.1,
+            },
+            reported: None,
+        }
+    }
+
+    fn failed(mut run: StepRun, class: AdapterErrorClass) -> StepRun {
+        (run.succeeded, run.error_class) = (false, Some(class));
+        run
+    }
+
+    fn figures_of(runs: &[StepRun], agent: &str) -> Option<(u64, (u64, u64), u32)> {
+        let all = agent_step_figures(runs);
+        let f = all.get(&AgentId::new(agent))?;
+        Some((
+            f.duration_ms,
+            (f.tokens.input_tokens, f.tokens.output_tokens),
+            f.runs,
+        ))
+    }
+
+    #[test]
+    fn an_agent_counts_its_own_runs_of_its_latest_try_not_the_step_or_every_attempt() {
+        // The step's agents each ran once (29 s and 24 s): each has its own time. Systems Dev
+        // failed once, then its retry asked the person and went on after the answers: the
+        // failed try counts for nothing, the asked run and the one after it add up.
+        let pm = run("inv_pm", "agt_pm", 1_000, 29_000, (300, 30));
+        let qa = run("inv_qa", "agt_qa", 2_000, 24_000, (15_600, 2_700));
+        let dev_failed = failed(
+            run("inv_dev_1", "agt_dev", 3_000, 60_000, (20_000, 2_000)),
+            AdapterErrorClass::InternalError,
+        );
+        let dev_asked = failed(
+            run("inv_dev_2", "agt_dev", 70_000, 94_000, (4_000, 400)),
+            AdapterErrorClass::Cancelled,
+        );
+        let dev_after = run("inv_dev_3", "agt_dev", 200_000, 80_000, (5_000, 500));
+        let mut consult = run("inv_dev_consult", "agt_dev", 210_000, 7_000, (50, 5));
+        consult.kind = Some(InvocationKind::Consult);
+        let runs = [dev_after, consult, qa, dev_asked, pm, dev_failed];
+        assert_eq!(figures_of(&runs, "agt_pm"), Some((29_000, (300, 30), 1)));
+        assert_eq!(
+            figures_of(&runs, "agt_qa"),
+            Some((24_000, (15_600, 2_700), 1))
+        );
+        assert_eq!(
+            figures_of(&runs, "agt_dev"),
+            Some((94_000 + 80_000, (9_000, 900), 2))
+        );
+        assert_eq!(figures_of(&runs, "agt_none"), None);
+
+        // A run after a done one starts a new try too (a step run again after a failed check).
+        let again = [
+            run("inv_1", "agt_qa", 1, 5_000, (100, 10)),
+            run("inv_2", "agt_qa", 9, 3_000, (70, 7)),
+        ];
+        assert_eq!(figures_of(&again, "agt_qa"), Some((3_000, (70, 7), 1)));
+    }
+
+    #[test]
+    fn each_card_round_and_node_is_a_piece_of_its_own_and_reported_counts_follow_the_runs() {
+        let card = |mut r: StepRun, card: &str| {
+            r.card_id = Some(CardId(card.to_owned()));
+            r
+        };
+        let mut round_2 = run("inv_round_2", "agt_qa", 40, 1_000, (1, 1));
+        round_2.iteration = 2;
+        let mut other_node = run("inv_revise", "agt_qa", 50, 2_000, (2, 2));
+        other_node.node_id = NodeId::from("node-agt_qa-revise");
+        let mut old_kind = card(run("inv_c2", "agt_qa", 30, 5_000, (5, 5)), "crd_2");
+        old_kind.kind = None;
+        let runs = [
+            card(
+                failed(
+                    run("inv_c1_1", "agt_qa", 10, 9_000, (9, 9)),
+                    AdapterErrorClass::Timeout,
+                ),
+                "crd_1",
+            ),
+            card(run("inv_c1_2", "agt_qa", 20, 4_000, (4, 4)), "crd_1"),
+            old_kind,
+            round_2,
+            other_node,
+        ];
+        assert_eq!(
+            figures_of(&runs, "agt_qa"),
+            Some((4_000 + 5_000 + 1_000 + 2_000, (12, 12), 4))
+        );
+
+        let reported = |input| ReportedTokens {
+            input_tokens: input,
+            output_tokens: None,
+            cached_tokens: None,
+        };
+        let mut first = run("inv_1", "agt_qa", 1, 1, (0, 0));
+        first.reported = Some(reported(Some(99)));
+        let mut second = run("inv_2", "agt_qa", 2, 1, (0, 0));
+        second.reported = Some(reported(None));
+        let all = agent_step_figures(&[first.clone(), second.clone()]);
+        let got = all.get(&AgentId::new("agt_qa")).map(|f| f.reported);
+        assert_eq!(
+            got,
+            Some(Some(reported(None))),
+            "the earlier try's count is gone"
+        );
+        second.reported = None;
+        let all = agent_step_figures(&[first, second]);
+        let got = all.get(&AgentId::new("agt_qa")).map(|f| f.reported);
+        assert_eq!(got, Some(None), "no counted run has a usage record");
     }
 }

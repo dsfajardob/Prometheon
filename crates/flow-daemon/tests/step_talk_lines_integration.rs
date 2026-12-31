@@ -357,7 +357,11 @@ async fn a_consulted_peer_answers_as_its_node_in_the_flow() -> TestResult {
     let node_prompt = format!("{ADVISOR_RULE}\n\n{{{{brief}}}}");
     let advice = consult_the_advisor(Some(&node_prompt), json!({"model": "hermes-fast"})).await?;
     assert_told_the_rule(&advice);
-    assert!(advice.sent.contains("--model hermes-fast"), "{}", advice.sent);
+    assert!(
+        advice.sent.contains("--model hermes-fast"),
+        "{}",
+        advice.sent
+    );
     Ok(())
 }
 
