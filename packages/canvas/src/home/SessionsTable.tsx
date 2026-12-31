@@ -3,25 +3,32 @@ import type { AgentProfile, SessionId, SessionViewTab } from '@prometheon/contra
 import type { RunningNowStrip } from '@prometheon/domain';
 import { Segments, StatusIndicator, part, useI18n, useListHotkeys } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { AgentAvatarStack, formatElapsed, turnSegmentState } from './runningNowPrimitives';
+import type { RunningLine } from './runningLine';
+import { AgentAvatarStack, RunningLineText, formatElapsed, turnSegmentState } from './runningNowPrimitives';
 
 export interface SessionsTableProps {
   readonly strips: readonly RunningNowStrip[];
   readonly agents: readonly AgentProfile[];
+  /** What each session's agents do now, by session id; a row without one keeps the line's room. */
+  readonly lines?: ReadonlyMap<SessionId, RunningLine> | undefined;
   readonly onOpenSession: (sessionId: SessionId, tab?: SessionViewTab) => void;
 }
 
+/**
+ * The table is laid out fixed: these widths hold whatever the cells say, and the session column
+ * takes the rest, so a long title or a changing line never moves a column.
+ */
 const HEAD_COLUMNS: readonly { readonly key: MessageKey; readonly className: string }[] = [
   { key: 'workspacePages.col.session', className: 'px-3 py-2 text-xs font-medium text-muted-foreground' },
-  { key: 'workspacePages.col.project', className: 'hidden px-3 py-2 text-xs font-medium text-muted-foreground sm:table-cell' },
-  { key: 'flowGraph.timeline.agents', className: 'hidden px-3 py-2 text-xs font-medium text-muted-foreground md:table-cell' },
-  { key: 'workspacePages.col.turns', className: 'px-3 py-2 text-xs font-medium text-muted-foreground' },
-  { key: 'home.strip.time', className: 'px-3 py-2 text-right text-xs font-medium text-muted-foreground' },
+  { key: 'workspacePages.col.project', className: 'hidden w-28 px-3 py-2 text-xs font-medium text-muted-foreground sm:table-cell' },
+  { key: 'flowGraph.timeline.agents', className: 'hidden w-72 px-3 py-2 text-xs font-medium text-muted-foreground md:table-cell' },
+  { key: 'workspacePages.col.turns', className: 'w-28 px-3 py-2 text-xs font-medium text-muted-foreground' },
+  { key: 'home.strip.time', className: 'w-24 px-3 py-2 text-right text-xs font-medium text-muted-foreground' },
 ];
 
 /** Running sessions rendered as a dense table (`home.sessions: table`). */
 export function SessionsTable(props: SessionsTableProps): ReactElement {
-  const { strips, agents, onOpenSession } = props;
+  const { strips, agents, lines, onOpenSession } = props;
   const { t } = useI18n();
   const { active: numbered, hotkeyFor } = useListHotkeys({
     count: strips.length,
@@ -37,7 +44,7 @@ export function SessionsTable(props: SessionsTableProps): ReactElement {
         {...part('table')}
         data-testid="home-running-table"
         aria-label={t('home.running')}
-        className="w-full border-collapse rounded-lg border border-border bg-card text-left text-mid text-card-foreground shadow-card"
+        className="w-full table-fixed border-collapse rounded-lg border border-border bg-card text-left text-mid text-card-foreground shadow-card"
       >
         <thead>
           <tr {...part('table-row')} className="border-b border-border">
@@ -54,6 +61,7 @@ export function SessionsTable(props: SessionsTableProps): ReactElement {
             const percent = Math.round(strip.progressRatio * 100);
             const completedTurns = strip.turnDots.filter((dot) => dot.status === 'Done' || dot.status === 'Skipped').length;
             const hotkey = hotkeyFor(index);
+            const lineId = `running-line-${session.id}`;
 
             return (
               <tr
@@ -78,6 +86,7 @@ export function SessionsTable(props: SessionsTableProps): ReactElement {
                       type="button"
                       {...part('button', { variant: 'link' })}
                       title={session.title}
+                      aria-describedby={lineId}
                       onClick={(): void => { onOpenSession(session.id); }}
                       className="min-w-0 flex-1 cursor-pointer truncate rounded-sm text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     >
@@ -85,11 +94,15 @@ export function SessionsTable(props: SessionsTableProps): ReactElement {
                     </button>
                   </div>
                 </td>
-                <td {...part('table-cell', { variant: 'body' })} className="hidden max-w-44 truncate px-3 py-2 text-xs text-muted-foreground sm:table-cell">
+                <td {...part('table-cell', { variant: 'body' })} className="hidden truncate px-3 py-2 text-xs text-muted-foreground sm:table-cell">
                   <span title={session.project_name}>{session.project_name}</span>
                 </td>
+                {/* The agents and what they do, the line cut to the column. */}
                 <td {...part('table-cell', { variant: 'body' })} className="hidden px-3 py-2 md:table-cell">
-                  <AgentAvatarStack agentIds={strip.workingAgentIds} agents={agents} testId={`home-running-agents-${session.id}`} />
+                  <div className="flex min-w-0 items-center gap-2">
+                    <AgentAvatarStack agentIds={strip.workingAgentIds} agents={agents} testId={`home-running-agents-${session.id}`} />
+                    <RunningLineText id={lineId} line={lines?.get(session.id)} testId={`home-running-line-${session.id}`} className="flex-1" />
+                  </div>
                 </td>
                 <td {...part('table-cell', { variant: 'body' })} className="px-3 py-2">
                   <Segments
@@ -107,7 +120,7 @@ export function SessionsTable(props: SessionsTableProps): ReactElement {
                     fillClassName="bg-status-running"
                   />
                 </td>
-                <td {...part('table-cell', { variant: 'body' })} className="px-3 py-2 text-right text-xs tabular-nums text-muted-foreground">
+                <td {...part('table-cell', { variant: 'body' })} className="whitespace-nowrap px-3 py-2 text-right text-xs tabular-nums text-muted-foreground">
                   <span data-testid={`home-running-elapsed-${session.id}`} title={t('home.running.since')}>
                     {strip.elapsedMs === null ? null : formatElapsed(strip.elapsedMs)}
                   </span>

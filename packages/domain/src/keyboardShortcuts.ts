@@ -1,3 +1,4 @@
+import type { AttentionRow } from './attentionApiClient';
 import { getLocalStorage } from './navigationStore';
 import type { AppPage } from './navigationStore';
 
@@ -10,7 +11,9 @@ export type ShortcutAction =
   | { readonly kind: 'shortcuts' }
   | { readonly kind: 'sidebar' }
   | { readonly kind: 'safe-theme' }
-  | { readonly kind: 'go'; readonly page: AppPage };
+  | { readonly kind: 'go'; readonly page: AppPage }
+  /** Opens the next item of "Needs you" that belongs to a session, oldest first. */
+  | { readonly kind: 'next-needs-you' };
 
 export interface KeyboardShortcut {
   readonly id: string;
@@ -41,11 +44,15 @@ export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcut[] = [
   { id: 'safe-theme', scope: 'everywhere', keys: ['Mod', 'Alt', '⇧', '0'], description: 'Show the built-in theme at once, even while typing', singleKey: false, action: { kind: 'safe-theme' } },
   { id: 'close', scope: 'everywhere', keys: ['Esc'], description: 'Close a dialog or a drawer', singleKey: false },
   goTo('H', 'home', 'Home'),
+  { id: 'go-needs-you', scope: 'go-to', keys: ['G', 'N'], description: 'The next thing that needs you', singleKey: true, action: { kind: 'next-needs-you' } },
   goTo('P', 'projects', 'Projects'),
   goTo('F', 'flows', 'Flows'),
   goTo('W', 'watch', 'Watch'),
   goTo('A', 'agents', 'Agents'),
   goTo('L', 'library', 'Library'),
+  goTo('D', 'dashboard', 'Dashboard'),
+  goTo('S', 'search', 'Search'),
+  goTo('B', 'builder', 'Builder'),
   { id: 'review-next', scope: 'session', keys: ['J'], description: 'Next card waiting for review', singleKey: true },
   { id: 'review-previous', scope: 'session', keys: ['K'], description: 'Previous card waiting for review', singleKey: true },
   { id: 'review-open', scope: 'session', keys: ['Enter'], description: 'Open the chosen card’s changes', singleKey: false },
@@ -120,6 +127,25 @@ export function resolveShortcut(input: ShortcutKeyInput, pendingGo: boolean, sin
   if (key === '?') return { action: { kind: 'shortcuts' }, pendingGo: false };
   if (key === '[') return { action: { kind: 'sidebar' }, pendingGo: false };
   return none;
+}
+
+/** The item of "Needs you" a `g n` opens. */
+export type NeedsYouStop = Pick<AttentionRow, 'id' | 'session_id' | 'waiting_since_utc_ms'>;
+
+const byWaitingSince = (a: NeedsYouStop, b: NeedsYouStop): number =>
+  a.waiting_since_utc_ms - b.waiting_since_utc_ms || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/**
+ * What `g n` opens: the oldest item that belongs to a session, then on each press the one that
+ * waited next after `after` (the item opened last), back to the oldest after the newest. An
+ * item that left the list in between is passed by its place in that order. `null` when no item
+ * of a session waits.
+ */
+export function nextNeedsYouItem<T extends NeedsYouStop>(items: readonly T[], after: NeedsYouStop | null): T | null {
+  const stops = items.filter((item) => item.session_id.length > 0).sort(byWaitingSince);
+  const first = stops[0] ?? null;
+  if (after === null) return first;
+  return stops.find((item) => byWaitingSince(item, after) > 0) ?? first;
 }
 
 /** The Keyboard setting, kept per browser: no app-settings field holds it. */
