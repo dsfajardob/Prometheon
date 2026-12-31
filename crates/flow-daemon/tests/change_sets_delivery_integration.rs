@@ -295,6 +295,14 @@ async fn the_default_timing_delivers_a_step_without_cards_with_its_change_set() 
         change.record.head_sha
     );
     assert_eq!(git(&env.ws, &["show", "main:out.txt"])?, "work");
+    // ENGINE2 review, minor 6: what reached main is the agent's own commit and nothing more,
+    // no empty checkpoint and no merge commit of the step's snapshots.
+    let first = git(&env.ws, &["rev-list", "--max-parents=0", "main"])?;
+    let history = git(
+        &env.ws,
+        &["log", "--format=%s (%P)", &format!("{first}..main")],
+    )?;
+    assert_eq!(history, format!("work ({first})"), "the history on main");
     assert_eq!(change.delivery_id, Some(record.delivery_id.clone()));
     let status = env.status(&sid).await?;
     assert_eq!(

@@ -344,50 +344,56 @@ pub(super) async fn move_unit_branch(
             unique.push(snap);
         }
     }
-    // The fold below merges every snapshot over `base`, which is right only for snapshots that
-    // started from it. One that does not follow the tip (a sibling's from before an ask moved
-    // the branch, a node seeded from before a pause) goes on top of the tip on its own first,
-    // and one the tip already holds is left out: never is the tip's newer work read as removed.
+    // A snapshot that stands where the run started, or that another snapshot already holds (a
+    // reader that changed nothing beside a writer that went on from the same work, an earlier
+    // node's in a chain), adds nothing of its own; folded, it would read the other's later
+    // removals and changes as its own additions and bring them back. Left out, a single
+    // snapshot left moves the branch to it as it is, with no merge commit. This is read on the
+    // commits as the run made them, before any goes on top of the tip below: put on top, each
+    // is a new merge commit that no other one holds, and two of them share both the tip and
+    // the run's own earlier commit, of which Git's merge base picks one by commit date.
+    let mut held = Vec::with_capacity(unique.len());
+    for snap in &unique {
+        let mut inside = snap.commit == base;
+        for other in unique.iter().filter(|o| o.commit != snap.commit) {
+            if inside {
+                break;
+            }
+            inside = holds(repo, &other.commit, &snap.commit).await;
+        }
+        held.push(inside);
+    }
+    // The fold below merges each snapshot over what it shares with the ones before it, never
+    // over the tip's newer work. One that does not follow the tip (a sibling's from before an
+    // ask moved the branch, a node seeded from before a pause) goes on top of the tip on its own
+    // first, and one the tip already holds is left out: never is the tip's newer work read as
+    // removed. `made` keeps the commit the run made for each parent. Every node whose work the
+    // tip did not hold yet counts as one whose work the move holds, a left-out one included.
+    let mut named: Vec<NodeId> = Vec::with_capacity(unique.len());
     let mut parents: Vec<RunResultBranch> = Vec::with_capacity(unique.len());
+    let mut made: BTreeMap<String, String> = BTreeMap::new();
     let mut put_on_top = false;
-    for snap in unique {
-        let follows = ["merge-base", "--is-ancestor", base, snap.commit.as_str()];
-        if git_text(repo, &follows).await.is_ok() {
+    for (snap, inside) in unique.into_iter().zip(held) {
+        if inside {
+            if !holds(repo, base, &snap.commit).await {
+                named.push(snap.node_id.clone());
+            }
+            continue;
+        }
+        if holds(repo, &snap.commit, base).await {
+            made.insert(snap.commit.clone(), snap.commit.clone());
             parents.push(snap.clone());
+            named.push(snap.node_id.clone());
         } else if let Some(commit) = on_top_of(delivery, repo, name, base, &snap.commit).await? {
             put_on_top = true;
+            made.insert(commit.clone(), snap.commit.clone());
             parents.push(RunResultBranch {
                 commit,
                 ..snap.clone()
             });
+            named.push(snap.node_id.clone());
         }
     }
-    // A snapshot that stands where the run started, or that another snapshot already holds (a
-    // reader that changed nothing beside a writer that went on from the same work), adds
-    // nothing of its own; folded over `base` it would read the other's later removals and
-    // changes as its own additions and bring them back. Left out, a single snapshot left moves
-    // the branch to it as it is, with no merge commit. Every node still counts as one whose
-    // work the move holds.
-    let named = parents.clone();
-    let mut held = Vec::with_capacity(parents.len());
-    for (at, snap) in parents.iter().enumerate() {
-        let mut inside = snap.commit == base;
-        for other in parents
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != at)
-            .map(|(_, o)| o)
-        {
-            if inside {
-                break;
-            }
-            let held_by = ["merge-base", "--is-ancestor", &snap.commit, &other.commit];
-            inside = other.commit != snap.commit && git_text(repo, &held_by).await.is_ok();
-        }
-        held.push(inside);
-    }
-    let mut kept = held.iter();
-    parents.retain(|_| kept.next() == Some(&false));
     let target = match &parents[..] {
         [] => return Ok(Moved::default()),
         [one] => one.commit.clone(),
@@ -404,21 +410,37 @@ pub(super) async fn move_unit_branch(
                 // Merged over what it shares with the snapshots folded so far (Git's merge base
                 // of it and their merge), not over `base`: work they share beyond `base` (an
                 // upstream node's, which a later node changed or removed) is no addition of the
-                // side that still holds it.
+                // side that still holds it. When the commits the run made share work the tip
+                // does not hold, that work is what they share: put on top of the tip, they share
+                // the tip as well, and over the tip the upstream work would read as added.
                 let mut shared = vec!["merge-base", snap.commit.as_str()];
                 shared.extend(fold[..at].iter().map(|o| o.commit.as_str()));
-                let shared = (git_text(repo, &shared).await).unwrap_or_else(|_| base.to_owned());
+                let mut own = vec!["merge-base", made_of(&made, snap)];
+                own.extend(fold[..at].iter().map(|o| made_of(&made, o)));
+                let shared = match git_text(repo, &own).await {
+                    Ok(own) if !holds(repo, base, &own).await => own,
+                    Ok(_) | Err(_) => {
+                        (git_text(repo, &shared).await).unwrap_or_else(|_| base.to_owned())
+                    }
+                };
                 let shared = shared.as_str();
                 tree = match merge_trees(repo, shared, &tree, &snap.commit, false).await? {
                     Ok(merged) => merged,
                     Err(paths) => {
-                        // Only the work of a node with no path to this one makes it a conflict.
+                        // Only the work of a node with no path to this one makes it a conflict:
+                        // what that node changed from where its commit meets `shared` (a node
+                        // that started before the commit the others share did not change the
+                        // files that commit added).
                         let mut apart: Vec<String> = Vec::new();
                         for other in &fold[..at] {
                             if order.related(&other.node_id, &snap.node_id) {
                                 continue;
                             }
-                            let mut args = vec!["diff", "--name-only", shared, &other.commit, "--"];
+                            let work = made_of(&made, other);
+                            let from = ["merge-base", shared, work];
+                            let from =
+                                (git_text(repo, &from).await).unwrap_or_else(|_| base.to_owned());
+                            let mut args = vec!["diff", "--name-only", &from, work, "--"];
                             args.extend(paths.iter().map(String::as_str));
                             let touched = git_text(repo, &args).await?;
                             apart.extend(touched.lines().map(str::to_owned));
@@ -441,8 +463,8 @@ pub(super) async fn move_unit_branch(
             }
             let commits: Vec<&str> = parents.iter().map(|p| p.commit.as_str()).collect();
             let message = format!("Combine the work of the run on {name}");
-            let made = delivery.commit_tree(repo, &tree, &commits, &message).await;
-            made.map_err(|e| format!("The run's snapshots could not be combined: {e}"))?
+            let combined = delivery.commit_tree(repo, &tree, &commits, &message).await;
+            combined.map_err(|e| format!("The run's snapshots could not be combined: {e}"))?
         }
     };
     if target == base {
@@ -503,10 +525,7 @@ pub(super) async fn move_unit_branch(
         format!("{name} moved while the run worked, so its work ({target}) was not put on it: {e}")
     })?;
     let order = RunOrder::of(graph);
-    let mut nodes: Vec<NodeId> = (named.iter())
-        .filter(|p| p.commit != base)
-        .map(|p| p.node_id.clone())
-        .collect();
+    let mut nodes = named;
     nodes.sort_by_key(|n| order.rank(n));
     let merged = merged.then(|| {
         format!(
@@ -553,6 +572,20 @@ pub(super) async fn move_unit_branch(
 /// The first characters of a commit id, as Git shows it.
 fn short_commit(commit: &str) -> &str {
     commit.get(..8).unwrap_or(commit)
+}
+
+/// The commit the run made for `parent` of a fold (one put on top of the tip is a new commit;
+/// `made` maps it to the run's).
+fn made_of<'a>(made: &'a BTreeMap<String, String>, parent: &'a RunResultBranch) -> &'a str {
+    made.get(&parent.commit)
+        .map_or(parent.commit.as_str(), String::as_str)
+}
+
+/// Whether `tip` holds `commit` (it is `tip` or an earlier commit of it): `commit` is in the
+/// tip's history, and a commit made from `tip` follows it.
+async fn holds(repo: &Path, tip: &str, commit: &str) -> bool {
+    let args = ["merge-base", "--is-ancestor", commit, tip];
+    git_text(repo, &args).await.is_ok()
 }
 
 /// Where the run's work `target` goes on the branch `name`, whose tip is `base`: `target`
@@ -2065,6 +2098,286 @@ mod merge_tests {
         let moved = move_unit_branch(&driver, &unit, &snaps, None, &graph).await?;
         let head = moved.head.ok_or("the branch moves")?;
         assert_eq!(files(&head)?, "a.txt\nnotes.txt\nspec.md", "{}", log()?);
+        Ok(())
+    }
+
+    /// A repository for fold cases whose commits carry set dates, so that which of two commits
+    /// Git's merge base prints never depends on how fast the test runs.
+    struct Dated {
+        repo: std::path::PathBuf,
+        start: String,
+        _tmp: tempfile::TempDir,
+    }
+
+    impl Dated {
+        /// A repository holding `a.txt` at `start`, the branch `main` checked out.
+        fn new() -> Result<Self, Box<dyn std::error::Error>> {
+            let tmp = tempfile::TempDir::new()?;
+            let repo = std::fs::canonicalize(tmp.path())?.join("repo");
+            std::fs::create_dir_all(&repo)?;
+            std::fs::write(repo.join("a.txt"), "base\n")?;
+            let mut dated = Self {
+                repo,
+                start: String::new(),
+                _tmp: tmp,
+            };
+            for args in [
+                &["init", "-q", "-b", "main"][..],
+                &["config", "user.name", "T"],
+                &["config", "user.email", "t@example.invalid"],
+                &["add", "a.txt"],
+                &["commit", "-q", "-m", "base"],
+            ] {
+                dated.at(0, args)?;
+            }
+            dated.start = dated.at(0, &["rev-parse", "HEAD"])?;
+            Ok(dated)
+        }
+
+        /// Git at `date` seconds after a fixed past time, with no global or system config.
+        fn at(&self, date: u64, args: &[&str]) -> Result<String, Box<dyn std::error::Error>> {
+            let stamp = format!("{} +0000", 1_700_000_000 + date);
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&self.repo)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_DATE", &stamp)
+                .env("GIT_COMMITTER_DATE", &stamp)
+                .stdin(std::process::Stdio::null())
+                .output()?;
+            let text = String::from_utf8_lossy(&out.stdout).trim().to_owned();
+            let err = String::from_utf8_lossy(&out.stderr);
+            out.status
+                .success()
+                .then_some(text)
+                .ok_or_else(|| format!("git {args:?}: {err}").into())
+        }
+
+        /// A commit at `date` on `from` (several: merged first, a merge commit when it changes
+        /// nothing else) that writes `add` (path, text) and removes `remove`.
+        fn commit(
+            &self,
+            date: u64,
+            from: &[&str],
+            add: &[(&str, &str)],
+            remove: &[&str],
+        ) -> Result<String, Box<dyn std::error::Error>> {
+            let first = from.first().copied().ok_or("a commit to start from")?;
+            self.at(date, &["switch", "-q", "-c", "snap", first])?;
+            for other in from.iter().skip(1) {
+                self.at(date, &["merge", "-q", "--no-ff", "-m", "Combine", other])?;
+            }
+            for (file, text) in add {
+                std::fs::write(self.repo.join(file), text)?;
+                self.at(date, &["add", file])?;
+            }
+            for file in remove {
+                self.at(date, &["rm", "-q", file])?;
+            }
+            if !(add.is_empty() && remove.is_empty() && from.len() > 1) {
+                self.at(date, &["commit", "-q", "--allow-empty", "-m", "work"])?;
+            }
+            let made = self.at(date, &["rev-parse", "HEAD"])?;
+            self.at(date, &["switch", "-q", "main"])?;
+            self.at(date, &["branch", "-q", "-D", "snap"])?;
+            Ok(made)
+        }
+
+        /// The files of `commit`, space separated.
+        fn files(&self, commit: &str) -> Result<String, Box<dyn std::error::Error>> {
+            let listed = self.at(0, &["ls-tree", "-r", "--name-only", commit])?;
+            Ok(listed.replace('\n', " "))
+        }
+
+        /// `move_unit_branch` of a run whose snapshots are `snaps` (node, commit), in a graph of
+        /// agents `nodes` joined by forward `edges`, with the session branch at `tip`.
+        async fn fold(
+            &self,
+            tip: &str,
+            snaps: &[(&str, &str)],
+            last: &str,
+            (nodes, edges): (&[&str], &[(&str, &str)]),
+        ) -> Result<Result<super::Moved, String>, Box<dyn std::error::Error>> {
+            let session = "prometheon/session-s";
+            self.at(0, &["branch", "-f", session, tip])?;
+            let branches: Vec<serde_json::Value> = (snaps.iter())
+                .map(|(node, commit)| {
+                    serde_json::json!({"node_id": node, "branch": "x", "commit": commit})
+                })
+                .collect();
+            let details: RunDetailsResponse = serde_json::from_value(serde_json::json!({
+                "summary": {"run_id": "r", "flow_id": "f", "status": "Succeeded",
+                    "started_at_ms": 0, "finished_at_ms": null,
+                    "total_tokens": {"input_tokens": 0, "output_tokens": 0}},
+                "nodes": [],
+                "result_branches": branches,
+            }))?;
+            let nodes: Vec<serde_json::Value> = (nodes.iter())
+                .map(|id| {
+                    serde_json::json!({"id": id, "label": id, "position": {"x": 0.0, "y": 0.0},
+                        "kind": {"Agent": {"agent_id": "agt_x", "output_globs": []}},
+                        "inputs": [], "outputs": []})
+                })
+                .collect();
+            let edges: Vec<serde_json::Value> = (edges.iter().enumerate())
+                .map(|(i, (from, to))| {
+                    serde_json::json!({"id": format!("e{i}"), "source_node": from,
+                        "source_port": "text", "target_node": to, "target_port": "prompt",
+                        "kind": "Forward"})
+                })
+                .collect();
+            let graph: FlowGraph = serde_json::from_value(serde_json::json!({
+                "id": "g", "name": "g", "description": "", "nodes": nodes, "edges": edges
+            }))?;
+            let unit = UnitBranch {
+                repo: self.repo.clone(),
+                name: session.to_owned(),
+                base: tip.to_owned(),
+                worktree: None,
+                folder_id: "fld".to_owned(),
+                extra: false,
+            };
+            let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
+            let last = NodeId::new(last);
+            Ok(move_unit_branch(&driver, &unit, &details, Some(&last), &graph).await)
+        }
+    }
+
+    /// ENGINE2 re-review, new 1 (probe E): a run's snapshots behind the branch's tip, two of
+    /// which share work of the run that the tip does not hold. A file a later node removed stays
+    /// removed whichever is newer, the tip or the commit they share, or both made in one second
+    /// (two merges on top of the tip share both, and Git's merge base picks one by date). An
+    /// earlier snapshot of a chain adds no commit: one merge puts the last one on top of the tip.
+    #[tokio::test]
+    async fn snapshots_behind_the_tip_keep_a_removed_file_removed_whatever_the_dates() -> Res {
+        let name = "session_driver::git_merge::merge_tests::\
+                    snapshots_behind_the_tip_keep_a_removed_file_removed_whatever_the_dates";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        let d = Dated::new()?;
+        let start = d.start.as_str();
+        let x_w = (&["x", "w", "reader"][..], &[("x", "w")][..]);
+        let chain = (&["s1", "s2"][..], &[("s1", "s2")][..]);
+        let side = (
+            &["u", "reader", "writer"][..],
+            &[("u", "reader"), ("u", "writer")][..],
+        );
+        let dates = ["the shared commit newer", "the tip newer", "one second"];
+        let mut wrong: Vec<String> = Vec::new();
+        for (label, (d_tip, d_shared)) in dates.into_iter().zip([(10, 20), (30, 20), (20, 20)]) {
+            // E1. The tip combines X's work before its question and a reader's note; X went on
+            // from its question and added f.txt, and W after X removed it.
+            let ask = d.commit(1, &[start], &[("x.txt", "x\n")], &[])?;
+            let reader = d.commit(2, &[start], &[("notes.txt", "n\n")], &[])?;
+            let tip = d.commit(d_tip, &[&ask, &reader], &[], &[])?;
+            let x2 = d.commit(d_shared, &[&ask], &[("f.txt", "f\n")], &[])?;
+            let w = d.commit(d_shared + 1, &[&x2], &[("g.txt", "g\n")], &["f.txt"])?;
+            let snaps = [
+                ("x", x2.as_str()),
+                ("w", w.as_str()),
+                ("reader", reader.as_str()),
+            ];
+            let e1 = (
+                tip,
+                snaps.map(|(n, c)| (n, c.to_owned())).to_vec(),
+                "w",
+                x_w,
+            );
+            let e1 = (e1, "a.txt g.txt notes.txt x.txt", Some(w.clone()));
+            // E14. The branch moved on (t.txt); S1 added f.txt, S2 after it removed it.
+            let tip = d.commit(d_tip, &[start], &[("t.txt", "t\n")], &[])?;
+            let s1 = d.commit(d_shared, &[start], &[("f.txt", "f\n")], &[])?;
+            let s2 = d.commit(d_shared + 1, &[&s1], &[("g.txt", "g\n")], &["f.txt"])?;
+            let snaps = vec![("s1", s1), ("s2", s2.clone())];
+            let e14 = ((tip, snaps, "s2", chain), "a.txt g.txt t.txt", Some(s2));
+            // E15. The branch moved on (t.txt); upstream U wrote draft.md, and a reader with a
+            // note and a writer that removed draft.md went on from U side by side.
+            let tip = d.commit(d_tip, &[start], &[("t.txt", "t\n")], &[])?;
+            let u = d.commit(d_shared, &[start], &[("draft.md", "draft\n")], &[])?;
+            let reader = d.commit(d_shared + 5, &[&u], &[("notes.txt", "n\n")], &[])?;
+            let writer = d.commit(d_shared + 6, &[&u], &[("spec.md", "s\n")], &["draft.md"])?;
+            let snaps = vec![("reader", reader), ("writer", writer)];
+            let e15 = (
+                (tip, snaps, "writer", side),
+                "a.txt notes.txt spec.md t.txt",
+                None,
+            );
+            for (shape, ((tip, snaps, last, graph), files, after)) in
+                [("E1", e1), ("E14", e14), ("E15", e15)]
+            {
+                let snaps: Vec<(&str, &str)> =
+                    (snaps.iter()).map(|(n, c)| (*n, c.as_str())).collect();
+                let moved = d.fold(&tip, &snaps, last, graph).await??;
+                let head = moved.head.clone().unwrap_or_default();
+                let got = d.files(&head).unwrap_or_default();
+                let parents = d.at(0, &["rev-parse", &format!("{head}^@")]).ok();
+                let one_merge = after.map(|last| format!("{tip}\n{last}"));
+                if got != files || one_merge.is_some_and(|want| parents.as_ref() != Some(&want)) {
+                    let log = d.at(0, &["log", "--format=%h <- %p | %s", &head])?;
+                    wrong.push(format!(
+                        "{shape} ({label}): files {got}, wanted {files}\n{log}"
+                    ));
+                }
+                let note = moved.note.unwrap_or_default();
+                if !note.contains("merged on top") {
+                    wrong.push(format!("{shape} ({label}): the note {note:?}"));
+                }
+                if shape == "E1" && moved.nodes != [NodeId::new("x"), NodeId::new("w")] {
+                    wrong.push(format!("{shape} ({label}): the nodes {:?}", moved.nodes));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+        Ok(())
+    }
+
+    /// ENGINE2 re-review, new 2: `a` and `b` (b after a in the graph) both went on from
+    /// upstream's commit and changed one line of p.txt, so b's line wins. A third node `c` with
+    /// no path to them never touched p.txt, wherever it started: it is not blamed for a
+    /// conflict, from the run's start commit (which lacks p.txt) or from upstream's. When `c`
+    /// did change p.txt, the conflict is refused with p.txt named and the branch stays.
+    #[tokio::test]
+    async fn a_conflict_is_never_blamed_on_a_node_that_did_not_touch_the_file() -> Res {
+        let name = "session_driver::git_merge::merge_tests::\
+                    a_conflict_is_never_blamed_on_a_node_that_did_not_touch_the_file";
+        if !isolated(name)? {
+            return Ok(());
+        }
+        let d = Dated::new()?;
+        let start = d.start.as_str();
+        let u = d.commit(1, &[start], &[("p.txt", "u\n")], &[])?;
+        let a = d.commit(2, &[&u], &[("p.txt", "a\n")], &[])?;
+        let b = d.commit(3, &[&u], &[("p.txt", "b\n")], &[])?;
+        let graph = (
+            &["u", "a", "b", "c"][..],
+            &[("u", "a"), ("u", "b"), ("a", "b")][..],
+        );
+        for (from, c_add) in [
+            (start, ("c.txt", "c\n")),
+            (u.as_str(), ("c.txt", "c\n")),
+            (u.as_str(), ("p.txt", "c\n")),
+        ] {
+            let c = d.commit(4, &[from], &[c_add], &[])?;
+            let snaps = [("a", a.as_str()), ("b", b.as_str()), ("c", c.as_str())];
+            let moved = d.fold(start, &snaps, "b", graph).await?;
+            let at = d.at(0, &["rev-parse", "prometheon/session-s"])?;
+            match (c_add.0, moved) {
+                ("c.txt", Ok(moved)) => {
+                    let head = moved.head.ok_or("the branch moves")?;
+                    let p = d.at(0, &["show", &format!("{head}:p.txt")])?;
+                    assert_eq!(p, "b", "c from {from}");
+                    assert_eq!(d.files(&head)?, "a.txt c.txt p.txt", "c from {from}");
+                }
+                ("p.txt", Err(why)) => {
+                    assert!(why.contains("conflict in p.txt"), "{why}");
+                    assert_eq!(at, start, "a refused fold leaves the branch");
+                }
+                (_, got) => return Err(format!("c from {from}, {c_add:?}: {:?}", got.err()).into()),
+            }
+        }
         Ok(())
     }
 

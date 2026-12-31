@@ -1914,6 +1914,22 @@ async fn an_answered_step_resumes_from_the_session_branch_and_delivers_onto_it()
             text
         );
     }
+    // ENGINE2 review, minor 4 and 6: what a delivery brings from the session branch is the
+    // agents' own work in order, with no merge commit (the question's and the step's snapshots
+    // are one chain) and no commit that changes nothing.
+    let first = git_read(&ws_dir, &["rev-list", "--max-parents=0", &branch])?;
+    let range = format!("{first}..{branch}");
+    let log = git_read(
+        &ws_dir,
+        &["log", "--format=%h <- %p | %s", "--stat", &range],
+    )?;
+    assert_ne!(log, "", "the step's work is on {branch}");
+    let merges = git_read(&ws_dir, &["rev-list", "--merges", &range])?;
+    assert_eq!(merges, "", "{log}");
+    for commit in git_read(&ws_dir, &["rev-list", &range])?.lines() {
+        let changed = ["diff-tree", "--no-commit-id", "--name-only", "-r", commit];
+        assert_ne!(git_read(&ws_dir, &changed)?, "", "an empty commit:\n{log}");
+    }
     d.shutdown().await;
     Ok(())
 }
