@@ -123,6 +123,7 @@ import { AnswerContext, type AnswerContextValue, invocationAsked } from './Answe
 import { LiveActivityScope } from './LiveNodeBadge';
 import { useRunningInvocations } from './LiveActivityLine';
 import { SubagentPanel, useSubagentCounts } from './subagents';
+import { useAskedForSeveral, useSharedInvocationDetail } from './subagents/askedForSeveral';
 import { inspectedInvocationFacts } from './inspectorFacts';
 import { SessionTreeBreadcrumb } from './SessionTreeBreadcrumb';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
@@ -865,17 +866,27 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   }, [session.id]);
 
   // The inspector's "Helpers (sub-agents)" section: the run's sub-agent lanes, once one is known
-  // (from its record, a read or its live frames); a run that started none leaves the section out.
+  // (from its record, a read or its live frames), or at once when the run was asked to use several
+  // agents (its prompt carried the CLI's Multi-agent line); otherwise a run that started none leaves it out.
   const inspectedRecord = inspectedInvocationId === null ? undefined : resolvedInvocations.find((r) => r.id === inspectedInvocationId);
-  const inspectedRunning = inspectedInvocationId !== null && runningNow.some((r) => r.invocationId === inspectedInvocationId);
+  const inspectedLive = inspectedInvocationId === null ? undefined : runningNow.find((r) => r.invocationId === inspectedInvocationId);
+  const inspectedRunning = inspectedLive !== undefined;
   const inspectedSubagents = useSubagentCounts(
     inspectedInvocationId,
     inspectedRecord === undefined || inspectedRunning ? null : { count: inspectedRecord.sub_agent_count, failed: inspectedRecord.sub_agents_failed },
   );
-  const inspectorHelpers: ReactNode = inspectedInvocationId !== null && inspectedSubagents !== null ? (
+  // The drawer and this read share one GET of the record.
+  const inspectedDetailLoad = useSharedInvocationDetail(effectiveClient?.getInvocationDetail, inspectedInvocationId);
+  const inspectedAsk = useAskedForSeveral({
+    invocationId: inspectedInvocationId, running: inspectedRunning, snapshot: session.launch_snapshot ?? null,
+    nodeId: inspectedRecord?.node_id ?? inspectedLive?.nodeId ?? null, kind: inspectedRecord?.kind ?? inspectedLive?.kind ?? null,
+    loadDetail: inspectedDetailLoad,
+  });
+  const inspectorHelpers: ReactNode = inspectedInvocationId !== null && (inspectedSubagents !== null || inspectedAsk.asked) ? (
     <SubagentPanel
       key={inspectedInvocationId} sessionId={session.id} invocationId={inspectedInvocationId} running={inspectedRunning}
       agentName={inspectedFacts?.context.agentName ?? t('insideRun.untitled')} heading={false} testId="inspector-subagents"
+      askedForSeveral={inspectedAsk.asked} harnessId={inspectedAsk.harnessId}
     />
   ) : undefined;
 
@@ -1432,7 +1443,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {(live) => (
               <DeferredInvocationInspectorSlot
                 key={inspectedInvocationId} invocationId={inspectedInvocationId} autoFocus
-                loadInvocationDetail={effectiveClient?.getInvocationDetail} onLoadBlobText={loadBlobText}
+                loadInvocationDetail={inspectedDetailLoad} onLoadBlobText={loadBlobText}
                 apiBaseUrl={resolvedApiBaseUrl} onInspectInvocation={handleInspectInvocation} live={live} asked={inspectedAsked}
                 loadPromptParts={promptPartsClient.invocationParts}
                 inside={effectiveClient?.getSubRun === undefined ? undefined : { read: insideRead, live: liveInside, watch: watchInside, loadSubRun: effectiveClient.getSubRun, buildTree: buildSubRunTree, readCommand: readProcessCommand }}

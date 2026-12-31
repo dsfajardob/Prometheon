@@ -1,11 +1,14 @@
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { InsideChangedEvent, InvocationRecord, SubRunId, SubRunRecord } from '@prometheon/contracts';
-import { useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
+import type {
+  FlowConfigFile, HarnessOverview, InsideChangedEvent, InvocationDetailResponse, InvocationRecord, SessionLaunchSnapshot, SubRunId, SubRunRecord,
+} from '@prometheon/contracts';
+import { useAgentRosterStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
 import type { InsideReadState, InvocationInsideRead, SubRunDetailRead } from '@prometheon/domain';
 import { makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { TurnView } from '../TurnView';
 import { SubagentPanel } from './SubagentPanel';
+import { promptAskedForSeveral, snapshotAsksForSeveral, useAskedForSeveral } from './askedForSeveral';
 
 // The sub-agents panel (UIFIX-SUBAGENTS) and its badge on a Turn view row, at 1440x900.
 
@@ -166,5 +169,96 @@ describe('the sub-agents of an agent in the Turn view (UIFIX-SUBAGENTS, 1440x900
     expect(within(screen.getByTestId('turn-agent-subagents-agt_coder')).queryByRole('heading')).toBeNull();
     fireEvent.click(badge);
     expect(screen.queryByTestId('turn-agent-subagents-agt_coder')).toBeNull();
+  });
+});
+
+describe('a run asked to use several agents (UIFIX-NODES R28, 1440x900)', () => {
+  const LINE = 'Split this task between several sub-agents that work in parallel.';
+  const cli = (id: string, line?: string): HarnessOverview => ({
+    descriptor: {
+      harness_id: id, harness_class: `${id}Harness`, display_name: id, binary_name: id.toLowerCase(), capabilities: {}, commands: [], models: [],
+      ...(line !== undefined ? { multi_agent: { prompt_line: line } } : {}),
+    },
+    detection: { harness_id: id, installed: true, login: 'unknown' },
+  });
+  const SERVED = [cli('ClaudeCode', LINE), cli('Pi')];
+  const FLOW: FlowConfigFile = {
+    schema_version: 1, flow_id: 'flw_m', name: 'M', description: '', is_template: false, engine_class: 'TurnRoundFlowEngine',
+    start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } },
+    end_node: { node_id: 'end', label: 'End', position: { x: 0, y: 0 } },
+    turns: [], inputs: [], loops: [], connections: [],
+    agents: [{ node_id: 'n_dev', label: 'Dev', agent_id: 'agt_dev', position: { x: 0, y: 0 }, overrides: { provider: 'ClaudeCode', multi_agent: true } }],
+  };
+  const SNAPSHOT: SessionLaunchSnapshot = { flow: FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 };
+  const detail = (content: string): InvocationDetailResponse => ({
+    id: INV, run_id: 'run_m', node_id: 'n_dev', agent_id: 'agt_dev', iteration: 1, is_demo: false, succeeded: true, started_at_utc_ms: NOW,
+    duration_ms: 1, input_tokens: 1, output_tokens: 1, incomplete_metrics: false, harness_id: 'ClaudeCode',
+    prompt_parts: [{ section: 'system', origin: 'AgentSystem', content: LINE }, { section: 'main', origin: 'MainTemplate', content }],
+  });
+  const roster = useAgentRosterStore.getState();
+  beforeEach(() => {
+    useAgentRosterStore.setState({ harnesses: SERVED });
+    useRunTelemetryStore.setState({ watchInvocationInside: vi.fn((): (() => void) => vi.fn()), watchLiveInvocation: vi.fn((): (() => void) => vi.fn()), insideByInvocationId: {}, liveInsideByInvocationId: {} });
+  });
+  afterEach(() => {
+    cleanup();
+    useAgentRosterStore.setState({ harnesses: roster.harnesses });
+    useRunTelemetryStore.setState({ watchInvocationInside: real.watchInvocationInside, watchLiveInvocation: real.watchLiveInvocation, insideByInvocationId: {}, liveInsideByInvocationId: {} });
+  });
+
+  it('is read from the recorded main prompt: the CLI line there, not elsewhere', () => {
+    expect(promptAskedForSeveral([{ section: 'main', content: `Build it.\n\n${LINE}` }], SERVED, 'ClaudeCode')).toBe(true);
+    expect(promptAskedForSeveral([{ section: 'system', content: LINE }, { section: 'main', content: 'Build it.' }], SERVED, 'ClaudeCode')).toBe(false);
+    // No CLI on the record: any served line counts; no CLI serves one (today): never.
+    expect(promptAskedForSeveral([{ section: 'main', content: LINE }], SERVED, null)).toBe(true);
+    expect(promptAskedForSeveral([{ section: 'main', content: LINE }], [cli('ClaudeCode')], 'ClaudeCode')).toBe(false);
+  });
+
+  it('while a run goes on, the launch snapshot answers with the daemon rule', () => {
+    expect(snapshotAsksForSeveral(SNAPSHOT, 'n_dev', 'work', true)).toBe(true);
+    expect(snapshotAsksForSeveral(SNAPSHOT, 'n_dev', 'consult', true)).toBe(false);
+    expect(snapshotAsksForSeveral(SNAPSHOT, 'n_dev', 'work', false)).toBe(false);
+    const off: SessionLaunchSnapshot = { ...SNAPSHOT, node_overrides: [{ node_id: 'n_dev', changes: { sub_agents: false } }] };
+    expect(snapshotAsksForSeveral(off, 'n_dev', 'work', true)).toBe(false);
+    const sessionOff: SessionLaunchSnapshot = { ...SNAPSHOT, node_overrides: [{ node_id: 'n_dev', changes: { multi_agent: false } }] };
+    expect(snapshotAsksForSeveral(sessionOff, 'n_dev', null, true)).toBe(false);
+  });
+
+  it('the hook reads the ended run once and names its CLI; a running one reads the snapshot', async () => {
+    const loadDetail = vi.fn((): Promise<InvocationDetailResponse> => Promise.resolve(detail(`Build it.\n\n${LINE}`)));
+    const { result, rerender } = renderHook(
+      ({ running }: { running: boolean }) => useAskedForSeveral({ invocationId: INV, running, nodeId: 'n_dev', kind: 'work', snapshot: SNAPSHOT, loadDetail }),
+      { initialProps: { running: true } },
+    );
+    expect(result.current).toEqual({ asked: true, harnessId: 'ClaudeCode' });
+    expect(loadDetail).not.toHaveBeenCalled();
+    rerender({ running: false });
+    await waitFor(() => { expect(loadDetail).toHaveBeenCalledWith(INV); });
+    await waitFor(() => { expect(result.current).toEqual({ asked: true, harnessId: 'ClaudeCode' }); });
+    loadDetail.mockImplementation(() => Promise.resolve(detail('Build it.')));
+    const plain = renderHook(() => useAskedForSeveral({ invocationId: 'inv_plain', running: false, nodeId: 'n_dev', kind: 'work', snapshot: SNAPSHOT, loadDetail }));
+    await waitFor(() => { expect(loadDetail).toHaveBeenCalledWith('inv_plain'); });
+    expect(plain.result.current.asked).toBe(false);
+  });
+
+  it.each([
+    [true, 'Asked to use several agents; none started yet.'],
+    [false, 'Asked to use several agents; it started none.'],
+  ])('with none seen it says it was asked (running: %s)', (running, sentence) => {
+    setStore({ status: 'ready', inside: inside([]) });
+    render(<SubagentPanel sessionId={SESSION} invocationId={INV} agentName="Coder" running={running} askedForSeveral harnessId="ClaudeCode" />);
+    expect(screen.getAllByTestId('subagents-notice').map((el) => el.textContent)).toEqual([sentence]);
+    expect(screen.queryByTestId('subagents-limit')).toBeNull();
+  });
+
+  it('says a CLI\'s limit once, under its lanes, and nothing for a CLI without one', () => {
+    setStore({ status: 'ready', inside: inside(THREE.slice(0, 1)) });
+    const { rerender } = render(<SubagentPanel sessionId={SESSION} invocationId={INV} agentName="Coder" harnessId="Antigravity" />);
+    expect(screen.getByTestId('subagents-limit').textContent).toBe('Antigravity says when a sub-agent starts, never when it ends or what it did.');
+    expect(screen.getByTestId('subagents-limit').className).toContain('text-muted-foreground');
+    rerender(<SubagentPanel sessionId={SESSION} invocationId={INV} agentName="Coder" harnessId="ClaudeCode" />);
+    expect(screen.queryByTestId('subagents-limit')).toBeNull();
+    rerender(<SubagentPanel sessionId={SESSION} invocationId={INV} agentName="Coder" harnessId="OpenCode" />);
+    expect(screen.getByTestId('subagents-limit').textContent).toBe('OpenCode’s sub-agents are read from its own records once the run ends.');
   });
 });
