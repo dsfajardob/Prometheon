@@ -798,8 +798,7 @@ impl Driver {
         let session = self.session().await?;
         let code = (session.cards.iter())
             .find(|c| &c.id == card_id)
-            .map(|c| c.code.clone())
-            .unwrap_or_default();
+            .map_or_else(String::new, |c| c.code.clone());
         let found = format!("{checkers} found the work already done");
         let text = format!("No new commit on {code}: {found}");
         self.push_turn_activity(turn_id, &text).await?;
