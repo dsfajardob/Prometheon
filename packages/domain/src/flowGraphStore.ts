@@ -161,6 +161,20 @@ export interface FlowSessionDefaultsPatch {
   readonly max_questions_per_asking?: number | null | undefined;
 }
 
+/**
+ * A handoff into a Code node joins its `feedback`, where the program reads named values, from the
+ * source's structured `result` when it has one (`prompt` is text: a value would lose its shape
+ * there). Null when the target is not a Code node or neither port fits: the common rule applies.
+ */
+export function pickCodeFeedbackPorts(source: FlowNode, target: FlowNode): { readonly sourcePort: PortId; readonly targetPort: PortId } | null {
+  if (!('Code' in target.kind)) return null;
+  const feedback = target.inputs.find((p) => p.id === 'feedback' && !p.is_loop_feedback);
+  if (feedback === undefined) return null;
+  const fits = source.outputs.filter((p) => isPortCompatible(p.data_type, feedback.data_type) && p.data_type !== 'Workspace');
+  const output = fits.find((p) => p.id === 'result') ?? fits[0];
+  return output === undefined ? null : { sourcePort: output.id, targetPort: feedback.id };
+}
+
 function normalizeDefaultPins(pins: readonly FlowDefaultPinDef[]): FlowDefaultPinDef[] {
   return pins.map((pin) => ({
     name: pin.name.trim(),
@@ -2950,7 +2964,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         return { ok: false, errors: [] };
       }
 
-      const picked = pickLinkPorts(sourceNode, targetNode);
+      const picked = pickCodeFeedbackPorts(sourceNode, targetNode) ?? pickLinkPorts(sourceNode, targetNode);
       const chosenSourcePort = picked?.sourcePort ?? null;
       const chosenTargetPort = picked?.targetPort ?? null;
 

@@ -29,6 +29,8 @@ import type {
   PluginTraceList,
 } from '@prometheon/contracts';
 import {
+  codeLoopFacts,
+  createCodeNodesApiClient,
   createFlowApiClient,
   createPromptPartsClient,
   createVersionsApiClient,
@@ -418,6 +420,15 @@ export function LazyInspectorHost(
   const projectFolders = useProjectStore(
     (s) => findProjectById(s.projects, s.activeProjectId)?.linked_folders,
   );
+  // A Code node picks its program among the open project's files, and its time line and a loop's
+  // stop condition read the loop around it.
+  const projectRoot = useProjectStore((s) => findProjectById(s.projects, s.activeProjectId)?.root_path);
+  const isCodeOrLoop = 'Code' in node.kind || 'LoopController' in node.kind;
+  const browseFiles = useMemo(() => ('Code' in node.kind ? createCodeNodesApiClient(apiBaseUrl).browseFiles : null), [node.kind, apiBaseUrl]);
+  const loopFacts = useMemo(
+    () => (isCodeOrLoop ? codeLoopFacts(resolvedGraph.nodes, resolvedGraph.edges, node.id) : null),
+    [isCodeOrLoop, resolvedGraph.nodes, resolvedGraph.edges, node.id],
+  );
   // In the editor's own store a flow step changes through its store action (one undo step; another flow drops the pin).
   const handleUpdateNode = useCallback((updated: FlowNode): void => {
     if (graph === undefined && 'SubFlow' in updated.kind) {
@@ -805,6 +816,8 @@ export function LazyInspectorHost(
                 onChange={onUpdateNode}
                 rosterAgents={resolvedRosterAgents}
                 isReviewAdviser={mayCarryStopsYolo(resolvedGraph, node)}
+                loopFields={loopFacts?.fields}
+                loopCheckedFields={loopFacts?.checkedFields}
                 onStopsYoloChange={(stops): void => {
                   if (graph === undefined) {
                     useFlowGraphStore.getState().setNodeStopsYolo(node.id, stops);
@@ -857,6 +870,9 @@ export function LazyInspectorHost(
                   loadFlowVersions,
                   projectFolders,
                   overlay,
+                  projectRoot,
+                  browseFiles,
+                  loopMaxRounds: loopFacts?.maxRounds ?? null,
                 })}
               </ErrorBoundary>
             ) : (

@@ -88,6 +88,9 @@ export {
   PROMPT_COUNT_SCOPE, PROMPT_ORIGIN_CATEGORY, PROMPT_SOURCE_LABEL, PromptPartsBreakdown, PromptSourceShares, PromptSourcesSummary, estimatedRows,
   promptOriginLabel,
 } from './PromptSourcesPanel';
+export { CodeRunOutput } from './CodeRunOutput';
+export type { CodeRunLine, CodeRunOutputProps } from './CodeRunOutput';
+export { projectRelativePath } from './codeProgramPaths';
 export { TrialRunPanel } from './TrialRunPanel';
 export type { TrialRunPanelProps } from './TrialRunPanel';
 export {

@@ -33,7 +33,7 @@ import { resolveRepeat } from '@prometheon/contracts';
 import { getModelsForProvider, sessionStandParts } from '@prometheon/domain';
 import type { DeliveryNotice, InsideNotice, RefusalText, SubRunDoing, SubRunRead, SubRunStarter, SubRunStatus } from '@prometheon/domain';
 import { subRunName } from '@prometheon/domain';
-import { formatDate as formatLocaleDate, formatNumber, getLocale, translate } from '@prometheon/ui';
+import { formatDate as formatLocaleDate, formatElapsedClock, formatNumber, getLocale, translate } from '@prometheon/ui';
 import type { BadgeTone, MessageKey, MessageParams } from '@prometheon/ui';
 
 /** A message in the language in force; for text built outside a component. */
@@ -65,10 +65,7 @@ export function formatDurationCompact(ms: number): string {
  * the node and the inspector: a count that ticks keeps its words and, in `tabular-nums`, its width.
  */
 export function formatLiveElapsed(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1_000));
-  const hours = Math.floor(total / 3_600), minutes = Math.floor((total % 3_600) / 60);
-  const seconds = String(total % 60).padStart(2, '0');
-  return hours > 0 ? `${String(hours)}:${String(minutes).padStart(2, '0')}:${seconds}` : `${String(minutes)}:${seconds}`;
+  return formatElapsedClock(ms);
 }
 
 const LAST_ACTION_VALUE_CHARS = 60;
