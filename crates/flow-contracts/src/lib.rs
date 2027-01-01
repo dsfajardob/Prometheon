@@ -324,8 +324,9 @@ pub use triggers::{
     TriggerRunOutcome, TriggerRunRecord, TriggerSchedule, Weekday,
 };
 pub use usage::{
-    ColumnDuration, ConsultCell, GateWaitTime, ReportedTokens, ReportedUsage, SessionUsageReport,
-    UsageGroupBy, UsageRecord, UsageResponse, UsageSource, UsageTotals,
+    AgentTime, ColumnDuration, ConsultCell, GateWaitTime, ReportedTokens, ReportedUsage,
+    SessionUsageReport, StepState, StepTime, TimeFigures, UsageGroupBy, UsageRecord, UsageResponse,
+    UsageSource, UsageTotals,
 };
 pub use versions::{
     ConcurrencyConflictPayload, EntityVersionDetail, EntityVersionSummary, MAX_KEPT_VERSIONS,
