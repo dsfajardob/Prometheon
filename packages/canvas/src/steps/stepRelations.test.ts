@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { makeExec } from '@prometheon/domain/testing';
 import type { FlowConfigFile, FlowNode } from '@prometheon/contracts';
+import { talkLineInStep } from '@prometheon/domain';
 import {
+  canConverse,
   checkLinkAdd,
   checkTalkAdd,
   inputTakeOf,
@@ -33,6 +36,9 @@ const FLOW: FlowConfigFile = {
     { id: 'e1', from_node: 'n_pm', from_port: 'text', to_node: 'n_arch', to_port: 'prompt', kind: 'Forward', interaction: 'OutputHandoff', handoff_mode: 'pass_through' },
     { id: 'e2', from_node: 'n_pm', from_port: 'text', to_node: 'n_dev', to_port: 'prompt', kind: 'Forward', interaction: 'OutputHandoff' },
     { id: 'e3', from_node: 'n_arch', from_port: 'text', to_node: 'n_code', to_port: 'prompt', kind: 'Forward', interaction: 'OutputHandoff' },
+    { id: 'e4', from_node: 'n_pm', from_port: 'text', to_node: 'n_code', to_port: 'prompt', kind: 'Forward', interaction: 'OutputHandoff', handoff_mode: 'summary' },
+    // Hands over to the next round, not to a later step of this one.
+    { id: 'nr', from_node: 'n_code', from_port: 'text', to_node: 'n_pm', to_port: 'feedback', kind: 'Forward', interaction: 'NextRound' },
   ],
   talk_lines: [
     // Off, and off in Plan: neither lets anyone talk there.
@@ -49,9 +55,14 @@ describe('a step\'s relationships, read the same in a session and in the flow ed
     if (plan === null) throw new Error('no Plan');
     expect(plan.feedsFrom.map((s) => s.title)).toEqual(['Spec']);
     expect(plan.feedsTo.map((s) => s.title)).toEqual(['Build']);
-    expect(plan.incoming.map((r) => [r.id, r.whole])).toEqual([['e1', true], ['e2', false]]);
+    expect(plan.incoming.map((r) => [r.id, r.mode])).toEqual([['e1', 'pass_through'], ['e2', 'brief']]);
+    // A summary is told apart from the whole output; a next-round edge is no handoff of the round.
+    expect(stepRelations(world, 's3')?.incoming.map((r) => [r.id, r.mode])).toEqual([['e3', 'brief'], ['e4', 'summary']]);
+    expect(stepRelations(world, 's1')?.incoming.map((r) => r.id)).toEqual(['e0']);
     // The lines switched off do not count; the Architect's "Can talk" name does, one way.
     expect(plan.talks.map((t) => [t.a.label, t.b.label, t.direction, t.named])).toEqual([['Architect', 'Dev', 'one_way', true]]);
+    // A name an agent may ask is no talk line: the engine holds no conversation in Plan.
+    expect(canConverse(plan)).toBe(false);
     // New handoffs come from what the session was given or an earlier step, and go to a later one.
     expect(plan.candidatesIn.map((n) => n.id)).toEqual(['start', 'n_pm']);
     expect(plan.candidatesOut.map((n) => n.id)).toEqual(['n_code']);
@@ -62,7 +73,7 @@ describe('a step\'s relationships, read the same in a session and in the flow ed
     const build = stepRelations(world, 's3');
     const plan = stepRelations(world, 's2');
     if (build === null || plan === null) throw new Error('fixture');
-    expect(checkLinkAdd(build, world, 'n_pm', 'n_code')).toBeNull();
+    expect(checkLinkAdd(build, world, 'n_dev', 'n_code')).toBeNull();
     expect(checkLinkAdd(plan, world, 'n_code', 'n_arch')).toBe('not_earlier');
     expect(checkLinkAdd(plan, world, 'n_arch', 'n_pm')).toBe('not_later');
     expect(checkLinkAdd(build, world, 'n_arch', 'n_code')).toBe('duplicate');
@@ -90,22 +101,56 @@ describe('a step\'s relationships, read the same in a session and in the flow ed
     expect(plan?.incoming.map((r) => r.id)).toEqual(['e1', 'e2']);
     expect(plan?.talks).toHaveLength(1);
   });
+
+  it('turns a talk line on in one step and keeps it as it was in the others', () => {
+    const lines = FLOW.talk_lines ?? [];
+    const onIn = (id: string): { readonly id: string; readonly talks: boolean; readonly converses: boolean } => {
+      const line = lines.find((l) => l.id === id);
+      const change = talkLineInStep(line, 's2', true, ['s1', 's3']);
+      const next = line === undefined ? null : { ...line, ...change };
+      const relations = stepRelations(worldFromConfig({ ...FLOW, talk_lines: next === null ? [] : [next] }), 's2');
+      if (relations === null || next === null) throw new Error('fixture');
+      return { id, talks: relations.talks.some((t) => t.id === id), converses: canConverse(relations) };
+    };
+    // Off in the whole flow: on in Plan now, and off in Spec and Build as before.
+    const off = lines.find((l) => l.id === 'tl_off');
+    expect(talkLineInStep(off, 's2', true, ['s1', 's3']).step_overrides?.map((o) => [o.turn_id, o.enabled])).toEqual([['s1', false], ['s3', false]]);
+    expect(onIn('tl_off')).toEqual({ id: 'tl_off', talks: true, converses: true });
+    // Off in Plan only: the override goes and nothing else changes.
+    const planOff = lines.find((l) => l.id === 'tl_plan_off');
+    expect(talkLineInStep(planOff, 's2', true, ['s1', 's3'])).toEqual({ step_overrides: null, enabled: null, turn_id: null });
+    expect(onIn('tl_plan_off')).toEqual({ id: 'tl_plan_off', talks: true, converses: true });
+    // Taken off in one step, a line stays on in the others; no line yet is drawn for the step alone.
+    expect(talkLineInStep(planOff, 's1', false, ['s2', 's3']).step_overrides?.map((o) => o.turn_id)).toEqual(['s2', 's1']);
+    expect(talkLineInStep(undefined, 's2', true, ['s1', 's3'])).toEqual({ turn_id: 's2', direction: 'two_way', step_overrides: null });
+  });
 });
 
 describe('which steps of a session may still change', () => {
   it('only a step that has not started, in a session that has not ended', () => {
-    const running = { status: 'Running' } as const;
-    expect(sessionStepLock(running, { status: 'Pending', started_at_utc_ms: null })).toBeNull();
-    expect(sessionStepLock(running, { status: 'Pending', started_at_utc_ms: 5 })).toBe('started');
-    expect(sessionStepLock(running, { status: 'Running', started_at_utc_ms: 5 })).toBe('running');
-    expect(sessionStepLock(running, { status: 'WaitingForYou', started_at_utc_ms: 5 })).toBe('waits_for_you');
-    expect(sessionStepLock(running, { status: 'Done', started_at_utc_ms: 5 })).toBe('finished');
-    expect(sessionStepLock(running, { status: 'Failed', started_at_utc_ms: 5 })).toBe('finished');
-    expect(sessionStepLock(running, { status: 'Skipped', started_at_utc_ms: null })).toBe('skipped');
+    const running = { status: 'Running', current_round: 1 } as const;
+    expect(sessionStepLock(running, { outputs: [], agents: [], status: 'Pending', started_at_utc_ms: null })).toBeNull();
+    expect(sessionStepLock(running, { outputs: [], agents: [], status: 'Pending', started_at_utc_ms: 5 })).toBe('started');
+    expect(sessionStepLock(running, { outputs: [], agents: [], status: 'Running', started_at_utc_ms: 5 })).toBe('running');
+    expect(sessionStepLock(running, { outputs: [], agents: [], status: 'WaitingForYou', started_at_utc_ms: 5 })).toBe('waits_for_you');
+    expect(sessionStepLock(running, { outputs: [], agents: [], status: 'Done', started_at_utc_ms: 5 })).toBe('finished');
+    const ran = [makeExec({ agent_name: 'PM', status: 'Failed', duration_ms: 900 })];
+    expect(sessionStepLock(running, { outputs: [], agents: ran, status: 'Failed', started_at_utc_ms: 5 })).toBe('finished');
+    expect(sessionStepLock(running, { outputs: [], agents: [], status: 'Skipped', started_at_utc_ms: null })).toBe('skipped');
     // A failed session may still be retried; an ended one changes nothing.
-    expect(sessionStepLock({ status: 'Failed' }, { status: 'Pending', started_at_utc_ms: null })).toBeNull();
-    expect(sessionStepLock({ status: 'Completed' }, { status: 'Pending', started_at_utc_ms: null })).toBe('session_ended');
-    expect(sessionStepLock({ status: 'Stopped' }, { status: 'Pending', started_at_utc_ms: null })).toBe('session_ended');
+    const waiting = { outputs: [], agents: [], status: 'Pending', started_at_utc_ms: null } as const;
+    expect(sessionStepLock({ status: 'Failed', current_round: 1 }, waiting)).toBeNull();
+    expect(sessionStepLock({ status: 'Completed', current_round: 1 }, waiting)).toBe('session_ended');
+    expect(sessionStepLock({ status: 'Stopped', current_round: 1 }, waiting)).toBe('session_ended');
+  });
+
+  it('keeps a step that ran in an earlier round, and opens one whose attempt failed before it got going', () => {
+    const later = { status: 'Running', current_round: 2 } as const;
+    // A new round sets its steps back to pending; they ran in round 1 all the same.
+    expect(sessionStepLock(later, { outputs: [], agents: [], status: 'Pending', started_at_utc_ms: null })).toBe('ran_earlier');
+    const exec = makeExec({ agent_name: 'PM', status: 'Failed', duration_ms: 0 });
+    expect(sessionStepLock({ status: 'Failed', current_round: 1 }, { outputs: [], agents: [exec], status: 'Failed', started_at_utc_ms: 5 })).toBeNull();
+    expect(sessionStepLock({ status: 'Failed', current_round: 1 }, { outputs: [], agents: [{ ...exec, duration_ms: 900 }], status: 'Failed', started_at_utc_ms: 5 })).toBe('finished');
   });
 
   it('keeps one entry per source of what a step takes, and none for a whole one', () => {

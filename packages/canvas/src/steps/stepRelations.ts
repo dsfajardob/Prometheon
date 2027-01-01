@@ -26,6 +26,8 @@ export interface StepWorldStep {
   readonly order: number;
   readonly outputName: string | null;
   readonly outputKind: OutputKind | null;
+  /** Once per card rather than once: such a step holds no conversation. */
+  readonly perCard: boolean;
 }
 
 export interface StepWorldNode {
@@ -34,6 +36,8 @@ export interface StepWorldNode {
   /** The steps it works in: its own first, then those of its other tasks. */
   readonly stepIds: readonly string[];
   readonly isAgent: boolean;
+  /** A loop: a step with one holds no conversation. */
+  readonly isLoop: boolean;
   /** The start or an input: what the session was given. */
   readonly isEntry: boolean;
   /** The start: it hands over what the session was asked (`FLOW_INPUT_SOURCE`). */
@@ -61,9 +65,10 @@ export interface StepWorldTalk {
   readonly b: string;
   readonly direction: TalkDirection;
   readonly stepId: string | null;
-  /** Off for every step, or for the steps listed. */
+  /** Off for every step, or for the steps listed; on in `onInSteps` either way. */
   readonly enabled: boolean;
   readonly offInSteps: readonly string[];
+  readonly onInSteps: readonly string[];
 }
 
 export interface StepWorld {
@@ -79,6 +84,7 @@ const stepOf = (s: FlowTurnDef): StepWorldStep => ({
   order: s.order_index,
   outputName: s.output_name ?? null,
   outputKind: s.output_kind ?? null,
+  perCard: s.step_mode === 'per_card_loop',
 });
 
 const stepsOfNode = (own: string | null | undefined, tasks: readonly { readonly turn_id: string }[] | null | undefined): string[] => {
@@ -95,7 +101,13 @@ const talkOf = (line: FlowTalkLineDef): StepWorldTalk => ({
   stepId: line.turn_id ?? null,
   enabled: line.enabled !== false,
   offInSteps: (line.step_overrides ?? []).filter((o) => o.enabled === false).map((o) => o.turn_id),
+  onInSteps: (line.step_overrides ?? []).filter((o) => o.enabled === true).map((o) => o.turn_id),
 });
+
+/** Whether `talk` lets its agents talk in `stepId` (`talks_in` in the daemon). */
+const talksIn = (talk: StepWorldTalk, stepId: string): boolean =>
+  (talk.stepId === null || talk.stepId === stepId) &&
+  (talk.onInSteps.includes(stepId) || (talk.enabled && !talk.offInSteps.includes(stepId)));
 
 function linkOf(
   id: string,
@@ -116,21 +128,22 @@ const namesOf = (names: readonly string[] | null | undefined): string[] =>
 /** The neighbourhood model of a flow as a session launched it. */
 export function worldFromConfig(flow: FlowConfigFile): StepWorld {
   const nodes: StepWorldNode[] = [
-    { id: flow.start_node.node_id, label: flow.start_node.label, stepIds: [], isAgent: false, isEntry: true, isStart: true, takesHandoff: false, agentId: null, askNames: [] },
-    { id: flow.end_node.node_id, label: flow.end_node.label, stepIds: [], isAgent: false, isEntry: false, isStart: false, takesHandoff: false, agentId: null, askNames: [] },
+    { id: flow.start_node.node_id, label: flow.start_node.label, stepIds: [], isAgent: false, isLoop: false, isEntry: true, isStart: true, takesHandoff: false, agentId: null, askNames: [] },
+    { id: flow.end_node.node_id, label: flow.end_node.label, stepIds: [], isAgent: false, isLoop: false, isEntry: false, isStart: false, takesHandoff: false, agentId: null, askNames: [] },
   ];
   for (const input of flow.inputs) {
-    nodes.push({ id: input.node_id, label: input.label, stepIds: stepsOfNode(input.turn_id, null), isAgent: false, isEntry: true, isStart: false, takesHandoff: false, agentId: null, askNames: [] });
+    nodes.push({ id: input.node_id, label: input.label, stepIds: stepsOfNode(input.turn_id, null), isAgent: false, isLoop: false, isEntry: true, isStart: false, takesHandoff: false, agentId: null, askNames: [] });
   }
   for (const agent of flow.agents) {
     nodes.push({
-      id: agent.node_id, label: agent.label, stepIds: stepsOfNode(agent.turn_id, agent.turn_tasks), isAgent: true, isEntry: false, isStart: false,
+      id: agent.node_id, label: agent.label, stepIds: stepsOfNode(agent.turn_id, agent.turn_tasks), isAgent: true, isLoop: false, isEntry: false, isStart: false,
       takesHandoff: true, agentId: agent.agent_id ?? null, askNames: namesOf(agent.consult_agent_names),
     });
   }
+  const loops = new Set(flow.loops.map((l) => l.node_id));
   const others = [...flow.loops, ...(flow.routers ?? []), ...(flow.code_nodes ?? []), ...(flow.subflow_nodes ?? [])];
   for (const node of others) {
-    nodes.push({ id: node.node_id, label: node.label, stepIds: stepsOfNode(node.turn_id, null), isAgent: false, isEntry: false, isStart: false, takesHandoff: true, agentId: null, askNames: [] });
+    nodes.push({ id: node.node_id, label: node.label, stepIds: stepsOfNode(node.turn_id, null), isAgent: false, isLoop: loops.has(node.node_id), isEntry: false, isStart: false, takesHandoff: true, agentId: null, askNames: [] });
   }
   return {
     steps: flow.turns.map(stepOf),
@@ -156,6 +169,7 @@ export function worldFromGraph(input: {
         label: n.label,
         stepIds: stepsOfNode(n.ui_meta?.turn_id, n.ui_meta?.turn_tasks),
         isAgent: 'Agent' in n.kind,
+        isLoop: 'LoopController' in n.kind,
         isEntry: entry,
         isStart: 'Start' in n.kind,
         takesHandoff: !entry && !('End' in n.kind),
@@ -174,8 +188,29 @@ export interface StepLinkRow {
   readonly to: StepWorldNode;
   /** The other end's step; null for what the session was given. */
   readonly otherStep: StepWorldStep | null;
-  /** Brief unless the handoff passes the whole output on. */
-  readonly whole: boolean;
+  /** How the handoff hands over, as the prompt composer reads it. */
+  readonly mode: ShownHandoffMode;
+}
+
+/** The ways a handoff hands over that a person tells apart: older `full` and `data_only` pass the output through. */
+export type ShownHandoffMode = 'brief' | 'pass_through' | 'summary' | 'workspace_only';
+
+export function shownHandoffMode(mode: HandoffMode | null): ShownHandoffMode {
+  switch (mode) {
+    case null:
+    case 'brief':
+      return 'brief';
+    case 'pass_through':
+    case 'full':
+    case 'data_only':
+      return 'pass_through';
+    case 'summary':
+      return 'summary';
+    case 'workspace_only':
+      return 'workspace_only';
+    default:
+      return mode satisfies never;
+  }
 }
 
 export interface StepTalkRow {
@@ -230,9 +265,9 @@ export function stepRelations(world: StepWorld, stepId: string): StepRelations |
     const from = byId.get(link.from);
     const to = byId.get(link.to);
     if (!link.handoff || from === undefined || to === undefined || inStep(link.from) === inStep(link.to)) continue;
-    const whole = link.mode !== null && link.mode !== 'brief';
-    if (inStep(link.to)) incoming.push({ id: link.id, from, to, otherStep: firstStep(world, from), whole });
-    else outgoing.push({ id: link.id, from, to, otherStep: firstStep(world, to), whole });
+    const mode = shownHandoffMode(link.mode);
+    if (inStep(link.to)) incoming.push({ id: link.id, from, to, otherStep: firstStep(world, from), mode });
+    else outgoing.push({ id: link.id, from, to, otherStep: firstStep(world, to), mode });
   }
   const talks: StepTalkRow[] = [];
   const joined = (a: string, b: string): boolean => talks.some((t) => (t.a.id === a && t.b.id === b) || (t.a.id === b && t.b.id === a));
@@ -240,7 +275,7 @@ export function stepRelations(world: StepWorld, stepId: string): StepRelations |
     const a = byId.get(talk.a);
     const b = byId.get(talk.b);
     if (a === undefined || b === undefined || !inStep(talk.a) || !inStep(talk.b) || talk.a === talk.b) continue;
-    if ((talk.stepId !== null && talk.stepId !== stepId) || !talk.enabled || talk.offInSteps.includes(stepId)) continue;
+    if (!talksIn(talk, stepId)) continue;
     talks.push({ id: talk.id, a, b, direction: talk.direction, named: false });
   }
   for (const link of world.links) {
@@ -284,6 +319,22 @@ export function stepRelations(world: StepWorld, stepId: string): StepRelations |
   };
 }
 
+/**
+ * Whether the step holds a conversation when it asks for talking turns (`can_converse` in the
+ * daemon): it runs once, no loop is among its nodes, and a talk line or a talk edge joins two of
+ * its agents. A name an agent may ask is no talk line.
+ */
+export function canConverse(relations: StepRelations): boolean {
+  if (relations.step.perCard || relations.members.some((m) => m.isLoop)) return false;
+  const speakers = new Set<string>();
+  for (const talk of relations.talks) {
+    if (talk.named || !talk.a.isAgent || !talk.b.isAgent) continue;
+    speakers.add(talk.a.id);
+    speakers.add(talk.b.id);
+  }
+  return speakers.size >= 2;
+}
+
 /** Why a new handoff may not be; the words are `stepRelations.refused.<reason>`. */
 export type LinkRefusal = 'not_across' | 'not_earlier' | 'not_later' | 'duplicate' | 'target_started';
 export type TalkRefusal = 'not_two_agents' | 'duplicate';
@@ -321,10 +372,25 @@ export function checkTalkAdd(relations: StepRelations, a: string, b: string): Ta
 }
 
 /** Why a step of a session may not change now; the words are `stepPanel.locked.<reason>`. */
-export type SessionStepLock = 'session_ended' | 'skipped' | 'running' | 'waits_for_you' | 'finished' | 'started';
+export type SessionStepLock = 'session_ended' | 'skipped' | 'running' | 'waits_for_you' | 'finished' | 'started' | 'ran_earlier';
+
+/** What of a session turn says whether it may change. */
+export interface StepLockTurn {
+  readonly status: SessionTurn['status'];
+  readonly started_at_utc_ms?: number | null | undefined;
+  readonly outputs: readonly unknown[];
+  readonly agents: readonly Pick<SessionTurn['agents'][number], 'duration_ms' | 'tokens'>[];
+}
+
+/** Whether no run of the turn got going: its attempt failed first (a CLI missing, a check at start). */
+const neverRan = (turn: StepLockTurn): boolean =>
+  turn.outputs.length === 0 && turn.agents.every((a) => a.duration_ms === 0 && a.tokens.input_tokens === 0 && a.tokens.output_tokens === 0);
 
 /** The daemon's `step_lock`: only a step that has not started, in a session that has not ended, changes. */
-export function sessionStepLock(session: Pick<Session, 'status'>, turn: Pick<SessionTurn, 'status' | 'started_at_utc_ms'>): SessionStepLock | null {
+export function sessionStepLock(
+  session: Pick<Session, 'status' | 'current_round'>,
+  turn: StepLockTurn,
+): SessionStepLock | null {
   switch (session.status) {
     case 'Completed':
     case 'Stopped':
@@ -342,6 +408,8 @@ export function sessionStepLock(session: Pick<Session, 'status'>, turn: Pick<Ses
     default:
       session.status satisfies never;
   }
+  // A new round sets its steps back to pending: one that ran in an earlier round stays as it ran.
+  const earlier: SessionStepLock | null = session.current_round > 1 ? 'ran_earlier' : null;
   switch (turn.status) {
     case 'Skipped':
       return 'skipped';
@@ -350,10 +418,12 @@ export function sessionStepLock(session: Pick<Session, 'status'>, turn: Pick<Ses
     case 'WaitingForYou':
       return 'waits_for_you';
     case 'Done':
-    case 'Failed':
       return 'finished';
+    case 'Failed':
+      // An attempt that failed before any of its runs got going may still change.
+      return neverRan(turn) ? earlier : 'finished';
     case 'Pending':
-      return turn.started_at_utc_ms === null || turn.started_at_utc_ms === undefined ? null : 'started';
+      return earlier ?? (turn.started_at_utc_ms === null || turn.started_at_utc_ms === undefined ? null : 'started');
     default:
       return turn.status satisfies never;
   }

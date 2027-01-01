@@ -399,4 +399,27 @@ describe('a step\'s relationships and talking turns in the flow editor\'s step d
     act(() => { useFlowGraphStore.getState().undoGraphMutation(); });
     expect(useFlowGraphStore.getState().edges.some((e) => e.id === added.id)).toBe(true);
   });
+  it('adds a handoff without taking a next-round one away, and draws a talk line for this step alone', async () => {
+    const nextRound = (): boolean => useFlowGraphStore.getState().edges.some((e) => e.interaction === 'NextRound');
+    // The Reviewer hands over to the Pricer's next round; a handoff between the same two is no toggle of it.
+    act(() => { useFlowGraphStore.getState().toggleWirelessDataLink('node_reviewer', 'node_pricer'); });
+    act(() => { useFlowGraphStore.getState().addDataLink('node_reviewer', 'node_pricer'); });
+    expect(nextRound()).toBe(true);
+
+    const graph = buildThreeStepFlow('NextRound');
+    const checker = makeAgentNode('node_checker', 'Checker', REVIEWER_AGENT.id, 'turn_3', 1160);
+    act(() => { useFlowGraphStore.getState().loadFlow({ ...graph, nodes: [...graph.nodes, checker] }); });
+    render(<LiveStepDrawer stepId="turn_3" />);
+    fireEvent.click(screen.getByTestId('step-inspector-mode-conversation'));
+    // No talk line joins the Reviewer and the Checker yet: the turns would do nothing, and the drawer says so.
+    expect(screen.getByTestId('step-inspector-turns-why')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('step-inspector-relations-expand'));
+    const dialog = screen.getByTestId('step-inspector-relations-dialog');
+    fireEvent.change(within(dialog).getByTestId('step-inspector-relations-dialog-talk-a'), { target: { value: 'node_reviewer' } });
+    fireEvent.change(within(dialog).getByTestId('step-inspector-relations-dialog-talk-b'), { target: { value: 'node_checker' } });
+    fireEvent.click(within(dialog).getByTestId('step-inspector-relations-dialog-talk-add'));
+    await waitFor(() => { expect(useFlowGraphStore.getState().flowUiMeta?.talk_lines?.length).toBe(1); });
+    expect(useFlowGraphStore.getState().flowUiMeta?.talk_lines?.[0]).toMatchObject({ from_node: 'node_reviewer', to_node: 'node_checker', turn_id: 'turn_3' });
+    expect(screen.queryByTestId('step-inspector-turns-why')).toBeNull();
+  });
 });

@@ -18,12 +18,13 @@ import {
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { checkLinkAdd, checkTalkAdd } from './stepRelations';
-import type { StepLinkRow, StepRelations, StepTalkRow, StepWorld, StepWorldNode } from './stepRelations';
+import type { ShownHandoffMode, StepLinkRow, StepRelations, StepTalkRow, StepWorld, StepWorldNode } from './stepRelations';
 
 /** How the place that shows the step changes it; each answers null once done, else why not in words. */
 export interface StepRelationEditor {
   readonly addLink: (from: string, to: string) => Promise<string | null>;
   readonly removeLink: (row: StepLinkRow) => Promise<string | null>;
+  /** Only for a handoff that hands over a brief or the whole output; others keep their way. */
   readonly setWhole: (row: StepLinkRow, whole: boolean) => Promise<string | null>;
   readonly addTalk: (a: string, b: string) => Promise<string | null>;
   readonly removeTalk: (row: StepTalkRow) => Promise<string | null>;
@@ -44,6 +45,21 @@ export interface StepRelationsSectionProps {
   readonly readOnlyReason?: string | undefined;
   readonly testId: string;
 }
+
+const MODE_KEYS: Readonly<Record<ShownHandoffMode, MessageKey>> = {
+  brief: 'stepRelations.mode.brief',
+  pass_through: 'stepRelations.mode.whole',
+  summary: 'stepRelations.mode.summary',
+  workspace_only: 'stepRelations.mode.workspace_only',
+};
+
+/** What a pill adds after the step's name; a brief, the usual, adds nothing. */
+const PILL_KEYS: Readonly<Record<ShownHandoffMode, MessageKey | null>> = {
+  brief: null,
+  pass_through: 'stepRelations.whole',
+  summary: 'stepRelations.summary',
+  workspace_only: 'stepRelations.workspaceOnly',
+};
 
 const TALK_KEYS: Readonly<Record<TalkDirection, MessageKey>> = {
   two_way: 'stepRelations.talk.two_way',
@@ -82,14 +98,16 @@ export function StepRelationsSection(props: StepRelationsSectionProps): ReactEle
   const none = <span className="text-2xs text-muted-foreground">{t('stepRelations.none')}</span>;
   const linkPills = (rows: readonly StepLinkRow[], side: 'in' | 'out'): ReactNode => {
     if (rows.length === 0) return none;
-    const seen = new Map<string, boolean>();
+    // One pill per step, with each way its handoffs hand over other than a brief.
+    const seen = new Map<string, Set<ShownHandoffMode>>();
     for (const row of rows) {
       const name = otherName(row, side, entryLabel);
-      seen.set(name, (seen.get(name) ?? false) || row.whole);
+      seen.set(name, (seen.get(name) ?? new Set<ShownHandoffMode>()).add(row.mode));
     }
-    return [...seen].map(([name, whole]) => (
-      <Pill key={name}>{whole ? `${name} · ${t('stepRelations.whole')}` : name}</Pill>
-    ));
+    return [...seen].map(([name, modes]) => {
+      const ways = [...modes].flatMap((m) => { const key = PILL_KEYS[m]; return key === null ? [] : [t(key)]; });
+      return <Pill key={name}>{[name, ...ways].join(' · ')}</Pill>;
+    });
   };
   const row = (label: MessageKey, content: ReactNode, id: string): ReactElement => (
     <div className="flex min-w-0 items-baseline gap-2">
@@ -190,19 +208,24 @@ function StepNeighbourhoodDialog(props: DialogProps): ReactElement {
                 <span className="text-muted-foreground">{side === 'in' ? ` → ${inside}` : ` ← ${inside}`}</span>
               </span>
               {editor === null ? (
-                <span className="text-2xs text-muted-foreground">{t(row.whole ? 'stepRelations.mode.whole' : 'stepRelations.mode.brief')}</span>
+                <span className="text-2xs text-muted-foreground" data-testid={`${testId}-mode-${row.id}`}>{t(MODE_KEYS[row.mode])}</span>
               ) : (
                 <span className="flex items-center gap-1">
-                  <ToggleGroup
-                    size="xs"
-                    value={row.whole ? 'whole' : 'brief'}
-                    ariaLabel={t('stepRelations.handoffMode', { name })}
-                    testId={`${testId}-mode-${row.id}`}
-                    onValueChange={(next): void => { run(() => editor.setWhole(row, next === 'whole')); }}
-                  >
-                    <ToggleGroupItem value="brief">{t('stepRelations.mode.brief')}</ToggleGroupItem>
-                    <ToggleGroupItem value="whole">{t('stepRelations.mode.whole')}</ToggleGroupItem>
-                  </ToggleGroup>
+                  {row.mode === 'brief' || row.mode === 'pass_through' ? (
+                    <ToggleGroup
+                      size="xs"
+                      value={row.mode === 'pass_through' ? 'whole' : 'brief'}
+                      ariaLabel={t('stepRelations.handoffMode', { name })}
+                      testId={`${testId}-mode-${row.id}`}
+                      onValueChange={(next): void => { if (!busy) run(() => editor.setWhole(row, next === 'whole')); }}
+                    >
+                      <ToggleGroupItem value="brief" disabled={busy}>{t('stepRelations.mode.brief')}</ToggleGroupItem>
+                      <ToggleGroupItem value="whole" disabled={busy}>{t('stepRelations.mode.whole')}</ToggleGroupItem>
+                    </ToggleGroup>
+                  ) : (
+                    // A handoff that hands over a summary or only the workspace keeps its way: changing it is the flow's.
+                    <span className="text-2xs text-muted-foreground" data-testid={`${testId}-mode-${row.id}`}>{t(MODE_KEYS[row.mode])}</span>
+                  )}
                   <Button variant="ghost" size="icon-sm" ariaLabel={t('stepRelations.remove', { name })} testId={`${testId}-remove-${row.id}`} disabled={busy} onClick={(): void => { run(() => editor.removeLink(row)); }}>
                     <Icon name="x" className="size-3.5" aria-hidden="true" />
                   </Button>

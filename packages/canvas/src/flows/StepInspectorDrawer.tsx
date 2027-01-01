@@ -35,6 +35,9 @@ import {
   isFlowNodeDisabled,
   resolveFlowStepOutputSpec,
   useFlowGraphStore,
+  CONVERSATION_TURNS_MAX,
+  CONVERSATION_TURNS_MIN,
+  clampConversationTurns,
 } from '@prometheon/domain';
 import type { FlowGraphStoreState, FlowStepPatch, OverridesApiClient } from '@prometheon/domain';
 import { Badge, Button, DrawerShell, FieldErrorText, Icon, Input, TermHint, ToggleGroup, ToggleGroupItem, cn, formatNumber, getLocale, part, toast, translate, useI18n } from '@prometheon/ui';
@@ -43,6 +46,7 @@ import type { MessageKey } from '@prometheon/ui';
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
 import { DisableImpactConfirmModal } from './DisableImpactConfirmModal';
 import { FlowStepRelations } from './FlowStepRelations';
+import { canConverse, stepRelations, worldFromGraph } from '../steps/stepRelations';
 import { QuestionPolicyField } from './FlowDefaultPinsDialog';
 import { stepNameRefusalText } from './validationWords';
 import { AssetOutputPathOverride, withOutputPath } from '../workspace/ProjectAgentsOverridesView';
@@ -618,7 +622,13 @@ export function StepInspectorDrawer(
 
   const conversationTurns = step.conversation_turns ?? null;
   const isConversationMode =
-    conversationTurns !== null && conversationTurns >= 2;
+    conversationTurns !== null && conversationTurns >= CONVERSATION_TURNS_MIN;
+  // Whether the engine would hold the conversation: the same rule as a session's step panel.
+  const converses = useMemo(() => {
+    const world = worldFromGraph({ steps: orderedSteps, nodes, edges, talkLines: flowUiMeta?.talk_lines ?? [] });
+    const relations = stepRelations(world, step.id);
+    return relations !== null && canConverse(relations);
+  }, [orderedSteps, nodes, edges, flowUiMeta?.talk_lines, step.id]);
   const outputSummary = formatFlowStepOutputBadge(resolvedOutput);
 
   const otherStepNames = orderedSteps.filter((entry) => entry.id !== step.id).map((entry) => entry.title);
@@ -1199,7 +1209,7 @@ export function StepInspectorDrawer(
                   onClick={(): void => {
                     useFlowGraphStore.getState().updateFlowStep(step.id, {
                       conversation_turns:
-                        conversationTurns !== null && conversationTurns >= 2
+                        conversationTurns !== null && conversationTurns >= CONVERSATION_TURNS_MIN
                           ? conversationTurns
                           : 4,
                     });
@@ -1231,16 +1241,14 @@ export function StepInspectorDrawer(
                     {...part('field', { size: 'sm' })}
                     id="step-inspector-conversation-turns"
                     type="number"
-                    min={2}
-                    max={20}
+                    min={CONVERSATION_TURNS_MIN}
+                    max={CONVERSATION_TURNS_MAX}
                     data-testid="step-inspector-conversation-turns"
                     value={String(conversationTurns ?? 4)}
                     onChange={(event): void => {
-                      const parsed = Number(event.currentTarget.value);
-                      if (Number.isFinite(parsed) && parsed >= 2) {
-                        useFlowGraphStore.getState().updateFlowStep(step.id, {
-                          conversation_turns: Math.min(20, Math.floor(parsed)),
-                        });
+                      const turns = clampConversationTurns(Number(event.currentTarget.value));
+                      if (turns !== null) {
+                        useFlowGraphStore.getState().updateFlowStep(step.id, { conversation_turns: turns });
                       }
                     }}
                     className="h-8 w-16 rounded-md border border-input bg-field px-2 text-right text-xs tabular-nums text-foreground transition-colors hover:border-border-strong focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
@@ -1252,6 +1260,10 @@ export function StepInspectorDrawer(
                   ? t('stepPanel.talkingTurns.meaningSome', { n: conversationTurns ?? 4 })
                   : t('stepPanel.talkingTurns.meaningNone')}
               </p>
+              {isConversationMode && !converses ? (
+                // Kept in the flow, so a talk line can be drawn after; until then the agents work once.
+                <p data-testid="step-inspector-turns-why" className="text-2xs text-status-warning">{t('stepPanel.talkingTurns.cannot')}</p>
+              ) : null}
             </div>
           )}
         </section>
