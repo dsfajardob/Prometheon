@@ -527,11 +527,8 @@ impl NodeExecutor for CodeExecutor {
             node_id: nid.clone(),
             sink: Arc::clone(&self.event_sink),
         };
-        for name in &input_env.left_out {
-            let text = format!(
-                "Input '{name}' is only on stdin: its value is too long for an environment variable\n"
-            );
-            live.emit(LogStream::System, text).await;
+        for note in input_env.notes() {
+            live.emit(LogStream::System, format!("{note}\n")).await;
         }
         let timeout = Duration::from_secs(u64::from(timeout_secs));
         let key = req.run_key.as_ref();

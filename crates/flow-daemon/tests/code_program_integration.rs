@@ -563,8 +563,8 @@ fn link(from: (&str, &str), to: (&str, &str), kind: &str) -> Value {
 /// its own last `step`; it breaks when `output.step > 5` or at `cap` rounds. Step `after` holds
 /// only the Code node `after` (its own text), which reads `step` by name from the loop's value.
 fn code_loop_flow(cap: u32) -> TestResult<FlowConfigFile> {
-    let after = "let t = ''; for await (const c of process.stdin) t += c;\n\
-                 const p = JSON.parse(t); console.log(`seen: ${p.in.step}`);\n";
+    let after = "const p = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));\n\
+                 console.log(`seen: ${p.in.step}`);\n";
     let policy = json!({"max_iterations": cap, "max_duration_ms": 60000, "max_loop_tokens": null,
         "max_run_tokens": null, "break_on_quota_warning": false, "until_data": [],
         "exit_when": "output.step > 5"});
