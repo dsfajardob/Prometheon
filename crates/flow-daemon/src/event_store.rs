@@ -126,6 +126,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::TurnSkipped { .. } => "session.turn_skipped",
             SessionEvent::TurnProgress { .. } => "session.turn_progress",
             SessionEvent::CardUpdated { .. } => "session.card_updated",
+            SessionEvent::CardRunsAgain { .. } => "session.card_runs_again",
+            SessionEvent::CardsAtOnceChanged { .. } => "session.cards_at_once_changed",
             SessionEvent::CardDeleted { .. } => "session.card_deleted",
             SessionEvent::LoopIteration { .. } => "session.loop_iteration",
             SessionEvent::InvocationStarted { .. } => "session.invocation_started",

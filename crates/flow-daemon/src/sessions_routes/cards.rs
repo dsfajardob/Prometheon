@@ -24,7 +24,7 @@ use flow_contracts::{
 use flow_engine::{
     session_engine::{
         card_loop::loop_limit,
-        cards::{CardLocked, Mover, check_delete, check_edit, check_move},
+        cards::{CardLocked, Mover, check_ask_edit, check_delete, check_edit, check_move},
         lifecycle::is_ended,
         progress::running_card_runs,
         routing::{
@@ -369,6 +369,8 @@ async fn create_session_card_once(
         chosen_for_round: None,
         chat_draft: req.chat_draft.filter(|&b| b),
         pending_chat_return: None,
+        asks_read_hash: None,
+        asks_changed: None,
     };
 
     let code = card.code.clone();
@@ -493,7 +495,8 @@ pub(crate) const fn locked_code(locked: &CardLocked) -> &'static str {
 
 /// One try of a card edit ([`change_card`]): an edit that changes the card is refused (409)
 /// while the run holds it ([`check_edit`] over `run`, the engine's state of a session whose run
-/// goes on); its dependency and folder checks and the owner route are worked out on `session`
+/// goes on), one of its brief and acceptance criteria alone only once it is Done
+/// ([`check_ask_edit`]); its dependency and folder checks and the owner route are worked out on `session`
 /// as read, and so is the card's new list of dependencies when `dependency` changes one of
 /// them; `Ok(None)` when its write met another write.
 pub(crate) async fn update_session_card_once(
@@ -642,6 +645,9 @@ pub(crate) async fn update_session_card_once(
         }
         card.updated_at_utc_ms = now;
     }
+    // Decided on the person's edit alone, before the folder checks and the owner route fill in
+    // what they work out.
+    let asks_only = (session.cards.get_mut(card_idx)).is_some_and(|c| asks_edit(&card_snapshot, c));
     // A write that changes nothing on the card (or only clears a pending chat return request)
     // is no edit: the run may hold the card.
     let edited = session.cards.get(card_idx).is_some_and(|c| {
@@ -683,13 +689,39 @@ pub(crate) async fn update_session_card_once(
     }
     if edited {
         let refused = |l: CardLocked| card_refused(locked_code(&l), l.to_string());
-        check_edit(&card_snapshot, run).map_err(refused)?;
+        let checked = if asks_only {
+            check_ask_edit(&card_snapshot)
+        } else {
+            check_edit(&card_snapshot, run)
+        };
+        checked.map_err(refused)?;
     }
 
     recompute_status_preserving_explicit_pause(&mut session, false);
     session.updated_at_utc_ms = now;
 
     write_session(store, &session, read).await
+}
+
+/// Whether the person's edit of `card` (as it was: `before`) changed only what the card asks,
+/// its brief and acceptance criteria, which may change until it is Done; the rest changes only
+/// while the run does not hold it. When what it asks changed outside the Backlog, checks that
+/// passed against what it asked before no longer say it meets it, and YOLO does not approve it
+/// on them: they are cleared. Checks that did not pass still say so.
+fn asks_edit(before: &SessionCard, card: &mut SessionCard) -> bool {
+    let asks_only = SessionCard {
+        brief: before.brief.clone(),
+        acceptance_criteria: before.acceptance_criteria.clone(),
+        updated_at_utc_ms: before.updated_at_utc_ms,
+        pending_chat_return: before.pending_chat_return.clone(),
+        ..card.clone()
+    } == *before;
+    let asks_changed =
+        card.brief != before.brief || card.acceptance_criteria != before.acceptance_criteria;
+    if asks_changed && card.column != BoardColumn::Backlog && card.qa_passed == Some(true) {
+        card.qa_passed = None;
+    }
+    asks_only
 }
 
 /// Refuses (422 on `depends_on_codes`) a dependency among `added` on a code no card of the
@@ -1278,6 +1310,7 @@ async fn return_card_to_backlog_inner(
             let ev = SessionEvent::CardUpdated {
                 card_id: card_id.clone(),
                 changed_fields: vec!["pending_chat_return".to_owned()],
+                column: None,
             };
             let _ = crate::session_driver::commit_session_event(
                 &store,
@@ -1634,6 +1667,8 @@ pub(crate) fn apply_card_drafts(
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            asks_read_hash: None,
+            asks_changed: None,
         });
     }
 
@@ -1927,6 +1962,57 @@ mod tests {
     use serde_json::json;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// An edit of what a card at work asks clears checks that passed against what it asked
+    /// before, and keeps checks that did not pass; one of anything else says so, and in the
+    /// Backlog nothing is cleared.
+    #[test]
+    fn an_edit_of_what_a_card_asks_clears_its_stale_passed_checks() -> TestResult {
+        let s = session()?;
+        let before = s.cards.first().cloned().ok_or("no card")?;
+        let passed = SessionCard {
+            qa_passed: Some(true),
+            ..before.clone()
+        };
+        let mut card = SessionCard {
+            acceptance_criteria: Some("It loads fast".to_owned()),
+            ..passed.clone()
+        };
+        assert!(asks_edit(&passed, &mut card), "what it asks, alone");
+        assert_eq!(card.qa_passed, None);
+
+        let failed = SessionCard {
+            qa_passed: Some(false),
+            qa_not_passed_flag: Some(true),
+            ..before
+        };
+        let mut card = SessionCard {
+            acceptance_criteria: Some("It loads fast".to_owned()),
+            ..failed.clone()
+        };
+        assert!(asks_edit(&failed, &mut card));
+        let kept = (card.qa_passed, card.qa_not_passed_flag);
+        assert_eq!(kept, (Some(false), Some(true)), "not passed stays said");
+
+        let mut retitled = SessionCard {
+            title: "Else".to_owned(),
+            ..passed.clone()
+        };
+        assert!(!asks_edit(&passed, &mut retitled));
+        assert_eq!(retitled.qa_passed, Some(true), "nothing it asks changed");
+
+        let waiting = SessionCard {
+            column: BoardColumn::Backlog,
+            ..passed
+        };
+        let mut card = SessionCard {
+            brief: "New".to_owned(),
+            ..waiting.clone()
+        };
+        assert!(asks_edit(&waiting, &mut card));
+        assert_eq!(card.qa_passed, Some(true), "a Backlog card keeps its marks");
+        Ok(())
+    }
 
     #[test]
     fn the_route_probe_card_still_parses() {

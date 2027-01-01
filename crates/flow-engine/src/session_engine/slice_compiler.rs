@@ -19,7 +19,7 @@ use crate::{
     disabled_effects::is_disabled,
     session_engine::{
         custom_turns::{missing_fields, step_input, take_input},
-        decide::cards_at_once,
+        decide::CardsAtOnce,
     },
     validator::{validate_conditions, validate_flow},
 };
@@ -48,7 +48,7 @@ pub struct TurnSlice {
     /// The Step's nodes with overrides applied, the flow's Start anchor and its entry inputs.
     pub graph: FlowGraph,
     pub step_mode: StepMode,
-    /// How many cards of a `PerCardLoop` step run at once ([`cards_at_once`]).
+    /// How many cards of a `PerCardLoop` step run at once ([`CardsAtOnce::for_step`]).
     pub max_parallel_cards: NonZeroU32,
     /// The fields the step asked for (`StepInputDef::SelectedFields`) that a value handed to it
     /// does not have, by the node and port that produced the value: left out, and the step
@@ -88,12 +88,14 @@ pub type EntryInputs = BTreeMap<(NodeId, PortId), FlowValue>;
 /// `entry`, as a plain handoff, and left out while `entry` holds nothing of its source yet.
 /// Each value an `Input` node holds is what the step takes of it ([`take_input`] under the
 /// step's `inputs` entry for the node that handed it on); its port stays fed, typed as before.
+/// `cards_at_once` is how many cards the session runs at once in this step
+/// ([`CardsAtOnce::for_step`]); `None` takes the step's own number, else the app's default.
 pub fn compile_turn_slice(
     graph: &FlowGraph,
     step: &FlowTurnDef,
     overrides: &[SessionNodeOverride],
     entry: &EntryInputs,
-    default_max_parallel_cards: Option<NonZeroU32>,
+    cards_at_once: Option<NonZeroU32>,
 ) -> Result<TurnSlice, SliceError> {
     let in_step = |n: &FlowNode| {
         n.ui_meta.as_ref().and_then(|m| m.turn_id.as_ref()) == Some(&step.id)
@@ -207,7 +209,8 @@ pub fn compile_turn_slice(
         step_id: step.id.clone(),
         graph: slice,
         step_mode: step.step_mode.unwrap_or_default(),
-        max_parallel_cards: cards_at_once(step.max_parallel_cards, default_max_parallel_cards),
+        max_parallel_cards: cards_at_once
+            .unwrap_or_else(|| CardsAtOnce::default().for_step(step.max_parallel_cards)),
         missing_fields: missing,
     })
 }
@@ -569,10 +572,10 @@ mod tests {
         };
         assert_eq!(ov.model.as_deref(), Some("session-model"));
         assert_eq!(ov.main_prompt.as_deref(), Some("from the flow"));
-        // The step's own cap wins over the session's launch default.
+        // The slice runs as many cards at once as the session resolved for its step.
         assert_eq!(
             (slice.step_mode, slice.max_parallel_cards.get()),
-            (StepMode::PerCardLoop, 2)
+            (StepMode::PerCardLoop, 5)
         );
 
         // The first step pulls the flow's own entry Input; an unknown step is empty.

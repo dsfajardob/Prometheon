@@ -410,6 +410,20 @@ impl SessionDrivers {
         let _ = ready_rx.await;
     }
 
+    /// Asks the live pass of `sid`, if one waits on its runs, to read the session again now: a
+    /// setting it reads each time round (how many cards run at once) changed. Starts nothing; a
+    /// pass started later reads the session anyway.
+    pub fn nudge(&self, sid: &SessionId) {
+        let queue = {
+            let reg = self.lock_registry();
+            let entry = reg.sessions.get(sid).filter(|e| e.active.is_some());
+            entry.and_then(|e| e.asks.clone())
+        };
+        if let Some(queue) = queue {
+            queue.wake.notify_one();
+        }
+    }
+
     /// Drops the live driver pass of `sid` (leaving its runs going) and rebuilds it from the
     /// store, returning once the rebuilt pass has caught up to its live runs.
     pub async fn rebuild(&self, store: Arc<WorkspaceStore>, runs: Arc<RunManager>, sid: SessionId) {

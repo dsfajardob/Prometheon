@@ -459,6 +459,16 @@ pub struct SessionCard {
     /// the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_chat_return: Option<String>,
+    /// What the card asked (its brief and acceptance criteria, `asks_hash`) when its last run
+    /// started and read it. Written by the driver when a run of the card starts; kept in the
+    /// workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_read_hash: Option<String>,
+    /// What the card asks changed after its last run read it: that work did not see the change,
+    /// and the card runs again with it before it is Done. Never stored: filled when the session
+    /// is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_changed: Option<bool>,
 }
 
 /// The commits of a card's work in one linked folder of its session
@@ -1464,6 +1474,12 @@ pub struct Session {
     /// sessions created before the switches were kept with the session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub yolo: Option<YoloConfig>,
+    /// How many cards the session's per-card steps run at once, as the person chose it on the
+    /// Plan (1 to [`crate::settings::MAX_CHOSEN_PARALLEL_CARDS`]): it wins over the step's own
+    /// number and the launch default, from the next card picked on. Missing: not chosen. Kept in
+    /// the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_cards: Option<NonZeroU32>,
     /// When the first Done card of this top-level session reached a target branch. Set once
     /// and never changed; kept in the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1740,6 +1756,14 @@ pub struct UpdateSessionRequest {
     /// What a restart does to this session, over the app's `after_restart` setting.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after_restart: Option<AfterRestartPolicy>,
+    /// How many cards run at once from the next card picked on (`Session::max_parallel_cards`);
+    /// above [`crate::settings::MAX_CHOSEN_PARALLEL_CARDS`] it is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_parallel_cards: Option<NonZeroU32>,
+    /// `true`: the session goes back to each step's own number of cards at once (clears
+    /// `Session::max_parallel_cards`). Refused together with `max_parallel_cards`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_max_parallel_cards: Option<bool>,
 }
 
 /// Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full.

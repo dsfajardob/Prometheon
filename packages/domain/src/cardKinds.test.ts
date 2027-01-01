@@ -68,3 +68,25 @@ describe('cardKinds domain rules', () => {
     expect(relatedCards(makeCard({ id: 'crd_empty', code: 'C-0', related_card_ids: [] }), [c1, c2])).toEqual([]);
   });
 });
+
+describe('parseSessionCard asks_changed', () => {
+  it('keeps whether what the card asks changed after its last run read it', () => {
+    expect(parseSession(wireWithCard({ asks_changed: true })).cards[0]?.asks_changed).toBe(true);
+    const omitted = parseSession(wireWithCard({})).cards[0];
+    expect(omitted !== undefined && 'asks_changed' in omitted).toBe(false);
+    expect(() => parseSession(wireWithCard({ asks_changed: 'yes' }))).toThrow('Session.cards[0].asks_changed');
+  });
+});
+
+describe('parseSession max_parallel_cards', () => {
+  it('keeps the number of cards at once the person chose, and nothing when not chosen', () => {
+    expect(parseSession({ ...makeSession({ id: 'ses_cap' }), max_parallel_cards: 5 }).max_parallel_cards).toBe(5);
+    const omitted = parseSession(makeSession({ id: 'ses_cap' }));
+    const nulled = parseSession({ ...makeSession({ id: 'ses_cap' }), max_parallel_cards: null });
+    expect('max_parallel_cards' in omitted).toBe(false);
+    expect('max_parallel_cards' in nulled).toBe(false);
+    for (const bad of [0, 2.5, '3']) {
+      expect(() => parseSession({ ...makeSession({ id: 'ses_cap' }), max_parallel_cards: bad })).toThrow('Session.max_parallel_cards');
+    }
+  });
+});

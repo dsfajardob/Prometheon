@@ -24,6 +24,7 @@ import { formatClockTime, formatDurationCompact, formatTokensCompact } from './s
 import { ScreenshotGallery } from './ScreenshotGallery';
 import { consultAskers, consultRunWords } from './inspectorFacts';
 import { OfflineGuard } from '../ConnectionStatusStrip';
+import { CardPanelAbout, CardPanelMeta, forgetCardDraft } from './CardPanelAbout';
 
 export { CardDetailContext } from './cardDetailContext';
 
@@ -217,7 +218,11 @@ function InvocationsTab(props: { readonly session: Session; readonly card: Sessi
   );
 }
 
-/** A card's whole story in one drawer: its timeline, review, files, conversation and runs. */
+/**
+ * A card's whole story in one drawer, the same whichever view opens it (Board, Plan, Assets):
+ * what it asks and where it stands in the plan, then its timeline, review, files, conversation
+ * and runs.
+ */
 export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
   const { session, card, client, invocations, onInspectInvocation, onClose } = props;
   useI18n();
@@ -229,7 +234,8 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
   const runs = invocations.filter((run) => run.card_id === card.id).toSorted((a, b) => b.started_at_utc_ms - a.started_at_utc_ms);
   return (
     <DrawerLayer>
-      <DrawerShell title={card.title} subtitle={card.code} onClose={onClose} testId="card-detail-drawer" defaultWidth={560} minWidth={420} maxWidth={900} storageKey={CARD_DETAIL_DRAWER_KEY}>
+      <DrawerShell title={card.title} subtitle={card.code} meta={<CardPanelMeta session={session} card={card} />} onClose={() => { forgetCardDraft(session, card); onClose(); }} testId="card-detail-drawer" defaultWidth={560} minWidth={420} maxWidth={900} storageKey={CARD_DETAIL_DRAWER_KEY}>
+        <CardPanelAbout session={session} card={card} />
         <Tabs value={tab} onValueChange={(next) => { const found = TABS.find((t) => t.id === next); if (found !== undefined) setTab(found.id); }} className="flex min-h-0 flex-1 flex-col gap-3">
           <TabsList ariaLabel={tr('cardDetail.about', { code: card.code })}>
             {TABS.map((t) => <TabsTrigger key={t.id} value={t.id} testId={`card-detail-tab-${t.id}`}>{tr(t.label)}</TabsTrigger>)}

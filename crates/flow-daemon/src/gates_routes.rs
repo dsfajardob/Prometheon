@@ -21,6 +21,7 @@ use flow_contracts::{
 use flow_engine::{
     GateConflictError, evaluate_gate_decision, send_back_checkpoints,
     session_engine::{
+        decide::CardsAtOnce,
         lifecycle::is_ended,
         progress::unchosen_prerequisite,
         waves::{compute_waves, transitive_prerequisites},
@@ -364,7 +365,7 @@ async fn decide_in_store_as_inner(
 /// nor chosen too. `None` when every chosen card may run.
 fn cannot_implement(session: &Session, item_ids: &[String]) -> Option<String> {
     let cards = session.cards.as_slice();
-    let later = compute_waves(session.id.clone(), cards, &[], None).later_codes;
+    let later = compute_waves(session.id.clone(), cards, &[], CardsAtOnce::default()).later_codes;
     let by_code = |code: &str| cards.iter().find(|c| c.code == code);
     let missing = |card: &SessionCard| {
         let mut deps = card.depends_on_codes.iter();

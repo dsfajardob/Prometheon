@@ -1460,6 +1460,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['auto_approved'] !== undefined ? { auto_approved: parseNullableBoolean(rec['auto_approved'], `${field}.auto_approved`) } : {}),
     ...(rec['qa_passed'] !== undefined ? { qa_passed: parseNullableBoolean(rec['qa_passed'], `${field}.qa_passed`) } : {}),
     ...(rec['qa_not_passed_flag'] !== undefined ? { qa_not_passed_flag: parseNullableBoolean(rec['qa_not_passed_flag'], `${field}.qa_not_passed_flag`) } : {}),
+    // What the card asks changed after its last run read it (filled on the read).
+    ...(rec['asks_changed'] !== undefined ? { asks_changed: parseNullableBoolean(rec['asks_changed'], `${field}.asks_changed`) } : {}),
     total_tokens: expectNumber(rec['total_tokens'], `${field}.total_tokens`),
     updated_at_utc_ms: expectNumber(
       rec['updated_at_utc_ms'],
@@ -2036,6 +2038,8 @@ export function parseSession(
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
     ...(rec['round_team'] !== undefined ? { round_team: rec['round_team'] === null ? null : parseRoundTeam(rec['round_team'], `${field}.round_team`) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
+    // The number of cards at once the person chose on the Plan; missing or null: not chosen.
+    ...(rec['max_parallel_cards'] != null ? { max_parallel_cards: parseCardsAtOnce(rec['max_parallel_cards'], `${field}.max_parallel_cards`) } : {}),
     // Kept, or Show archived lists nothing and an archived session's menu still offers Archive.
     ...(rec['archived_at_utc_ms'] !== undefined ? { archived_at_utc_ms: expectNullableNumber(rec['archived_at_utc_ms'], `${field}.archived_at_utc_ms`) } : {}),
     ...(rec['deleted_at_utc_ms'] !== undefined ? { deleted_at_utc_ms: expectNullableNumber(rec['deleted_at_utc_ms'], `${field}.deleted_at_utc_ms`) } : {}),
@@ -2065,6 +2069,13 @@ export function parseSession(
       `${field}.updated_at_utc_ms`,
     ),
   };
+}
+
+/** A number of cards at once: a whole number of at least 1. */
+function parseCardsAtOnce(value: unknown, field: string): number {
+  const n = expectNumber(value, field);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${field} must be a whole number of at least 1`);
+  return n;
 }
 
 export function parseBreakpointTarget(value: unknown, field: string): BreakpointTarget {

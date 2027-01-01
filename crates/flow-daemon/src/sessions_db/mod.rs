@@ -2257,6 +2257,8 @@ mod tests {
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            asks_read_hash: None,
+            asks_changed: None,
         }
     }
 
@@ -2420,6 +2422,7 @@ mod tests {
             step_mode: None,
             trigger_attribution: None,
             after_restart: None,
+            max_parallel_cards: None,
             yolo: None,
             launch_yolo: None,
             id: sid.clone(),

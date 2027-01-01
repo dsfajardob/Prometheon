@@ -11628,6 +11628,13 @@ export type Session = {
 	 */
 	yolo?: YoloConfig | null,
 	/**
+	 *  How many cards the session's per-card steps run at once, as the person chose it on the
+	 *  Plan (1 to [`crate::settings::MAX_CHOSEN_PARALLEL_CARDS`]): it wins over the step's own
+	 *  number and the launch default, from the next card picked on. Missing: not chosen. Kept in
+	 *  the workspace store.
+	 */
+	max_parallel_cards?: number | null,
+	/**
 	 *  When the first Done card of this top-level session reached a target branch. Set once
 	 *  and never changed; kept in the workspace store.
 	 */
@@ -11837,6 +11844,18 @@ export type SessionCard = {
 	 *  the workspace store.
 	 */
 	pending_chat_return?: string | null,
+	/**
+	 *  What the card asked (its brief and acceptance criteria, `asks_hash`) when its last run
+	 *  started and read it. Written by the driver when a run of the card starts; kept in the
+	 *  workspace store.
+	 */
+	asks_read_hash?: string | null,
+	/**
+	 *  What the card asks changed after its last run read it: that work did not see the change,
+	 *  and the card runs again with it before it is Done. Never stored: filled when the session
+	 *  is read.
+	 */
+	asks_changed?: boolean | null,
 };
 
 /**  What `GET /api/sessions/{id}/chats` answers. Reads only: it stores nothing. */
@@ -12363,7 +12382,20 @@ attempt?: number | null } |
  *  A verified leftover work process or process group from a stopped or crashed run was
  *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
  */
-{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle; 
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[]; 
+/**  The card's column when the person changed it; missing in events older than it. */
+column?: BoardColumn | null } | 
+/**
+ *  The card's work runs again instead of moving on: what it asks (its brief or acceptance
+ *  criteria) changed after its work read it, say. `reason` is its line on the card and its
+ *  turn; `note` what its next run is told (a rebuilt driver hands it on).
+ */
+{ type: "card_runs_again"; card_id: CardId; reason: string; note: string } | 
+/**
+ *  The person chose how many cards the session runs at once (`Session::max_parallel_cards`),
+ *  or went back to each step's own number (`count` missing).
+ */
+{ type: "cards_at_once_changed"; count?: number | null; by: Actor } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle; 
 /**  The try that made the file, when an asset worker's tools made it. */
 made?: AssetTry | null } | 
 /**  An agent asked the person to make a picture. */
@@ -15201,6 +15233,16 @@ export type UpdateSessionRequest = {
 	active_turn_id?: TurnId | null,
 	/**  What a restart does to this session, over the app's `after_restart` setting. */
 	after_restart?: AfterRestartPolicy | null,
+	/**
+	 *  How many cards run at once from the next card picked on (`Session::max_parallel_cards`);
+	 *  above [`crate::settings::MAX_CHOSEN_PARALLEL_CARDS`] it is refused.
+	 */
+	max_parallel_cards?: number | null,
+	/**
+	 *  `true`: the session goes back to each step's own number of cards at once (clears
+	 *  `Session::max_parallel_cards`). Refused together with `max_parallel_cards`.
+	 */
+	reset_max_parallel_cards?: boolean | null,
 };
 
 /**

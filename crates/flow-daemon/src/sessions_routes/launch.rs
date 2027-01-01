@@ -1804,6 +1804,7 @@ async fn build_launched_session(
         step_mode: None,
         trigger_attribution,
         after_restart: None,
+        max_parallel_cards: None,
         yolo: yolo_in_force(&yolo).filter(|_| req.yolo_enabled),
         // A session without a launch snapshot keeps its launch-time switches here (D-066).
         launch_yolo: launch_snapshot.is_none().then(|| yolo.clone()),

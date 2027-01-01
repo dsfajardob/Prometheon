@@ -19,6 +19,7 @@ use flow_engine::session_engine::{
         PlanRole, appetite_part, held_to, pick_order, plan_refusal, plan_role, round_minutes,
         spec_step,
     },
+    decide::CardsAtOnce,
     estimates::DoneCardSample,
     routing::route_of,
 };
@@ -369,8 +370,8 @@ pub(crate) fn fit_plan(
     let held = held(session).unwrap_or(AppetiteChoice::Medium);
     session.resolved_appetite.get_or_insert(held);
     let policy = policy_of(session);
-    let default = (session.launch_snapshot.as_ref()).and_then(|s| s.default_max_parallel_cards);
-    let order = pick_order(&session.id, &session.cards, steps_of(session), default);
+    let cap = CardsAtOnce::of(session);
+    let order = pick_order(&session.id, &session.cards, steps_of(session), cap);
     let picked = order
         .iter()
         .filter_map(|id| session.cards.iter().find(|c| &c.id == id));

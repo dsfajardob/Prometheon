@@ -207,12 +207,17 @@ impl Driver {
                     release_run(&self.held, db, &self.sid, run_id).await;
                 }
                 Box::pin(self.finish_run(key.clone(), result)).await?;
-                // Paused before its output passed: the unit runs again once resumed.
+                // Paused before its output passed: the unit runs again once resumed. One already
+                // set to run again (what its card asks changed) is settled: its next attempt
+                // starts whole, never picking up the run that read the old text.
                 let unit = self.state.current_unit(&key.turn_id, key.card_id.as_ref());
                 let open = unit.is_some_and(|u| {
                     !matches!(
                         u.phase,
-                        UnitPhase::Succeeded | UnitPhase::Failed | UnitPhase::Asked
+                        UnitPhase::Succeeded
+                            | UnitPhase::Failed
+                            | UnitPhase::Asked
+                            | UnitPhase::Retry
                     )
                 });
                 if open && self.sync().await? == Some(Halt::Paused) {
@@ -2055,14 +2060,16 @@ impl Driver {
 
     /// Cards put on the board since the driver last looked join the engine state, and a known
     /// card takes the column ([`Self::align_card`]) and the dependencies the store holds (a
-    /// person's edit of a card the run does not hold). Answers why the session is halted,
-    /// `None` when it goes on.
+    /// person's edit of a card the run does not hold); the number of cards the person chose to
+    /// run at once holds from the next card picked. Answers why the session is halted, `None`
+    /// when it goes on.
     pub(super) async fn sync(&mut self) -> Result<Option<Halt>, DaemonError> {
         let Some(session) = self.store.db().get_session(&self.sid, None).await? else {
             self.status = None;
             return Ok(None);
         };
         self.status = Some(session.status);
+        self.state.cards_at_once.chosen = session.max_parallel_cards;
         self.state
             .gates
             .retain(|g| g.decision.is_some() || card_gate_closed_by(&session, &g.gate).is_none());

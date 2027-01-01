@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { CardDependencyEdge, CardId, RoundTeamRole, RouteTarget, SessionCard, SessionViewProps } from '@prometheon/contracts';
 import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { Button, Icon, cn, part, useDragLook, useI18n } from '@prometheon/ui';
 import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
-import { PlanCardDrawer } from './PlanCardDrawer';
+import { CardDetailContext } from './cardDetailContext';
+import { cardColumnPillClass, laterReason as laterReasonOf } from './CardPanelAbout';
+import { CardsAtOnceStepper } from './CardsAtOnceStepper';
 import { cardStatusWords, useDeliveryFolders } from './cardLanding';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 import { CardEstimateLine, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
@@ -12,7 +14,7 @@ import { partialLabel, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, he
 
 interface Bucket { readonly key: string; readonly groupId: string | null; readonly name: string; readonly cards: SessionCard[] }
 interface Ticks { readonly gateId: string | null; readonly ids: ReadonlySet<CardId>; readonly touched: boolean; readonly seededFrom: string | null }
-interface Lane { readonly key: string; readonly label: string; readonly cards: readonly SessionCard[]; readonly cap: number | null }
+interface Lane { readonly key: string; readonly label: string; readonly cards: readonly SessionCard[] }
 /** A member of the round's team as the Plan shows it, with how many cards it works on. */
 interface TeamRow { readonly node_id: string; readonly agent_name: string; readonly role: RoundTeamRole; readonly count: number }
 
@@ -36,21 +38,11 @@ function bucketCards(cards: readonly SessionCard[], byFolder: boolean, folderLab
   return [...buckets.values()];
 }
 
-function columnPillClass(card: SessionCard): string {
-  switch (card.column) {
-    case 'Done': return 'bg-status-success/14 text-status-success';
-    case 'Blocked': return 'bg-status-error/14 text-status-error';
-    case 'HumanReview': return 'bg-status-warning/14 text-status-warning';
-    case 'Backlog':
-    case 'InProgress':
-    case 'ToTest': return 'bg-secondary text-secondary-foreground';
-    default: return card.column satisfies never;
-  }
-}
-
 export function PlanView(props: SessionViewProps): ReactElement {
   const { session, agents } = props;
   const { t } = useI18n();
+  // The card panel Board and Plan share, opened by the session page.
+  const openDetail = useContext(CardDetailContext);
   const plan = useSessionStore((state) => state.plans[session.id]) ?? null;
   const deliveryFolders = useDeliveryFolders(session.id);
   const gates = useSessionStore((state) => state.gates);
@@ -70,7 +62,6 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const [dragCode, setDragCode] = useState<string | null>(null);
   const dragLook = useDragLook<HTMLDivElement>();
   const [cardError, setCardError] = useState<{ readonly code: string; readonly message: string } | null>(null);
-  const [openCardId, setOpenCardId] = useState<CardId | null>(null);
   const [byFolder, setByFolder] = useState(false);
   const [showChain, setShowChain] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -131,16 +122,22 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const hoverOf = useMemo(() => hoverMarks(edges, hovered), [edges, hovered]);
   const selectGate = (gates ?? []).find((g) => g.session_id === session.id && g.kind === 'select_items') ?? null;
   const gateId = selectGate?.gate_id ?? null;
-  const selected = useMemo<ReadonlySet<CardId>>(() => (ticks.gateId === gateId ? ticks.ids : new Set()), [ticks, gateId]);
-  const partialGroupWarnings = useMemo(() => findPartialGroupSelections(session.cards, selected), [session.cards, selected]);
+  const selected: ReadonlySet<CardId> = ticks.gateId === gateId ? ticks.ids : new Set();
   const pick = (codes: readonly string[]): SessionCard[] => codes.flatMap((code) => byCode.get(code) ?? []);
   // A card put off for later, waiting as an unaccepted chat draft, or waiting on a missing card
   // cannot be implemented (one waiting on a Blocked card can, once that card is unblocked).
   const selectable = (card: SessionCard): boolean =>
-    card.chat_draft !== true && !later.has(card.code) && !waitsOnMissing.has(card.code);
+    card.chat_draft !== true && card.later !== true && !later.has(card.code) && !waitsOnMissing.has(card.code);
   const preselectedIds = pick(plan?.preselected_codes ?? []).filter(selectable).map((c) => c.id);
   const byId = new Map(session.cards.map((c) => [c.id, c]));
+  // A card put off for later (from the card panel or anywhere) is no longer ticked, so putting it
+  // back does not choose it again (state adjusted during render, not in an effect).
+  if ([...ticks.ids].some((id) => byId.get(id)?.later === true)) {
+    setTicks({ ...ticks, ids: new Set([...ticks.ids].filter((id) => byId.get(id)?.later !== true)) });
+  }
   const chosen = [...selected].filter((id) => { const c = byId.get(id); return c !== undefined && selectable(c); });
+  // Warned of from what is chosen, so a ticked card that cannot be chosen any more warns of nothing.
+  const partialGroupWarnings = findPartialGroupSelections(session.cards, new Set(chosen));
   // Cards are chosen only while a select gate is open, so a tick never outlives the gate it was
   // made for and a gate's seed never replaces a choice the user made.
   const setSelected = (change: (prev: ReadonlySet<CardId>) => ReadonlySet<CardId>): void => {
@@ -186,20 +183,12 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const appetiteLine = [...(work !== null ? [workText(work)] : []), ...(notEstimated > 0 ? [t('plan.notEstimated', { n: notEstimated })] : []), appetiteText].join(' · ');
 
   const lanes: Lane[] = plan === null ? [] : [
-    { key: 'done', label: t('session.done'), cards: session.cards.filter((c) => c.column === 'Done'), cap: null },
-    ...plan.waves.map((w) => ({ key: `wave-${String(w.number)}`, label: t('board.wave', { n: w.number }), cards: pick(w.card_codes), cap: plan.max_parallel_cards ?? null })),
-    { key: 'later', label: t('plan.later'), cards: pick(plan.later_codes), cap: null },
+    { key: 'done', label: t('session.done'), cards: session.cards.filter((c) => c.column === 'Done') },
+    ...plan.waves.map((w) => ({ key: `wave-${String(w.number)}`, label: t('board.wave', { n: w.number }), cards: pick(w.card_codes) })),
+    { key: 'later', label: t('plan.later'), cards: pick(plan.later_codes) },
   ].filter((lane) => lane.cards.length > 0);
 
-  const laterReason = (card: SessionCard): string | null => {
-    if (card.chat_draft === true) return t('plan.later.draft');
-    if (!later.has(card.code)) return null;
-    // The person, the planner or the size limit put it off: the card does not record which.
-    if (card.later === true) return t('plan.later.putOff');
-    const waitsOn = card.depends_on_codes.filter((code) => later.has(code));
-    if (waitsOn.length === 0) return t('plan.later.putOff');
-    return t('plan.later.waitsFor', { codes: waitsOn.join(', ') });
-  };
+  const laterReason = (card: SessionCard): string | null => laterReasonOf(card, later);
 
   // The round's team. While a select gate is open it is worked out here from the ticked cards,
   // as ticks change and with no daemon call: the owners their routes lead to, and the roster's
@@ -302,7 +291,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
         onDragOver={(e) => { if (dropTarget) e.preventDefault(); }}
         onDrop={(e) => { e.preventDefault(); if (dropTarget) editDependency(card, dragCode, false); setDragCode(null); }}
         onMouseEnter={() => { setHovered(card.code); }} onMouseLeave={() => { setHovered(null); }}
-        onClick={(e) => { if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) setOpenCardId(card.id); }}
+        onClick={(e) => { if (!(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement)) openDetail?.(card.id); }}
         className={cn('cursor-pointer rounded-lg bg-card p-3 text-xs shadow-card transition-[opacity,box-shadow]',
           state === 'blocked' && 'ring-1 ring-status-error', state === 'waiting' && HATCH,
           showChain && chain.includes(card.code) && 'ring-1 ring-primary', HOVER_CLASS[hover ?? 'none'])}>
@@ -311,7 +300,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
             <input {...part('checkbox', { state: { checked: selected.has(card.id) && selectable(card), disabled: gateId === null || !selectable(card) } })} type="checkbox" aria-label={t('plan.select', { code: card.code })} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
               className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
             <span className="font-mono text-2xs text-muted-foreground">{card.code}</span>
-            <span className={`rounded-sm px-1.5 py-0.5 text-2xs ${columnPillClass(card)}`} title={cardStatusWords(session, card, deliveryFolders)}>{formatBoardColumnLabel(card.column)}</span>
+            <span className={`rounded-sm px-1.5 py-0.5 text-2xs ${cardColumnPillClass(card)}`} title={cardStatusWords(session, card, deliveryFolders)}>{formatBoardColumnLabel(card.column)}</span>
           </div>
           {state === 'running' ? <span data-testid={`plan-card-running-${card.code}`} className="size-2 animate-pulse rounded-full bg-status-running" />
             : card.column === 'Done' ? <Icon name="check-circle-2" className="size-3.5 text-status-success" />
@@ -363,7 +352,6 @@ export function PlanView(props: SessionViewProps): ReactElement {
     );
   };
 
-  const openCard = session.cards.find((c) => c.id === openCardId) ?? null;
   return (
     <div data-testid="session-view-plan" className="space-y-4 px-4 pt-2 pb-6 text-foreground">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-muted-foreground">
@@ -377,6 +365,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
         </label>
         <span>{t('plan.dragHint')}</span>
         {selectGate === null ? <span data-testid="plan-appetite" className="tabular-nums">{appetiteLine}</span> : null}
+        {plan?.max_parallel_cards != null ? <CardsAtOnceStepper session={session} count={plan.max_parallel_cards} /> : null}
       </div>
 
       {selectGate !== null ? (
@@ -427,7 +416,6 @@ export function PlanView(props: SessionViewProps): ReactElement {
               <div className="flex items-baseline gap-2 px-1 pt-0.5 pb-2 text-xs">
                 <span {...part('board-column-title')} className="font-medium text-foreground">{lane.label}</span>
                 <span className="tabular-nums text-muted-foreground">{String(lane.cards.length)}</span>
-                {lane.cap !== null ? <span className="ml-auto tabular-nums text-muted-foreground">{t('plan.canRun', { n: lane.cap })}</span> : null}
               </div>
               {renderBuckets(lane.cards)}
             </div>
@@ -438,19 +426,6 @@ export function PlanView(props: SessionViewProps): ReactElement {
             onRemove={(e) => { const card = byCode.get(e.card_code); if (card !== undefined) editDependency(card, e.prerequisite_code, true); }} />
         </div>
       </div>
-
-      {openCard !== null ? (
-        <PlanCardDrawer card={openCard} folderLabel={openCard.folder_id ? folderLabel(openCard.folder_id) : null} laterReason={laterReason(openCard)}
-          waitsFor={openCard.depends_on_codes} missingCodes={openCard.depends_on_codes.filter((code) => !byCode.has(code))}
-          numbers={cardNumbers(session, openCard.id, actuals)} hasForecast={estimatesSome} statusWords={cardStatusWords(session, openCard, deliveryFolders)}
-          onRemoveMissing={(code) => { editDependency(openCard, code, true); }} neededBy={edges.filter((e) => e.prerequisite_code === openCard.code).map((e) => e.card_code)}
-          onSetLater={(value) => {
-            // A card put off for later is no longer chosen.
-            if (value) setSelected((prev) => { const next = new Set(prev); next.delete(openCard.id); return next; });
-            void useSessionStore.getState().updateCard(session.id, openCard.id, { later: value });
-          }}
-          onClose={() => { setOpenCardId(null); }} />
-      ) : null}
     </div>
   );
 }

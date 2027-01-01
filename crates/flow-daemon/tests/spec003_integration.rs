@@ -920,6 +920,8 @@ async fn personalized_sessions_turns_cards_and_attention_lifecycle() -> TestResu
             commit_author_mode: None,
             active_turn_id: None,
             after_restart: None,
+            max_parallel_cards: None,
+            reset_max_parallel_cards: None,
         })?),
     )
     .await?;
