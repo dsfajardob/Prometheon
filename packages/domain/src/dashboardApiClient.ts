@@ -8,6 +8,7 @@ import {
   expectStringArray, fetchJson, normalizeBaseUrl, Spec002ApiError,
 } from './wireHelpers';
 import { parseMoney } from './plansStore';
+import { parseTimeFigures } from './usageApiClient';
 
 /** The consumption Dashboard (`GET /api/dashboard`, `/api/dashboard.csv`): what runs used, at one level. */
 export interface DashboardApiClient {
@@ -107,6 +108,7 @@ export function parseDashboardResponse(raw: unknown): DashboardResponse {
     money: parseMoney(rec['money'], 'dashboard.money') ?? null,
     runs: expectNullableNumber(rec['runs'], 'dashboard.runs'),
     tokens_not_reported: expectNullableNumber(rec['tokens_not_reported'], 'dashboard.tokens_not_reported'),
+    times: parseTimeFigures(rec['times'], 'dashboard.times'),
   };
 }
 

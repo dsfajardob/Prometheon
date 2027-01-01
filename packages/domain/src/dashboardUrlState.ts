@@ -44,6 +44,8 @@ export function consumptionQuery(state: DashboardQueryParams): string {
   if (state.metric !== undefined && state.metric !== 'tokens') q.set('metric', state.metric);
   if (state.cut != null) q.set('cut', state.cut);
   if (state.ascending === true) q.set('ascending', 'true');
+  // The Dashboard page's own read asks for the times; never kept in the page's address.
+  if (state.with_times === true) q.set('with_times', 'true');
   for (const key of TEXT_KEYS) {
     const value = state[key];
     if (value != null && value !== '') q.set(key, value);

@@ -98,6 +98,10 @@ pub struct DashboardQueryParams {
     pub sort: Option<String>,
     #[serde(default)]
     pub ascending: bool,
+    /// Adds `times` to the answer (the Dashboard page's own read): left out of a read for a
+    /// filter's choices, a CSV or a project's numbers, which show no time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub with_times: bool,
 }
 
 /// A big number of the period beside the same-length period before it.
@@ -269,6 +273,11 @@ pub struct DashboardResponse {
     pub runs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_not_reported: Option<u32>,
+    /// Where the period's finished runs spent their time (the worked time, every run's time
+    /// added up, each agent's), over the same place and filters; no wall or step times across
+    /// sessions. Only asked `with_times`; absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<crate::usage::TimeFigures>,
 }
 
 /// `GET /api/dashboard/recent`: the last days' totals for Home, a project or a folder.
