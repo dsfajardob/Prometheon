@@ -8,9 +8,13 @@ import type { AgentRowFactsData } from './agentSnapshot';
 
 export type { AgentRowFactsData } from './agentSnapshot';
 
-/** The row's technical ids, in mono: `Claude Code · opus · high`. */
-export function formatAgentRowIds(facts: AgentRowFactsData): string {
-  return [facts.cli, facts.model, facts.effort].filter((part): part is string => part !== null && part.trim().length > 0).join(' · ');
+/**
+ * The row's technical ids, in mono: `Claude Code · opus · high`. An agent on a CLI that runs the
+ * CLI's own default model says so with `defaultModel` ("default model") in the model's place.
+ */
+export function formatAgentRowIds(facts: AgentRowFactsData, defaultModel?: string): string {
+  const model = facts.model !== null && facts.model.trim().length > 0 ? facts.model : facts.cli !== null ? (defaultModel ?? null) : null;
+  return [facts.cli, model, facts.effort].filter((part): part is string => part !== null && part.trim().length > 0).join(' · ');
 }
 
 /** The row's figures, right-aligned: `3 min 12 s · 48k tok · Try 2`; each only when there is one. */
@@ -48,7 +52,7 @@ export interface AgentRowFactsProps {
 export function AgentRowFacts(props: AgentRowFactsProps): ReactElement {
   const { facts, compact = false, live, testId } = props;
   const { t } = useI18n();
-  const ids = formatAgentRowIds(facts);
+  const ids = formatAgentRowIds(facts, t('summary.defaultModel'));
   const figures = formatAgentRowFigures(facts, t);
   return (
     <>

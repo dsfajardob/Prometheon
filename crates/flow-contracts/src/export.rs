@@ -363,6 +363,7 @@ pub fn collect_types() -> Types {
         .register::<CreateSessionRequest>()
         .register::<UpdateSessionRequest>()
         .register::<UpdateSessionTurnRequest>()
+        .register::<crate::UpdateSessionStepRequest>()
         .register::<UpdateSessionYoloRequest>()
         .register::<CreateSessionCardRequest>()
         .register::<UpdateSessionCardRequest>()

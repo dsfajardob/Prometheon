@@ -6,6 +6,7 @@ mod failures;
 mod launch;
 mod new_branch;
 mod pagination;
+mod steps;
 mod templates;
 mod turns;
 
@@ -112,6 +113,10 @@ pub fn sessions_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/turns/{turn_id}/retry",
             post(retry_session_turn),
+        )
+        .route(
+            "/sessions/{id}/steps/{step_id}",
+            patch(steps::update_session_step),
         )
         .route(
             "/sessions/{id}/turns/{turn_id}/go-on-anyway",

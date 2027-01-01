@@ -290,6 +290,10 @@ pub use sessions_turns::{
     TurnProgressFigure, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
 };
+pub use sessions_turns::{
+    MAX_CONVERSATION_TURNS, MIN_CONVERSATION_TURNS, StepHandoffSet, StepLinkAdd, StepTalkAdd,
+    UpdateSessionStepRequest,
+};
 pub use settings::AppSettings;
 pub use storage::{
     AGENT_FILE_SCHEMA_VERSION, BACKUP_ARCHIVE_VERSION, BackupArchiveEntry, BackupArchiveManifest,

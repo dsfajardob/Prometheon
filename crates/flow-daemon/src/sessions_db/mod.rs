@@ -358,6 +358,54 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// [`Self::update_session`] that also replaces the session's launch snapshot with the one it
+    /// carries, in the same statement: a step changed before it ran (the step edit route). The
+    /// column is otherwise written once, at launch.
+    pub async fn update_session_and_snapshot(
+        &self,
+        session: &Session,
+        read_version: i64,
+    ) -> Result<Option<Session>, DaemonError> {
+        let Some(snapshot) = session.launch_snapshot.as_ref() else {
+            return self.update_session(session, read_version).await;
+        };
+        let mut session = session.clone();
+        session.updated_at_utc_ms = (session.updated_at_utc_ms).max(read_version.saturating_add(1));
+        let session_json = stored_session_json(&session)?;
+        let raw = serde_json::to_string(snapshot)?;
+        let result = sqlx::query(
+            "UPDATE sessions SET status = ?1, session_json = ?2, updated_at_utc_ms = ?3,
+             launch_snapshot_json = ?4
+             WHERE id = ?5 AND updated_at_utc_ms = ?6 AND launch_snapshot_json IS NOT NULL",
+        )
+        .bind(session_status_to_str(session.status))
+        .bind(&session_json)
+        .bind(session.updated_at_utc_ms)
+        .bind(mask_json_text(&raw).as_ref())
+        .bind(session.id.as_str())
+        .bind(read_version)
+        .execute(self.pool())
+        .await?;
+        if result.rows_affected() > 0 {
+            return Ok(Some(session));
+        }
+        let current: Option<i64> =
+            sqlx::query_scalar("SELECT updated_at_utc_ms FROM sessions WHERE id = ?1")
+                .bind(session.id.as_str())
+                .fetch_optional(self.pool())
+                .await?;
+        match current {
+            None => Ok(None),
+            Some(current_version) => Err(DaemonError::Conflict {
+                message: format!(
+                    "Session '{}' changed since it was read (current version {current_version})",
+                    session.id
+                ),
+                current_version,
+            }),
+        }
+    }
+
     /// Records `at` as the session's first version unless one is recorded already, and says
     /// whether this call recorded it: set once, never changed after.
     pub async fn set_first_version(
