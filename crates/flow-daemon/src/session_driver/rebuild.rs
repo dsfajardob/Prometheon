@@ -661,7 +661,6 @@ impl Driver {
             told: Told::default(),
         };
 
-        // Boxed: a large future to hold inline.
         Box::pin(driver.reconcile_reawait_and_card_state(&session, &replayed.log, cp_data.reawait))
             .await?;
         driver

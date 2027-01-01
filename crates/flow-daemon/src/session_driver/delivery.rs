@@ -74,7 +74,6 @@ impl Driver {
         let writable = (folders.into_iter())
             .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
         for folder in writable {
-            // Boxed: what is due reads and recovers deliveries, a large future to hold inline.
             if Box::pin(self.due(&session, &folder.id, triggers)).await? {
                 let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
                 let result = self.deliver_folder(delivery_id, &folder.id).await?;
