@@ -230,6 +230,84 @@ describe('CardDiffViewer', () => {
     expect(rows(huge.container)).toBe(200);
   });
 
+  it('a file picked in the list opens even when it was viewed, the arrow keys walk the list, and the file asked for opens first', () => {
+    const scroll = vi.fn();
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollIntoView');
+    Element.prototype.scrollIntoView = scroll;
+    onTestFinished(() => {
+      if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+      else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
+    });
+    mount([file('a.txt'), file('b.txt', { viewed: true }), file('c.txt')], { initialPath: 'c.txt' });
+    const shown = (): string | null => screen.getByRole('list', { name: 'Changed files' }).querySelector('[aria-current="true"]')?.getAttribute('data-file-path') ?? null;
+    expect(shown()).toBe('c.txt');
+    const tree = screen.getByRole('list', { name: 'Changed files' });
+    fireEvent.click(within(tree).getByTitle('b.txt'));
+    expect(screen.getByRole('button', { name: 'Collapse b.txt' })).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: 'b.txt' })).getByText(/@@/)).toBeTruthy();
+    fireEvent.keyDown(within(tree).getByTitle('b.txt'), { key: 'ArrowDown' });
+    expect(shown()).toBe('c.txt');
+    expect(document.activeElement).toBe(within(tree).getByTitle('c.txt'));
+    fireEvent.keyDown(document.activeElement ?? tree, { key: 'ArrowUp' });
+    fireEvent.keyDown(document.activeElement ?? tree, { key: 'ArrowUp' });
+    expect(shown()).toBe('a.txt');
+    const target: unknown = scroll.mock.contexts.at(-1);
+    expect(target instanceof Element && target.getAttribute('data-path')).toBe('a.txt');
+  });
+
+  it('wraps long lines on request and remembers it with the layout', () => {
+    const { container } = mount([file('a.txt')], { storageKey: 'diff-layout' });
+    FakeObserver.last?.show();
+    const code = (): Element | null => container.querySelector('[data-part="code"]');
+    expect(code()?.className).toContain('whitespace-pre ');
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Wrap lines' }));
+    expect(code()?.className).toContain('whitespace-pre-wrap');
+    expect(localStorage.getItem('diff-layout.wrap')).toBe('on');
+    cleanup();
+    const again = mount([file('a.txt')], { storageKey: 'diff-layout' });
+    FakeObserver.last?.show();
+    expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Wrap lines' }).checked).toBe(true);
+    expect(again.container.querySelector('[data-part="code"]')?.className).toContain('whitespace-pre-wrap');
+  });
+
+  it('shows the whole file a window at a time with its changed lines marked, a deleted one as it was, and never a binary one', async () => {
+    const window = (start: number, count: number): DiffLinesResponse => ({
+      path: 'a.txt', start_line: start, lines: Array.from({ length: count }, (_, i) => ({ kind: 'context', text: `text ${String(start + i)}`, new_line: start + i })),
+    });
+    const onLoadFileLines = vi.fn((path: string, _side: string, start: number) => (
+      path === 'gone.txt' ? Promise.reject(new Error('gone.txt is 20000000 bytes, more than the 10485760 bytes shown.'))
+        : Promise.resolve(window(start, start === 1 ? 500 : 120))
+    ));
+    const { container } = mount([
+      file('a.txt'), file('gone.txt', { status: 'deleted' }), file('data.bin', { is_binary: true, hunks: null }), file('big.txt', { hunks: null, is_large_or_generated: true }),
+    ], { onLoadFileLines });
+    expect(screen.queryByTestId('card-diff-view-data.bin')).toBeNull();
+    expect(screen.getByTestId('card-diff-binary-data.bin').textContent).toBe('Binary file');
+    expect(screen.getByTestId('card-diff-view-big.txt')).toBeTruthy();
+    await act(async () => { fireEvent.click(within(screen.getByTestId('card-diff-view-a.txt')).getByText('Whole file')); });
+    expect(onLoadFileLines).toHaveBeenLastCalledWith('a.txt', 'head', 1, 500);
+    const whole = screen.getByTestId('card-diff-whole-a.txt');
+    FakeObserver.last?.show();
+    expect(within(whole).getByText('Lines 1 to 500')).toBeTruthy();
+    // Only the rows near the viewport are drawn; line 31 is the one the change added.
+    expect(whole.querySelectorAll('[data-chunk] > :not([data-placeholder])').length).toBe(500);
+    const added = [...whole.querySelectorAll('[data-part="diff-line"][data-kind="added"]')].map((r) => r.textContent);
+    expect(added).toEqual(['31+text 31']);
+    await click('Show the next 500 lines of a.txt');
+    expect(onLoadFileLines).toHaveBeenLastCalledWith('a.txt', 'head', 501, 500);
+    expect(within(whole).getByText('All 620 lines')).toBeTruthy();
+    expect(within(whole).queryByRole('button', { name: /Show the next/ })).toBeNull();
+    await act(async () => { fireEvent.click(within(screen.getByTestId('card-diff-view-gone.txt')).getByText('Whole file')); });
+    expect(onLoadFileLines).toHaveBeenLastCalledWith('gone.txt', 'base', 1, 500);
+    const gone = screen.getByTestId('card-diff-whole-gone.txt');
+    expect(within(gone).getByText('This file was deleted: it is shown as it was before.')).toBeTruthy();
+    expect(within(gone).getByRole('alert').textContent).toBe('gone.txt is 20000000 bytes, more than the 10485760 bytes shown.');
+    fireEvent.click(within(screen.getByTestId('card-diff-view-a.txt')).getByText('Changes'));
+    expect(screen.queryByTestId('card-diff-whole-a.txt')).toBeNull();
+    const classes = Array.from(container.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
+    expect(classes.filter((c) => FORBIDDEN.test(c))).toEqual([]);
+  });
+
   const makeComment = (over: Partial<ReviewComment> = {}): ReviewComment => ({
     id: 'cmt_1', session_id: 'ses_1', card_id: 'crd_1', folder_id: 'fld_1', commit_sha: 'b',
     path: 'a.txt', side: 'New', start_line: 31, end_line: 31, line_text: 'new 31',

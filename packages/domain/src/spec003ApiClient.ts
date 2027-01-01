@@ -825,7 +825,7 @@ export function parseCardDiffResponse(value: unknown, field: string = 'CardDiffR
   };
 }
 
-function parseDiffLinesResponse(value: unknown, field: string): DiffLinesResponse {
+export function parseDiffLinesResponse(value: unknown, field: string): DiffLinesResponse {
   const rec = expectRecord(value, field);
   return {
     path: expectString(rec['path'], `${field}.path`),
