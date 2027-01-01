@@ -42,6 +42,7 @@ import type { MessageKey } from '@prometheon/ui';
 
 const say = (key: MessageKey, params?: Record<string, string>): string => translate(getLocale(), key, params);
 import { DisableImpactConfirmModal } from './DisableImpactConfirmModal';
+import { FlowStepRelations } from './FlowStepRelations';
 import { QuestionPolicyField } from './FlowDefaultPinsDialog';
 import { stepNameRefusalText } from './validationWords';
 import { AssetOutputPathOverride, withOutputPath } from '../workspace/ProjectAgentsOverridesView';
@@ -1061,8 +1062,22 @@ export function StepInspectorDrawer(
                 );
               })}
             </div>
+            <ToggleGroup
+              size="xs"
+              value={step.optional === true ? 'optional' : 'required'}
+              ariaLabel={t('stepPanel.outputRequirement')}
+              testId="step-inspector-output-requirement"
+              onValueChange={(next): void => {
+                useFlowGraphStore.getState().updateFlowStep(step.id, { optional: next === 'optional' });
+              }}
+            >
+              <ToggleGroupItem value="required">{t('stepPanel.required')}</ToggleGroupItem>
+              <ToggleGroupItem value="optional">{t('stepPanel.optional')}</ToggleGroupItem>
+            </ToggleGroup>
           </div>
         </section>
+
+        <FlowStepRelations step={step} orderedSteps={orderedSteps} nodes={nodes} edges={edges} />
 
         {/* 3. Execution Mode: Inner Loop Rounds or Conversation Turns */}
         <section className="space-y-2.5">
@@ -1232,6 +1247,11 @@ export function StepInspectorDrawer(
                   />
                 </div>
               ) : null}
+              <p data-testid="step-inspector-turns-meaning" className="text-2xs text-muted-foreground">
+                {isConversationMode
+                  ? t('stepPanel.talkingTurns.meaningSome', { n: conversationTurns ?? 4 })
+                  : t('stepPanel.talkingTurns.meaningNone')}
+              </p>
             </div>
           )}
         </section>

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultPortsForKind } from '@prometheon/contracts';
@@ -360,5 +360,43 @@ describe('Flow Takes & Returns in list view and Some fields pick list in step dr
     const takesSection = within(step1Drawer).getByText('Inputs and output').closest('section');
     expect(takesSection?.textContent ?? '').not.toMatch(FORBIDDEN_WORDS);
     expect(container.innerHTML).not.toMatch(FORBIDDEN_CLASSES);
+  });
+});
+
+describe('a step\'s relationships and talking turns in the flow editor\'s step drawer (W7-STEP, 1440x900)', () => {
+  beforeEach(() => {
+    useAgentRosterStore.setState({ agents: [...ROSTER], errorMessage: null, fieldErrors: {} });
+    act(() => {
+      useFlowGraphStore.getState().loadFlow(buildThreeStepFlow('NextRound'));
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    useAgentRosterStore.getState().reset();
+  });
+
+  it('shows what feeds the step and what it feeds, edits handoffs in the neighbourhood editor, and says what talking turns mean', async () => {
+    render(<LiveStepDrawer stepId="turn_3" />);
+    expect(screen.getByTestId('step-inspector-relations-takes').textContent).toBe('Calculate');
+    // The way back to the next round is no handoff to a later step.
+    expect(screen.getByTestId('step-inspector-relations-feeds').textContent).toBe('None');
+    expect(screen.getByTestId('step-inspector-turns-meaning').textContent).toBe('Each agent works once, then the step hands over.');
+    fireEvent.click(within(screen.getByTestId('step-inspector-output-requirement')).getByRole('button', { name: 'Optional' }));
+    expect(stepOf('turn_3')?.optional).toBe(true);
+
+    fireEvent.click(screen.getByTestId('step-inspector-relations-expand'));
+    const dialog = screen.getByTestId('step-inspector-relations-dialog');
+    fireEvent.change(within(dialog).getByTestId('step-inspector-relations-dialog-in-from'), { target: { value: 'node_pricer' } });
+    fireEvent.click(within(dialog).getByTestId('step-inspector-relations-dialog-in-add'));
+    const added = useFlowGraphStore.getState().edges.find((e) => e.source_node === 'node_pricer' && e.target_node === 'node_reviewer');
+    if (added === undefined) throw new Error('no handoff added');
+    expect(screen.getByTestId('step-inspector-relations-takes').textContent).toBe('CalculatePlan');
+    const remove = within(dialog).getByTestId(`step-inspector-relations-remove-${added.id}`);
+    await waitFor(() => { expect(remove.hasAttribute('disabled')).toBe(false); });
+    fireEvent.click(remove);
+    expect(useFlowGraphStore.getState().edges.some((e) => e.id === added.id)).toBe(false);
+    act(() => { useFlowGraphStore.getState().undoGraphMutation(); });
+    expect(useFlowGraphStore.getState().edges.some((e) => e.id === added.id)).toBe(true);
   });
 });

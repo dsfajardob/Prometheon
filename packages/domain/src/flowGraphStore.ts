@@ -129,6 +129,8 @@ export interface FlowStepPatch {
   readonly description?: string | undefined;
   readonly output_name?: string | null | undefined;
   readonly output_kind?: OutputKind | null | undefined;
+  /** Whether the step may end without its output; only `true` is kept. */
+  readonly optional?: boolean | null | undefined;
   readonly conversation_turns?: number | null | undefined;
   readonly conversations_allowed?: boolean | null | undefined;
   readonly gate?: StepGateDef | null | undefined;
@@ -1425,6 +1427,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
               ? Math.floor(patch.conversation_turns)
               : null
             : (existing.conversation_turns ?? null);
+        const nextOptional = patch.optional !== undefined ? (patch.optional === true ? true : null) : (existing.optional ?? null);
         const nextWait = patch.wait_for_me !== undefined ? (patch.wait_for_me === true ? true : null) : (existing.wait_for_me ?? null);
         const dropsOldWait = patch.gate === undefined && nextWait === null && existing.gate?.kind === 'pre_turn_wait_for_me' && patch.wait_for_me !== undefined;
         const nextInputs = patch.inputs !== undefined ? (patch.inputs !== null && patch.inputs.length > 0 ? [...patch.inputs] : null) : (existing.inputs ?? null);
@@ -1453,6 +1456,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           nextDescription === existing.description &&
           nextOutputName === (existing.output_name ?? null) &&
           nextOutputKind === (existing.output_kind ?? null) &&
+          nextOptional === (existing.optional ?? null) &&
           nextConversationTurns === (existing.conversation_turns ?? null) &&
           (patch.conversations_allowed === undefined ||
             patch.conversations_allowed === (existing.conversations_allowed ?? null)) &&
@@ -1475,6 +1479,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   description: nextDescription,
                   output_name: nextOutputName,
                   output_kind: nextOutputKind,
+                  ...(patch.optional !== undefined ? { optional: nextOptional } : {}),
                   conversation_turns: nextConversationTurns,
                   ...(patch.conversations_allowed !== undefined
                     ? { conversations_allowed: patch.conversations_allowed }
