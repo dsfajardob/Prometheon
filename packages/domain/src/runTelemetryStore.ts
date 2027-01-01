@@ -442,11 +442,21 @@ function computeRunEventPatch(
       createDefaultNodeRuntime(payload.node_id);
     const wasRunning = state.nodesById[payload.node_id]?.status === 'Running';
     const isRunning = payload.status === 'Running';
+    // A round's time is the gap between its Running state and the state that ends it (as the
+    // daemon pairs them for the Code node's usual time); a repeated Running of the same round keeps
+    // its start, and a Running of the next round ends the one before.
+    const nextRound = wasRunning && isRunning && payload.iteration !== prev.iteration;
+    const startedAtMs = isRunning
+      ? (wasRunning && !nextRound ? (prev.startedAtMs ?? payload.timestamp_unix_ms) : payload.timestamp_unix_ms)
+      : (prev.startedAtMs ?? null);
+    const endsRound = wasRunning && (!isRunning || nextRound) && prev.startedAtMs != null;
     const nextNode: NodeRuntimeState = {
       ...prev,
       status: payload.status,
       iteration: payload.iteration,
       error: payload.error ?? null,
+      startedAtMs,
+      ...(endsRound ? { lastMs: Math.max(0, payload.timestamp_unix_ms - (prev.startedAtMs ?? payload.timestamp_unix_ms)) } : {}),
       ...(payload.status !== 'Running' ? { guardWarning: null } : {}),
       // The invocation behind this state; a new run of the node without one drops the old id.
       ...(payload.invocation_id != null

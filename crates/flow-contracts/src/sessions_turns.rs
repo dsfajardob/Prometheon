@@ -59,6 +59,17 @@ pub struct BrowseDirectoryResponse {
     pub git_branch: Option<String>,
     pub shortcuts: Vec<FsShortcut>,
     pub entries: Vec<FsDirectoryEntry>,
+    /// The folder's files, asked with `include_files=true` (a file picker); `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<FsFileEntry>>,
+}
+
+/// One file of a browsed folder (`GET /api/fs/browse?include_files=true`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FsFileEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub is_hidden: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]

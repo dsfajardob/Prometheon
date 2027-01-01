@@ -74,6 +74,8 @@ export type PrometheonStandardNodeData = {
   readonly hideTalkLines?: boolean | undefined;
   readonly isTurnFaded?: boolean | undefined;
   readonly openPopoverKind?: CardPopoverKind | null | undefined;
+  /** The round cap of the loop the node sits in (a Code card's time line); null outside a loop. */
+  readonly loopMaxRounds?: number | null | undefined;
   readonly onCardPopoverOpenChange?:
     | ((nodeId: NodeId, kind: CardPopoverKind, open: boolean) => void)
     | undefined;

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "pokemon-team",
+  "sort_index": 30,
+  "name": "Pokémon team",
+  "pitch": "A program fetches one Pokémon a round from a web API until the team is complete.",
+  "shows": ["A loop made only of a program", "Named inputs", "No tokens inside the loop"],
+  "flow_id": "tpl_pokemon_team",
+  "needs": { "clis": ["ClaudeCode"], "programs": ["python3"], "internet": true },
+  "minutes": { "usual": 2, "cap": 8 },
+  "brief": "pikachu, charizard, gengar, snorlax, lapras, dragonite, eevee"
+}

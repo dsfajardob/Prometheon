@@ -369,3 +369,50 @@ export function getLoopParentMap(
   }
   return parentMap;
 }
+
+/** What a Code node's screens want from the loops of a flow (`codeLoopFacts`). */
+export interface CodeLoopFacts {
+  /** The round cap of the loop the node sits in; null outside a loop. */
+  readonly maxRounds: number | null;
+  /**
+   * For a loop: the fields of the Code node whose result comes back to the loop (its `LoopBack`
+   * edge), which `output.<field>` of the stop condition reads: the condition's chips.
+   */
+  readonly fields: readonly string[];
+  /**
+   * For a loop whose only member is a Code node declaring fields: those fields. The save check
+   * warns on a stop condition reading any other (`loop_field_unknown`); null when it does not check.
+   */
+  readonly checkedFields: readonly string[] | null;
+}
+
+const declaredNames = (node: FlowNode | undefined): readonly string[] =>
+  node !== undefined && 'Code' in node.kind ? (node.kind.Code.data_fields ?? []).map((field) => field.name) : [];
+
+/**
+ * The loop `nodeId` sits in (its round cap) and, when `nodeId` is a loop, the fields its stop
+ * condition can read and those the save check holds it to. The members the check counts are the
+ * ones the validator counts: the loop's `loop_member_ids` and the nodes naming it `parent_loop_id`.
+ */
+export function codeLoopFacts(nodes: readonly FlowNode[], edges: readonly FlowEdge[], nodeId: NodeId): CodeLoopFacts {
+  const groups = detectLoopExecutionGroups(nodes, edges);
+  const byId = new Map<NodeId, FlowNode>(nodes.map((node) => [node.id, node]));
+  const self = byId.get(nodeId);
+  const capOf = (loopId: NodeId): number | null => {
+    const loop = byId.get(loopId);
+    return loop !== undefined && 'LoopController' in loop.kind ? loop.kind.LoopController.policy.max_iterations : null;
+  };
+  const around = groups.find((group) => group.memberNodeIds.includes(nodeId));
+  const maxRounds = around === undefined ? null : capOf(around.loopNodeId);
+  if (self === undefined || !('LoopController' in self.kind)) return { maxRounds, fields: [], checkedFields: null };
+  const fields: string[] = [];
+  for (const edge of edges) {
+    if (edge.kind !== 'LoopBack' || edge.target_node !== nodeId || edge.source_node === nodeId) continue;
+    for (const field of declaredNames(byId.get(edge.source_node))) if (!fields.includes(field)) fields.push(field);
+  }
+  const members = new Set<NodeId>((self.ui_meta?.loop_member_ids ?? []).filter((id) => id !== nodeId));
+  for (const node of nodes) if (node.id !== nodeId && node.ui_meta?.parent_loop_id === nodeId) members.add(node.id);
+  const [only] = members;
+  const checked = members.size === 1 && only !== undefined ? declaredNames(byId.get(only)) : [];
+  return { maxRounds, fields, checkedFields: checked.length > 0 ? checked : null };
+}

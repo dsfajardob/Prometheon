@@ -67,6 +67,11 @@ export type { ErrorBoundaryProps, ErrorStateProps } from './ErrorBoundary';
 export { FieldErrorText } from './FieldErrorText';
 export type { FieldErrorTextProps } from './FieldErrorText';
 
+export { codeLatencyState, codeLatencyText, codeRoundsLeftMs, formatAboutDuration, formatElapsedClock } from './codeLatency';
+export type { CodeLatencyFacts, CodeLatencyOptions, CodeLatencyState } from './codeLatency';
+export { CODE_RUNNERS, codeProgramFile, codeRunnerLabel, effectiveCodeRunner } from './codeProgramWords';
+export { useLiveClock } from './useLiveClock';
+
 export { FolderPickerModal } from './FolderPickerModal';
 export type {
   CreateFolderOptions,

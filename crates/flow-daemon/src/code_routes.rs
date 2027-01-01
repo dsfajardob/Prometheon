@@ -3,7 +3,6 @@
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
-    process::Stdio,
     time::{Duration, Instant},
 };
 
@@ -16,23 +15,26 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunResponse, EnvScope, FlowId, FlowValue,
-    NodeId, NodeKind, OutputKind, PortId, ProjectEnvPolicy, RunId, StepId, VersionedEntityKind,
-    ports, projects_agents::DataFieldDef,
+    CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunResponse, CodeProgramDef, EnvScope, FlowId,
+    FlowValue, NodeId, NodeKind, OutputKind, PortId, ProjectEnvPolicy, RunId, StepId,
+    VersionedEntityKind, ports, projects_agents::DataFieldDef,
 };
-use flow_engine::{authored_graph, custom_program::is_valid_env_var_name};
-use flow_harnesses::{
-    DEFAULT_GRACE_PERIOD_MS, ProcessTreeGuard, configure_process_group, terminate_process_tree,
+use flow_engine::{
+    authored_graph,
+    code_program::{
+        CodeHostOs, code_command_line, code_input_env, inline_script_extension,
+        is_code_input_env_name,
+    },
+    custom_program::is_valid_env_var_name,
 };
+use flow_harnesses::DEFAULT_GRACE_PERIOD_MS;
 use serde::{Deserialize, Serialize};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::Command,
-    task::JoinHandle,
-};
 
 use crate::{
-    code_executor::parse_and_check_code_output,
+    code_executor::{
+        ProgramStart, RunWatch, build_cmd, parse_and_check_code_output, prepare_program,
+        run_program, runtime_env_names,
+    },
     definition_history::{
         check_if_match_response, etag_header, flow_history_dir, lock_definition_writes,
         map_path_err,
@@ -44,32 +46,8 @@ use crate::{
     routes::AppState,
 };
 
-const MAX_STREAM: usize = 1024 * 1024;
-const DRAIN_TIMEOUT: Duration = Duration::from_millis(250);
 const DEFAULT_CODE_TIMEOUT_SECS: u32 = 300;
 const MAX_CODE_TIMEOUT_SECS: u32 = 600;
-const RUNTIME_ENV: [&str; 5] = ["PATH", "HOME", "TMPDIR", "USERPROFILE", "SYSTEMROOT"];
-
-/// Aborts a spawned helper task if the owning future is dropped/cancelled early.
-struct AbortOnDrop<T>(Option<JoinHandle<T>>);
-
-impl<T> AbortOnDrop<T> {
-    const fn new(handle: JoinHandle<T>) -> Self {
-        Self(Some(handle))
-    }
-
-    fn take(&mut self) -> Option<JoinHandle<T>> {
-        self.0.take()
-    }
-}
-
-impl<T> Drop for AbortOnDrop<T> {
-    fn drop(&mut self) {
-        if let Some(handle) = self.0.take() {
-            handle.abort();
-        }
-    }
-}
 
 fn clamp_code_timeout_secs(timeout_secs: u32) -> Result<u32, DaemonError> {
     if timeout_secs == 0 {
@@ -100,9 +78,12 @@ struct PartialTestRunRequest {
     inputs: Option<BTreeMap<PortId, FlowValue>>,
     #[serde(default)]
     data_fields: Option<Vec<DataFieldDef>>,
+    #[serde(default)]
+    program: Option<CodeProgramDef>,
 }
 
 struct StoredCodeDefaults {
+    label: String,
     language: CodeLanguage,
     script: String,
     output_kind: OutputKind,
@@ -110,11 +91,13 @@ struct StoredCodeDefaults {
     timeout_secs: u32,
     env_names: Vec<String>,
     data_fields: Option<Vec<DataFieldDef>>,
+    program: Option<CodeProgramDef>,
     step_id: Option<StepId>,
 }
 
 struct ResolvedTestRun {
     workspace_root: Option<PathBuf>,
+    label: String,
     language: CodeLanguage,
     script: String,
     output_kind: OutputKind,
@@ -122,6 +105,7 @@ struct ResolvedTestRun {
     env_names: Vec<String>,
     inputs: BTreeMap<PortId, FlowValue>,
     data_fields: Option<Vec<DataFieldDef>>,
+    program: Option<CodeProgramDef>,
     step_id: Option<StepId>,
 }
 
@@ -203,79 +187,24 @@ fn non_empty_path_ids(id: String, node_id: String) -> Result<(FlowId, NodeId), D
     Ok((FlowId::new(id), NodeId::new(node_id)))
 }
 
-async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(mut reader: R) -> Vec<u8> {
-    let (mut out, mut buf) = (Vec::new(), [0_u8; 4096]);
-    while let Ok(n) = reader.read(&mut buf).await {
-        let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
-            break;
-        };
-        if let Some(k) = slice.get(..slice.len().min(MAX_STREAM.saturating_sub(out.len()))) {
-            out.extend_from_slice(k);
-        }
+/// A test run that did not get to its program's output.
+fn refused_run(
+    duration_ms: u64,
+    stdout: String,
+    stderr: String,
+    error: String,
+) -> CodeNodeTestRunResponse {
+    CodeNodeTestRunResponse {
+        ok: false,
+        exit_code: None,
+        timed_out: false,
+        duration_ms,
+        parsed_output: None,
+        brief: None,
+        stdout,
+        stderr,
+        error: Some(error),
     }
-    out
-}
-
-async fn drain_reader(task: Option<AbortOnDrop<Vec<u8>>>) -> (Vec<u8>, bool) {
-    let Some(mut task) = task else {
-        return (Vec::new(), false);
-    };
-    let Some(handle) = task.0.as_mut() else {
-        return (Vec::new(), false);
-    };
-    if let Ok(res) = tokio::time::timeout(DRAIN_TIMEOUT, handle).await {
-        task.0 = None;
-        (res.unwrap_or_default(), false)
-    } else {
-        if let Some(handle) = task.take() {
-            handle.abort();
-            let _ = handle.await;
-        }
-        (Vec::new(), true)
-    }
-}
-
-/// The test run's command, with only the variables named in `inherited` of the daemon's
-/// environment.
-fn build_test_cmd(
-    uv_bin: &Path,
-    lang: CodeLanguage,
-    script_path: &Path,
-    workdir: &Path,
-    inherited: &[String],
-) -> Command {
-    let mut cmd = match lang {
-        CodeLanguage::Python => {
-            let mut c = Command::new(uv_bin);
-            c.args(["run", "--no-project", "--script"]).arg(script_path);
-            c
-        }
-        CodeLanguage::Shell => {
-            #[cfg(unix)]
-            let mut c = Command::new("sh");
-            #[cfg(windows)]
-            let mut c = {
-                let mut w = Command::new("cmd");
-                w.arg("/C");
-                w
-            };
-            c.arg(script_path);
-            c
-        }
-    };
-    cmd.current_dir(workdir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .env_clear();
-    for key in inherited {
-        if let Ok(val) = std::env::var(key) {
-            cmd.env(key, val);
-        }
-    }
-    configure_process_group(&mut cmd);
-    cmd
 }
 
 async fn test_run_code_node(
@@ -299,8 +228,9 @@ async fn test_run_code_node(
                 env_names,
                 reviewed: _,
                 data_fields,
-                program: _,
+                program,
             } => Some(StoredCodeDefaults {
+                label: node.label.clone(),
                 language: *language,
                 script: script.clone(),
                 output_kind: *output_kind,
@@ -308,6 +238,7 @@ async fn test_run_code_node(
                 timeout_secs: *timeout_secs,
                 env_names: env_names.clone(),
                 data_fields: data_fields.clone(),
+                program: program.clone(),
                 step_id: node.ui_meta.as_ref().and_then(|m| m.turn_id.clone()),
             }),
             NodeKind::Start {}
@@ -350,16 +281,28 @@ async fn test_run_code_node(
     });
 
     let resolved = resolve_test_run(&flow_id, &node_id, stored, flow_ws_root, override_req)?;
-    ensure_no_secret(&(&resolved.script, &resolved.inputs, &resolved.data_fields))?;
+    let scanned = (
+        &resolved.script,
+        &resolved.inputs,
+        &resolved.data_fields,
+        &resolved.program,
+    );
+    ensure_no_secret(&scanned)?;
     let effective_timeout_secs = clamp_code_timeout_secs(resolved.timeout_secs)?;
-    if let Some(bad) = resolved
-        .env_names
-        .iter()
-        .find(|name| !is_valid_env_var_name(name))
+    if let Some(bad) = (resolved.env_names.iter())
+        .find(|name| !is_valid_env_var_name(name) || is_code_input_env_name(name))
     {
         return Err(DaemonError::Unprocessable(format!(
             "invalid env var '{bad}'"
         )));
+    }
+    let root = (resolved.workspace_root.as_deref()).filter(|p| !p.as_os_str().is_empty());
+    // A project file is read from the project folder itself, never from the app's own folder.
+    let wants_file = (resolved.program.as_ref()).is_some_and(|p| p.file.is_some());
+    if wants_file && !root.is_some_and(|r| r.is_absolute() && r.is_dir()) {
+        return Err(DaemonError::Unprocessable(
+            "A test run of a project file needs the project's folder (workspace_root)".to_owned(),
+        ));
     }
     let Some(loose_cli) = state.emergency_stop.loose_clis().start() else {
         return Err(DaemonError::Conflict {
@@ -371,7 +314,7 @@ async fn test_run_code_node(
 
     // As in a run: its basics and what it declares, through the run environment filter, under
     // the rules of the workspace it names (else the default rules).
-    let inherits: Vec<String> = (RUNTIME_ENV.iter().map(|n| (*n).to_owned()))
+    let inherits: Vec<String> = runtime_env_names()
         .chain(resolved.env_names.iter().cloned())
         .collect();
     let node = EnvFor {
@@ -383,7 +326,6 @@ async fn test_run_code_node(
         only: Some(&inherits),
     };
     let (catalog, registry) = (&state.environment.catalog, state.harness_registry.as_ref());
-    let root = (resolved.workspace_root.as_deref()).filter(|p| !p.as_os_str().is_empty());
     let audit = match root {
         Some(root) => (workspace_process_env(catalog, Some(registry), root, &node).await)
             .map_err(DaemonError::Unprocessable)?,
@@ -391,18 +333,39 @@ async fn test_run_code_node(
     };
 
     let tmp_dir = EphemeralTempDir::create().await?;
-    let ext = match resolved.language {
-        CodeLanguage::Python => "py",
-        CodeLanguage::Shell if cfg!(windows) => "cmd",
-        CodeLanguage::Shell => "sh",
+    let given = BTreeMap::new();
+    let program = (
+        resolved.program.as_ref(),
+        resolved.language,
+        resolved.script.as_str(),
+    );
+    let project = root.unwrap_or_else(|| tmp_dir.path());
+    let prepared =
+        match prepare_program(program, &resolved.label, project, &resolved.inputs, &given).await {
+            Ok(prepared) => prepared,
+            Err(msg) => return Ok(Json(refused_run(0, String::new(), String::new(), msg))),
+        };
+    let inline = if prepared.file.is_some() {
+        None
+    } else {
+        let Some(ext) = inline_script_extension(prepared.runner, CodeHostOs::current()) else {
+            let msg = format!("Code node '{}' needs a file to start", resolved.label);
+            return Ok(Json(refused_run(0, String::new(), String::new(), msg)));
+        };
+        let at = tmp_dir.path().join(format!("test_script.{ext}"));
+        tokio::fs::write(&at, &resolved.script).await?;
+        Some(std::path::absolute(&at).unwrap_or(at))
     };
-    let script_path = tmp_dir.path().join(format!("test_script.{ext}"));
-    tokio::fs::write(&script_path, &resolved.script).await?;
+    let Some(file) = prepared.file.as_ref().or(inline.as_ref()) else {
+        return Err(DaemonError::Internal("no program file".to_owned()));
+    };
+    let os = CodeHostOs::current();
+    let line = match code_command_line(prepared.runner, file, &prepared.args, os) {
+        Ok(line) => line,
+        Err(msg) => return Ok(Json(refused_run(0, String::new(), String::new(), msg))),
+    };
 
-    let payload_ws_root = resolved
-        .workspace_root
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| tmp_dir.path().to_path_buf());
+    let payload_ws_root = root.map_or_else(|| tmp_dir.path().to_path_buf(), Path::to_path_buf);
     let prompt = match resolved.inputs.get(&PortId::from(ports::HARNESS_IN_PROMPT)) {
         Some(FlowValue::Text(t)) => Some(t.clone()),
         None
@@ -410,6 +373,7 @@ async fn test_run_code_node(
             FlowValue::Skip | FlowValue::Json(_) | FlowValue::Asset(_) | FlowValue::Workspace(_),
         ) => None,
     };
+    let input_env = prepared.named.as_ref().map_or_default(code_input_env);
     let mut stdin_bytes = serde_json::to_vec(&CodeNodeStdinPayload {
         run_id: RunId::from("test-run"),
         node_id: node_id.clone(),
@@ -420,130 +384,58 @@ async fn test_run_code_node(
         inputs: resolved.inputs,
         prompt,
         folders: None,
-        named: None,
+        named: prepared.named.clone(),
     })?;
     stdin_bytes.push(b'\n');
 
-    let mut cmd = build_test_cmd(
-        &uv_bin_from_env(),
-        resolved.language,
-        &script_path,
-        tmp_dir.path(),
-        &audit.passed,
-    );
-    let started = Instant::now();
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| DaemonError::Internal(format!("spawn code test-run: {e}")))?;
-    let mut guard = ProcessTreeGuard::attach(&child)
-        .map_err(|e| DaemonError::Internal(format!("attach process guard: {e}")))?;
-
-    let stdin_task = child.stdin.take().map(|mut pipe| {
-        AbortOnDrop::new(tokio::spawn(async move {
-            let _ = pipe.write_all(&stdin_bytes).await;
-            let _ = pipe.shutdown().await;
-        }))
-    });
-    let out_task = child
-        .stdout
-        .take()
-        .map(|r| AbortOnDrop::new(tokio::spawn(drain_stream(r))));
-    let err_task = child
-        .stderr
-        .take()
-        .map(|r| AbortOnDrop::new(tokio::spawn(drain_stream(r))));
-
-    let timeout = Duration::from_secs(u64::from(effective_timeout_secs));
-    let (exit_code, timed_out, cancelled, wait_err) = tokio::select! {
-        biased;
-        () = cancel_token.cancelled() => (None, false, true, None),
-        res = tokio::time::timeout(timeout, child.wait()) => match res {
-            Ok(Ok(status)) => (status.code(), false, false, None),
-            Ok(Err(err)) => (None, false, false, Some(err)),
-            Err(_) => (None, true, false, None),
-        },
+    let uv_bin = uv_bin_from_env();
+    let start = ProgramStart {
+        uv_bin: &uv_bin,
+        line: &line,
+        runner: prepared.runner,
     };
-    if let Some(mut guard_task) = stdin_task
-        && let Some(t) = guard_task.take()
-    {
-        t.abort();
-        let _ = t.await;
-    }
-    if timed_out || cancelled || wait_err.is_some() {
-        terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
-    }
-    let ((out_bytes, _oc), (err_bytes, _ec)) =
-        tokio::join!(drain_reader(out_task), drain_reader(err_task));
-    // Always terminate the process group even after a clean direct-child exit so detached
-    // background descendants (including those with redirected stdio) cannot outlive the request.
-    if !timed_out && !cancelled && wait_err.is_none() {
-        terminate_process_tree(&mut child, &mut guard, DEFAULT_GRACE_PERIOD_MS).await;
-    }
+    // It runs in its throw-away folder, so it writes nothing into the project by a relative path.
+    let cmd = build_cmd(&start, tmp_dir.path(), &audit.passed, None, &input_env.vars);
+    let started = Instant::now();
+    let watch = RunWatch {
+        cancel: &cancel_token,
+        timeout: Duration::from_secs(u64::from(effective_timeout_secs)),
+        grace_period_ms: DEFAULT_GRACE_PERIOD_MS,
+        live: None,
+    };
+    let ran = run_program(&start, cmd, stdin_bytes, watch)
+        .await
+        .map_err(|e| DaemonError::Internal(format!("code test-run: {e}")));
     drop(loose_cli);
     tmp_dir.cleanup().await;
-
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let stdout = String::from_utf8_lossy(&out_bytes).into_owned();
-    let stderr = String::from_utf8_lossy(&err_bytes).into_owned();
+    let ran = match ran? {
+        Ok(ran) => ran,
+        Err(msg) => {
+            return Ok(Json(refused_run(
+                duration_ms,
+                String::new(),
+                String::new(),
+                msg,
+            )));
+        }
+    };
 
-    let response = if cancelled {
+    let raw_stdout = String::from_utf8_lossy(&ran.stdout).into_owned();
+    let stdout = String::from_utf8_lossy(&ran.stdout_masked).into_owned();
+    let stderr = String::from_utf8_lossy(&ran.stderr).into_owned();
+    let response = if ran.cancelled {
+        let stopped = format!("code node '{node_id}' was stopped by an emergency stop");
+        refused_run(duration_ms, stdout, stderr, stopped)
+    } else if let Some(error) = ran.failure(effective_timeout_secs) {
         CodeNodeTestRunResponse {
-            ok: false,
-            exit_code: None,
-            timed_out: false,
-            duration_ms,
-            parsed_output: None,
-            brief: None,
-            stdout,
-            stderr,
-            error: Some(format!(
-                "code node '{node_id}' was stopped by an emergency stop"
-            )),
-        }
-    } else if timed_out {
-        CodeNodeTestRunResponse {
-            ok: false,
-            exit_code: None,
-            timed_out: true,
-            duration_ms,
-            parsed_output: None,
-            brief: None,
-            stdout,
-            stderr,
-            error: Some(format!(
-                "code node '{node_id}' timed out after {effective_timeout_secs}s"
-            )),
-        }
-    } else if let Some(err) = wait_err {
-        CodeNodeTestRunResponse {
-            ok: false,
-            exit_code: None,
-            timed_out: false,
-            duration_ms,
-            parsed_output: None,
-            brief: None,
-            stdout,
-            stderr,
-            error: Some(err.to_string()),
-        }
-    } else if exit_code != Some(0) {
-        CodeNodeTestRunResponse {
-            ok: false,
-            exit_code,
-            timed_out: false,
-            duration_ms,
-            parsed_output: None,
-            brief: None,
-            stdout,
-            stderr,
-            error: Some(format!(
-                "code node '{node_id}' exited with status {}",
-                exit_code.unwrap_or(-1)
-            )),
+            exit_code: ran.code,
+            timed_out: ran.timed_out,
+            ..refused_run(duration_ms, stdout, stderr, error)
         }
     } else {
         match parse_and_check_code_output(
-            &stdout,
+            &raw_stdout,
             resolved.output_kind,
             resolved.data_fields.as_deref(),
         ) {
@@ -559,15 +451,8 @@ async fn test_run_code_node(
                 error: None,
             },
             Err(err) => CodeNodeTestRunResponse {
-                ok: false,
                 exit_code: Some(0),
-                timed_out: false,
-                duration_ms,
-                parsed_output: None,
-                brief: None,
-                stdout,
-                stderr,
-                error: Some(err),
+                ..refused_run(duration_ms, stdout, stderr, err)
             },
         }
     };
@@ -587,41 +472,38 @@ fn resolve_test_run(
             "code node '{node_id}' not found in flow '{flow_id}'"
         ))
     };
-    let (language, script, output_kind, timeout_secs, env_names, data_fields, step_id) =
-        match stored {
-            Some(s) => {
-                let _ = req.writes_code.unwrap_or(s.writes_code);
-                (
-                    req.language.unwrap_or(s.language),
-                    req.script.unwrap_or(s.script),
-                    req.output_kind.unwrap_or(s.output_kind),
-                    req.timeout_secs.unwrap_or(s.timeout_secs),
-                    req.env_names.unwrap_or(s.env_names),
-                    req.data_fields.or(s.data_fields),
-                    s.step_id,
-                )
+    let resolved = match stored {
+        Some(s) => {
+            let _ = req.writes_code.unwrap_or(s.writes_code);
+            ResolvedTestRun {
+                workspace_root: req.workspace_root.or(flow_ws_root),
+                label: s.label,
+                language: req.language.unwrap_or(s.language),
+                script: req.script.unwrap_or(s.script),
+                output_kind: req.output_kind.unwrap_or(s.output_kind),
+                timeout_secs: req.timeout_secs.unwrap_or(s.timeout_secs),
+                env_names: req.env_names.unwrap_or(s.env_names),
+                inputs: req.inputs.unwrap_or_default(),
+                data_fields: req.data_fields.or(s.data_fields),
+                program: req.program.or(s.program),
+                step_id: s.step_id,
             }
-            None => (
-                req.language.ok_or_else(missing_node)?,
-                req.script.ok_or_else(missing_node)?,
-                req.output_kind.ok_or_else(missing_node)?,
-                req.timeout_secs.unwrap_or(DEFAULT_CODE_TIMEOUT_SECS),
-                req.env_names.unwrap_or_default(),
-                req.data_fields,
-                None,
-            ),
-        };
-    Ok(ResolvedTestRun {
-        workspace_root: req.workspace_root.or(flow_ws_root),
-        language,
-        script,
-        output_kind,
-        timeout_secs,
-        env_names,
-        inputs: req.inputs.unwrap_or_default(),
-        data_fields,
-        step_id,
-    })
+        }
+        None => ResolvedTestRun {
+            workspace_root: req.workspace_root.or(flow_ws_root),
+            label: node_id.to_string(),
+            language: req.language.ok_or_else(missing_node)?,
+            script: req.script.ok_or_else(missing_node)?,
+            output_kind: req.output_kind.ok_or_else(missing_node)?,
+            timeout_secs: req.timeout_secs.unwrap_or(DEFAULT_CODE_TIMEOUT_SECS),
+            env_names: req.env_names.unwrap_or_default(),
+            inputs: req.inputs.unwrap_or_default(),
+            data_fields: req.data_fields,
+            program: req.program,
+            step_id: None,
+        },
+    };
+    Ok(resolved)
 }
 
 async fn review_code_node(
@@ -749,16 +631,5 @@ mod tests {
             clamp_code_timeout_secs(u32::MAX).ok(),
             Some(MAX_CODE_TIMEOUT_SECS)
         );
-    }
-
-    #[tokio::test]
-    async fn abort_on_drop_aborts_background_task_on_cancellation() {
-        let task = tokio::spawn(std::future::pending::<()>());
-        let handle = task.abort_handle();
-        let guard = AbortOnDrop::new(task);
-        assert!(!handle.is_finished());
-        drop(guard);
-        tokio::task::yield_now().await;
-        assert!(handle.is_finished());
     }
 }

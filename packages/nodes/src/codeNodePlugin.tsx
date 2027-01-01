@@ -9,8 +9,9 @@ import type {
   NodePosition,
   PortSchema,
 } from '@prometheon/contracts';
-import { Badge, formatDataFieldsMark, getLocale, translate, useI18n,
-  joinClassNames,
+import {
+  Badge, codeLatencyText, codeProgramFile, codeRunnerLabel, effectiveCodeRunner, formatDataFieldsMark, getLocale, joinClassNames, translate,
+  useI18n, useLiveClock,
 } from '@prometheon/ui';
 import { getOutputKindBadgeStyle } from './agentHelpers';
 import { NodeCardShell, isNodeCardDisabled, useZoomDetailTier } from './NodeCardShell';
@@ -19,8 +20,35 @@ const CODE_ACCENT_CLASS: string = 'border-status-accent/40 bg-status-accent/12 t
 const DEFAULT_PYTHON_SCRIPT: string = 'import json, sys\npayload = json.load(sys.stdin)\nprint(json.dumps({"ok": True}))\n';
 const CODE_GLYPH_ICON: ReactElement = <span className="font-mono text-3xs font-bold leading-none">{'</>'}</span>;
 
+/** The card's time line: the run's clock and the usual time here, or when the node is stopped. */
+function CodeLatencyLine(props: {
+  readonly nodeId: NodeId;
+  readonly runtime: NodeCardProps['runtime'];
+  readonly timing: NodeCardProps['codeTiming'];
+  readonly timeoutSecs: number;
+}): ReactElement {
+  const { nodeId, runtime, timing, timeoutSecs } = props;
+  const { locale } = useI18n();
+  const running = runtime?.status === 'Running';
+  const nowMs = useLiveClock(running);
+  const text = codeLatencyText({
+    status: runtime?.status ?? null,
+    startedAtMs: runtime?.startedAtMs ?? null,
+    nowMs,
+    round: Math.max(1, runtime?.iteration ?? 1),
+    maxRounds: timing?.maxRounds ?? null,
+    lastMs: runtime?.lastMs ?? null,
+    timeoutSecs,
+  }, { sayRound: false, locale });
+  return (
+    <p data-testid={`code-node-latency-${nodeId}`} className="truncate text-2xs leading-4 tabular-nums text-muted-foreground">
+      {text}
+    </p>
+  );
+}
+
 function CodeNodeCard(props: NodeCardProps): ReactElement {
-  const { node, selected, runtime } = props;
+  const { node, selected, runtime, footerSlot, codeTiming } = props;
   const { t } = useI18n();
   const ports = codeNodePlugin.getPorts(node);
   const zoomTier = useZoomDetailTier();
@@ -43,9 +71,10 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
   const outputStyle = getOutputKindBadgeStyle(code.output_kind);
   const dataFieldsMark =
     code.output_kind === 'Data' ? formatDataFieldsMark(code.data_fields) : null;
-  const languageBadge = (
-    <Badge tone="info" testId={`code-node-language-badge-${node.id}`} className="px-1.5 py-0 font-mono text-2xs">
-      {code.language}
+  const programFile = codeProgramFile(code.program);
+  const runnerBadge = (
+    <Badge tone="info" testId={`code-node-runner-badge-${node.id}`} className="px-1.5 py-0 text-2xs">
+      {codeRunnerLabel(effectiveCodeRunner(code.program?.runner, code.language))}
     </Badge>
   );
   const outputPill = (
@@ -79,10 +108,21 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
       disabled={isNodeCardDisabled(node) || isUnreviewed} zoomTier={zoomTier}
       inputs={ports.inputs} outputs={ports.outputs} widthClass="w-[216px]" minHeightClass="min-h-[82px]"
       headerRight={outputHeaderGroup}
-      middleSlot={<div className="flex flex-wrap items-center gap-1">{languageBadge}{outputPill}</div>}
+      footerSlot={footerSlot}
+      middleSlot={<div className="flex flex-wrap items-center gap-1">{runnerBadge}{outputPill}</div>}
     >
-      <div className="flex flex-wrap items-center gap-1.5">
-        {languageBadge}
+      <div className="flex min-w-0 items-center gap-1.5">
+        <span
+          data-testid={`code-node-program-${node.id}`}
+          title={programFile ?? undefined}
+          className={joinClassNames('min-w-0 flex-1 truncate text-2xs leading-4', programFile !== null ? 'font-mono text-foreground' : 'text-muted-foreground')}
+        >
+          {programFile ?? t('nodes.code.writtenHere')}
+        </span>
+        {runnerBadge}
+      </div>
+      {isUnreviewed || code.writes_code === true ? (
+      <div className="mt-1 flex flex-wrap items-center gap-1.5">
         {isUnreviewed ? (
           <Badge tone="warning" testId={`code-node-unreviewed-badge-${node.id}`} className="px-1.5 py-0 text-2xs">
             {t('nodes.code.unreviewed')}
@@ -94,6 +134,8 @@ function CodeNodeCard(props: NodeCardProps): ReactElement {
           </Badge>
         ) : null}
       </div>
+      ) : null}
+      <CodeLatencyLine nodeId={node.id} runtime={runtime} timing={codeTiming} timeoutSecs={code.timeout_secs ?? 300} />
     </NodeCardShell>
   );
 }
@@ -105,7 +147,8 @@ export const codeNodePlugin: NodePlugin = {
   accentClass: CODE_ACCENT_CLASS,
   createDefaultNode(id: NodeId, position: NodePosition): FlowNode {
     const kind: NodeKind = {
-      Code: { language: 'Python', script: DEFAULT_PYTHON_SCRIPT, output_kind: 'Text', writes_code: false, timeout_secs: 300, env_names: [], reviewed: true },
+      // Python text started with `python3`, so a new node runs without `uv`.
+      Code: { language: 'Python', script: DEFAULT_PYTHON_SCRIPT, output_kind: 'Text', writes_code: false, timeout_secs: 300, env_names: [], reviewed: true, program: { runner: 'Python' } },
     };
     const ports = createDefaultPortsForKind(kind);
     return { id, label: 'Code', position, kind, inputs: ports.inputs, outputs: ports.outputs };

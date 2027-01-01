@@ -49,6 +49,9 @@ import { TestResultsPanel } from '@prometheon/inspectors';
 import { Annotation, Button, Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, FIELD_CLASS, FailureNotice, FailureReasonLine, Icon, SectionHeading, formatRelativeTime, isDialogOpen, isEditableElementFocused, part, turnProgressAnchor, useI18n } from '@prometheon/ui';
 import type { UseI18nResult } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
+import { TurnCodeBlock, codeTimeouts } from './SessionCodeNodeParts';
+import { useSessionCodeNodes } from './useSessionCodeNodes';
+import type { SessionCodeNodes } from './useSessionCodeNodes';
 import { ChildFlowsPanel } from './ChildFlowsPanel';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { TurnGateBanner } from './TurnGateBanner';
@@ -488,6 +491,8 @@ interface TurnViewBodyProps {
     turnId: TurnId,
     req: UpdateSessionTurnRequest,
   ) => Promise<void>;
+  /** The session's Code nodes (`useSessionCodeNodes`): this turn's get a block each. */
+  readonly codeNodes?: SessionCodeNodes | undefined;
 }
 
 function TurnViewBody(props: TurnViewBodyProps): ReactElement {
@@ -886,6 +891,18 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     </section>
   );
 
+  // A block per Code node of this turn: its time line, what it printed and the values it gave.
+  const turnCodeViews = (props.codeNodes?.views ?? []).filter((view) => view.turn_id === turn.id);
+  const codeTimeoutsByNode = codeTimeouts(session.launch_snapshot);
+  const codeSection = turnCodeViews.length > 0 ? (
+    <section data-testid="turn-code-section" className="space-y-2">
+      <SectionHeading title={t('turnCode.title')} count={turnCodeViews.length} />
+      {turnCodeViews.map((view) => (
+        <TurnCodeBlock key={view.node_id} view={view} timeoutSecs={codeTimeoutsByNode.get(view.node_id) ?? 300} declared={props.codeNodes?.declared.get(view.node_id) ?? []} />
+      ))}
+    </section>
+  ) : null;
+
   // Newest on top: a reader further down the activity keeps their place when a line comes.
   const activityRef = useKeepReadingPlace(`${String(turn.activity.length)}|${turn.activity.at(-1)?.id ?? ''}`);
 
@@ -1010,6 +1027,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         ) : null}
 
         {agentsFirst ? agentsSection : null}
+        {agentsFirst ? codeSection : null}
 
         {gatesReadFailed && gate === null && turn.status === 'WaitingForYou' ? (
           <p role="status" data-testid="turn-gates-read-failed" className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -1359,6 +1377,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
       ) : null}
 
       {agentsFirst ? null : agentsSection}
+      {agentsFirst ? null : codeSection}
 
       <ChildFlowsPanel session={session} turn={turn} />
 
@@ -1503,6 +1522,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
   const invocationCtx = useContext(SessionInvocationContext);
   const effectiveOnInspectInvocation = onInspectInvocationProp ?? invocationCtx?.onInspectInvocation;
   const sessionClient = useSessionStore((state) => state.client);
+  const codeNodes = useSessionCodeNodes(session);
   const allInvocations = useRunInvocations({
     sessionId: session.id,
     runId: session.linked_run_id ?? null,
@@ -1560,6 +1580,7 @@ export function TurnView(props: TurnViewProps): ReactElement {
         }}
         onEditTurn={setEditingTurn}
         onUpdateTurn={handleUpdateTurn}
+        codeNodes={codeNodes}
       />
       <PersonalizedTurnDialog
         isOpen={editingTurn !== null}

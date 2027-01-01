@@ -11,7 +11,7 @@ use axum::{
 };
 use flow_contracts::{
     BrowseDirectoryResponse, CheckDirectoryRequest, CheckDirectoryResponse, CreateDirectoryRequest,
-    FieldValidationError, FsDirectoryEntry, FsShortcut,
+    FieldValidationError, FsDirectoryEntry, FsFileEntry, FsShortcut,
 };
 use serde::Deserialize;
 
@@ -30,6 +30,8 @@ const MAX_DIRECTORY_ENTRIES: usize = 500;
 struct BrowseDirectoryQuery {
     path: Option<String>,
     include_hidden: Option<bool>,
+    /// Also list the folder's files (a file picker).
+    include_files: Option<bool>,
 }
 
 /// Builds the sub-router for host filesystem folder browsing (nested under `/api`).
@@ -103,6 +105,7 @@ async fn collect_shortcuts(home: Option<PathBuf>) -> Vec<FsShortcut> {
 async fn browse_directory_impl(
     target_path: &Path,
     include_hidden: bool,
+    include_files: bool,
     home: Option<PathBuf>,
 ) -> Result<BrowseDirectoryResponse, Spec002ApiError> {
     let inspected = inspect_folder_readonly_for_field(target_path, "path")
@@ -131,6 +134,7 @@ async fn browse_directory_impl(
     })?;
 
     let mut entries = Vec::new();
+    let mut files = Vec::new();
     while let Ok(Some(entry)) = read_dir.next_entry().await {
         let name = entry.file_name().to_string_lossy().into_owned();
         let is_hidden = name.starts_with('.');
@@ -142,6 +146,14 @@ async fn browse_directory_impl(
         let Ok(meta) = tokio::fs::metadata(&entry_path).await else {
             continue;
         };
+        if meta.is_file() && include_files {
+            files.push(FsFileEntry {
+                name,
+                path: entry_path,
+                is_hidden,
+            });
+            continue;
+        }
         if !meta.is_dir() {
             continue;
         }
@@ -165,6 +177,13 @@ async fn browse_directory_impl(
             .then_with(|| a.name.cmp(&b.name))
     });
     entries.truncate(MAX_DIRECTORY_ENTRIES);
+    files.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    files.truncate(MAX_DIRECTORY_ENTRIES);
 
     Ok(BrowseDirectoryResponse {
         current_path,
@@ -173,6 +192,7 @@ async fn browse_directory_impl(
         git_branch,
         shortcuts,
         entries,
+        files: include_files.then_some(files),
     })
 }
 
@@ -192,7 +212,8 @@ async fn browse_directory(
     };
 
     let hidden = query.include_hidden.unwrap_or(false);
-    let response = browse_directory_impl(&target_path, hidden, home).await?;
+    let with_files = query.include_files.unwrap_or(false);
+    let response = browse_directory_impl(&target_path, hidden, with_files, home).await?;
     Ok(Json(response))
 }
 
@@ -332,7 +353,7 @@ async fn create_directory(
         let _ = init_empty_git_repo(&target_dir, state.workspaces.identity_env()).await;
     }
 
-    let response = browse_directory_impl(&target_dir, false, home_directory(&state)).await?;
+    let response = browse_directory_impl(&target_dir, false, false, home_directory(&state)).await?;
     Ok((StatusCode::CREATED, Json(response)))
 }
 

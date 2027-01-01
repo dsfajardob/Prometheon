@@ -1,0 +1,393 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_pokemon_team",
+  "sort_index": 102,
+  "name": "Example: Pokémon team",
+  "description": "The example in examples/pokemon-team, and a small example of Code nodes. Give the Pokémon names as the brief (without one, seven are used). An agent reads them into a list; a Python program fetches one Pokémon per round from the PokeAPI until the team is complete or 7 rounds have run; a second program writes the team to pokemon-team.md; a writer presents each Pokémon with its types and possible abilities. Needs python3, the internet and Claude Code; nothing to install.",
+  "is_template": true,
+  "template_badge": "4-Step DAG · Code example",
+  "prerequisites": [
+    "python3",
+    "Internet",
+    "Claude Code"
+  ],
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1992,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_names",
+      "order_index": 1,
+      "title": "1 Read the names",
+      "description": "An agent reads the names you gave into a list",
+      "output_name": "names",
+      "output_kind": "Data"
+    },
+    {
+      "id": "turn_2_fetch",
+      "order_index": 2,
+      "title": "2 Fetch",
+      "description": "A program fetches one Pokémon from the PokeAPI per round",
+      "output_name": "pokemons",
+      "output_kind": "Data"
+    },
+    {
+      "id": "turn_3_write",
+      "order_index": 3,
+      "title": "3 Write the team file",
+      "description": "A program writes the team to pokemon-team.md",
+      "output_name": "team_file",
+      "output_kind": "Data"
+    },
+    {
+      "id": "turn_4_present",
+      "order_index": 4,
+      "title": "4 Present the team",
+      "description": "A writer presents each Pokémon: name, types and possible abilities",
+      "output_name": "team",
+      "output_kind": "Text"
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    },
+    {
+      "node_id": "input-names",
+      "label": "Pokémon names",
+      "media_kind": "Text",
+      "value": {
+        "Text": "pikachu, charizard, gengar, snorlax, lapras, dragonite, eevee"
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 248
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-names",
+      "label": "Name Reader",
+      "agent_id": "agt_starter_writer",
+      "output_kind": "Data",
+      "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 120,
+          "max_turns": 12,
+          "max_consults": 4
+        },
+        "main_prompt": "Read the Pokémon names you are given and answer with only one JSON object, with no code fence and nothing before or after it: {\"names\": [\"pikachu\", \"eevee\"]}. Write each name in lower case as the PokeAPI spells it, at most 7 names, none twice. Change no file.\n\n{{brief}}"
+      },
+      "turn_id": "turn_1_names",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 472,
+        "y": 182
+      }
+    },
+    {
+      "node_id": "agent-presenter",
+      "label": "Team Presenter",
+      "agent_id": "agt_starter_writer",
+      "output_kind": "Text",
+      "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 120,
+          "max_turns": 12,
+          "max_consults": 4
+        },
+        "main_prompt": "Present the Pokémon team you are handed in pokemon-team-summary.md: for each Pokémon its name, its types and its possible abilities, in a few plain lines. Use only what you are handed; invent nothing, and say so when the team is empty.\n\n{{brief}}"
+      },
+      "turn_id": "turn_4_present",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "pokemon-team-summary.md"
+      ],
+      "position": {
+        "x": 1696,
+        "y": 184
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "loop-fetch",
+      "label": "Fetch Rounds",
+      "turn_id": "turn_2_fetch",
+      "round_id": null,
+      "member_node_ids": [],
+      "policy": {
+        "max_iterations": 7,
+        "max_duration_ms": 120000,
+        "max_loop_tokens": null,
+        "max_run_tokens": null,
+        "break_on_quota_warning": false,
+        "until_data": [],
+        "exit_when": "output.fetched_pokemons >= output.wanted or output.times_asked >= 7"
+      },
+      "position": {
+        "x": 824,
+        "y": 120
+      }
+    }
+  ],
+  "code_nodes": [
+    {
+      "node_id": "code-fetch-one",
+      "label": "Fetch one",
+      "language": "Python",
+      "script": "# Fetch one Pokemon per round from the PokeAPI, with Python's standard library only.\n# Reads its inputs by name from stdin (\"in\"), prints one line per value.\nimport json\nimport os\nimport re\nimport sys\nimport urllib.error\nimport urllib.parse\nimport urllib.request\n\ngiven = json.load(sys.stdin).get(\"in\", {})\nnames = given.get(\"names\") or []\nif isinstance(names, str):\n    names = names.split(\",\")\nkept = []\nfor raw in names:\n    name = str(raw).strip().lower()\n    if not name or name in kept:\n        continue\n    if re.fullmatch(r\"[a-z0-9-]+\", name):\n        kept.append(name)\n    else:\n        print(f\"Leaving out {name!r}: a PokeAPI name has only letters, digits and dashes\")\nnames = kept[:7]\npokemons = list(given.get(\"pokemons\") or [])\nskipped = list(given.get(\"skipped\") or [])\ntimes_asked = int(given.get(\"times_asked\") or 0) + 1\n\n# The names already asked for: a Pokemon keeps the one it was asked by (25 comes back as pikachu).\nhave = {p.get(\"asked\") or p.get(\"name\") for p in pokemons} | set(skipped)\nleft = [n for n in names if n not in have]\nbase = (os.environ.get(\"POKEAPI_BASE_URL\") or \"https://pokeapi.co/api/v2\").rstrip(\"/\")\nif left:\n    name = left[0]\n    print(f\"Asking the PokeAPI for {name}\")\n    url = f\"{base}/pokemon/{urllib.parse.quote(name, safe='')}\"\n    # The PokeAPI refuses Python's own User-Agent.\n    headers = {\"User-Agent\": \"prometheon-example/1.0\", \"Accept\": \"application/json\"}\n    try:\n        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=10) as answer:\n            data = json.load(answer)\n        if data[\"name\"] in {p.get(\"name\") for p in pokemons}:\n            print(f\"{name} is {data['name']}, already in the team, skipping it\")\n            skipped.append(name)\n        else:\n            pokemons.append({\n                \"asked\": name,\n                \"name\": data[\"name\"],\n                \"types\": [t[\"type\"][\"name\"] for t in data[\"types\"]],\n                \"abilities\": [a[\"ability\"][\"name\"] for a in data[\"abilities\"]],\n            })\n    except urllib.error.HTTPError as err:\n        if err.code != 404:\n            print(f\"The PokeAPI answered {err.code} {err.reason} for {name}\", file=sys.stderr)\n            sys.exit(1)\n        print(f\"The PokeAPI knows no Pokemon called {name}, skipping it\")\n        skipped.append(name)\n    except (OSError, ValueError, KeyError, TypeError) as err:\n        print(f\"Could not read the PokeAPI's answer for {name}: {err}\", file=sys.stderr)\n        sys.exit(1)\n\nprint(json.dumps({\"names\": names}))\nprint(json.dumps({\"wanted\": len(names) - len(skipped)}))\nprint(json.dumps({\"pokemons\": pokemons}))\nprint(json.dumps({\"fetched_pokemons\": len(pokemons)}))\nprint(json.dumps({\"skipped\": skipped}))\nprint(json.dumps({\"times_asked\": times_asked}))\n",
+      "output_kind": "Data",
+      "writes_code": false,
+      "timeout_secs": 60,
+      "env_names": [
+        "POKEAPI_BASE_URL"
+      ],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "names",
+          "field_type": "list",
+          "required": true,
+          "description": "The names to fetch, lower case, at most 7."
+        },
+        {
+          "name": "wanted",
+          "field_type": "number",
+          "required": true,
+          "description": "How many Pokémon the team can still get: the names less the ones the PokeAPI does not know."
+        },
+        {
+          "name": "pokemons",
+          "field_type": "list",
+          "required": true,
+          "description": "The Pokémon fetched so far: name, types and abilities of each."
+        },
+        {
+          "name": "fetched_pokemons",
+          "field_type": "number",
+          "required": true,
+          "description": "How many Pokémon were fetched so far."
+        },
+        {
+          "name": "skipped",
+          "field_type": "list",
+          "required": false,
+          "description": "The names the PokeAPI did not know."
+        },
+        {
+          "name": "times_asked",
+          "field_type": "number",
+          "required": true,
+          "description": "How many rounds asked the PokeAPI."
+        }
+      ],
+      "program": {
+        "runner": "Python",
+        "inputs": [
+          {
+            "name": "names"
+          },
+          {
+            "name": "pokemons",
+            "value": []
+          },
+          {
+            "name": "skipped",
+            "value": []
+          },
+          {
+            "name": "times_asked",
+            "value": 0
+          }
+        ]
+      },
+      "turn_id": "turn_2_fetch",
+      "parent_loop_id": "loop-fetch",
+      "position": {
+        "x": 964,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "code-write-team",
+      "label": "Write team file",
+      "language": "Python",
+      "script": "# Write the team fetched by the loop to pokemon-team.md, in the project folder.\nimport json\nimport sys\n\ngiven = json.load(sys.stdin).get(\"in\", {})\npokemons = given.get(\"pokemons\") or []\nlines = [\"# Pokemon team\", \"\"]\nfor p in pokemons:\n    lines.append(f\"## {str(p.get('name', '?')).title()}\")\n    lines.append(f\"- Types: {', '.join(p.get('types') or [])}\")\n    lines.append(f\"- Possible abilities: {', '.join(p.get('abilities') or [])}\")\n    lines.append(\"\")\nif not pokemons:\n    lines.append(\"No Pokemon could be fetched.\")\nwith open(\"pokemon-team.md\", \"w\", encoding=\"utf-8\") as f:\n    f.write(\"\\n\".join(lines) + \"\\n\")\nprint(f\"Wrote {len(pokemons)} Pokemon to pokemon-team.md\")\nprint(json.dumps({\"file\": \"pokemon-team.md\"}))\nprint(json.dumps({\"count\": len(pokemons)}))\nprint(json.dumps({\"pokemons\": pokemons}))\n",
+      "output_kind": "Data",
+      "writes_code": true,
+      "timeout_secs": 30,
+      "env_names": [],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "file",
+          "field_type": "text",
+          "required": true,
+          "description": "The file the team was written to."
+        },
+        {
+          "name": "count",
+          "field_type": "number",
+          "required": true,
+          "description": "How many Pokémon are in the team."
+        },
+        {
+          "name": "pokemons",
+          "field_type": "list",
+          "required": true,
+          "description": "The team: name, types and abilities of each."
+        }
+      ],
+      "program": {
+        "runner": "Python",
+        "inputs": [
+          {
+            "name": "pokemons",
+            "value": []
+          }
+        ]
+      },
+      "turn_id": "turn_3_write",
+      "parent_loop_id": null,
+      "position": {
+        "x": 1344,
+        "y": 184
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-pk-start-names",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-names",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pk-input-names",
+      "from_node": "input-names",
+      "from_port": "out",
+      "to_node": "agent-names",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pk-ws-names",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-names",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pk-names-loop",
+      "from_node": "agent-names",
+      "from_port": "result",
+      "to_node": "loop-fetch",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pk-loop-fetch",
+      "from_node": "loop-fetch",
+      "from_port": "continue",
+      "to_node": "code-fetch-one",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pk-fetch-loopback",
+      "from_node": "code-fetch-one",
+      "from_port": "result",
+      "to_node": "loop-fetch",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pk-loop-write",
+      "from_node": "loop-fetch",
+      "from_port": "exit",
+      "to_node": "code-write-team",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pk-ws-write",
+      "from_node": "agent-names",
+      "from_port": "workspace",
+      "to_node": "code-write-team",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pk-write-presenter",
+      "from_node": "code-write-team",
+      "from_port": "result",
+      "to_node": "agent-presenter",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pk-ws-presenter",
+      "from_node": "code-write-team",
+      "from_port": "workspace",
+      "to_node": "agent-presenter",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}
