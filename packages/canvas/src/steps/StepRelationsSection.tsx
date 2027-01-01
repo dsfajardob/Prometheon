@@ -40,6 +40,8 @@ export interface StepRelationsSectionProps {
   readonly startedStepIds?: ReadonlySet<string> | undefined;
   /** The name of what the session was given, for a handoff from the start. */
   readonly entryLabel: string;
+  /** Why nothing here changes, said in the editor when `editor` is null. */
+  readonly readOnlyReason?: string | undefined;
   readonly testId: string;
 }
 
@@ -128,7 +130,7 @@ const nodeOption = (node: StepWorldNode, world: StepWorld, entryLabel: string): 
 
 /** The near-full-screen editor of a step's neighbourhood: what feeds it, who talks inside it, what it feeds. */
 function StepNeighbourhoodDialog(props: DialogProps): ReactElement {
-  const { world, relations, editor, startedStepIds, entryLabel, testId, onClose } = props;
+  const { world, relations, editor, startedStepIds, entryLabel, readOnlyReason, testId, onClose } = props;
   const { t } = useI18n();
   const [refusal, setRefusal] = useState<string | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
@@ -178,7 +180,8 @@ function StepNeighbourhoodDialog(props: DialogProps): ReactElement {
     rows.length === 0 ? <p className="text-2xs text-muted-foreground">{t('stepRelations.nothingYet')}</p> : (
       <ul className="space-y-1.5">
         {rows.map((row) => {
-          const name = `${side === 'in' ? row.from.label : row.to.label} · ${otherName(row, side, entryLabel)}`;
+          const far = side === 'in' ? row.from : row.to;
+          const name = far.isStart ? entryLabel : `${far.label} · ${otherName(row, side, entryLabel)}`;
           const inside = side === 'in' ? row.to.label : row.from.label;
           return (
             <li key={row.id} data-testid={`${testId}-link-${row.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5">
@@ -218,12 +221,18 @@ function StepNeighbourhoodDialog(props: DialogProps): ReactElement {
         <DialogHeader>
           <DialogTitle>{t('stepRelations.dialogTitle', { step: relations.step.title })}</DialogTitle>
           <DialogDescription>{t('stepRelations.dialogIntro')}</DialogDescription>
+          {editor === null && readOnlyReason !== undefined ? (
+            <p data-testid={`${dialogId}-locked`} className="flex items-center gap-1.5 text-2xs text-muted-foreground">
+              <Icon name="lock" className="size-3 shrink-0" aria-hidden="true" />
+              {readOnlyReason}
+            </p>
+          ) : null}
         </DialogHeader>
         <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto p-5 lg:grid-cols-3">
           <section className="space-y-3" data-testid={`${dialogId}-in`}>
             <h3 className="text-sm font-semibold tracking-tight text-foreground">{t('stepRelations.intoStep')}</h3>
             {linkList(relations.incoming, 'in')}
-            {editor !== null ? (
+            {editor !== null && relations.candidatesIn.length > 0 && members.length > 0 ? (
               <div className="space-y-2">
                 <NativeSelect id={`${dialogId}-in-from`} label={t('stepRelations.from')} value={inFrom} onChange={setInFrom} testId={`${dialogId}-in-from`}
                   options={[choose, ...relations.candidatesIn.map((n) => nodeOption(n, world, entryLabel))]} />
@@ -274,7 +283,7 @@ function StepNeighbourhoodDialog(props: DialogProps): ReactElement {
           <section className="space-y-3" data-testid={`${dialogId}-out`}>
             <h3 className="text-sm font-semibold tracking-tight text-foreground">{t('stepRelations.outOfStep')}</h3>
             {linkList(relations.outgoing, 'out')}
-            {editor !== null ? (
+            {editor !== null && relations.candidatesOut.length > 0 && members.length > 0 ? (
               <div className="space-y-2">
                 {members.length > 1 ? (
                   <NativeSelect id={`${dialogId}-out-from`} label={t('stepRelations.from')} value={outFrom} onChange={setOutFrom} testId={`${dialogId}-out-from`} options={memberOptions} />

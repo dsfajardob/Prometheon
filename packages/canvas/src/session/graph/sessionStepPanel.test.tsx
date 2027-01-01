@@ -80,6 +80,11 @@ describe('the step panel of a session\'s Graph (W7-STEP, 1440x900)', () => {
 
     fireEvent.click(within(strip).getByTestId('graph-inspector-step-chip'));
     expect(within(strip).getByTestId('graph-step-panel-locked').textContent).toBe('This step is running; only steps that have not started can change.');
+    // Its neighbourhood opens to read, and says why nothing there changes.
+    fireEvent.click(within(strip).getByTestId('graph-step-relations-expand'));
+    expect(screen.getByTestId('graph-step-relations-dialog-locked').textContent).toContain('This step is running');
+    expect(screen.queryByTestId('graph-step-relations-dialog-in-add')).toBeNull();
+    fireEvent.keyDown(screen.getByTestId('graph-step-relations-dialog'), { key: 'Escape' });
     // The step's name, status, round and time head the panel.
     fireEvent.click(screen.getByTestId('graph-node-trn_1'));
     expect(strip.textContent).toContain('Took 1 min 32 s');

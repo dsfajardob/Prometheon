@@ -247,6 +247,7 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
           editor={editor}
           startedStepIds={started}
           entryLabel={t('stepInspector.whatYouAsked')}
+          readOnlyReason={lock === null ? undefined : t(`stepPanel.locked.${lock}`)}
           testId="graph-step-relations"
         />
 
