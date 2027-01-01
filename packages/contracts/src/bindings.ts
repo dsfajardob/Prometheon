@@ -11515,6 +11515,13 @@ export type Session = {
 	 */
 	yolo?: YoloConfig | null,
 	/**
+	 *  How many cards the session's per-card steps run at once, as the person chose it on the
+	 *  Plan (1 to [`crate::settings::MAX_CHOSEN_PARALLEL_CARDS`]): it wins over the step's own
+	 *  number and the launch default, from the next card picked on. Missing: not chosen. Kept in
+	 *  the workspace store.
+	 */
+	max_parallel_cards?: number | null,
+	/**
 	 *  When the first Done card of this top-level session reached a target branch. Set once
 	 *  and never changed; kept in the workspace store.
 	 */
@@ -14988,6 +14995,11 @@ export type UpdateSessionRequest = {
 	active_turn_id?: TurnId | null,
 	/**  What a restart does to this session, over the app's `after_restart` setting. */
 	after_restart?: AfterRestartPolicy | null,
+	/**
+	 *  How many cards run at once from the next card picked on (`Session::max_parallel_cards`);
+	 *  above [`crate::settings::MAX_CHOSEN_PARALLEL_CARDS`] it is refused.
+	 */
+	max_parallel_cards?: number | null,
 };
 
 export type UpdateSessionTurnRequest = {

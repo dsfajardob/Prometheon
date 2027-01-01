@@ -625,7 +625,7 @@ impl Driver {
                     step,
                     &self.overrides,
                     entry,
-                    self.state.default_max_parallel_cards,
+                    Some(self.state.cards_at_once.for_step(step.max_parallel_cards)),
                 )
                 .map(|slice| (slice, branch))
                 .map_err(|err| format!("The step could not be prepared: {err:?}"))

@@ -15,6 +15,7 @@ use flow_contracts::{
 };
 use flow_engine::session_engine::{
     card_loop::{card_loop, loop_outcome},
+    decide::CardsAtOnce,
     delivery::{fix_cards_to_select, restore_reopen, select_fix_card},
     restore::{checkpoint_unit, logged_rounds},
     rounds::round_plan,
@@ -119,7 +120,7 @@ fn build_initial_state(
     let mut state = SessionState::new(planned, max_rounds);
     state.repeat = repeat.map(round_plan);
     state.set_integration_from_graph(graph);
-    state.default_max_parallel_cards = snap.default_max_parallel_cards;
+    state.cards_at_once = CardsAtOnce::of(session);
     // The output of a step that no turn runs (skipped, or its turn removed) counts as
     // delivered (absent but satisfied): it never blocks a later step that requires it.
     let delivered: Vec<_> = steps

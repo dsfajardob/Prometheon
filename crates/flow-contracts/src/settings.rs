@@ -113,6 +113,8 @@ pub struct AppSettings {
 
 /// How many cards a per-card turn runs at once when neither its step nor the settings say.
 pub const DEFAULT_MAX_PARALLEL_CARDS: u32 = 2;
+/// The most cards a person may choose to run at once for one session (`Session::max_parallel_cards`).
+pub const MAX_CHOSEN_PARALLEL_CARDS: u32 = 8;
 /// Silent minutes before a stall warning when the settings do not say.
 pub const DEFAULT_STALL_WARN_MINUTES: NonZeroU32 = match NonZeroU32::new(5) {
     Some(n) => n,

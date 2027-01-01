@@ -3991,6 +3991,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         step_mode: None,
         trigger_attribution: None,
         after_restart: None,
+        max_parallel_cards: None,
         yolo: None,
         launch_yolo: None,
         id: sid.clone(),

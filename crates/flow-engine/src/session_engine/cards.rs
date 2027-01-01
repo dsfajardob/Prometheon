@@ -231,6 +231,16 @@ pub fn check_edit(card: &SessionCard, run: Option<&SessionState>) -> Result<(), 
     }
 }
 
+/// Whether a person may change what `card` asks of its agents (its brief and its acceptance
+/// criteria) alone: at any time until it is Done. A card the run works on takes the change at
+/// its next try, as every try reads the card when it starts.
+pub fn check_ask_edit(card: &SessionCard) -> Result<(), CardLocked> {
+    if card.column == BoardColumn::Done {
+        return Err(CardLocked::NotInBacklog(BoardColumn::Done));
+    }
+    Ok(())
+}
+
 /// Whether a person may delete `card` from the board `cards`: they may edit it and no other
 /// card waits for its code (unless another card keeps that code).
 pub fn check_delete(
@@ -486,6 +496,9 @@ mod tests {
             let card = stored(code, column, &[])?;
             assert_eq!(check_edit(&card, state), want, "edit {code}");
             assert_eq!(check_delete(&card, &board, state), want, "delete {code}");
+            // What a card asks changes while it is held, until it is Done.
+            let asks = if column == "Done" { want } else { Ok(()) };
+            assert_eq!(check_ask_edit(&card), asks, "ask {code}");
         }
         let waited_for = Err(CardLocked::DependedOn(vec!["needs".to_owned()]));
         assert_eq!(check_delete(&board[0], &board, Some(&run)), waited_for);

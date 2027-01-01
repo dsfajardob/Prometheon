@@ -19,9 +19,11 @@ use flow_contracts::{
     now_utc_ms,
 };
 use flow_contracts::{
-    DEFAULT_KEPT_ROUNDS, SessionRoundsResponse, SessionStop, StopCause, StopRoundsRequest, StopWhen,
+    DEFAULT_KEPT_ROUNDS, SessionRoundsResponse, SessionStop, StopCause, StopRoundsRequest,
+    StopWhen, settings::MAX_CHOSEN_PARALLEL_CARDS,
 };
 use flow_engine::session_engine::{
+    decide::CardsAtOnce,
     gates::EngineGate,
     lifecycle::{Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition},
     progress::{
@@ -249,6 +251,10 @@ pub(super) async fn update_session(
     if yolo_changed {
         wake_driver(&state, &store, &session_id).await;
     }
+    // A pass waiting on its runs picks cards again now, under the number just chosen.
+    if req.max_parallel_cards.is_some() {
+        state.session_drivers.nudge(&session_id);
+    }
     // A session that was stopped, cancelled or failed never delivers on its own: Deliver now
     // still does. One without a flow has no driver to ask.
     let ended_otherwise = matches!(
@@ -302,6 +308,16 @@ async fn update_session_once(
         } else {
             trimmed.clone_into(&mut session.title);
         }
+    }
+
+    if let Some(cap) = req.max_parallel_cards
+        && cap.get() > MAX_CHOSEN_PARALLEL_CARDS
+    {
+        errors.push(FieldValidationError {
+            field: "max_parallel_cards".to_owned(),
+            code: "too_many".to_owned(),
+            message: format!("At most {MAX_CHOSEN_PARALLEL_CARDS} cards can run at once"),
+        });
     }
 
     if let Some(ref turn_id) = req.active_turn_id
@@ -392,6 +408,9 @@ async fn update_session_once(
     }
     if let Some(after_restart) = req.after_restart {
         session.after_restart = Some(after_restart);
+    }
+    if let Some(cap) = req.max_parallel_cards {
+        session.max_parallel_cards = Some(cap);
     }
 
     session.updated_at_utc_ms = now_utc_ms();
@@ -1234,8 +1253,12 @@ pub(super) async fn get_session_plan(
     };
     let snap = session.launch_snapshot.as_ref();
     let steps = snap.map_or_default(|s| s.flow.turns.as_slice());
-    let default = snap.and_then(|s| s.default_max_parallel_cards);
-    let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
+    let plan = compute_waves(
+        session.id.clone(),
+        &session.cards,
+        steps,
+        CardsAtOnce::of(&session),
+    );
     Ok(Json(plan))
 }
 

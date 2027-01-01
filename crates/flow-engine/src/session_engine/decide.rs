@@ -12,7 +12,7 @@
 use std::num::NonZeroU32;
 
 use flow_contracts::{
-    AfterCadence, BoardColumn, CardId, CardKind, GateKind, SessionStatus, StepId, TurnId,
+    AfterCadence, BoardColumn, CardId, CardKind, GateKind, Session, SessionStatus, StepId, TurnId,
     session_runtime::GateId,
 };
 
@@ -33,6 +33,36 @@ pub fn cards_at_once(step: Option<NonZeroU32>, session: Option<NonZeroU32>) -> N
     step.or(session)
         .or(NonZeroU32::new(DEFAULT_MAX_PARALLEL_CARDS))
         .unwrap_or(NonZeroU32::MIN)
+}
+
+/// What a session says about how many cards its per-card steps run at once; each step may say
+/// its own. The one rule the scheduler, the plan and the estimates follow ([`Self::for_step`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CardsAtOnce {
+    /// The number the person chose for the session on its Plan (`Session::max_parallel_cards`).
+    pub chosen: Option<NonZeroU32>,
+    /// The launch default (`SessionLaunchSnapshot::default_max_parallel_cards`).
+    pub launch_default: Option<NonZeroU32>,
+}
+
+impl CardsAtOnce {
+    /// What `session` says: its chosen number and its launch default.
+    #[must_use]
+    pub fn of(session: &Session) -> Self {
+        Self {
+            chosen: session.max_parallel_cards,
+            launch_default: (session.launch_snapshot.as_ref())
+                .and_then(|s| s.default_max_parallel_cards),
+        }
+    }
+
+    /// How many cards a per-card step whose own number is `step` runs at once: the person's
+    /// choice, else [`cards_at_once`] of the step's own and the launch default.
+    #[must_use]
+    pub fn for_step(self, step: Option<NonZeroU32>) -> NonZeroU32 {
+        self.chosen
+            .unwrap_or_else(|| cards_at_once(step, self.launch_default))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -466,11 +496,10 @@ fn dispatch(
     out: &mut Vec<EngineCommand>,
 ) {
     let cap = if turn.per_card() {
-        cards_at_once(
-            turn.step.max_parallel_cards,
-            state.default_max_parallel_cards,
-        )
-        .get()
+        state
+            .cards_at_once
+            .for_step(turn.step.max_parallel_cards)
+            .get()
     } else {
         1
     };
@@ -844,14 +873,18 @@ pub(super) mod tests {
             card("C3", &[]),
             card("C4", &[]),
         ];
-        // The step's own cap, else the session's launch default, else the app's 2.
-        for (cap, session, first_wave) in [
-            (json!(null), None, vec!["C1", "C3"]),
-            (json!(3), None, vec!["C1", "C3", "C4"]),
-            (json!(null), NonZeroU32::new(3), vec!["C1", "C3", "C4"]),
-            (json!(null), NonZeroU32::new(1), vec!["C1"]),
-            (json!(1), NonZeroU32::new(3), vec!["C1"]),
-            (json!(3), NonZeroU32::new(1), vec!["C1", "C3", "C4"]),
+        // The person's choice, else the step's own cap, else the session's launch default, else
+        // the app's 2.
+        let (one, three) = (NonZeroU32::new(1), NonZeroU32::new(3));
+        for (cap, session, chosen, first_wave) in [
+            (json!(null), None, None, vec!["C1", "C3"]),
+            (json!(3), None, None, vec!["C1", "C3", "C4"]),
+            (json!(null), three, None, vec!["C1", "C3", "C4"]),
+            (json!(null), one, None, vec!["C1"]),
+            (json!(1), three, None, vec!["C1"]),
+            (json!(3), one, None, vec!["C1", "C3", "C4"]),
+            (json!(1), one, three, vec!["C1", "C3", "C4"]),
+            (json!(3), three, one, vec!["C1"]),
         ] {
             let impl_turn = turn(
                 "impl",
@@ -859,13 +892,19 @@ pub(super) mod tests {
                 json!({ "step_mode": "per_card_loop", "max_parallel_cards": cap }),
             )?;
             let mut s = sess(vec![impl_turn], &cards)?;
-            s.default_max_parallel_cards = session;
+            s.cards_at_once = CardsAtOnce {
+                chosen,
+                launch_default: session,
+            };
             let wave: Vec<_> = started(&decide(&s))
                 .into_iter()
                 .filter_map(|(_, c, _)| c)
                 .collect();
             let want: Vec<String> = first_wave.iter().map(|c| format!("crd_{c}")).collect();
-            assert_eq!(wave, want, "cap {cap}, session {session:?}");
+            assert_eq!(
+                wave, want,
+                "cap {cap}, session {session:?}, chosen {chosen:?}"
+            );
         }
         // Overlap: a card passing implementation goes to review while others still implement.
         let plan = vec![

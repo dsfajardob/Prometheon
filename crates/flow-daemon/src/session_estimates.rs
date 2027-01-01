@@ -20,6 +20,7 @@ use flow_contracts::{
     session_runtime::{CardActual, CardEstimate, SessionEstimate, UsdMissing},
 };
 use flow_engine::session_engine::{
+    decide::CardsAtOnce,
     estimates::{
         CardContext, DoneCardSample, Span, estimate_card, estimate_session,
         merge_overlapping_intervals,
@@ -477,8 +478,12 @@ pub fn session_estimate(
     }
     let snap = session.launch_snapshot.as_ref();
     let steps = snap.map_or_default(|s| s.flow.turns.as_slice());
-    let default = snap.and_then(|s| s.default_max_parallel_cards);
-    let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
+    let plan = compute_waves(
+        session.id.clone(),
+        &session.cards,
+        steps,
+        CardsAtOnce::of(session),
+    );
     let id_of = |code: &String| (session.cards.iter().find(|c| &c.code == code)).map(|c| &c.id);
     let mut waves: Vec<Vec<CardId>> = (plan.waves.iter())
         .map(|w| w.card_codes.iter().filter_map(id_of).cloned().collect())

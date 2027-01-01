@@ -1622,3 +1622,120 @@ async fn a_card_the_check_rejects_after_a_send_back_ends_the_round() -> TestResu
     d.shutdown().await;
     Ok(())
 }
+
+/// The runs of the step `build` in log order: each start (`true`) and end, by run.
+fn build_runs(events: &[SessionEvent], build: &flow_contracts::TurnId) -> Vec<(bool, RunId)> {
+    let mut runs = Vec::new();
+    for e in events {
+        if let SessionEvent::StepRunStarted { turn_id, run_id } = e
+            && turn_id == build
+        {
+            runs.push((true, run_id.clone()));
+        } else if let SessionEvent::StepRunFinished {
+            turn_id, run_id, ..
+        } = e
+            && turn_id == build
+        {
+            runs.push((false, run_id.clone()));
+        }
+    }
+    runs
+}
+
+/// The number of cards at once the person chooses on the Plan is kept with the session, wins
+/// over the step's own, and a running session picks cards under it at once; what a card asks
+/// (its brief and acceptance criteria) still changes while it runs, the rest of it does not,
+/// and a Done card does not change at all.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_chosen_number_of_cards_at_once_holds_from_the_next_pick() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    // Every run takes two seconds, so runs that overlap are seen in the log.
+    let cli = bin.path().join("hermes-slow");
+    std::fs::write(&cli, "#!/bin/sh\nsleep 2\necho done\n")?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let one = json!({"step_mode": "per_card_loop", "max_parallel_cards": 1});
+    let steps = [("plan", "agt_ok", json!({})), ("build", "agt_ok", one)];
+    let flows = vec![flow("flw_cap", &steps)?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let s = launch(&d, &project, "flw_cap").await?;
+    let uri = format!("/api/sessions/{}", s.id);
+    for code in ["C-1", "C-2", "C-3"] {
+        let card = json!({"code": code, "title": code, "brief": "", "column": "Backlog", "group_name": null, "tags": [], "depends_on_codes": [], "assigned_agent_name": null});
+        let (st, body) = send(&d, Method::POST, &format!("{uri}/cards"), card).await?;
+        assert!(st.is_success(), "{body}");
+    }
+    let (st, body) = send(&d, Method::PATCH, &uri, json!({"max_parallel_cards": 9})).await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let build = s
+        .turns
+        .get(1)
+        .map(|t| t.id.clone())
+        .ok_or("no build turn")?;
+    // The first card runs alone, as its step says.
+    let mut first = None;
+    for _ in 0..400 {
+        let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+        first = build_runs(&events, &build).into_iter().next();
+        if first.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let (_, first_run) = first.ok_or("the build step never started")?;
+    let (st, body) = send(&d, Method::PATCH, &uri, json!({"max_parallel_cards": 3})).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body["max_parallel_cards"], json!(3));
+    let (st, plan) = send(&d, Method::GET, &format!("{uri}/plan"), Value::Null).await?;
+    assert_eq!(st, StatusCode::OK, "{plan}");
+    assert_eq!(
+        plan["max_parallel_cards"],
+        json!(3),
+        "the plan says the chosen number"
+    );
+
+    // The card at work takes new acceptance criteria for its next try, and no new title.
+    let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;
+    let now: Session = serde_json::from_value(body)?;
+    let working = (now.cards.iter())
+        .find(|c| c.column == BoardColumn::InProgress)
+        .ok_or("no card in progress")?;
+    let card_uri = format!("{uri}/cards/{}", working.id);
+    let ask = json!({"acceptance_criteria": "It works\nIt is fast"});
+    let (st, body) = send(&d, Method::PATCH, &card_uri, ask).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (st, body) = send(&d, Method::PATCH, &card_uri, json!({"title": "Else"})).await?;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+
+    let done = wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Done]).await?;
+    assert!(done.cards.iter().all(|c| c.column == BoardColumn::Done));
+    assert_eq!(
+        done.max_parallel_cards,
+        NonZeroU32::new(3),
+        "kept with the session"
+    );
+    let edited = (done.cards.iter()).find(|c| c.id == working.id);
+    assert_eq!(
+        edited.and_then(|c| c.acceptance_criteria.as_deref()),
+        Some("It works\nIt is fast")
+    );
+    // The other two cards started while the first one still ran.
+    let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let runs = build_runs(&events, &build);
+    let first_end = runs
+        .iter()
+        .position(|(start, run)| !start && run == &first_run);
+    let started_before = runs
+        .iter()
+        .take(first_end.ok_or("the first card's run never ended")?)
+        .filter(|(start, _)| *start)
+        .count();
+    assert_eq!(started_before, 3, "{runs:?}");
+    // A Done card is kept as it was.
+    let ask = json!({"acceptance_criteria": "Else"});
+    let (st, body) = send(&d, Method::PATCH, &card_uri, ask).await?;
+    assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    d.shutdown().await;
+    Ok(())
+}

@@ -925,6 +925,7 @@ mod tests {
             step_mode: None,
             trigger_attribution: None,
             after_restart: None,
+            max_parallel_cards: None,
             yolo: None,
             launch_yolo: None,
             id: SessionId::new(id),

@@ -24,7 +24,7 @@ use flow_contracts::{
 use flow_engine::{
     session_engine::{
         card_loop::loop_limit,
-        cards::{CardLocked, Mover, check_delete, check_edit, check_move},
+        cards::{CardLocked, Mover, check_ask_edit, check_delete, check_edit, check_move},
         lifecycle::is_ended,
         progress::running_card_runs,
         routing::{
@@ -493,7 +493,8 @@ pub(crate) const fn locked_code(locked: &CardLocked) -> &'static str {
 
 /// One try of a card edit ([`change_card`]): an edit that changes the card is refused (409)
 /// while the run holds it ([`check_edit`] over `run`, the engine's state of a session whose run
-/// goes on); its dependency and folder checks and the owner route are worked out on `session`
+/// goes on), one of its brief and acceptance criteria alone only once it is Done
+/// ([`check_ask_edit`]); its dependency and folder checks and the owner route are worked out on `session`
 /// as read, and so is the card's new list of dependencies when `dependency` changes one of
 /// them; `Ok(None)` when its write met another write.
 pub(crate) async fn update_session_card_once(
@@ -681,9 +682,25 @@ pub(crate) async fn update_session_card_once(
     if deps_changed && dependency.is_none() {
         check_card_dependencies(&session.cards, &added)?;
     }
+    // What the card asks (its brief and acceptance criteria) may change until it is Done; the
+    // rest only while the run does not hold it.
+    let asks_only = session.cards.get(card_idx).is_some_and(|c| {
+        SessionCard {
+            brief: card_snapshot.brief.clone(),
+            acceptance_criteria: card_snapshot.acceptance_criteria.clone(),
+            updated_at_utc_ms: card_snapshot.updated_at_utc_ms,
+            pending_chat_return: card_snapshot.pending_chat_return.clone(),
+            ..c.clone()
+        } == card_snapshot
+    });
     if edited {
         let refused = |l: CardLocked| card_refused(locked_code(&l), l.to_string());
-        check_edit(&card_snapshot, run).map_err(refused)?;
+        let checked = if asks_only {
+            check_ask_edit(&card_snapshot)
+        } else {
+            check_edit(&card_snapshot, run)
+        };
+        checked.map_err(refused)?;
     }
 
     recompute_status_preserving_explicit_pause(&mut session, false);

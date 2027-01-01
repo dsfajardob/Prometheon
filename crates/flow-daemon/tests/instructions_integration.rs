@@ -605,6 +605,7 @@ async fn create_session_with_status(
             commit_author_mode: None,
             active_turn_id: None,
             after_restart: None,
+            max_parallel_cards: None,
         })?),
     )
     .await?;
