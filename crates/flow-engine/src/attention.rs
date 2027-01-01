@@ -1887,6 +1887,7 @@ mod tests {
             id: "act_1".to_owned(),
             text: WENT_ON_UNCHECKED.to_owned(),
             timestamp_utc_ms: 21,
+            level: None,
         });
 
         let snap = w.derive();

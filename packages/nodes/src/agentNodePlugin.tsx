@@ -140,11 +140,15 @@ function compactOverridePatch(next: AgentOverride): AgentOverride | null {
   return Object.values(next).some((entry) => entry !== undefined && entry !== null) ? next : null;
 }
 
-/** The node's CLI, model and effort as one line (`Claude Code · opus · high`); null without a CLI. */
+/**
+ * The node's CLI, model and effort as one line (`Claude Code · opus · high`); null without a CLI.
+ * An agent that runs its CLI's own default model says `defaultModel` in the model's place.
+ */
 function cliModelLine(
   node: FlowNode,
   rosterAgents: readonly AgentProfile[],
   harnesses: readonly HarnessOverview[],
+  defaultModel: string,
 ): { readonly text: string; readonly override: string | null } | null {
   const harnessId = flowNodeHarnessId(node, rosterAgents);
   if (harnessId === null || harnessId.length === 0) return null;
@@ -152,9 +156,10 @@ function cliModelLine(
   const runtime = rosterAgents.find((agent) => agent.id === agentId)?.runtime;
   const own = runtime?.runtime_kind === 'cli_harness' ? runtime : null;
   const set = getFlowNodeModelOverride(node);
+  const ownModel = own?.model?.trim() ?? '';
   const parts = [
     getDefaultProviderDisplayName(harnessId, harnesses),
-    set.model ?? own?.model ?? null,
+    set.model ?? (ownModel.length > 0 ? ownModel : defaultModel),
     set.effort ?? own?.effort ?? null,
   ].filter((entry): entry is string => entry !== null && entry.trim().length > 0);
   return { text: parts.join(' · '), override: set.summary };
@@ -573,7 +578,7 @@ function AgentNodeCard(props: NodeCardProps): ReactElement {
   // The words around the output in this language ("Out: " and ""), so its name alone can give way.
   const outWords = t('nodes.agent.out', { spec: '\u0000' }).split('\u0000');
   const outAround: readonly [string, string] = [outWords[0] ?? '', outWords.slice(1).join('')];
-  const cliLine = cliModelLine(node, rosterAgents ?? [], harnesses);
+  const cliLine = cliModelLine(node, rosterAgents ?? [], harnesses, t('summary.defaultModel'));
 
   if (gateRole !== null) {
     return (

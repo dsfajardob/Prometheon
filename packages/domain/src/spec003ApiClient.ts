@@ -1,4 +1,5 @@
 import type {
+  ActivityLevel,
   ChosenBranch,
   CompareSessionSide,
   CompareTurnSide,
@@ -153,6 +154,7 @@ import type {
   SpecCheckAttempt,
   SpecDiffLine,
   StartPreviewRequest,
+  StepId,
   SyncTurnCardsRequest,
   TestCaseEntry,
   TestCaseState,
@@ -184,6 +186,7 @@ import type {
   TurnStatus,
   UpdateSessionCardRequest,
   UpdateSessionRequest,
+  UpdateSessionStepRequest,
   UpdateSessionTurnRequest,
   UpdateSessionYoloRequest,
   ViewedFile,
@@ -198,7 +201,7 @@ import { parseAgentOverride, parseFlowRepeat, parseQuotaStatus, parseYoloConfig 
 import { parseSessionTemplateDocument } from './definitionParsers';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
-import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
+import { parseErrorClass, parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
 import { parseReportedTokens } from './usageApiClient';
 import { parseHandoverRecord } from './handoversApiClient';
 import { failureField, parseCardFailures } from './failureWire';
@@ -378,7 +381,12 @@ export interface Spec003ApiClient {
   createSession(req: CreateSessionRequest): Promise<Session>;
   /** Checks a flow launch without starting it; the answer carries the prior session's choices. */
   preflightSession?: (req: CreateSessionRequest) => Promise<SessionPreflightResponse>;
-  getSession(sessionId: SessionId): Promise<Session>;
+  /**
+   * Reads one session. `projectId`, when the caller knows the session's project, makes the daemon
+   * look in that folder only: 404 when the session is not there, 409 workspace_unavailable only
+   * when that folder cannot be opened. Without it any folder that cannot be opened answers 409.
+   */
+  getSession(sessionId: SessionId, projectId?: string | null): Promise<Session>;
   updateSession(
     sessionId: SessionId,
     req: UpdateSessionRequest,
@@ -395,6 +403,12 @@ export interface Spec003ApiClient {
     sessionId: SessionId,
     turnId: TurnId,
     req: UpdateSessionTurnRequest,
+  ): Promise<Session>;
+  /** Changes a step of the session that has not started; 409 when it has, 422 when invalid. */
+  updateSessionStep(
+    sessionId: SessionId,
+    stepId: StepId,
+    req: UpdateSessionStepRequest,
   ): Promise<Session>;
   deleteSessionTurn(sessionId: SessionId, turnId: TurnId): Promise<Session>;
   createSessionCard(
@@ -1298,6 +1312,8 @@ function parseTurnActivityItem(
   field: string,
 ): TurnActivityItem {
   const rec = expectRecord(value, field);
+  // A level this client does not know (a newer daemon) reads as none: the words decide.
+  const level = ACTIVITY_LEVELS.find((l) => l === rec['level']);
   return {
     id: expectString(rec['id'], `${field}.id`),
     text: expectString(rec['text'], `${field}.text`),
@@ -1305,8 +1321,11 @@ function parseTurnActivityItem(
       rec['timestamp_utc_ms'],
       `${field}.timestamp_utc_ms`,
     ),
+    ...(level === undefined ? {} : { level }),
   };
 }
+
+const ACTIVITY_LEVELS: readonly ActivityLevel[] = ['info', 'warning', 'held_up', 'error'];
 
 function parseSessionTurn(value: unknown, field: string): SessionTurn {
   const rec = expectRecord(value, field);
@@ -1456,6 +1475,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['auto_approved'] !== undefined ? { auto_approved: parseNullableBoolean(rec['auto_approved'], `${field}.auto_approved`) } : {}),
     ...(rec['qa_passed'] !== undefined ? { qa_passed: parseNullableBoolean(rec['qa_passed'], `${field}.qa_passed`) } : {}),
     ...(rec['qa_not_passed_flag'] !== undefined ? { qa_not_passed_flag: parseNullableBoolean(rec['qa_not_passed_flag'], `${field}.qa_not_passed_flag`) } : {}),
+    // What the card asks changed after its last run read it (filled on the read).
+    ...(rec['asks_changed'] !== undefined ? { asks_changed: parseNullableBoolean(rec['asks_changed'], `${field}.asks_changed`) } : {}),
     total_tokens: expectNumber(rec['total_tokens'], `${field}.total_tokens`),
     updated_at_utc_ms: expectNumber(
       rec['updated_at_utc_ms'],
@@ -2034,6 +2055,8 @@ export function parseSession(
     ...(typeof rec['step_mode'] === 'boolean' ? { step_mode: rec['step_mode'] } : {}),
     ...(rec['round_team'] !== undefined ? { round_team: rec['round_team'] === null ? null : parseRoundTeam(rec['round_team'], `${field}.round_team`) } : {}),
     ...(typeof rec['spec_unchecked'] === 'boolean' ? { spec_unchecked: rec['spec_unchecked'] } : {}),
+    // The number of cards at once the person chose on the Plan; missing or null: not chosen.
+    ...(rec['max_parallel_cards'] != null ? { max_parallel_cards: parseCardsAtOnce(rec['max_parallel_cards'], `${field}.max_parallel_cards`) } : {}),
     // Kept, or Show archived lists nothing and an archived session's menu still offers Archive.
     ...(rec['archived_at_utc_ms'] !== undefined ? { archived_at_utc_ms: expectNullableNumber(rec['archived_at_utc_ms'], `${field}.archived_at_utc_ms`) } : {}),
     ...(rec['deleted_at_utc_ms'] !== undefined ? { deleted_at_utc_ms: expectNullableNumber(rec['deleted_at_utc_ms'], `${field}.deleted_at_utc_ms`) } : {}),
@@ -2063,6 +2086,13 @@ export function parseSession(
       `${field}.updated_at_utc_ms`,
     ),
   };
+}
+
+/** A number of cards at once: a whole number of at least 1. */
+function parseCardsAtOnce(value: unknown, field: string): number {
+  const n = expectNumber(value, field);
+  if (!Number.isInteger(n) || n < 1) throw new Error(`${field} must be a whole number of at least 1`);
+  return n;
 }
 
 export function parseBreakpointTarget(value: unknown, field: string): BreakpointTarget {
@@ -2452,12 +2482,14 @@ function parseTurnLineEntry(value: unknown, field: string): TurnLineEntry {
   };
 }
 
-const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error', 'Retest'];
+const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error', 'Merge', 'Limit', 'Retest'];
 
-function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntry {
+/** `null`: an entry of a kind this client does not know (a newer daemon); the others still show. */
+function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntry | null {
   const rec = expectRecord(value, field);
   const kind = CARD_TIMELINE_KINDS.find((k) => k === rec['kind']);
-  if (kind === undefined) throw new Error(`${field}.kind must be a card timeline kind`);
+  if (kind === undefined) return null;
+  const errorClass = parseErrorClass(rec['error_class']);
   const agentName = expectNullableString(rec['agent_name'] ?? null, `${field}.agent_name`);
   const invocationId = expectNullableString(rec['invocation_id'] ?? null, `${field}.invocation_id`);
   const artifactId = expectNullableString(rec['artifact_id'] ?? null, `${field}.artifact_id`);
@@ -2465,6 +2497,7 @@ function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntr
   const tokens = expectNullableNumber(rec['tokens'] ?? null, `${field}.tokens`);
   const succeeded = rec['succeeded'] ?? null;
   const column = rec['column'] ?? null;
+  const reason = parseCardMoveReason(rec['reason'], `${field}.reason`);
   return {
     seq: expectNumber(rec['seq'], `${field}.seq`),
     at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
@@ -2474,7 +2507,9 @@ function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntr
     ...(invocationId === null ? {} : { invocation_id: invocationId }),
     ...(artifactId === null ? {} : { artifact_id: artifactId }),
     ...(column === null ? {} : { column: parseBoardColumn(column, `${field}.column`) }),
+    ...(reason === null ? {} : { reason }),
     ...(succeeded === null ? {} : { succeeded: expectBoolean(succeeded, `${field}.succeeded`) }),
+    ...(errorClass === null ? {} : { error_class: errorClass }),
     ...(durationMs === null ? {} : { duration_ms: durationMs }),
     ...(tokens === null ? {} : { tokens }),
   };
@@ -2496,6 +2531,8 @@ function parseTimelineLaneSpan(value: unknown, field: string): TimelineLaneSpan 
   const cardId = expectNullableString(rec['card_id'] ?? null, `${field}.card_id`);
   const cardCode = expectNullableString(rec['card_code'] ?? null, `${field}.card_code`);
   const invocationId = expectNullableString(rec['invocation_id'] ?? null, `${field}.invocation_id`);
+  const succeeded = rec['succeeded'] ?? null;
+  const errorClass = parseErrorClass(rec['error_class']);
   return {
     kind: parseTimelineSpanKind(rec['kind'], `${field}.kind`),
     label: expectString(rec['label'], `${field}.label`),
@@ -2506,6 +2543,8 @@ function parseTimelineLaneSpan(value: unknown, field: string): TimelineLaneSpan 
     ...(cardId === null ? {} : { card_id: cardId }),
     ...(cardCode === null ? {} : { card_code: cardCode }),
     ...(invocationId === null ? {} : { invocation_id: invocationId }),
+    ...(succeeded === null ? {} : { succeeded: expectBoolean(succeeded, `${field}.succeeded`) }),
+    ...(errorClass === null ? {} : { error_class: errorClass }),
   };
 }
 
@@ -2834,7 +2873,9 @@ export function parseCardTimelineResponse(value: unknown, field: string = 'CardT
       const it = expectRecord(item, `${field}.iterations[${String(i)}]`);
       return {
         iteration: expectNumber(it['iteration'], `${field}.iterations[${String(i)}].iteration`),
-        entries: expectArray(it['entries'], `${field}.iterations[${String(i)}].entries`).map((e, j) => parseCardTimelineEntry(e, `${field}.iterations[${String(i)}].entries[${String(j)}]`)),
+        entries: expectArray(it['entries'], `${field}.iterations[${String(i)}].entries`)
+          .map((e, j) => parseCardTimelineEntry(e, `${field}.iterations[${String(i)}].entries[${String(j)}]`))
+          .filter((e) => e !== null),
       };
     }),
   };
@@ -3040,9 +3081,10 @@ export function createSpec003ApiClient(
       );
     },
 
-    getSession(sessionId: SessionId): Promise<Session> {
+    getSession(sessionId: SessionId, projectId?: string | null): Promise<Session> {
+      const hint = projectId == null ? '' : `?project_id=${encodeURIComponent(projectId)}`;
       return fetchJson(
-        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}`,
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}${hint}`,
         { method: 'GET' },
         (raw) => parseSession(raw, 'Session'),
       );
@@ -3083,6 +3125,22 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns`,
         {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    updateSessionStep(
+      sessionId: SessionId,
+      stepId: StepId,
+      req: UpdateSessionStepRequest,
+    ): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/steps/${encodeURIComponent(stepId)}`,
+        {
+          method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(req),
         },

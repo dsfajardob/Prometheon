@@ -6,12 +6,13 @@
 )]
 #![cfg(unix)]
 
-//! Cross-step consultations in a card's run (WORK-05): the shipped Standard product team over
-//! the fake CLI (`tests/fixtures/fake-standard-team.mjs`) in a temp Git repository.
-//! A card's backend developer asks the Architect (another step's agent) along their talk line,
-//! gets its answer in its own output while the Architect answers read-only in the developer's
-//! working folder, and the run's node list has no Architect node. When the session turns the
-//! Architect off, that talk line grants nothing.
+//! Cross-step consultations in a card's run (WORK-05) over the fake CLI
+//! (`tests/fixtures/fake-standard-team.mjs`) in a temp Git repository. On the shipped Standard
+//! product team a card's backend developer asks the PM (another step's agent) along their talk
+//! line, gets its answer in its own output while the PM answers read-only in the developer's
+//! working folder, and the run's node list has no PM node. A peer the session turns off grants
+//! nothing: the shipped team cannot launch without its planner, so this runs on the team's
+//! earlier shape (`tests/fixtures/flows/standard-team-v8.json`) with its Architect turned off.
 
 mod support;
 
@@ -38,6 +39,7 @@ use tower::ServiceExt;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const WAIT: Duration = Duration::from_secs(90);
+const ASK_PM: &str = "Ask the PM before building.";
 const ASK_ARCHITECT: &str = "Ask the architect before building.";
 const ANSWER: &str = "The note list shows the saved note first.";
 const QUESTION: &str = "Which screen shows the saved note first?";
@@ -82,6 +84,26 @@ async fn send(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
+}
+
+/// The Standard product team's earlier shape, kept as a fixture
+/// (`tests/fixtures/flows/standard-team-v8.json`): Spec with an Architect and a checker, a Review
+/// step and a round Integration, for the engine features the shipped team no longer uses.
+const TEAM_V8: &str = "flw_team_v8";
+
+/// Saves [`TEAM_V8`] on `d` as a created flow, compiled from its fixture file.
+async fn post_team_v8(d: &RunningDaemon) -> TestResult {
+    use flow_contracts::{FlowConfigFile, FlowEngineBackend as _};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/flows/standard-team-v8.json");
+    let config: FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+    let body = serde_json::to_value(graph)?;
+    let (status, answer) = send(d, Method::POST, "/api/flows", body).await?;
+    if !status.is_success() {
+        return Err(format!("saving {TEAM_V8}: {status} {answer}").into());
+    }
+    Ok(())
 }
 
 fn git(dir: &Path, args: &[&str]) -> TestResult {
@@ -134,15 +156,20 @@ async fn boot(root: &Path) -> TestResult<(RunningDaemon, Value, PathBuf, PathBuf
     Ok((d, project["id"].clone(), ws, claude_log))
 }
 
+/// Runs one backend card whose acceptance criteria are `criteria` in a session of `flow`, with
+/// the nodes `disabled` turned off, until it leaves its loop. Returns the session's id, the card
+/// run's id and that run's details.
 async fn run_backend_card(
     d: &RunningDaemon,
     project: &Value,
     ws: &Path,
+    flow: &str,
+    criteria: &str,
     disabled: &[&str],
 ) -> TestResult<(String, String, Value)> {
     let mut req = json!({
         "project_id": project,
-        "flow_id": "tpl_software_factory",
+        "flow_id": flow,
         "title": "Notes",
         "brief": "Size: Small\n# Spec\nA notes app.",
         "yolo_enabled": false,
@@ -160,7 +187,7 @@ async fn run_backend_card(
         "code": "B-1",
         "title": "Save a note",
         "brief": "Written by the person.",
-        "acceptance_criteria": ASK_ARCHITECT,
+        "acceptance_criteria": criteria,
         "column": "Backlog",
         "tags": ["backend"],
         "depends_on_codes": [],
@@ -225,20 +252,20 @@ async fn run_backend_card(
     Ok((sid, run_id, details))
 }
 
-/// In a card's run, the backend developer asks the Architect (from Spec, another step) and
-/// receives the Architect's answer in its own output; the Architect answers read-only in the
-/// developer's working folder and never appears as a node in the run's node list. Turning the
-/// Architect off for the session drops that talk line so asking it is refused and leaves no
-/// conversation.
+/// In a card's run, the backend developer asks the PM (from Planning, another step) and
+/// receives the PM's answer in its own output; the PM answers read-only in the
+/// developer's working folder and never appears as a node in the run's node list. Turning a
+/// peer (the earlier team's Architect) off for the session drops its talk line so asking it is
+/// refused and leaves no conversation.
 #[tokio::test]
-async fn card_developer_consults_cross_step_architect_and_disabled_peer_grants_nothing()
--> TestResult {
+async fn card_developer_consults_cross_step_pm_and_disabled_peer_grants_nothing() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let (d, project, ws, claude_log) = boot(&root).await?;
     let outcome = async {
-        // 1. Architect enabled: backend developer asks it and gets its answer.
-        let (sid, _run_id, details) = run_backend_card(&d, &project, &ws, &[]).await?;
+        // 1. PM enabled: backend developer asks it and gets its answer.
+        let (sid, _run_id, details) =
+            run_backend_card(&d, &project, &ws, "tpl_software_factory", ASK_PM, &[]).await?;
         let nodes: Vec<&str> = details["nodes"]
             .as_array()
             .into_iter()
@@ -250,7 +277,7 @@ async fn card_developer_consults_cross_step_architect_and_disabled_peer_grants_n
             "backend dev missing: {nodes:?}"
         );
         assert!(
-            !nodes.contains(&"agent-architect"),
+            !nodes.contains(&"agent-pm"),
             "answer-only peer must not be in run nodes: {nodes:?}"
         );
         let dev_node = details["nodes"]
@@ -263,8 +290,8 @@ async fn card_developer_consults_cross_step_architect_and_disabled_peer_grants_n
             .as_str()
             .ok_or_else(|| format!("no text output from agent-backend-dev: {dev_node}"))?;
         assert!(
-            dev_out.contains(&format!("Answered by agent-architect: {ANSWER}")),
-            "developer output missing Architect's answer: {dev_out}"
+            dev_out.contains(&format!("Answered by agent-pm: {ANSWER}")),
+            "developer output missing PM's answer: {dev_out}"
         );
 
         let (_, talks) = send(
@@ -279,11 +306,11 @@ async fn card_developer_consults_cross_step_architect_and_disabled_peer_grants_n
             .ok_or("no conversations")?;
         assert!(
             convs.iter().any(|c| {
-                c["talk_line_id"] == "talk-sf-architect-backend"
+                c["talk_line_id"] == "talk-sf-pm-backend"
                     && c["from_node"] == "agent-backend-dev"
-                    && c["to_node"] == "agent-architect"
+                    && c["to_node"] == "agent-pm"
             }),
-            "missing Architect consultation conversation: {talks}"
+            "missing PM consultation conversation: {talks}"
         );
         let msgs = talks["messages"].as_array().ok_or("no messages")?;
         assert!(
@@ -295,32 +322,34 @@ async fn card_developer_consults_cross_step_architect_and_disabled_peer_grants_n
             "missing Q/A messages: {talks}"
         );
 
-        // The Architect answered read-only in the backend developer's worktree (no worktree of
+        // The PM answered read-only in the backend developer's worktree (no worktree of
         // its own, no edit/bash tools granted).
         let claude_calls = std::fs::read_to_string(&claude_log)?;
         let consult_call = claude_calls
             .lines()
             .find(|line| {
-                line.contains("/agent-backend-dev ") && line.contains("You are the architect")
+                line.contains("/agent-backend-dev ") && line.contains("You are the product manager")
             })
-            .ok_or_else(|| format!("no Architect consult in asker worktree: {claude_calls}"))?;
+            .ok_or_else(|| format!("no PM consult in asker worktree: {claude_calls}"))?;
         assert!(
             !consult_call.contains("--dangerously-skip-permissions"),
             "consult must be read-only: {consult_call}"
         );
 
-        // 2. Architect turned off for the session: line dropped, question refused, no conversation.
+        // 2. A peer turned off for the session: line dropped, question refused, no conversation.
+        post_team_v8(&d).await?;
+        let off = ["agent-architect"];
         let (sid_off, _run_off, details_off) =
-            run_backend_card(&d, &project, &ws, &["agent-architect"]).await?;
+            run_backend_card(&d, &project, &ws, TEAM_V8, ASK_ARCHITECT, &off).await?;
         let dev_node_off = details_off["nodes"]
             .as_array()
             .into_iter()
             .flatten()
             .find(|n| n["node_id"] == "agent-backend-dev")
-            .ok_or("no agent-backend-dev node when architect off")?;
+            .ok_or("no agent-backend-dev node when the Architect is off")?;
         let dev_out_off = dev_node_off["outputs"]["text"]["Text"]
             .as_str()
-            .ok_or_else(|| format!("no text output when architect off: {dev_node_off}"))?;
+            .ok_or_else(|| format!("no text output when the Architect is off: {dev_node_off}"))?;
         assert!(
             dev_out_off
                 .contains("Refused for agent-architect: You cannot consult agent-architect."),

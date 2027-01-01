@@ -29,7 +29,7 @@ use flow_engine::{
             LoopOutcome, card_loop, every_checker_approved, loop_outcome, once_without_checker,
             round_move, start_move,
         },
-        cards::Mover,
+        cards::{Mover, asks_changed, asks_hash},
         custom_turns::{step_brief, step_input},
         routing::{card_run_graph, checks_owners, merge_round_team, route_of},
         slice_compiler::{EntryInputs, compile_turn_slice, external_talk_peers},
@@ -61,7 +61,7 @@ pub(super) use super::output_eval::{
 };
 use super::{
     CardRun, CardStart, Driver, Moved, RunResult, SwapsFirst, UnitBranch, UnitBranches, UnitSlot,
-    cards::{SECRET_FINDING_REPLACEMENT, moved_or_gone, not_passed, start_count},
+    cards::{Rework, SECRET_FINDING_REPLACEMENT, moved_or_gone, not_passed, start_count},
     delivery::session_folders,
     git_merge::{
         follow_branch_bases, git_text, move_unit_branch, record_folder_commits, unit_git,
@@ -112,6 +112,25 @@ struct EvaluatedStep {
     /// Why the card waits for the person: it changed a locked document again.
     locked_conflict: Option<String>,
 }
+
+/// The line on the card and its turn when what the card asks (its brief or acceptance
+/// criteria) changed while its run worked, and the card runs again.
+pub(super) const CHANGED_WHILE_RUNNING: &str =
+    "Criteria changed while it ran — running again to meet them";
+
+/// The same when they changed after its work was done (at its review, say).
+pub(super) const CHANGED_AT_REVIEW: &str =
+    "Criteria changed after its work was done — running again to meet them";
+
+/// The same in a session that is finishing: the run it needs starts only if it is reopened.
+pub(super) const CHANGED_WHILE_FINISHING: &str = "Criteria changed after its work read them — the session is finishing, so it runs again only if you reopen it";
+
+/// The same for a card with no step of its own to run again: it waits for the person.
+pub(super) const CHANGED_NO_STEP: &str =
+    "Criteria changed after its work read them, and it has no step of its own to run again";
+
+/// What the card's next run is told then.
+pub(super) const ASKS_CHANGED_NOTE: &str = "The card's brief or acceptance criteria changed after you read them. Read them again as they are now and make the work meet them.";
 
 /// Tri-state result of taking a unit's recorded branch entry out of `Driver::branches`.
 enum UnitBranchSlot {
@@ -336,7 +355,24 @@ impl Driver {
             SwapsFirst::Ended => return Ok(()),
             SwapsFirst::Run(made) => made,
         };
+        // What the card asks, as this run reads it: a change after it shows (`asks_changed`).
+        let is_integration = self.state.integration_turn.as_ref() == Some(&key.turn_id);
         let slot = (key.turn_id.clone(), key.card_id.clone());
+        let stale = card
+            .as_ref()
+            .is_some_and(|c| !is_integration && asks_changed(c));
+        if stale {
+            // Its work read what the card asked before: this run starts whole, picking up
+            // nothing of an earlier run nor taking its review gates over.
+            self.picks_up.remove(&slot);
+            self.resume.remove(&slot);
+        }
+        // A later step of the card keeps what its first step read: the change stays seen, and
+        // the card runs again from its first step once this run ends.
+        let first = (card.as_ref()).is_some_and(|c| self.is_card_first_slot(&c.id, &slot));
+        let asks_read = (card.as_ref())
+            .filter(|_| !is_integration && (!stale || first))
+            .map(|c| (c.id.clone(), asks_hash(c)));
         let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
         let attempt = self.attempt_record(&key, Cp::Running, None, None);
         let inputs = StartUnitInputs {
@@ -381,6 +417,9 @@ impl Driver {
         };
         self.await_run(key.clone(), run_id.clone());
         self.checkpoint(&key, Cp::Running, None).await?;
+        if let Some((card_id, read)) = asks_read {
+            self.note_asks_read(&card_id, read).await?;
+        }
         if !kept.is_empty() {
             // Names only, never what they answered.
             let names: Vec<String> = kept
@@ -397,7 +436,8 @@ impl Driver {
                 "Kept the finished work of {}. Only what was left runs again.",
                 names.join(", ")
             );
-            self.push_turn_activity(&key.turn_id, &text).await?;
+            self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+                .await?;
         }
         self.scoped((Some(&run_id), None, unit_card_id.as_ref()), event)
             .await
@@ -626,7 +666,7 @@ impl Driver {
                     step,
                     &self.overrides,
                     entry,
-                    self.state.default_max_parallel_cards,
+                    Some(self.state.cards_at_once.for_step(step.max_parallel_cards)),
                 )
                 .map(|slice| (slice, branch))
                 .map_err(|err| format!("The step could not be prepared: {err:?}"))
@@ -694,7 +734,8 @@ impl Driver {
                 "{} continues from the files its earlier try wrote{again}",
                 self.node_labels(std::slice::from_ref(node))
             );
-            self.push_turn_activity(&key.turn_id, &text).await?;
+            self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+                .await?;
         }
         // It starts from the branch's tip, where the attempt it replaces left its work: what
         // that attempt finished is handed on from there, never from where it began.
@@ -709,7 +750,8 @@ impl Driver {
                 "Step {node} was stopped before it finished and kept no work to carry \
                  over, so it starts again from the beginning"
             );
-            self.push_turn_activity(&key.turn_id, &text).await?;
+            self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+                .await?;
         }
         if let PickUp::Cut(checkpoint) = &pick_up {
             // A step cut inside a loop the earlier run had not finished starts that
@@ -719,7 +761,12 @@ impl Driver {
                     "Step {node} was stopped inside a loop, so the loop starts again \
                      from round 1 and its stopped work is not carried over"
                 );
-                self.push_turn_activity(&key.turn_id, &text).await?;
+                self.push_turn_activity_at(
+                    flow_contracts::ActivityLevel::Info,
+                    &key.turn_id,
+                    &text,
+                )
+                .await?;
             }
         }
         context.breakpoints = match session {
@@ -826,7 +873,8 @@ impl Driver {
             .map_or_else(String::new, |c| c.code.clone());
         let found = format!("{checkers} found the work already done");
         let text = format!("No new commit on {code}: {found}");
-        self.push_turn_activity(turn_id, &text).await?;
+        self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, turn_id, &text)
+            .await?;
         let note = format!("No new commit: {found}.");
         self.card_notes.insert(card_id.clone(), note);
         Ok(())
@@ -1119,7 +1167,7 @@ impl Driver {
                 let said =
                     (session.turns.iter()).any(|t| t.activity.iter().any(|a| a.text == text));
                 if !said {
-                    self.push_turn_activity(turn_id, &text)
+                    self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, turn_id, &text)
                         .await
                         .map_err(|e| e.to_string())?;
                 }
@@ -1289,7 +1337,9 @@ impl Driver {
                 "What this step changed was not recorded; it is on {}",
                 branch.name
             );
-            let _ = self.push_turn_activity(&key.turn_id, &text).await;
+            let _ = self
+                .push_turn_activity_at(flow_contracts::ActivityLevel::Warning, &key.turn_id, &text)
+                .await;
         }
     }
 
@@ -1527,6 +1577,14 @@ impl Driver {
         let (result, git) = self
             .apply_finished_run_branches(&meta, result, branch)
             .await?;
+        // What the card asks changed after this run read it: the work it kept stays on the
+        // branch, and the unit runs again with what the card asks now, its output not checked.
+        if let Some(card_id) = unit_card_id.as_ref().filter(|_| !is_integration)
+            && matches!(&result, Ok(d) if d.summary.status == RunStatus::Succeeded)
+            && Box::pin(self.asks_changed(card_id)).await?
+        {
+            return Box::pin(self.run_unit_again(&key, card_id)).await;
+        }
         let branch_info = FinishBranchInfo {
             attempt,
             step_branch: step_branch.as_ref(),
@@ -1615,7 +1673,9 @@ impl Driver {
                 match moved {
                     Ok(mut moved) => {
                         if let Some(text) = moved.note.take() {
-                            self.push_turn_activity(&key.turn_id, &text).await?;
+                            let level = moved_note_level(&moved);
+                            self.push_turn_activity_at(level, &key.turn_id, &text)
+                                .await?;
                         }
                         let changed =
                             self.record_changes(key, unit_card_id, &branch, &details, moved, last);
@@ -1678,7 +1738,9 @@ impl Driver {
                     }
                 };
                 if let Some(text) = moved.note.take() {
-                    self.push_turn_activity(&key.turn_id, &text).await?;
+                    let level = moved_note_level(&moved);
+                    self.push_turn_activity_at(level, &key.turn_id, &text)
+                        .await?;
                 }
                 let changed =
                     self.record_changes(key, unit_card_id, unit, details, moved, last.clone());
@@ -1951,7 +2013,12 @@ impl Driver {
             // Git's own words can run long: the turn keeps the start, the run keeps it all.
             let reason = reason.map(clip_reason);
             if let Some(text) = &reason {
-                self.push_turn_activity(&key.turn_id, text).await?;
+                self.push_turn_activity_at(
+                    flow_contracts::ActivityLevel::Error,
+                    &key.turn_id,
+                    text,
+                )
+                .await?;
             }
             let message = reason.unwrap_or_else(|| "The step's run did not succeed".to_owned());
             found.findings = vec![OutputFinding {
@@ -2082,7 +2149,8 @@ impl Driver {
                 ))
                 .await
                 {
-                    let _ = self.push_turn_activity(turn_id, &note).await;
+                    let level = flow_contracts::ActivityLevel::Warning;
+                    let _ = self.push_turn_activity_at(level, turn_id, &note).await;
                 }
             }
             if is_integration {
@@ -2158,6 +2226,47 @@ impl Driver {
             .await
     }
 
+    /// Runs the unit of `key` again as its next attempt, as the card it works on asks something
+    /// else now ([`EngineEvent::UnitRunsAgain`]): no check counted, its attempt kept as one that
+    /// ended without output and a `Pending` checkpoint for the next (a restarted driver finds
+    /// it, and the note from the card's `CardRunsAgain`), the next run told why, the turn and
+    /// the card's timeline saying so. A later step of the card (its check, say) read the new
+    /// text, but the work it looks at did not: the card runs again from its first step.
+    async fn run_unit_again(&mut self, key: &UnitKey, card_id: &CardId) -> Result<(), DaemonError> {
+        self.apply(EngineEvent::UnitRunsAgain { key: key.clone() })?;
+        self.save_attempt(key, Cp::Failed, None, None).await?;
+        let slot = (key.turn_id.clone(), key.card_id.clone());
+        self.next_attempt(slot.clone()).await?;
+        let reason = if self.finishing_now().await? {
+            CHANGED_WHILE_FINISHING
+        } else {
+            CHANGED_WHILE_RUNNING
+        };
+        let again = SessionEvent::CardRunsAgain {
+            card_id: card_id.clone(),
+            reason: reason.to_owned(),
+            note: ASKS_CHANGED_NOTE.to_owned(),
+        };
+        if !self.is_card_first_slot(card_id, &slot) {
+            let rework = Rework {
+                text: reason.to_owned(),
+                brief: ASKS_CHANGED_NOTE.to_owned(),
+                events: vec![again.clone()],
+                reviewed: &[],
+                conflict_retry: false,
+            };
+            if Box::pin(self.rework_card(card_id, rework)).await? {
+                return Ok(());
+            }
+        }
+        self.merge_repairs
+            .insert(slot, ASKS_CHANGED_NOTE.to_owned());
+        self.push_turn_activity_at(flow_contracts::ActivityLevel::Warning, &key.turn_id, reason)
+            .await?;
+        self.scoped((self.run_ids.get(key), None, Some(card_id)), again)
+            .await
+    }
+
     /// Records the end of an attempt whose node called `ask_user`: counts its tokens and active
     /// interval, moves any pre-ask Git work onto the unit's branch and card checkout, transitions
     /// the unit to `UnitPhase::Asked` (freeing its parallel card slot without failing or blocking
@@ -2220,7 +2329,9 @@ impl Driver {
                     match moved {
                         Ok(mut moved) => {
                             if let Some(text) = moved.note.take() {
-                                self.push_turn_activity(&key.turn_id, &text).await?;
+                                let level = moved_note_level(&moved);
+                                self.push_turn_activity_at(level, &key.turn_id, &text)
+                                    .await?;
                             }
                             // What it put on the branch before asking is recorded as well.
                             let (card, last) = (unit_card_id.as_ref(), asked_nodes.last());
@@ -2313,7 +2424,8 @@ impl Driver {
                 card.as_deref().unwrap_or_default(),
                 node.label
             );
-            self.push_turn_activity(&key.turn_id, &text).await?;
+            self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+                .await?;
         }
         Ok(())
     }
@@ -2346,7 +2458,8 @@ impl Driver {
             card.as_deref().unwrap_or("Asked"),
             names.join(", ")
         );
-        self.push_turn_activity(&key.turn_id, &text).await
+        self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+            .await
     }
 
     /// Records what a reviewing attempt that passed its check decided on the card (for a
@@ -2765,5 +2878,14 @@ pub(super) async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult
         Ok(Some(details)) => Ok(details),
         Ok(None) => Err(format!("Run '{run_id}' is gone")),
         Err(err) => Err(err.to_string()),
+    }
+}
+
+/// How a branch move's note reads: a warning when it says something went other than planned.
+fn moved_note_level(moved: &Moved) -> flow_contracts::ActivityLevel {
+    if moved.note_warns {
+        flow_contracts::ActivityLevel::Warning
+    } else {
+        flow_contracts::ActivityLevel::Info
     }
 }

@@ -37,7 +37,7 @@ use crate::{
     run_manager::RunLaunch,
     session_storage::{DocumentSync, SessionStorage},
     sessions_db::{
-        apply_turn_status_transition, make_turn_activity_item, own_agent_figures,
+        apply_turn_status_transition, make_activity_item_at, own_agent_figures,
         unstarted_agents_not_failed, unstarted_agents_skipped,
     },
     sessions_routes::load_probed_project_folders,
@@ -255,7 +255,8 @@ impl Driver {
                         "Not locked, as the step's agents no longer declare them or they do not exist: {}",
                         dropped.join(", ")
                     );
-                    self.say(turn_id, &text, None).await?;
+                    self.say(turn_id, &text, None, flow_contracts::ActivityLevel::Warning)
+                        .await?;
                 }
                 self.complete_turn(turn_id).await
             }
@@ -294,6 +295,7 @@ impl Driver {
                     turn_id,
                     "The check failed: the step revises its output",
                     None,
+                    flow_contracts::ActivityLevel::Warning,
                 )
                 .await
             }
@@ -304,8 +306,13 @@ impl Driver {
                 if yolo_held {
                     sentence.push_str(" YOLO never decides a failed check.");
                 }
-                self.say(turn_id, &sentence, Some(TurnStatus::WaitingForYou))
-                    .await?;
+                self.say(
+                    turn_id,
+                    &sentence,
+                    Some(TurnStatus::WaitingForYou),
+                    flow_contracts::ActivityLevel::HeldUp,
+                )
+                .await?;
                 let event = SessionEvent::TurnHeld {
                     turn_id: Some(turn_id.clone()),
                     reason: Some(sentence),
@@ -313,8 +320,13 @@ impl Driver {
                 self.event(event, None).await
             }
             CheckEffect::AskLockedSpec { sentence, findings } => {
-                self.say(turn_id, &sentence, Some(TurnStatus::WaitingForYou))
-                    .await?;
+                self.say(
+                    turn_id,
+                    &sentence,
+                    Some(TurnStatus::WaitingForYou),
+                    flow_contracts::ActivityLevel::HeldUp,
+                )
+                .await?;
                 let event = SessionEvent::TurnHeld {
                     turn_id: Some(turn_id.clone()),
                     reason: Some(sentence.clone()),
@@ -498,7 +510,9 @@ impl Driver {
                 self.phases.remove(&turn_id);
                 let text =
                     "The check stopped before it ended; it runs again when the session goes on";
-                return self.say(&turn_id, text, None).await;
+                return self
+                    .say(&turn_id, text, None, flow_contracts::ActivityLevel::Warning)
+                    .await;
             }
             Err(_) if paused => {
                 self.phases.remove(&turn_id);
@@ -581,8 +595,11 @@ impl Driver {
                 unstarted_agents_skipped(t, started);
             }
             if !closing.is_empty() {
-                t.activity
-                    .push(make_turn_activity_item(WAIT_CLOSED.to_owned(), now));
+                t.activity.push(make_activity_item_at(
+                    flow_contracts::ActivityLevel::Info,
+                    WAIT_CLOSED.to_owned(),
+                    now,
+                ));
             }
         })
         .await?;
@@ -623,19 +640,24 @@ impl Driver {
         self.edit_turn(turn_id, |t, now| {
             for text in &lines {
                 if !t.activity.iter().any(|a| &a.text == text) {
-                    t.activity.push(make_turn_activity_item(text.clone(), now));
+                    t.activity.push(make_activity_item_at(
+                        flow_contracts::ActivityLevel::Warning,
+                        text.clone(),
+                        now,
+                    ));
                 }
             }
         })
         .await
     }
 
-    /// Says `text` on the turn, moving it to `status` when given.
+    /// Says `text` on the turn with how it reads (`level`), moving it to `status` when given.
     pub(super) async fn say(
         &self,
         turn_id: &TurnId,
         text: &str,
         status: Option<TurnStatus>,
+        level: flow_contracts::ActivityLevel,
     ) -> Result<(), DaemonError> {
         // Of a step that failed, only the agents that ran failed: the others never started.
         // When that cannot be read, every agent keeps the turn's status: the turn is still
@@ -660,7 +682,7 @@ impl Driver {
                 }
             }
             t.activity
-                .push(make_turn_activity_item(text.to_owned(), now));
+                .push(make_activity_item_at(level, text.to_owned(), now));
         })
         .await
     }
@@ -1033,7 +1055,8 @@ impl Driver {
         } else {
             format!("{marker} {why} It was put back, and the output runs again.")
         };
-        self.say(turn_id, &text, None).await?;
+        self.say(turn_id, &text, None, flow_contracts::ActivityLevel::Warning)
+            .await?;
         Ok(!seen)
     }
 
@@ -1124,10 +1147,15 @@ impl Driver {
     pub(super) async fn sync_failed(&self, turn_id: Option<&TurnId>, why: &str) {
         let text = format!("The documents were not synced: {why}");
         let Some(turn_id) = turn_id else {
-            return self.note(text).await;
+            return self
+                .note(flow_contracts::ActivityLevel::Warning, text)
+                .await;
         };
         tracing::warn!(session = %self.sid, "{text}");
-        if let Err(err) = self.push_turn_activity(turn_id, &text).await {
+        if let Err(err) = self
+            .push_turn_activity_at(flow_contracts::ActivityLevel::Warning, turn_id, &text)
+            .await
+        {
             tracing::warn!(session = %self.sid, error = %err, "a note was not kept");
         }
     }
@@ -1198,7 +1226,10 @@ impl Driver {
                     "'{path}' could not be locked: Git does not hold it (the folder ignores it), \
                      so it was not taken from the step's branch"
                 );
-                self.say(&key.turn_id, &text, None).await.map_err(said)?;
+                let level = flow_contracts::ActivityLevel::Warning;
+                self.say(&key.turn_id, &text, None, level)
+                    .await
+                    .map_err(said)?;
             }
             Ok::<_, String>(kept || read)
         };

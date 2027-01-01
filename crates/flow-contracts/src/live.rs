@@ -296,6 +296,13 @@ pub struct InvocationProgressEvent {
     /// reports no tool calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_calls_total: Option<u32>,
+    /// How long the picture had not changed, in milliseconds, when this copy of the last frame
+    /// sent was read: set on a late follow's catch-up and on the list of what runs now, so a
+    /// screen opened during a silence can say how long it lasts. `None`: a frame sent at the
+    /// change itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub quiet_ms: Option<u64>,
 }
 
 impl InvocationProgressEvent {

@@ -1,7 +1,7 @@
 import { useEffect, useMemo } from 'react';
 import type { ReactElement } from 'react';
 import type { AgentProfile, ProjectId, Session, SessionId, SessionViewTab, TurnStatus } from '@prometheon/contracts';
-import { computeRunningNowStrips, sessionAtWork, useRunningLinesStore, useSessionStore } from '@prometheon/domain';
+import { computeRunningNowStrips, sessionAtWork, useRunningLinesStore } from '@prometheon/domain';
 import type { RunningLinesReader, RunningLinesStream } from '@prometheon/domain';
 import { Annotation, SectionHeading, Segments, StatusIndicator, part, useI18n, useThemeSlot } from '@prometheon/ui';
 import type { StatusShape } from '@prometheon/ui';
@@ -37,16 +37,18 @@ export interface RunningNowSectionProps {
   /** Reads the agents of the running sessions' projects, so their pictures show too. */
   readonly agentsClient?: ProjectAgentsClient | undefined;
   readonly onOpenSession: (sessionId: SessionId, tab?: SessionViewTab) => void;
-  /** Reads the agents at work for each session's line; the app's session client when left out. */
+  /**
+   * Reads the agents at work for each session's line, with `linesStream` saying when to read
+   * again (a test's own); left out, the lines are the ones the app reads app-wide.
+   */
   readonly linesReader?: RunningLinesReader | undefined;
-  /** Says when to read the lines again; the app's event stream when left out. */
   readonly linesStream?: RunningLinesStream | undefined;
 }
 
 /**
  * Each running session's line, by session id: what the agents at work in it, or in the sessions
- * inside it, do now. The reader is the app's own (none in a test that gives none): it is read
- * only while a session runs, and never followed per agent.
+ * inside it, do now, as the app reads them app-wide (never followed per agent). A reader given in
+ * the props joins that read while a session runs here.
  */
 function useRunningLines(
   props: Pick<RunningNowSectionProps, 'sessions' | 'linesReader' | 'linesStream'>,
@@ -55,14 +57,10 @@ function useRunningLines(
   now: number,
 ): ReadonlyMap<SessionId, RunningLine> {
   const { t } = useI18n();
-  const appClient = useSessionStore((state) => state.client);
-  const appStream = useSessionStore((state) => state.eventStreamClient);
-  const getWatchActive = props.linesReader?.getWatchActive ?? appClient?.getWatchActive;
-  const reader = useMemo((): RunningLinesReader | null => (getWatchActive === undefined ? null : { getWatchActive }), [getWatchActive]);
-  const stream = props.linesStream ?? appStream;
+  const { linesReader: reader, linesStream: stream } = props;
   const running = strips.length > 0;
   useEffect(() => {
-    if (!running || reader === null || stream === null) return undefined;
+    if (!running || reader === undefined || stream === undefined) return undefined;
     return useRunningLinesStore.getState().start(reader, stream);
   }, [running, reader, stream]);
   const bySession = useRunningLinesStore((state) => state.bySession);

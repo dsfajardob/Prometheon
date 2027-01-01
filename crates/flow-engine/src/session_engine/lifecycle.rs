@@ -171,6 +171,23 @@ pub fn keep_block(resumed: Lifecycle, blocked: bool) -> Lifecycle {
     }
 }
 
+/// When a session's work stopped, after it moves from `from` to `to` at `now`: stamped as it
+/// becomes `Paused`, kept while it stays `Paused`, cleared otherwise (its work goes on, or it
+/// never paused).
+#[must_use]
+pub fn work_stopped_at(
+    from: SessionStatus,
+    to: SessionStatus,
+    held: Option<i64>,
+    now: i64,
+) -> Option<i64> {
+    match (from, to) {
+        (SessionStatus::Paused, SessionStatus::Paused) => held.or(Some(now)),
+        (_, SessionStatus::Paused) => Some(now),
+        _ => None,
+    }
+}
+
 const fn pending(request: &LifecycleRequest) -> u32 {
     match request {
         LifecycleRequest::Pause { finishing_runs, .. } => *finishing_runs,
@@ -232,6 +249,17 @@ mod tests {
 
     use super::super::gates::EngineGate;
     use super::*;
+
+    #[test]
+    fn work_stops_when_the_session_becomes_paused_and_is_kept_until_it_resumes() {
+        use SessionStatus::{Paused, Pausing, Running};
+        assert_eq!(work_stopped_at(Running, Pausing, None, 10), None);
+        assert_eq!(work_stopped_at(Pausing, Paused, None, 20), Some(20));
+        assert_eq!(work_stopped_at(Running, Paused, None, 30), Some(30));
+        // A new reason for a session already paused keeps when its work stopped.
+        assert_eq!(work_stopped_at(Paused, Paused, Some(20), 40), Some(20));
+        assert_eq!(work_stopped_at(Paused, Running, Some(20), 50), None);
+    }
 
     fn lc(status: SessionStatus, finishing_runs: u32) -> Lifecycle {
         Lifecycle {

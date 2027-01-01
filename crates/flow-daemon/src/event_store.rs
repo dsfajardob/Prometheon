@@ -128,6 +128,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::TurnSkipped { .. } => "session.turn_skipped",
             SessionEvent::TurnProgress { .. } => "session.turn_progress",
             SessionEvent::CardUpdated { .. } => "session.card_updated",
+            SessionEvent::CardRunsAgain { .. } => "session.card_runs_again",
+            SessionEvent::CardsAtOnceChanged { .. } => "session.cards_at_once_changed",
             SessionEvent::CardDeleted { .. } => "session.card_deleted",
             SessionEvent::LoopIteration { .. } => "session.loop_iteration",
             SessionEvent::InvocationStarted { .. } => "session.invocation_started",
@@ -343,6 +345,27 @@ struct ActiveInvocationStream {
     progress: Option<(InvocationProgressEvent, std::time::Instant)>,
     /// The last inside picture sent, masked, for a catch-up.
     inside: Option<InsideChangedEvent>,
+    /// When the run last showed any sign of life: a progress frame, text, thinking, a raw log
+    /// line (a sub-agent's work sends no progress frame of the run) or an inside picture.
+    last_output: Option<std::time::Instant>,
+}
+
+impl ActiveInvocationStream {
+    /// The last progress frame as a late follow reads it: its time counted on to now, and how long
+    /// the run has shown no sign of life (`quiet_ms`).
+    fn caught_up_progress(&self) -> Option<InvocationProgressEvent> {
+        self.progress.as_ref().map(|(frame, made)| {
+            let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let quiet = self.last_output.map_or(since, |at| {
+                since.min(u64::try_from(at.elapsed().as_millis()).unwrap_or(u64::MAX))
+            });
+            InvocationProgressEvent {
+                elapsed_ms: frame.elapsed_ms.saturating_add(since),
+                quiet_ms: Some(quiet),
+                ..frame.clone()
+            }
+        })
+    }
 }
 
 fn mask_in_place(s: &mut String) {
@@ -411,13 +434,7 @@ fn snapshot_from_stream(
         joined_text: e.joined_text.clone(),
         joined_reasoning: e.joined_reasoning.clone(),
         // The frame is as old as the time since it was made: a late follow reads the time now.
-        progress: e.progress.as_ref().map(|(frame, made)| {
-            let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
-            InvocationProgressEvent {
-                elapsed_ms: frame.elapsed_ms.saturating_add(since),
-                ..frame.clone()
-            }
-        }),
+        progress: e.caught_up_progress(),
         inside: e.inside.clone(),
     }
 }
@@ -608,6 +625,7 @@ impl WorkspaceEventStore {
                     raw_log_bytes: Vec::new(),
                     progress: None,
                     inside: None,
+                    last_output: None,
                 })
         } else if let Some(e) = guard.streams.get_mut(&key) {
             e
@@ -621,6 +639,16 @@ impl WorkspaceEventStore {
         sync_opt(&mut e.template.node_id, &mut event.node_id);
         sync_opt(&mut e.template.top_session_id, &mut event.top_session_id);
         sync_opt(&mut e.template.session_path, &mut event.session_path);
+        if matches!(
+            event.payload,
+            EphemeralPayload::TextDelta { .. }
+                | EphemeralPayload::ReasoningDelta { .. }
+                | EphemeralPayload::Log { .. }
+                | EphemeralPayload::Progress(_)
+                | EphemeralPayload::InsideChanged(_)
+        ) {
+            e.last_output = Some(std::time::Instant::now());
+        }
         match &mut event.payload {
             EphemeralPayload::TextDelta { text } => {
                 let Some(out) = into_nonempty_utf8(e.text_mask.0.push(text.as_bytes())) else {
@@ -1241,15 +1269,10 @@ impl WorkspaceEventStore {
         running
             .into_iter()
             .map(|(sid, entry)| {
-                let frame = streams.streams.get(&entry.invocation_id).and_then(|e| {
-                    e.progress.as_ref().map(|(frame, made)| {
-                        let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
-                        InvocationProgressEvent {
-                            elapsed_ms: frame.elapsed_ms.saturating_add(since),
-                            ..frame.clone()
-                        }
-                    })
-                });
+                let frame = streams
+                    .streams
+                    .get(&entry.invocation_id)
+                    .and_then(ActiveInvocationStream::caught_up_progress);
                 (sid, entry, frame)
             })
             .collect()
@@ -1536,15 +1559,36 @@ mod tests {
             .follow_invocation("inv_late")
             .0
             .and_then(|s| s.progress);
-        let (elapsed, action) = (
+        let (elapsed, quiet) = (
             progress.as_ref().map(|p| p.elapsed_ms),
-            progress.and_then(|p| p.last_action),
+            progress.as_ref().and_then(|p| p.quiet_ms),
         );
+        let action = progress.and_then(|p| p.last_action);
         assert!(
             elapsed.is_some_and(|ms| (1_300..60_000).contains(&ms)),
             "{elapsed:?}"
         );
+        // The copy says how long the picture has been still: a screen opened now reads the silence.
+        assert!(
+            quiet.is_some_and(|ms| (300..59_000).contains(&ms)),
+            "{quiet:?}"
+        );
         assert_eq!(action.as_deref(), Some("Bash npm test"));
+        // A raw line (a sub-agent at work sends no frame of the run) is a sign of life too.
+        store.publish_ephemeral(EphemeralEvent::new(
+            2,
+            "inv_late",
+            EphemeralPayload::Log {
+                stream: flow_contracts::LogStream::Stdout,
+                line: "sub-agent: reading src".to_owned(),
+            },
+        ));
+        let quiet = store
+            .follow_invocation("inv_late")
+            .0
+            .and_then(|s| s.progress)
+            .and_then(|p| p.quiet_ms);
+        assert!(quiet.is_some_and(|ms| ms < 300), "{quiet:?}");
         Ok(())
     }
 

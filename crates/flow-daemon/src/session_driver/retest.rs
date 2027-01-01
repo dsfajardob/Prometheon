@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use flow_contracts::{
-    BringInOutcome, BringSessionInRequest, CardId, CardRetest, CardRetestState,
+    ActivityLevel, BringInOutcome, BringSessionInRequest, CardId, CardRetest, CardRetestState,
     CheckCommandEvidence, CommitAuthorMode, DeliveryDriver, LinkedFolder, NodeId, OutputKind,
     RetestNotRun, RetestOutcome, RunId, Session, SessionEvent, SessionFolderOffer, TurnId,
     card_branch_name, now_utc_ms,
@@ -21,7 +21,7 @@ use flow_engine::session_engine::retest::{
 use futures_util::future::BoxFuture;
 
 use crate::{
-    error::DaemonError, event_store::scoped_ev, sessions_db::make_turn_activity_item,
+    error::DaemonError, event_store::scoped_ev, sessions_db::make_activity_item_at,
     test_results_db::RetestCheck,
 };
 
@@ -352,7 +352,8 @@ impl Driver {
                 continue;
             };
             let text = format!("{} cannot land on {} yet: {why}", m.code, m.session_branch);
-            self.push_turn_activity(turn_id, &text).await?;
+            self.push_turn_activity_at(ActivityLevel::Warning, turn_id, &text)
+                .await?;
             let card_id = (self.state.cards.iter())
                 .find(|c| c.code == m.code)
                 .map(|c| c.id.clone());
@@ -378,7 +379,9 @@ impl Driver {
     /// A card a reviewer approved whose check failed on the combined code (R1 at the verdict)
     /// goes back to its builder with the brief, as a failed merge sends it back
     /// ([`Self::send_card_back`]): once, no review counted. After that one retry its merge's
-    /// own re-test answers the same failure and holds it in Blocked.
+    /// own re-test answers the same failure and holds it in Blocked. A card whose asks changed
+    /// since its run read them runs again for that instead, uncounted, when it is finished
+    /// (`run_card_again`).
     pub(super) async fn send_retested_back(
         &mut self,
         card_id: &CardId,
@@ -386,7 +389,8 @@ impl Driver {
     ) -> Result<(), DaemonError> {
         let session = self.session().await?;
         let card = session.cards.iter().find(|c| &c.id == card_id);
-        if card.is_none_or(|c| c.conflict_retry_used == Some(true)) {
+        let asks_changed = card.is_some_and(flow_engine::session_engine::cards::asks_changed);
+        if asks_changed || card.is_none_or(|c| c.conflict_retry_used == Some(true)) {
             return Ok(());
         }
         if Box::pin(self.send_card_back(card_id, refusal, &[], &[])).await? {
@@ -640,6 +644,19 @@ impl Driver {
         offer: Option<SessionFolderOffer>,
     ) -> Result<(), DaemonError> {
         let turn = line.as_ref().map(|(t, _)| t);
+        // A re-test that failed or did not run is worth a look; one that started or passed is not.
+        let worth_a_look = matches!(
+            &event,
+            SessionEvent::CardRetestFinished {
+                outcome: RetestOutcome::Failed { .. } | RetestOutcome::NotRun { .. },
+                ..
+            }
+        );
+        let level = if worth_a_look {
+            ActivityLevel::Warning
+        } else {
+            ActivityLevel::Info
+        };
         let new = scoped_ev(&self.sid, (None, turn, Some(card_id)), event);
         let (db, on) = (self.store.db(), (!self.finished, None));
         edit_session_logged(db, &self.sid, self.ended, Some(&self.blocked), on, |s| {
@@ -651,7 +668,8 @@ impl Driver {
             if let Some((turn_id, text)) = &line
                 && let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id)
             {
-                t.activity.push(make_turn_activity_item(text.clone(), now));
+                t.activity
+                    .push(make_activity_item_at(level, text.clone(), now));
             }
             if let Some(offer) = &offer {
                 let offers = s.check_offers.get_or_insert_with(Box::default);

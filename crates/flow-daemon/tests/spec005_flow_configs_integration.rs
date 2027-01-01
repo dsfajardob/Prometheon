@@ -240,18 +240,14 @@ async fn flow_graph_templates_seed_json_files_with_start_end_rounds_and_turns() 
     assert_eq!(doc.file_path, "flow-templates/tpl_software_factory.json");
     assert_eq!(doc.config.schema_version, 1);
     assert_eq!(doc.config.rounds.len(), 0);
-    assert_eq!(doc.config.turns.len(), 5);
+    assert_eq!(doc.config.turns.len(), 3);
     assert_eq!(doc.config.turns[0].output_name.as_deref(), Some("spec"));
-    // Spec runs PM then Architect once each, checked by its QA node and locked.
+    // Spec is one run of the PM, with no conversation and no check.
     assert_eq!(doc.config.turns[0].conversation_turns, None);
-    assert_eq!(
-        doc.config.turns[0].check_by.as_ref().map(NodeId::as_str),
-        Some("agent-qa-spec")
-    );
+    assert_eq!(doc.config.turns[0].check_by, None);
     assert_eq!(doc.config.turns[1].output_name.as_deref(), Some("cards"));
-    assert_eq!(doc.config.loops.len(), 2);
+    assert_eq!(doc.config.loops.len(), 1);
     assert_eq!(doc.config.loops[0].node_id.as_str(), "dev-loop");
-    assert_eq!(doc.config.loops[1].node_id.as_str(), "int-loop");
     assert!(!doc.config.agents.is_empty());
     assert!(!doc.config.connections.is_empty());
 

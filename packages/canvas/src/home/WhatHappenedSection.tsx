@@ -3,23 +3,30 @@ import { describeFailure } from '@prometheon/contracts';
 import type { SessionId } from '@prometheon/contracts';
 import { useAttentionStore } from '@prometheon/domain';
 import { SectionHeading, part, useI18n } from '@prometheon/ui';
+import { newestFirst } from '../session/timelineTone';
+import { useKeepReadingPlace } from '../session/useKeepReadingPlace';
 import { formatAge, useMinuteNow } from './NeedsYouSection';
 
 export interface WhatHappenedSectionProps {
   readonly onOpenSession: (sessionId: SessionId) => void;
 }
 
-/** "What happened": the daemon's feed of the last days as a plain list; not shown when empty. */
+/**
+ * "What happened": the daemon's feed of the last days as a plain list, newest first as every
+ * timeline reads; a reader further down keeps their place when rows arrive. Not shown when empty.
+ */
 export function WhatHappenedSection(props: WhatHappenedSectionProps): ReactElement | null {
   const { onOpenSession } = props;
-  const activity = useAttentionStore((state) => state.activity);
+  const feed = useAttentionStore((state) => state.activity);
   const now = useMinuteNow();
   const { t } = useI18n();
+  const activity = newestFirst(feed, (row) => row.at_utc_ms);
+  const listRef = useKeepReadingPlace(`${String(activity.length)}|${activity[0]?.id ?? ''}`);
   if (activity.length === 0) return null;
   return (
     <section data-testid="home-section-what-happened" aria-label={t('home.last30.whatHappened')} className="space-y-1">
       <SectionHeading title={t('home.last30.whatHappened')} />
-      <ul>
+      <ul ref={listRef}>
         {activity.map((row) => {
           const sessionId = row.session_id ?? '';
           // A failed session says why, in the words of its first failed step's failure.

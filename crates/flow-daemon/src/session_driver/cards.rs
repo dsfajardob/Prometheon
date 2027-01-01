@@ -17,7 +17,8 @@ use flow_engine::{
     session_engine::{
         card_loop::{LoopOutcome, card_loop, left_line_move, loop_outcome, step_writers},
         cards::{
-            CardLocked, MoveRefused, Mover, check_delete, check_edit, check_move_for, in_work,
+            CardLocked, MoveRefused, Mover, asks_changed, check_delete, check_edit, check_move_for,
+            in_work,
         },
         decide::EngineCommand,
         delivery::DeliveryTrigger,
@@ -40,7 +41,7 @@ use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     session_estimates,
-    sessions_db::{apply_turn_status_transition, make_turn_activity_item, next_card_code},
+    sessions_db::{apply_turn_status_transition, make_activity_item_at, next_card_code},
     sessions_routes::{
         CardDraftsApply, apply_card_drafts, card_refused, card_routing,
         load_probed_project_folders, locked_code, update_session_card_once,
@@ -49,7 +50,7 @@ use crate::{
 };
 
 use super::{
-    Along, Answer, Driver, DriverRefusal, PREREQUISITE_CUT, RETURNED_CUT, ReturnCardOutcome,
+    Along, Answer, Driver, DriverRefusal, Halt, PREREQUISITE_CUT, RETURNED_CUT, ReturnCardOutcome,
     UnitSlot,
     delivery::{DeliveryFolder, card_repos, own_card_branch},
     git_merge::{
@@ -57,7 +58,21 @@ use super::{
         conflict_by_hand_sentence, record_folder_commits, remove_clean_card_worktree,
     },
     pass::{EDIT_TRIES, edit_session, edit_session_logged},
+    run_lifecycle::{
+        ASKS_CHANGED_NOTE, CHANGED_AT_REVIEW, CHANGED_NO_STEP, CHANGED_WHILE_FINISHING,
+    },
 };
+
+/// How [`Driver::rework_card`] sends a card back to work: its line on the turn (`text`), what
+/// its move and its first step's next run say (`brief`), the events logged with the move, the
+/// branch heads a person reviewed, and whether the card's one retry after a conflict is spent.
+pub(super) struct Rework<'a> {
+    pub(super) text: String,
+    pub(super) brief: String,
+    pub(super) events: Vec<SessionEvent>,
+    pub(super) reviewed: &'a [(String, String)],
+    pub(super) conflict_retry: bool,
+}
 
 impl Driver {
     /// A card every step that covers it approved goes Done (`finished`) only with its work in
@@ -83,6 +98,33 @@ impl Driver {
         } else {
             Vec::new()
         };
+        // What the card asks changed after its work read it (at its review, say, or between its
+        // last run and now): that work does not make it Done, this finish merges none of it, and
+        // the card runs again with what it asks now. Edits reach the card through this driver,
+        // so none lands between this check and the move.
+        if Box::pin(self.asks_changed(card_id)).await? {
+            if Box::pin(self.run_card_again(card_id, &reviewed)).await? {
+                self.replan = true;
+                return Ok(true);
+            }
+            // No step of its own to run again: it waits for the person, never Done on work
+            // that read the old text.
+            self.merge_held = true;
+            if from != BoardColumn::Blocked {
+                let comment =
+                    "It waits in Blocked: return it to the Backlog to run it with what it asks now";
+                let why = CHANGED_NO_STEP.to_owned();
+                let block = self.block_card(
+                    card_id,
+                    why,
+                    Some(comment.to_owned()),
+                    Vec::new(),
+                    &reviewed,
+                );
+                Box::pin(block).await?;
+            }
+            return Ok(false);
+        }
         let (refused, merges, merged_pairs) = Box::pin(self.merge_before_done(card_id)).await?;
         if let Some(refusal) = refused {
             let retry_used = (self.session().await?.cards.iter())
@@ -202,6 +244,7 @@ impl Driver {
                         SessionEvent::CardUpdated {
                             card_id: card_id.clone(),
                             changed_fields: vec!["pending_chat_return".to_owned()],
+                            column: None,
                         },
                         None,
                     )
@@ -383,6 +426,34 @@ impl Driver {
         let (card_id, to) = (card_id.clone(), BoardColumn::Done);
         Box::pin(self.exec(EngineCommand::MoveCard { card_id, to })).await?;
         Ok(Ok(()))
+    }
+
+    /// Whether what the card asks (its brief or acceptance criteria) changed after its last
+    /// run read it ([`asks_changed`]), as the session stands now.
+    pub(super) async fn asks_changed(&self, card_id: &CardId) -> Result<bool, DaemonError> {
+        let session = self.session().await?;
+        Ok((session.cards.iter()).any(|c| &c.id == card_id && asks_changed(c)))
+    }
+
+    /// Keeps on the card what it asks as the run starting now read it (`asks_read_hash`); no
+    /// write when it is what the last run read.
+    pub(super) async fn note_asks_read(
+        &self,
+        card_id: &CardId,
+        read: String,
+    ) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        let known = (session.cards.iter())
+            .any(|c| &c.id == card_id && c.asks_read_hash.as_ref() == Some(&read));
+        if known {
+            return Ok(());
+        }
+        self.edit(|s| {
+            if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                card.asks_read_hash = Some(read.clone());
+            }
+        })
+        .await
     }
 
     /// When the run of `key` that ended was cut by a return to the Backlog: the review gates
@@ -676,11 +747,6 @@ impl Driver {
         merges: &[SessionEvent],
         reviewed: &[(String, String)],
     ) -> Result<bool, DaemonError> {
-        let round = self.state.round;
-        let slots = self.card_rerun_slots(card_id);
-        let Some((_, first)) = slots.first().cloned() else {
-            return Ok(false);
-        };
         let text = format!(
             "{}. Its agent is asked to fix that: the card runs again",
             refusal.why
@@ -690,18 +756,105 @@ impl Driver {
             None if refusal.conflicts.is_empty() => text.clone(),
             None => conflict_brief(&refusal.conflicts, &refusal.landed),
         };
+        let rework = Rework {
+            text,
+            brief,
+            events: merges.to_vec(),
+            reviewed,
+            conflict_retry: true,
+        };
+        Box::pin(self.rework_card(card_id, rework)).await
+    }
+
+    /// Sends a card whose work read what it asks before it changed back to work instead of
+    /// Done, as a merge its agent can fix does ([`Self::send_card_back`]): the card, its turn
+    /// and its `CardRunsAgain` say why (and, in a finishing session, that it runs only once the
+    /// session is reopened), and its first step's next run is told to read what it asks again.
+    /// Its one retry after a conflict stays unused. `false` when it has no per-card unit to run
+    /// again.
+    pub(super) async fn run_card_again(
+        &mut self,
+        card_id: &CardId,
+        reviewed: &[(String, String)],
+    ) -> Result<bool, DaemonError> {
+        let reason = if self.finishing_now().await? {
+            CHANGED_WHILE_FINISHING
+        } else {
+            CHANGED_AT_REVIEW
+        };
+        let again = SessionEvent::CardRunsAgain {
+            card_id: card_id.clone(),
+            reason: reason.to_owned(),
+            note: ASKS_CHANGED_NOTE.to_owned(),
+        };
+        let rework = Rework {
+            text: reason.to_owned(),
+            brief: ASKS_CHANGED_NOTE.to_owned(),
+            events: vec![again],
+            reviewed,
+            conflict_retry: false,
+        };
+        Box::pin(self.rework_card(card_id, rework)).await
+    }
+
+    /// Whether the person asked the session to finish: nothing new starts, so a card sent back
+    /// to work now runs only once the session is reopened.
+    pub(super) async fn finishing_now(&mut self) -> Result<bool, DaemonError> {
+        let session = self.session().await?;
+        Ok(self.halt(&session) == Some(Halt::Finishing))
+    }
+
+    /// Whether `slot` is the first step of the card's work this round: no per-card step of
+    /// the card ran before it (a check after its build is not).
+    pub(super) fn is_card_first_slot(&self, card_id: &CardId, slot: &UnitSlot) -> bool {
+        let Some(order) = self.state.turn(&slot.0).map(|t| t.step.order_index) else {
+            return true;
+        };
+        let round = self.state.round;
+        !(self.state.units.iter()).any(|((t, c), u)| {
+            c.as_ref() == Some(card_id)
+                && u.round == round
+                && self
+                    .state
+                    .turn(t)
+                    .is_some_and(|p| p.per_card() && p.step.order_index < order)
+        })
+    }
+
+    /// The send back to work of [`Self::send_card_back`], [`Self::run_card_again`] and a later
+    /// step's run whose card changed (`run_unit_again`).
+    pub(super) async fn rework_card(
+        &mut self,
+        card_id: &CardId,
+        rework: Rework<'_>,
+    ) -> Result<bool, DaemonError> {
+        let Rework {
+            text,
+            brief,
+            events,
+            reviewed,
+            conflict_retry,
+        } = rework;
+        let round = self.state.round;
+        let slots = self.card_rerun_slots(card_id);
+        let Some((_, first)) = slots.first().cloned() else {
+            return Ok(false);
+        };
         let reopened: BTreeSet<TurnId> = slots.iter().map(|(_, (t, _))| t.clone()).collect();
         let sid = &self.sid;
+        let logged = !events.is_empty();
         let along = Along {
-            events: (merges.iter())
-                .map(|e| NewEvent::session(sid.clone(), None, e.clone()))
+            events: (events.into_iter())
+                .map(|e| NewEvent::session(sid.clone(), None, e))
                 .collect(),
             ..Along::default()
         };
         let update = |s: &mut Session| {
             let now = now_utc_ms();
             if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
-                card.conflict_retry_used = Some(true);
+                if conflict_retry {
+                    card.conflict_retry_used = Some(true);
+                }
                 record_folder_commits(card, reviewed, &[]);
             }
             for turn_id in &reopened {
@@ -710,7 +863,11 @@ impl Driver {
                         apply_turn_status_transition(t, TurnStatus::Pending, now);
                     }
                     if turn_id == &first.0 {
-                        t.activity.push(make_turn_activity_item(text.clone(), now));
+                        t.activity.push(make_activity_item_at(
+                            flow_contracts::ActivityLevel::HeldUp,
+                            text.clone(),
+                            now,
+                        ));
                     }
                 }
             }
@@ -726,7 +883,7 @@ impl Driver {
                 along,
             )
             .await?;
-        if moved.is_err() && merges.is_empty() {
+        if moved.is_err() && !logged {
             self.edit(update).await?;
         }
         for turn_id in &reopened {
@@ -793,8 +950,11 @@ impl Driver {
                 }
                 let turn = s.turns.iter_mut().find(|t| Some(&t.id) == turn_id.as_ref());
                 if let Some(t) = turn {
-                    t.activity
-                        .push(make_turn_activity_item(text.clone(), now_utc_ms()));
+                    t.activity.push(make_activity_item_at(
+                        flow_contracts::ActivityLevel::HeldUp,
+                        text.clone(),
+                        now_utc_ms(),
+                    ));
                 }
             },
             along,
@@ -978,7 +1138,7 @@ impl Driver {
                 r.map_err(|e| e.to_string())?;
             }
             if let Some(text) = note {
-                Box::pin(self.note(text)).await;
+                Box::pin(self.note(flow_contracts::ActivityLevel::Warning, text)).await;
             }
             Box::pin(self.refresh_estimate()).await;
         }
@@ -1399,8 +1559,9 @@ impl Driver {
                 None,
                 |s| {
                     if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
-                        t.activity
-                            .push(make_turn_activity_item(why.clone(), now_utc_ms()));
+                        let level = flow_contracts::ActivityLevel::Error;
+                        let said = make_activity_item_at(level, why.clone(), now_utc_ms());
+                        t.activity.push(said);
                     }
                 },
             );
@@ -1727,6 +1888,8 @@ pub(super) async fn add_fix_card(
             chat_draft: None,
             pending_chat_return: None,
             retest: None,
+            asks_read_hash: None,
+            asks_changed: None,
         });
         Ok(true)
     })
@@ -1985,6 +2148,7 @@ pub(super) fn card_updated_ev(
     (!changed_fields.is_empty()).then(|| SessionEvent::CardUpdated {
         card_id: id.clone(),
         changed_fields,
+        column: a.map(|c| c.column),
     })
 }
 

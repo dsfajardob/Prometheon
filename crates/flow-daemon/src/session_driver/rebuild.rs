@@ -8,13 +8,14 @@ use std::{
 
 use flow_contracts::{
     AgentId, AttemptEnd, BoardColumn, BreakRule, CardExecutionState as Cp, CardId, CardKind,
-    CardMoveReason, EventFilter, EventPayload, EventStore, FlowGraph, FlowSettings, GateDecision,
-    GateDecisionRecord, GateId, GateKind, NewEvent, OpenGate, OutputContract,
+    CardMoveReason, EventFilter, EventPayload, EventStore, FlowGraph, FlowSettings, FlowTurnDef,
+    GateDecision, GateDecisionRecord, GateId, GateKind, NewEvent, OpenGate, OutputContract,
     OutputValidationRecord, RunId, Session, SessionCheckpoint, SessionEvent, SessionId,
     SessionLaunchSnapshot, SessionStatus, SessionTurn, StepId, TurnId, TurnStatus, now_utc_ms,
 };
 use flow_engine::session_engine::{
     card_loop::{card_loop, loop_outcome},
+    decide::CardsAtOnce,
     delivery::{fix_cards_to_select, restore_reopen, select_fix_card},
     restore::{checkpoint_unit, logged_rounds},
     rounds::round_plan,
@@ -74,6 +75,17 @@ fn try_apply_state(state: &mut SessionState, event: &EngineEvent) -> Result<(), 
     Ok(())
 }
 
+/// The step `turn` runs: the flow's, with "Wait for me" on the turn asking the person before it
+/// starts in every round, unless the step declares a gate of its own (the launch ticks it for
+/// those). A step that waits in the flow waits whatever the tick says.
+fn planned_step(turn: &SessionTurn, step: &FlowTurnDef) -> FlowTurnDef {
+    let mut step = step.clone();
+    if turn.human_gate && step.gate.is_none() {
+        step.wait_for_me = Some(true);
+    }
+    step
+}
+
 fn build_initial_state(
     sid: &SessionId,
     session: &Session,
@@ -93,19 +105,10 @@ fn build_initial_state(
                 tracing::warn!(session = %sid, turn = %turn.id, "the turn runs no flow step; skipped");
             }
             Some(_) if turn.status == TurnStatus::Skipped => {}
-            Some(step) => {
-                // "Wait for me" on a turn asks the person before its step starts in every
-                // round, unless the step declares a gate of its own (the launch ticks it
-                // for those). A step that waits in the flow waits whatever the tick says.
-                let mut step = step.clone();
-                if turn.human_gate && step.gate.is_none() {
-                    step.wait_for_me = Some(true);
-                }
-                planned.push(PlannedTurn {
-                    turn_id: turn.id.clone(),
-                    step,
-                });
-            }
+            Some(step) => planned.push(PlannedTurn {
+                turn_id: turn.id.clone(),
+                step: planned_step(turn, step),
+            }),
         }
     }
     // The start's repeat replaces the flow's whole; a flow that repeats counts its rounds
@@ -119,7 +122,11 @@ fn build_initial_state(
     let mut state = SessionState::new(planned, max_rounds);
     state.repeat = repeat.map(round_plan);
     state.set_integration_from_graph(graph);
-    state.default_max_parallel_cards = snap.default_max_parallel_cards;
+    // The snapshot was taken out of `session` by the caller: read the launch default from it.
+    state.cards_at_once = CardsAtOnce {
+        chosen: session.max_parallel_cards,
+        launch_default: snap.default_max_parallel_cards,
+    };
     // The output of a step that no turn runs (skipped, or its turn removed) counts as
     // delivered (absent but satisfied): it never blocks a later step that requires it.
     let delivered: Vec<_> = steps
@@ -142,6 +149,8 @@ async fn replay_session_log(
     };
     // The one full read of the log in a pass: the settings in force come from it too.
     let (mut settings, mut seen, mut log) = (None, 0, Vec::new());
+    // The card each event was logged for (a per-card run's start names its card).
+    let mut scopes = Vec::new();
     let mut reopened_at = None;
     for stored in db.event_store().replay(&filter, 0, u32::MAX).await? {
         seen = stored.seq;
@@ -156,6 +165,7 @@ async fn replay_session_log(
                 reopened_at = None;
             }
             log.push(event);
+            scopes.push(stored.card_id);
         }
     }
 
@@ -166,7 +176,7 @@ async fn replay_session_log(
     let mut fix_notes: BTreeMap<CardId, String> = BTreeMap::new();
     let mut round = 0;
 
-    for event in &log {
+    for (event, scope) in log.iter().zip(&scopes) {
         if let SessionEvent::TurnSkipped { turn_id, .. } = event {
             logged_skips.insert(turn_id);
         } else if let SessionEvent::RoundStarted { round: r } = event {
@@ -213,6 +223,16 @@ async fn replay_session_log(
                 fix_notes.insert(card_id.clone(), note.to_owned());
             }
         } else if let SessionEvent::CardMoved { card_id, .. } = event {
+            fix_notes.remove(card_id);
+        } else if let SessionEvent::CardRunsAgain { card_id, note, .. } = event {
+            // The card runs again, its next run told why.
+            if !note.is_empty() {
+                fix_notes.insert(card_id.clone(), note.clone());
+            }
+        } else if let SessionEvent::StepRunStarted { .. } = event
+            && let Some(card_id) = scope
+        {
+            // The run it was for started: the note was handed on.
             fix_notes.remove(card_id);
         }
     }
@@ -492,6 +512,34 @@ fn build_merge_repairs(
 }
 
 impl Driver {
+    /// Reads the session's flow again after a person changed a step that has not started
+    /// (`PATCH /api/sessions/{id}/steps/{step_id}`): the run graph and the step each turn runs,
+    /// under the control lock the route wrote the change under. Nothing else this pass knows
+    /// changes: no run, step checker or verdict is dropped or started twice.
+    pub(super) async fn reload_steps(&mut self) -> Result<(), DaemonError> {
+        let _control = Arc::clone(&self.control).lock_owned().await;
+        self.asks.take_reload();
+        let Some(mut session) = self.store.db().get_session(&self.sid, None).await? else {
+            return Ok(());
+        };
+        let Some(snap) = session.launch_snapshot.take() else {
+            return Ok(());
+        };
+        let graph = session_run_graph(&snap)?;
+        let steps = graph
+            .ui_meta
+            .as_ref()
+            .map_or(&snap.flow.turns, |m| &m.turns);
+        for (turn, step) in turn_steps(&session.turns, steps) {
+            let planned = self.state.turns.iter_mut().find(|t| t.turn_id == turn.id);
+            if let (Some(step), Some(planned)) = (step, planned) {
+                planned.step = planned_step(turn, step);
+            }
+        }
+        self.graph = Arc::new(graph);
+        Ok(())
+    }
+
     /// [`Self::rebuild`], built and boxed in its own frame as [`Self::start_run_boxed`]: built
     /// in [`drive`], whose frame stays on the stack under every pass (the take-back path's among
     /// them), its 26 KB future would be kept there.

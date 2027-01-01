@@ -35,7 +35,7 @@ use crate::{
     session_driver::{Answer, remove_cards},
     session_estimates::refreshed_session,
     session_storage::SessionStorage,
-    sessions_db::{apply_turn_status_transition, make_turn_activity_item},
+    sessions_db::{apply_turn_status_transition, make_activity_item_at},
     stored_files::definition_file_body,
     workspace_stores::WorkspaceStore,
 };
@@ -953,7 +953,9 @@ async fn revise_session_once(
             }
             None => format!("Spec revised to v{next_spec_version}"),
         };
-        turn.activity.push(make_turn_activity_item(act_text, now));
+        // The person's own note is in it: its words say nothing of how it went.
+        let level = flow_contracts::ActivityLevel::Info;
+        (turn.activity).push(make_activity_item_at(level, act_text, now));
     }
 
     let reopen_set: HashSet<&TurnId> = plan.reopened_turn_ids.iter().collect();

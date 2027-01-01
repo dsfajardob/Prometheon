@@ -22,7 +22,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::{
     error::DaemonError,
     session_driver::edit_session,
-    sessions_db::{apply_turn_status_transition, keeps_ended_status, make_turn_activity_item},
+    sessions_db::{apply_turn_status_transition, keeps_ended_status, make_activity_item_at},
     workspace_stores::WorkspaceStore,
 };
 
@@ -170,8 +170,11 @@ impl NodeReviewHook {
                 apply_turn_status_transition(t, status, now);
             }
             if let Some(note) = note {
-                t.activity
-                    .push(make_turn_activity_item(note.to_owned(), now));
+                t.activity.push(make_activity_item_at(
+                    flow_contracts::ActivityLevel::Warning,
+                    note.to_owned(),
+                    now,
+                ));
             }
             Ok(true)
         })

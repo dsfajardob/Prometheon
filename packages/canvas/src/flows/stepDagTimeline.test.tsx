@@ -22,8 +22,6 @@ const STEP_IDS: readonly string[] = [
   'turn_1_spec',
   'turn_2_plan',
   'turn_3_impl',
-  'turn_4_assets',
-  'turn_5_ship',
 ];
 
 function loadSoftwareFactory(): FlowGraph {
@@ -155,11 +153,11 @@ describe('Step DAG timeline rail', () => {
     );
     fireEvent.keyDown(document.activeElement ?? spec, { key: 'End' });
     expect(document.activeElement).toBe(
-      screen.getByTestId('timeline-turn-turn_5_ship'),
+      screen.getByTestId('timeline-turn-turn_3_impl'),
     );
 
-    fireEvent.click(screen.getByTestId('timeline-turn-turn_5_ship'));
-    expect(onSelectTurn).toHaveBeenCalledWith('turn_5_ship');
+    fireEvent.click(screen.getByTestId('timeline-turn-turn_3_impl'));
+    expect(onSelectTurn).toHaveBeenCalledWith('turn_3_impl');
   });
 
   it('renders gate diamonds from FlowTurnDef.gate, dashed NextRound connectors, and All turns focus reset', () => {

@@ -4,7 +4,11 @@ import type { DeliveryPolicy, IdentityOverview, Project } from '@prometheon/cont
 import { formatGitIdentity } from '@prometheon/domain';
 import { Icon, SectionHeading, TermHint, part, useI18n } from '@prometheon/ui';
 import { DeliveryTimingSelect, TargetBranchPicker, deliveryTimingLabel, folderHasGit } from '../../workspace/TargetBranchPicker';
+import type { NewBranchDraft } from '../../workspace/newBranchName';
 import { isUsableTargetBranch } from './newSessionHelpers';
+
+/** Where a launch's delivery timing comes from when the person did not choose it here. */
+export type DeliveryTimingSource = 'project' | 'template' | null;
 
 export interface NewSessionFoldersSectionProps {
   readonly chosenProject: Project | undefined;
@@ -13,10 +17,18 @@ export interface NewSessionFoldersSectionProps {
   readonly folderIdentityOverview: IdentityOverview | null;
   readonly folderScopeError: string | null;
   readonly shownTiming: DeliveryPolicy;
+  readonly timingSource: DeliveryTimingSource;
   readonly targetBranchByFolderId: Readonly<Record<string, string>>;
   readonly localBranchesByFolderId: Readonly<Record<string, readonly string[]>>;
   readonly storeFolderBranches: Readonly<Record<string, readonly string[]>>;
   readonly branchErrorByFolderId: Readonly<Record<string, string>>;
+  /** Branches to make when the session starts, by folder id. */
+  readonly newBranchByFolderId: Readonly<Record<string, NewBranchDraft>>;
+  /** Why the daemon refused a folder's new branch at the last start, while its draft is unchanged. */
+  readonly newBranchRefusalByFolderId: Readonly<Record<string, string>>;
+  /** A new branch cannot be made as typed: keeps "Where the work goes" open so its reason shows. */
+  readonly newBranchBlocked: boolean;
+  readonly onChangeNewBranch: (folderId: string, draft: NewBranchDraft | null) => void;
   readonly onToggleFolder: (folderId: string, checked: boolean) => void;
   readonly onChangeTiming: (policy: DeliveryPolicy) => void;
   readonly onChangeTargetBranch: (folderId: string, branch: string) => void;
@@ -31,10 +43,15 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
     folderIdentityOverview,
     folderScopeError,
     shownTiming,
+    timingSource,
     targetBranchByFolderId,
     localBranchesByFolderId,
     storeFolderBranches,
     branchErrorByFolderId,
+    newBranchByFolderId,
+    newBranchRefusalByFolderId,
+    newBranchBlocked,
+    onChangeNewBranch,
     onToggleFolder,
     onChangeTiming,
     onChangeTargetBranch,
@@ -42,6 +59,7 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
   } = props;
   const { t: tr } = useI18n();
   const [workOpen, setWorkOpen] = useState<boolean>(false);
+  const workShown = workOpen || newBranchBlocked;
 
   const deliveryFolders = (chosenProject?.linked_folders ?? []).filter(
     (f) => checkedFolderIds.has(f.id) && folderHasGit(f),
@@ -110,7 +128,7 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
           <button
             {...part('row')}
             type="button"
-            aria-expanded={workOpen}
+            aria-expanded={workShown}
             data-testid="new-session-delivery-toggle"
             onClick={(): void => setWorkOpen((o) => !o)}
             className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-xs transition-colors hover:bg-accent"
@@ -119,21 +137,36 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
             <span data-testid="new-session-delivery-summary" className="min-w-0 flex-1 truncate text-muted-foreground">
               {[
                 deliveryTimingLabel(shownTiming),
-                ...deliveryFolders.map((f) => `${f.label} → ${targetBranchByFolderId[f.id] || tr('newSession.itsDefaultBranch')}`),
+                ...deliveryFolders.map((f) => {
+                  const made = f.access === 'ReadWrite' ? newBranchByFolderId[f.id] : undefined;
+                  const target = made !== undefined
+                    ? tr('newSession.newBranchSummary', { name: made.name.trim() || '…' })
+                    : targetBranchByFolderId[f.id] || tr('newSession.itsDefaultBranch');
+                  return `${f.label} → ${target}`;
+                }),
               ].join(' · ')}
             </span>
-            <Icon name="chevron-down" className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${workOpen ? 'rotate-180' : ''}`} aria-hidden="true" />
+            <Icon name="chevron-down" className={`size-3.5 shrink-0 text-muted-foreground transition-transform ${workShown ? 'rotate-180' : ''}`} aria-hidden="true" />
           </button>
-          {workOpen ? (
+          {workShown ? (
             <div {...part('panel')} className="space-y-2 rounded-md bg-muted/50 p-3 text-xs">
               <label className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground"><TermHint term="delivery" /></span>
-                <DeliveryTimingSelect value={shownTiming} testId="new-session-delivery-timing" onChange={onChangeTiming} />
+                <span className="flex items-center gap-2">
+                  {timingSource !== null ? (
+                    <span data-testid="new-session-delivery-timing-source" className="text-2xs text-muted-foreground">
+                      {tr(timingSource === 'project' ? 'newSession.timingFromProject' : 'newSession.timingFromTemplate')}
+                    </span>
+                  ) : null}
+                  <DeliveryTimingSelect value={shownTiming} testId="new-session-delivery-timing" onChange={onChangeTiming} />
+                </span>
               </label>
-              {chosenProject.linked_folders.filter((f) => checkedFolderIds.has(f.id)).map((folder) => (
-                <div key={folder.id} className="flex items-center justify-between gap-3">
-                  <span className="min-w-0 truncate text-foreground">{folder.label}</span>
-                  <div className="flex max-w-[60%] justify-end">
+              {chosenProject.linked_folders.filter((f) => checkedFolderIds.has(f.id)).map((folder) => {
+                const making = newBranchByFolderId[folder.id] !== undefined && folder.access === 'ReadWrite' && folderHasGit(folder);
+                return (
+                <div key={folder.id} className={`flex justify-between gap-3 ${making ? 'items-start' : 'items-center'}`}>
+                  <span className={`min-w-0 truncate text-foreground ${making ? 'py-2' : ''}`}>{folder.label}</span>
+                  <div className={`flex justify-end ${making ? 'min-w-0 flex-1' : 'max-w-[60%]'}`}>
                     <TargetBranchPicker
                       folder={folder}
                       value={targetBranchByFolderId[folder.id] ?? ''}
@@ -146,10 +179,14 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
                       testIdPrefix="new-session-folder-branch"
                       testIdSuffix={`-${folder.id}`}
                       onChange={(b): void => { onChangeTargetBranch(folder.id, b); }}
+                      {...(folder.access === 'ReadWrite'
+                        ? { newBranch: newBranchByFolderId[folder.id] ?? null, newBranchRefusal: newBranchRefusalByFolderId[folder.id], onNewBranchChange: (draft: NewBranchDraft | null): void => { onChangeNewBranch(folder.id, draft); } }
+                        : {})}
                     />
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
           ) : null}
         </section>

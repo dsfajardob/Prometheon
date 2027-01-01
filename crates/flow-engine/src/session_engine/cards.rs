@@ -231,6 +231,42 @@ pub fn check_edit(card: &SessionCard, run: Option<&SessionState>) -> Result<(), 
     }
 }
 
+/// Whether a person may change what `card` asks of its agents (its brief and its acceptance
+/// criteria) alone: at any time until it is Done. A run reads the card once, when it starts
+/// (`asks_read_hash`): a card whose change that run did not see runs again with it before it
+/// is Done ([`asks_changed`]).
+pub fn check_ask_edit(card: &SessionCard) -> Result<(), CardLocked> {
+    if card.column == BoardColumn::Done {
+        return Err(CardLocked::NotInBacklog(BoardColumn::Done));
+    }
+    Ok(())
+}
+
+/// What `card` asks of its agents, its brief and acceptance criteria, as a hash: a run of the
+/// card keeps it when it reads the card, so a change after that is known.
+#[must_use]
+pub fn asks_hash(card: &SessionCard) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(card.brief.as_bytes());
+    hasher.update(&[0]);
+    hasher.update(
+        card.acceptance_criteria
+            .as_deref()
+            .unwrap_or_default()
+            .as_bytes(),
+    );
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Whether what `card` asks changed after its last run read it (`asks_read_hash`): that work
+/// did not see it. False for a card no run read yet, and for one in the Backlog or Done (its
+/// next run reads it, or it changes no more).
+#[must_use]
+pub fn asks_changed(card: &SessionCard) -> bool {
+    !matches!(card.column, BoardColumn::Backlog | BoardColumn::Done)
+        && (card.asks_read_hash.as_deref()).is_some_and(|read| read != asks_hash(card))
+}
+
 /// Whether a person may delete `card` from the board `cards`: they may edit it and no other
 /// card waits for its code (unless another card keeps that code).
 pub fn check_delete(
@@ -486,6 +522,9 @@ mod tests {
             let card = stored(code, column, &[])?;
             assert_eq!(check_edit(&card, state), want, "edit {code}");
             assert_eq!(check_delete(&card, &board, state), want, "delete {code}");
+            // What a card asks changes while it is held, until it is Done.
+            let asks = if column == "Done" { want } else { Ok(()) };
+            assert_eq!(check_ask_edit(&card), asks, "ask {code}");
         }
         let waited_for = Err(CardLocked::DependedOn(vec!["needs".to_owned()]));
         assert_eq!(check_delete(&board[0], &board, Some(&run)), waited_for);
@@ -564,5 +603,43 @@ mod tests {
                 Ok(Backlog)
             );
         }
+    }
+
+    /// A card whose brief or criteria changed after its run read them says so until a run reads
+    /// them again; one no run read, or in the Backlog or Done, does not.
+    #[test]
+    fn a_card_says_what_it_asks_changed_after_its_run_read_it() -> Result<(), String> {
+        let read: SessionCard = serde_json::from_value(serde_json::json!({
+            "id": "crd_1", "session_id": "ses_1", "code": "C-1", "title": "C-1", "brief": "A",
+            "acceptance_criteria": "It works", "column": "InProgress", "group_name": null,
+            "tags": [], "depends_on_codes": [], "author_name": "u", "round": 1, "iteration": 0,
+            "max_iterations": 1, "size": "M", "branch_name": null, "commits_count": 0,
+            "passed_qa_first_try": false, "sent_back_count": 0, "total_tokens": 0,
+            "updated_at_utc_ms": 0,
+        }))
+        .map_err(|e| e.to_string())?;
+        assert!(!asks_changed(&read), "no run read it yet");
+        let read = SessionCard {
+            asks_read_hash: Some(asks_hash(&read)),
+            ..read
+        };
+        assert!(!asks_changed(&read));
+        let edited = SessionCard {
+            acceptance_criteria: Some("It works\nIt is fast".to_owned()),
+            ..read.clone()
+        };
+        assert!(asks_changed(&edited));
+        let rewritten = SessionCard {
+            brief: "A longer brief".to_owned(),
+            ..read
+        };
+        assert!(asks_changed(&rewritten));
+        for column in [Backlog, Done] {
+            assert!(!asks_changed(&SessionCard {
+                column,
+                ..edited.clone()
+            }));
+        }
+        Ok(())
     }
 }

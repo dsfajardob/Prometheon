@@ -5,7 +5,7 @@
 //! step is the one skipped when the input is a spec, else the one with protected documents,
 //! else the last `Text` step before the first `Cards` step.
 
-use std::{collections::BTreeSet, fmt::Write as _, num::NonZeroU32};
+use std::{collections::BTreeSet, fmt::Write as _};
 
 use flow_contracts::{
     AppetiteChoice, BoardColumn, CardId, ComposedPromptPart, FlowAppetitePolicy, FlowTurnDef,
@@ -16,6 +16,7 @@ use flow_contracts::{
 
 use super::{
     appetite::{PlanFit, appetite_minutes},
+    decide::CardsAtOnce,
     waves::compute_waves,
 };
 
@@ -217,9 +218,9 @@ pub fn pick_order(
     session_id: &SessionId,
     cards: &[SessionCard],
     steps: &[FlowTurnDef],
-    default_max_parallel_cards: Option<NonZeroU32>,
+    cap: CardsAtOnce,
 ) -> Vec<CardId> {
-    let plan = compute_waves(session_id.clone(), cards, steps, default_max_parallel_cards);
+    let plan = compute_waves(session_id.clone(), cards, steps, cap);
     let open = |c: &&SessionCard| {
         c.column == BoardColumn::Backlog
             && c.later != Some(true)
@@ -423,7 +424,7 @@ mod tests {
             &SessionId::new("ses"),
             &[later, waiting, chat_draft, card],
             &[],
-            None,
+            CardsAtOnce::default(),
         );
         assert_eq!(order, [CardId::new("crd")]);
         Ok(())

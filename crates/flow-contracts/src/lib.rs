@@ -31,6 +31,7 @@ pub mod library;
 pub mod live;
 pub mod media_review;
 pub mod mixed;
+pub mod new_branch;
 pub mod overrides;
 pub mod plans;
 pub mod platform;
@@ -166,6 +167,10 @@ pub use library::*;
 pub use live::*;
 pub use media_review::*;
 pub use mixed::*;
+pub use new_branch::{
+    BranchNameProblem, NEW_BRANCH_NAME_MAX_BYTES, NewTargetBranch, branch_name_key,
+    branch_name_problem, clashing_branch, composed_branch_name, is_app_branch,
+};
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,
@@ -256,10 +261,10 @@ pub use session_runtime::{
     TurnCardProgress, WsClientCommand,
 };
 pub use sessions_turns::{
-    ActivityCalendarResponse, ActivityDay, ActivityDayDetail, ActivityDaySession, ActivityLevels,
-    ActivityMetric, AgentSettingsSnapshot, AppetiteChoice, AttemptEnd, AttentionItem,
-    AttentionKind, BoardColumn, BrowseDirectoryResponse, CardExecutionState, CardFolderCommits,
-    CardId, CardKind, CardRetest, CardRetestState, CardSize, CardTimelineEntry,
+    ActivityCalendarResponse, ActivityDay, ActivityDayDetail, ActivityDaySession, ActivityLevel,
+    ActivityLevels, ActivityMetric, AgentSettingsSnapshot, AppetiteChoice, AttemptEnd,
+    AttentionItem, AttentionKind, BoardColumn, BrowseDirectoryResponse, CardExecutionState,
+    CardFolderCommits, CardId, CardKind, CardRetest, CardRetestState, CardSize, CardTimelineEntry,
     CardTimelineEntryKind, CardTimelineIteration, CardTimelineResponse, CardsBy,
     CheckDirectoryRequest, CheckDirectoryResponse, CommitAuthorMode, CompareSessionSide,
     CompareTurnSide, ComparedTurn, CopySessionDocsRequest, CopySessionDocsResponse,
@@ -285,6 +290,10 @@ pub use sessions_turns::{
     TurnId, TurnLineEntry, TurnLineResponse, TurnOutputRecord, TurnOutputRequirement,
     TurnOutputSpec, TurnProgressFigure, TurnStatus, UpdateSessionCardRequest, UpdateSessionRequest,
     UpdateSessionTurnRequest, UpdateSessionYoloRequest, YoloConfig,
+};
+pub use sessions_turns::{
+    MAX_CONVERSATION_TURNS, MIN_CONVERSATION_TURNS, StepHandoffSet, StepLinkAdd, StepTalkAdd,
+    UpdateSessionStepRequest,
 };
 pub use settings::AppSettings;
 pub use storage::{

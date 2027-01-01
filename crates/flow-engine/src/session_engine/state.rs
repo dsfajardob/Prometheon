@@ -127,8 +127,9 @@ pub struct SessionState {
     pub stopped: bool,
     /// What the verdict of a reviewing attempt said: `true` approves.
     pub verdicts: BTreeMap<UnitKey, bool>,
-    /// The cards a per-card step runs at once when it sets none, from the launch snapshot.
-    pub default_max_parallel_cards: Option<NonZeroU32>,
+    /// How many cards the per-card steps run at once: the person's choice for the session, and
+    /// the launch default for a step that sets none.
+    pub cards_at_once: super::decide::CardsAtOnce,
     /// A `Completed` session went on again to fix a delivery conflict: nothing runs in the
     /// round it was given until its selection gate is decided again.
     pub reopened: Option<Reopened>,
@@ -200,6 +201,12 @@ pub enum EngineEvent {
     OutputChecked {
         key: UnitKey,
         record: OutputValidationRecord,
+    },
+    /// The run of an attempt ended after what its card asks (its brief or acceptance criteria)
+    /// changed: its output is not checked, no check is counted, and the unit runs again as its
+    /// next attempt with what the card asks now.
+    UnitRunsAgain {
+        key: UnitKey,
     },
     TurnCompleted {
         turn_id: TurnId,
@@ -291,7 +298,7 @@ impl SessionState {
             gates: Vec::new(),
             stopped: false,
             verdicts: BTreeMap::new(),
-            default_max_parallel_cards: None,
+            cards_at_once: super::decide::CardsAtOnce::default(),
             reopened: None,
             returned: BTreeSet::new(),
             integration_turn: None,
@@ -1013,6 +1020,13 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 RepairDecision::Retry { message } => UnitPhase::Repairing { message },
                 RepairDecision::InvalidOutput { .. } => UnitPhase::Failed,
             };
+        }
+        EngineEvent::UnitRunsAgain { key } => {
+            let unit = unit_mut(&mut state, key)?;
+            if unit.phase != UnitPhase::AwaitingCheck {
+                return Err(ApplyError::UnexpectedUnit(key.clone()));
+            }
+            unit.phase = UnitPhase::Retry;
         }
         EngineEvent::TurnCompleted { turn_id } => {
             let turn = state

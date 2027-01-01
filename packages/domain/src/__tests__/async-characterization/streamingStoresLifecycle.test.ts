@@ -32,6 +32,7 @@ import {
   appendLiveText,
   applyProgressFrame,
   mergeLiveToolCalls,
+  touchLiveView,
 } from '../../liveProgress';
 import type { QuestionApiClient } from '../../questionApiClient';
 import { createQuestionStore } from '../../questionStore';
@@ -483,6 +484,43 @@ describe('Phase 3 characterization — runTelemetryStore isolation, ordering & b
     expect(selectRunningInvocations('ses_B')(useRunTelemetryStore.getState()).map((r) => r.invocationId)).toEqual(['inv_b1']);
   });
 
+  it('takes a live frame as a sign of life, but not what a follow brings again after a reconnect', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_000_000);
+    const sockets: FakeSocket[] = [];
+    const streamClient = createEventStreamClient({
+      baseUrl: 'http://127.0.0.1:4321',
+      reconnectBaseDelayMs: 50,
+      webSocketFactory: (url): EventWebSocketLike => { const socket = new FakeSocket(url); sockets.push(socket); return socket; },
+    });
+    useSessionStore.getState().setClient({ ...createSpec003ApiClient('http://127.0.0.1:4321'), listRunningInvocations: vi.fn(async () => []) });
+    useSessionStore.getState().setEventStreamClient(streamClient);
+    trackRelease(useRunTelemetryStore.getState().watchLiveInvocation('ses_A', 'inv_q'));
+    const live = (payload: Readonly<Record<string, unknown>>): void => {
+      sockets.at(-1)?.emit({ seq: 0, ts_utc_ms: 1, invocation_id: 'inv_q', session_id: 'ses_A', payload });
+    };
+    const changedAt = (): number | undefined => selectLiveInvocation('inv_q')(useRunTelemetryStore.getState())?.changedAtMs;
+    sockets[0]?.open();
+    live({ type: 'progress', elapsed_ms: 5_000 });
+    expect(changedAt()).toBe(1_000_000);
+    await vi.advanceTimersByTimeAsync(60_000);
+    live({ type: 'reasoning_delta', text: 'thinking on' });
+    expect(changedAt()).toBe(1_060_000);
+    // The socket drops; the new one's follow sends the thinking so far again, then how long it was still.
+    sockets[0]?.drop(1006);
+    await vi.advanceTimersByTimeAsync(120_000);
+    sockets.at(-1)?.open();
+    expect(sockets.at(-1)?.sent).toContain('{"follow":"inv_q"}');
+    live({ type: 'reasoning_delta', text: 'thinking on, sent again' });
+    live({ type: 'inside_changed', active_subagents: 1 });
+    expect(changedAt()).toBe(1_060_000);
+    live({ type: 'progress', elapsed_ms: 190_000, quiet_ms: 100_000 });
+    expect(changedAt()).toBe(1_080_000);
+    await vi.advanceTimersByTimeAsync(5_000);
+    live({ type: 'text_delta', text: 'a new word' });
+    expect(changedAt()).toBe(1_185_000);
+  });
+
   it('bounds liveProgress text (64 KiB), tool call history (200 by seq), and drops stale elapsed_ms frames', () => {
     const oversized = appendLiveText('a'.repeat(LIVE_TEXT_KEEP_CHARS), 'TAIL');
     expect(oversized.length).toBe(LIVE_TEXT_KEEP_CHARS);
@@ -510,6 +548,17 @@ describe('Phase 3 characterization — runTelemetryStore isolation, ordering & b
     const newer = applyProgressFrame(undefined, 'inv_p', { elapsed_ms: 5_000, last_action: 'current' }, 20_000);
     const stale = applyProgressFrame(newer, 'inv_p', { elapsed_ms: 4_500, last_action: 'stale' }, 20_100);
     expect(stale).toBe(newer);
+
+    // A frame sent at a change dates the change; a late follow's copy says how long it was still.
+    expect(newer.changedAtMs).toBe(20_000);
+    const caughtUp = applyProgressFrame(undefined, 'inv_q', { elapsed_ms: 90_000, last_action: 'Bash make', quiet_ms: 70_000 }, 100_000);
+    expect(caughtUp.changedAtMs).toBe(30_000);
+    expect(applyProgressFrame(caughtUp, 'inv_q', { elapsed_ms: 91_000, last_action: 'Read a.ts' }, 101_000).changedAtMs).toBe(101_000);
+    // A follow again after the socket dropped: its copy replaces a silence held from before.
+    expect(applyProgressFrame(caughtUp, 'inv_q', { elapsed_ms: 200_000, last_action: 'Bash make', quiet_ms: 5_000 }, 210_000).changedAtMs).toBe(205_000);
+    // A piece of text or a raw line is life too, counted at most once a second.
+    expect(touchLiveView(caughtUp, 30_400)).toBe(caughtUp);
+    expect(touchLiveView(caughtUp, 140_000).changedAtMs).toBe(140_000);
   });
 });
 

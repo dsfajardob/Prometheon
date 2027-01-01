@@ -16,7 +16,7 @@ use flow_contracts::{
     SessionId, SessionPlanResponse, StepMode,
 };
 
-use super::decide::cards_at_once;
+use super::decide::CardsAtOnce;
 
 /// A dependency cycle among cards, in the order each card waits for the next; the first code
 /// comes again at the end (`["A-1", "A-1"]` for a card that waits for itself).
@@ -130,14 +130,14 @@ fn analyse(g: &Graph<'_>) -> Analysis {
     Analysis { waves, deferred }
 }
 
-/// The session's plan from its cards. `steps` are the steps the session runs;
-/// `default_max_parallel_cards` is the session snapshot's default.
+/// The session's plan from its cards. `steps` are the steps the session runs; `cap` is what the
+/// session says about how many cards run at once ([`CardsAtOnce::of`]).
 #[must_use]
 pub fn compute_waves(
     session_id: SessionId,
     cards: &[SessionCard],
     steps: &[FlowTurnDef],
-    default_max_parallel_cards: Option<NonZeroU32>,
+    cap: CardsAtOnce,
 ) -> SessionPlanResponse {
     let g = Graph::new(cards);
     let Analysis { waves, deferred } = analyse(&g);
@@ -204,8 +204,7 @@ pub fn compute_waves(
         waves: plan_waves,
         edges,
         critical_path_codes: chain,
-        max_parallel_cards: per_card
-            .map(|s| cards_at_once(s.max_parallel_cards, default_max_parallel_cards)),
+        max_parallel_cards: per_card.map(|s| cap.for_step(s.max_parallel_cards)),
         later_codes: g.codes(|i| deferred.contains(&i)),
         waiting_on_blocked_codes: g.codes(|i| waiting.contains(&i)),
         preselected_codes: preselected_codes(cards),
@@ -391,7 +390,12 @@ mod tests {
     }
 
     fn plan(cards: &[SessionCard]) -> Res<SessionPlanResponse> {
-        Ok(compute_waves(SessionId::new("ses_1"), cards, &[], None))
+        Ok(compute_waves(
+            SessionId::new("ses_1"),
+            cards,
+            &[],
+            CardsAtOnce::default(),
+        ))
     }
 
     fn strs(codes: &[&str]) -> Vec<String> {
@@ -481,25 +485,27 @@ mod tests {
                 .sum();
             assert_eq!(p.edges.len(), edges);
         }
-        // The parallel limit: the per-card step's own, else the session default; none without one.
+        // The parallel limit: the person's choice, else the per-card step's own, else the
+        // session default; none without a per-card step.
         let step = |extra| turn("s", 1, extra).map(|t| t.step);
-        let four = NonZeroU32::new(4);
-        for (steps, default, want) in [
-            (vec![step(json!({}))?], four, None),
-            (
-                vec![step(
-                    json!({"step_mode": "per_card_loop", "max_parallel_cards": 3}),
-                )?],
-                four,
-                NonZeroU32::new(3),
-            ),
+        let (four, six) = (NonZeroU32::new(4), NonZeroU32::new(6));
+        let capped = json!({"step_mode": "per_card_loop", "max_parallel_cards": 3});
+        for (steps, default, chosen, want) in [
+            (vec![step(json!({}))?], four, None, None),
+            (vec![step(capped.clone())?], four, None, NonZeroU32::new(3)),
             (
                 vec![step(json!({"step_mode": "per_card_loop"}))?],
                 four,
+                None,
                 four,
             ),
+            (vec![step(capped)?], four, six, six),
         ] {
-            let p = compute_waves(SessionId::new("ses_1"), &[], &steps, default);
+            let cap = CardsAtOnce {
+                chosen,
+                launch_default: default,
+            };
+            let p = compute_waves(SessionId::new("ses_1"), &[], &steps, cap);
             assert_eq!(p.max_parallel_cards, want);
         }
         Ok(())

@@ -7,7 +7,9 @@ import { computeReplaySnapshot, useSessionStore } from '@prometheon/domain';
 import type { ReplayTurnState, ReplayTurnStatus } from '@prometheon/domain';
 import { Icon, getLocale, part, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
+import { ToneGlyph } from './ToneGlyph';
 import { formatClockTime, formatDurationCompact, formatSessionStatusDotClass } from './sessionFormatters';
+import { GLYPH_MIN_WIDTH_PCT, spanLook } from './timelineTone';
 import { PIPELINE_READ_GAP_MS, throttledReads, useLiveNestedPipeline } from './useLiveNestedPipeline';
 import type { Reads } from './useLiveNestedPipeline';
 
@@ -65,10 +67,15 @@ export interface FlowStepLanesProps extends Look {
   readonly session: Session;
 }
 
-function barStyle(look: Look, startMs: number, endMs: number): { readonly left: string; readonly width: string } {
+function barBox(look: Look, startMs: number, endMs: number): { readonly left: number; readonly width: number } {
   const pct = (ms: number): number => Math.max(0, Math.min(100, ((ms - look.minMs) / look.totalRangeMs) * 100));
   const left = Math.min(98, pct(startMs));
-  return { left: `${left.toFixed(2)}%`, width: `${Math.max(1.5, Math.min(100 - left, pct(endMs) - left)).toFixed(2)}%` };
+  return { left, width: Math.max(1.5, Math.min(100 - left, pct(endMs) - left)) };
+}
+
+function barStyle(look: Look, startMs: number, endMs: number): { readonly left: string; readonly width: string } {
+  const { left, width } = barBox(look, startMs, endMs);
+  return { left: `${left.toFixed(2)}%`, width: `${width.toFixed(2)}%` };
 }
 
 /** One lane per flow step of the session, each unfolding into its sessions' agent and gate spans. */
@@ -212,18 +219,24 @@ function ChildLanes(props: {
           <div className={TRACK}>
             {lane.spans.map((span, i) => {
               const kind = look.present(span.kind);
-              const words = `${lane.name} · ${kind.label} · ${span.label}`;
+              // As the session's own lanes: a run that failed or was stopped is filled in its tone.
+              const outcome = spanLook(span, kind.barClass);
+              const words = [lane.name, kind.label, outcome.label === null ? '' : tr(outcome.label), span.label].filter((said) => said !== '').join(' · ');
+              const wide = barBox(look, span.start_utc_ms, span.end_utc_ms).width >= GLYPH_MIN_WIDTH_PCT;
               return (
                 <span
                   key={`${String(span.start_utc_ms)}-${String(i)}`}
                   role="img"
                   data-testid={`timeline-child-span-${id}-${lane.name}-${String(i)}`}
                   data-span-kind={span.kind}
+                  data-tone={outcome.tone === 'normal' ? undefined : outcome.tone}
                   aria-label={words}
                   title={`${words} (${formatClockTime(span.start_utc_ms, false)} · ${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
                   style={barStyle(look, span.start_utc_ms, span.end_utc_ms)}
-                  className={`absolute top-1 h-4 rounded-sm ${kind.barClass}`}
-                />
+                  className={`absolute top-1 flex h-4 items-center justify-end overflow-hidden rounded-sm pr-0.5 ${outcome.fill}`}
+                >
+                  {wide ? <ToneGlyph tone={outcome.tone} onFill className="size-2.5" /> : null}
+                </span>
               );
             })}
           </div>

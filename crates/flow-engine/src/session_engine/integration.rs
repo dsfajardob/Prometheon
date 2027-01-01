@@ -343,6 +343,8 @@ fn blank_card(
         chat_draft: None,
         pending_chat_return: None,
         retest: None,
+        asks_read_hash: None,
+        asks_changed: None,
     }
 }
 
@@ -391,6 +393,8 @@ pub fn regression_of(card: &SessionCard, finding: Option<&str>) -> SessionCard {
         brief: append_brief(&card.brief, &note),
         pending_chat_return: None,
         retest: None,
+        // A card of its own: no run has read what it asks yet.
+        asks_read_hash: None,
         ..card.clone()
     }
 }
@@ -514,8 +518,10 @@ mod tests {
     use crate::disabled_effects::bypass_disabled_nodes;
     use crate::output_checks::{answer_approval, answer_verdict, verdict_approval};
 
+    /// The Standard product team's earlier shape, with a round Integration step (the shipped team
+    /// lands each approved card and has none).
     fn team() -> Res<FlowGraph> {
-        let text = include_str!("../../../../definitions/flows/tpl_software_factory.json");
+        let text = include_str!("../../../../tests/fixtures/flows/standard-team-v8.json");
         let cfg: FlowConfigFile = serde_json::from_str(text).map_err(|e| e.to_string())?;
         crate::TurnRoundFlowEngine
             .compile_config_to_graph(&cfg)

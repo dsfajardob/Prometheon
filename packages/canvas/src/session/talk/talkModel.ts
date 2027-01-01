@@ -528,21 +528,38 @@ export function buildTalk(
     raised(noteLines(turn.conversation, turn)),
     raised(runs),
   ]);
+  return { lines: groupLines(merged, false), waiting: consults.waiting };
+}
+
+/** Whether `line` shares the face and name of `above`, the line drawn just before it. */
+function sharesFace(above: TalkLine | undefined, line: Draft): boolean {
+  return above?.type === 'say' && line.type === 'say'
+    && speakerKey(above.speaker) === speakerKey(line.speaker)
+    && verbKey(above.verb) === verbKey(line.verb)
+    && above.outcome === line.outcome
+    && workKey(above.work) === workKey(line.work)
+    && Math.abs(line.at - above.at) <= TALK_GROUP_MS;
+}
+
+/**
+ * The lines in the order given, each `say` line grouped under the one drawn above it when they
+ * share a face; with `threadFaces` the first line of a consult thread keeps its own, where the
+ * thread is named.
+ */
+function groupLines(drafts: readonly Draft[], threadFaces: boolean): TalkLine[] {
   const lines: TalkLine[] = [];
-  let previous: TalkLine | undefined;
-  for (const line of merged) {
-    if (line.type === 'note') {
-      lines.push(line);
-    } else {
-      const grouped = previous?.type === 'say'
-        && speakerKey(previous.speaker) === speakerKey(line.speaker)
-        && verbKey(previous.verb) === verbKey(line.verb)
-        && previous.outcome === line.outcome
-        && workKey(previous.work) === workKey(line.work)
-        && line.at - previous.at <= TALK_GROUP_MS;
-      lines.push({ ...line, grouped });
-    }
-    previous = lines[lines.length - 1];
+  for (const line of drafts) {
+    const above = lines[lines.length - 1];
+    lines.push(line.type === 'note' ? line : { ...line, grouped: !(threadFaces && line.thread?.first === true) && sharesFace(above, line) });
   }
-  return { lines, waiting: consults.waiting };
+  return lines;
+}
+
+/**
+ * The talk newest first, as every timeline reads (the person's decision): the latest line on
+ * top, the agents still answering above it, and the face and name on the top line of each run
+ * of one speaker.
+ */
+export function newestFirstTalk(talk: Talk): Talk {
+  return { lines: groupLines(talk.lines.toReversed(), true), waiting: talk.waiting };
 }

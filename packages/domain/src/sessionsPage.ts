@@ -44,12 +44,14 @@ function lastStepEndMs(session: Session): number | null {
 
 /**
  * When a session's clock stopped: its end once it ended; for a `Paused` session, when its work
- * stopped (the pause is asked before the steps running then finish, so the later of the pause and
- * its last step's end; else its last change); `null` while its clock runs. A session resumed after
- * a pause counts on from its start.
+ * stopped (the daemon stamps it as the session becomes `Paused`; on a session paused before that
+ * stamp existed, the later of the pause and its last step's end, as the pause is asked before the
+ * steps running then finish; else its last change); `null` while its clock runs. A session resumed
+ * after a pause counts on from its start.
  */
 export function sessionClockStoppedAtMs(session: Session): number | null {
   if (session.status === 'Paused') {
+    if (session.work_stopped_at_utc_ms != null) return Math.max(session.created_at_utc_ms, session.work_stopped_at_utc_ms);
     const stepEnd = lastStepEndMs(session);
     const paused = session.paused_at_utc_ms ?? null;
     const stopped = paused === null ? stepEnd : Math.max(paused, stepEnd ?? paused);

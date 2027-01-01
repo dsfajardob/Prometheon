@@ -140,7 +140,11 @@ describe('A failed session explains itself (1440x900)', () => {
         sentence: "Turn 'Spec' failed", action_label: 'Retry', waiting_since_utc_ms: Date.now(), turn_id: 'trn_spec', failure: REFUSED,
       }],
       notices: [],
+      // Oldest first, as a feed may come: the section shows the newest on top.
       activity: [{
+        id: 'act_0', kind: 'delivered', sentence: "Session 'Pepito web page' delivered a first try", session_title: 'Pepito web page', project_name: 'pepito',
+        at_utc_ms: Date.now() - 60_000, session_id: 'ses_p',
+      }, {
         id: 'act_1', kind: 'session_ended', sentence: "Session 'Pepito web page' failed", session_title: 'Pepito web page', project_name: 'pepito',
         at_utc_ms: Date.now(), session_id: 'ses_p', failure: REFUSED,
       }],
@@ -154,6 +158,8 @@ describe('A failed session explains itself (1440x900)', () => {
     );
     expect(screen.getByTestId('attention-item-reason-att_turn_failed_trn_spec').textContent)
       .toBe("The step's work could not be put on the session branch · The run's work does not follow prometheon/session-adb7a3bd, so it was not put on it");
+    // Newest first, whatever order the feed comes in.
+    expect(Array.from(screen.getByTestId('home-section-what-happened').querySelectorAll('li')).map((li) => li.dataset['testid'])).toEqual(['activity-item-act_1', 'activity-item-act_0']);
     const happened = screen.getByTestId('activity-item-act_1');
     expect(happened.textContent).toContain("Session 'Pepito web page' failed: The step's work could not be put on the session branch");
     fireEvent.click(within(happened).getByRole('button'));

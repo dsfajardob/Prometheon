@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // A fake CLI that plays every role of the shipped "Standard product team" flow
-// (definitions/flows/tpl_software_factory.json), for tests and screenshots only. It speaks the
-// output protocol of the CLI it stands in for (`claude --print --output-format stream-json`, or
+// (definitions/flows/tpl_software_factory.json) and of its earlier, larger shape kept for tests
+// (tests/fixtures/flows/standard-team-v8.json: Architect, spec checker, review adviser and round
+// Integration), for tests and screenshots only. It speaks the output protocol of the CLI it stands
+// in for (`claude --print --output-format stream-json`, or
 // `codex exec --json`) and decides what to answer ONLY from its prompt and its working folder:
 // no counter file, no environment switch, no state anywhere else.
 //
@@ -18,6 +20,8 @@
 //   the prose of the brief the PM was given (what it plans from).
 // - A developer writes one file named after its prompt and commits it in its working folder
 //   (placeholder identity, no global or system Git configuration); QA approves.
+// - A developer whose card's acceptance criteria hold ASK_ARCHITECT or ASK_PM asks that agent
+//   (agent-architect, agent-pm) QUESTION along its talk line and reports the outcome.
 // - QA sends back once a card whose acceptance criteria hold REJECT_ONCE: it rejects with
 //   QA_FINDING and leaves a marker in the run's folder, next to its checkout (never in the work);
 //   finding the marker on its next round, it approves. It rejects a card whose acceptance
@@ -33,7 +37,10 @@
 //   together with the work that landed while it was built (RETEST_FAILED) also writes ok.txt.
 //   One whose prompt holds `Also write <name>.txt.` writes that file too, and one whose prompt
 //   holds `Build once <path> exists.` waits (up to a minute) for that file before it builds.
-// - In `5 Integration`, the fixers leave the repository untouched unless QA reported
+// - A planner asked for docs ends K-1's acceptance criteria with DOCS_CRITERION and the other
+//   cards' with FEATURE_DOCS; a developer whose card holds DOCS_CRITERION writes the section
+//   "How to run" into README.md (creating it when missing) unless README.md already has one.
+// - In Integration, the fixers leave the repository untouched unless QA reported
 //   INTEGRATION_FINDING or a person sent the Integration card back with feedback; Integration QA
 //   approves at once by default, asks for a fix once when the prompt holds INTEGRATION_ASK_FIX,
 //   rejects every round when it holds INTEGRATION_REJECT_ALWAYS, and emits a JSON verdict with
@@ -63,6 +70,7 @@ const NO_VERDICT = 'QA answers this card with no verdict.';
 const KEEP_CONFLICT = 'Never resolve a merge conflict.';
 const RETEST_FAILED = 'not together with the work that landed while it was built';
 const ASK_ARCHITECT = 'Ask the architect before building.';
+const ASK_PM = 'Ask the PM before building.';
 const ADVISER_VERDICT = 'ADVISER_VERDICT:';
 const INTEGRATION_ASK_FIX = 'Integration QA asks for a fix once.';
 const INTEGRATION_REJECT_ALWAYS = 'Integration QA rejects every round.';
@@ -75,12 +83,22 @@ const BREAKER_ONCE = 'The Breaker finds a failing test once.';
 const BREAKER_FINDING = 'BREAKER-FAIL: saving an empty note is accepted.';
 const BREAKER_TEST = 'tests/adversarial/empty-note.test.mjs';
 const BREAKER_FAILED = `FAILED ${BREAKER_TEST}`;
+const DOCS_CRITERION = 'Docs: creates README.md with "How to run" (install, run, test).';
+const FEATURE_DOCS = 'Docs: describes the feature in its own file under docs/.';
+const HOW_TO_RUN = [
+  '## How to run',
+  '',
+  '- Install: `npm install` (installs the dependencies).',
+  '- Run: `npm start` (serves the app on http://localhost:3000).',
+  '- Test: `npm test` (every test passes).',
+  '',
+].join('\n');
 
-const card = (code, title, tag, size, depends, later, quote = '') => ({
+const card = (code, title, tag, size, depends, later, quote = '', docs = '') => ({
   code,
   title,
   brief: quote ? `${title}, end to end. From the brief: ${quote}` : `${title}, end to end.`,
-  acceptance_criteria: `${title} works and is covered by a test.`,
+  acceptance_criteria: `${title} works and is covered by a test.${docs ? `\n${docs}` : ''}`,
   size,
   depends_on_codes: depends,
   tags: [tag],
@@ -185,6 +203,10 @@ function commitWork(prompt) {
     }
     const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
     write(`work/${name}.md`, 'The card is implemented.\n');
+    const readme = read('README.md');
+    if (prompt.includes(DOCS_CRITERION) && !readme.includes('## How to run')) {
+      write('README.md', `${readme ? `${readme.trimEnd()}\n\n` : '# Notes\n\n'}${HOW_TO_RUN}`);
+    }
   }
   try {
     git('add', '-A');
@@ -277,10 +299,14 @@ async function play(prompt) {
   if (prompt.includes('into a plan of cards')) {
     const quote = briefProse(prompt);
     const later = refusedCodes(prompt);
+    // Asked for docs, the first card adds README.md's "How to run" and the others document their
+    // feature under docs/ (which this fake leaves to the criteria); here each card depends on the
+    // one before it for its files.
+    const docs = prompt.includes('the first card adds a section');
     const cards = [
-      card('K-1', 'Save a note', 'backend', 'M', [], later.includes('K-1'), quote),
-      card('K-2', 'Show the saved note', 'frontend', 'M', ['K-1'], later.includes('K-2')),
-      card('K-3', 'Search the notes', 'backend', 'L', ['K-2'], later.includes('K-3')),
+      card('K-1', 'Save a note', 'backend', 'M', [], later.includes('K-1'), quote, docs ? DOCS_CRITERION : ''),
+      card('K-2', 'Show the saved note', 'frontend', 'M', ['K-1'], later.includes('K-2'), '', docs ? FEATURE_DOCS : ''),
+      card('K-3', 'Search the notes', 'backend', 'L', ['K-2'], later.includes('K-3'), '', docs ? FEATURE_DOCS : ''),
     ];
     return JSON.stringify({ cards });
   }
@@ -382,16 +408,19 @@ async function play(prompt) {
   if (prompt.includes(ALREADY_DONE) || prompt.includes(NO_VERDICT)) {
     return "Nothing to change: an earlier card already did this card's work, so I committed nothing.";
   }
-  const once = prompt.match(/Build once (\S+) exists\./);
-  for (let waited = 0; once && !fs.existsSync(once[1]) && waited < 600; waited += 1) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+  const waitFor = prompt.match(/Build once (\S+) exists\./)?.[1];
+  if (waitFor !== undefined) {
+    for (let waited = 0; !fs.existsSync(waitFor) && waited < 600; waited += 1) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
   }
   commitWork(prompt);
   const reply = ['Done: the card is implemented and the project checks pass.'];
-  if (prompt.includes(ASK_ARCHITECT)) {
+  const peer = prompt.includes(ASK_ARCHITECT) ? 'agent-architect' : prompt.includes(ASK_PM) ? 'agent-pm' : null;
+  if (peer) {
     if (process.env.PROMETHEON_RUN_TICKET && process.env.PROMETHEON_TOOL_URL) {
-      const [answered, text] = await ask('agent-architect');
-      reply.push(`${answered ? 'Answered by' : 'Refused for'} agent-architect: ${text}`);
+      const [answered, text] = await ask(peer);
+      reply.push(`${answered ? 'Answered by' : 'Refused for'} ${peer}: ${text}`);
     } else {
       reply.push('No consult tool granted.');
     }

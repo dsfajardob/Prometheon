@@ -889,7 +889,7 @@ describe('B. Strict End node semantics', () => {
 
   it('derives final turn ID, keeps End portless/edgeless, and protects Start/End in flowGraphStore', () => {
     const sf = useFlowGraphStore.getState().toFlowGraph();
-    expect(deriveEndTerminationTurnId(sf)).toBe('turn_5_ship');
+    expect(deriveEndTerminationTurnId(sf)).toBe('turn_3_impl');
 
     const endNode = sf.nodes.find((n) => 'End' in n.kind)!;
     const startNode = sf.nodes.find((n) => 'Start' in n.kind)!;
@@ -909,7 +909,7 @@ describe('B. Strict End node semantics', () => {
         ...legacyConfig.connections,
         {
           id: 'legacy-end',
-          from_node: 'agent-qa-int',
+          from_node: 'agent-qa',
           from_port: 'text',
           to_node: legacyConfig.end_node.node_id,
           to_port: 'in',
@@ -930,14 +930,14 @@ describe('B. Strict End node semantics', () => {
     expect(useFlowGraphStore.getState().nodes).toHaveLength(beforeCount);
 
     useFlowGraphStore.getState().assignNodeToTurn(startNode.id, 'turn_1_spec');
-    useFlowGraphStore.getState().assignNodeToTurn(endNode.id, 'turn_5_ship');
+    useFlowGraphStore.getState().assignNodeToTurn(endNode.id, 'turn_3_impl');
     expect(
       useFlowGraphStore.getState().nodes.find((n) => n.id === endNode.id)?.ui_meta?.turn_id ?? null,
     ).toBeNull();
 
     // connectEdge rejects edges to/from End
     const badConnect = useFlowGraphStore.getState().connectEdge({
-      sourceNode: 'agent-qa-int',
+      sourceNode: 'agent-qa',
       sourcePort: CANONICAL_PORTS.HARNESS_OUT_TEXT,
       targetNode: endNode.id,
       targetPort: CANONICAL_PORTS.END_IN,

@@ -327,6 +327,7 @@ async fn localhost_delivery_under_300ms_and_forced_reconnect_cursor_replay() -> 
             SessionEvent::CardUpdated {
                 card_id: CardId::new("crd_2"),
                 changed_fields: vec!["title".to_owned()],
+                column: None,
             },
         ))
         .await?;

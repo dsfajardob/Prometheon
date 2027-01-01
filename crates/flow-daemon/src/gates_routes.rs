@@ -21,6 +21,7 @@ use flow_contracts::{
 use flow_engine::{
     GateConflictError, evaluate_gate_decision, send_back_checkpoints,
     session_engine::{
+        decide::CardsAtOnce,
         lifecycle::is_ended,
         progress::unchosen_prerequisite,
         waves::{compute_waves, transitive_prerequisites},
@@ -33,7 +34,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
     session_driver::edit_session,
-    sessions_db::{CommentSubject, finished_by_user, gate_closed_by, make_turn_activity_item},
+    sessions_db::{CommentSubject, finished_by_user, gate_closed_by, make_activity_item_at},
     sessions_routes::{find_session_store_for_write, wake_driver},
 };
 
@@ -209,7 +210,8 @@ async fn decide_in_store_as_inner(
                 let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) else {
                     return Ok(false);
                 };
-                t.activity.push(make_turn_activity_item(
+                t.activity.push(make_activity_item_at(
+                    flow_contracts::ActivityLevel::Warning,
                     ALL_CARDS_DONE_SEND_BACK.to_owned(),
                     now_utc_ms(),
                 ));
@@ -363,7 +365,7 @@ async fn decide_in_store_as_inner(
 /// nor chosen too. `None` when every chosen card may run.
 fn cannot_implement(session: &Session, item_ids: &[String]) -> Option<String> {
     let cards = session.cards.as_slice();
-    let later = compute_waves(session.id.clone(), cards, &[], None).later_codes;
+    let later = compute_waves(session.id.clone(), cards, &[], CardsAtOnce::default()).later_codes;
     let by_code = |code: &str| cards.iter().find(|c| c.code == code);
     let missing = |card: &SessionCard| {
         let mut deps = card.depends_on_codes.iter();

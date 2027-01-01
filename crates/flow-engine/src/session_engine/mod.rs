@@ -38,6 +38,7 @@ pub mod run_graph;
 pub mod slice_compiler;
 pub mod spec_check;
 pub mod state;
+pub mod step_edit;
 pub mod take_back;
 pub mod tree;
 pub mod waves;

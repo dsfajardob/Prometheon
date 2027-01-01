@@ -7,8 +7,10 @@ import { Badge, Icon, StatusIndicator, TextWithPictures, cn, part, useAttachment
 import type { UseI18nResult } from '@prometheon/ui';
 import { ConversationCounter, useConversations } from '../ConversationThreadsPanel';
 import { formatClockTime, formatDateTimeStamp } from '../sessionFormatters';
+import { timelineTone, tonePresentation } from '../timelineTone';
+import { useKeepReadingPlace } from '../useKeepReadingPlace';
 import { AgentFace } from './AgentFace';
-import { buildTalk, closingRuns, talkWhoIs } from './talkModel';
+import { buildTalk, closingRuns, newestFirstTalk, talkWhoIs } from './talkModel';
 import type { TalkLine, TalkNote, TalkRunOutcome, TalkSayLine, TalkSpeaker, TalkVerb, TalkWaiting, TalkWho, TalkWork } from './talkModel';
 import { useClosingWords } from './useClosingWords';
 import { liveTalkOf, useLiveTalk } from './useLiveTalk';
@@ -169,12 +171,14 @@ function SayLine(props: {
   const ended = outcomeText(line.outcome, t);
   const about = workText(line.work, cardCode, t);
   const personAnswer = line.speaker.kind === 'you' && line.question !== undefined;
+  const tone = timelineTone({ kind: 'talk', outcome: line.outcome });
   return (
     <li
       data-testid={`talk-line-${line.id}`}
       data-talk-kind={line.verb.kind}
       data-live={line.live ? 'true' : undefined}
       data-outcome={line.outcome}
+      data-tone={tone}
       className={cn('flex gap-2.5', line.grouped ? 'mt-1' : 'mt-3 first:mt-0')}
     >
       <span className="w-5 shrink-0">{line.grouped ? null : <Face speaker={line.speaker} name={name} agents={agents} />}</span>
@@ -187,7 +191,7 @@ function SayLine(props: {
             <span className="min-w-0 truncate">
               <span className="font-medium text-secondary-foreground">{name}</span>
               {verb === null ? null : <span>{` ${verb}`}</span>}
-              {ended === null ? null : <span className={line.outcome === 'failed' ? 'text-status-error' : undefined}>{` ${ended}`}</span>}
+              {ended === null ? null : <span className={tonePresentation(tone).text ?? undefined}>{` ${ended}`}</span>}
             </span>
             {about === null ? null : <span className="shrink-0 tabular-nums">{about}</span>}
             <Stamp at={line.at} />
@@ -216,17 +220,21 @@ function NoteLine(props: { readonly line: TalkLine & { readonly type: 'note' }; 
   const { t } = useI18n();
   const about = line.note.kind === 'ended' ? workText(line.note.work, cardCode, t) : null;
   const limit = line.note.kind === 'limit' ? line.note.conversation : null;
-  const failed = line.note.kind === 'ended' && line.note.outcome === 'failed';
+  const tone = timelineTone({ kind: 'talk', note: line.note.kind, outcome: line.note.kind === 'ended' ? line.note.outcome : undefined });
+  const look = tonePresentation(tone);
   return (
     <li
       data-testid={limit === null ? `talk-line-${line.id}` : `conversation-group-${limit.id}`}
       data-talk-kind={line.note.kind}
       data-outcome={line.note.kind === 'ended' ? line.note.outcome : undefined}
+      data-tone={tone}
       className="mt-3 flex gap-2.5 first:mt-0"
     >
-      <span className="w-5 shrink-0" />
+      <span className="flex w-5 shrink-0 justify-center">
+        {look.icon !== null && look.label !== null ? <Icon name={look.icon} aria-label={t(look.label)} className={cn('mt-px size-3', look.glyph)} /> : null}
+      </span>
       <p {...part('chat-bubble', { kind: 'system' })} className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
-        <span className={cn('min-w-0 break-words', failed ? 'text-status-error' : '')}>{noteText(line.note, t)}</span>
+        <span className={cn('min-w-0 break-words', look.text ?? '')}>{noteText(line.note, t)}</span>
         {about === null ? null : <span className="tabular-nums">{about}</span>}
         {limit === null ? null : (
           <>
@@ -254,10 +262,11 @@ function WaitingRow(props: { readonly waiting: TalkWaiting; readonly agents: rea
 }
 
 /**
- * A step's talk as one list in time order, each line with its speaker's face: agents asking and
+ * A step's talk as one list, newest first, each line with its speaker's face: agents asking and
  * answering each other, their questions to the person and the answers, the step's notes, and
- * each agent's closing words once its run ended (read once per run, kept for the session). A question asked now shows
- * the moment its frame arrives; the stored words replace the preview.
+ * each agent's closing words once its run ended (read once per run, kept for the session). An
+ * agent answering now is on top; a question asked now shows the moment its frame arrives; the
+ * stored words replace the preview. Failures are red, alerts yellow (`timelineTone`).
  */
 export function TalkTranscript(props: TalkTranscriptProps): ReactElement {
   const { session, turn, questions, agents, running, invocations = NO_RUNS, answersTestId = 'turn-person-answers' } = props;
@@ -274,10 +283,13 @@ export function TalkTranscript(props: TalkTranscriptProps): ReactElement {
     const conversations = listing?.conversations ?? [];
     const live = liveTalkOf(liveState, turn.id, new Set(conversations.map((c) => c.id)));
     const runs = { records: invocations, words, connections: session.launch_snapshot?.flow.connections };
-    return buildTalk(turn, listing, questions, talkWhoIs(session, turn, conversations, agents), { live, running, runs });
+    return newestFirstTalk(buildTalk(turn, listing, questions, talkWhoIs(session, turn, conversations, agents), { live, running, runs }));
   }, [session, turn, listing, questions, agents, liveState, running, invocations, words]);
 
   const cardCode: CardCode = (cardId) => session.cards.find((c) => c.id === cardId)?.code ?? null;
+  // Newest on top: a reader further down keeps their place when a line comes or the live one grows.
+  const top = talk.lines[0];
+  const listRef = useKeepReadingPlace(`${String(talk.lines.length)}|${String(talk.waiting.length)}|${top?.id ?? ''}|${top?.type === 'say' ? String(top.text.length) : ''}`);
   if (talk.lines.length === 0 && talk.waiting.length === 0) {
     return <p data-testid="turn-talk-empty" className="text-mid text-muted-foreground">{t('turn.noConversation')}</p>;
   }
@@ -285,9 +297,9 @@ export function TalkTranscript(props: TalkTranscriptProps): ReactElement {
     ? <SayLine key={line.id} line={line} youName={youName} agents={agents} answersTestId={answersTestId} pictureUrl={pictureUrl} cardCode={cardCode} />
     : <NoteLine key={line.id} line={line} cardCode={cardCode} />));
   return (
-    <ol data-testid="conversation-threads-panel" aria-label={t('talk.title')}>
-      {rows}
+    <ol ref={listRef} data-testid="conversation-threads-panel" aria-label={t('talk.title')}>
       {talk.waiting.map((w) => <WaitingRow key={w.key} waiting={w} agents={agents} />)}
+      {rows}
     </ol>
   );
 }

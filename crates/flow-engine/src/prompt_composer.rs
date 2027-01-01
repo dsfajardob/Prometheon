@@ -493,6 +493,8 @@ mod tests {
             chat_draft: None,
             pending_chat_return: None,
             retest: None,
+            asks_read_hash: None,
+            asks_changed: None,
         }
     }
 

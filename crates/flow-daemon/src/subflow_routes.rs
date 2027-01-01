@@ -23,7 +23,7 @@ use crate::{
     db::WorkspaceDb,
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
-    sessions_db::{apply_turn_status_transition, compute_session_status, make_turn_activity_item},
+    sessions_db::{apply_turn_status_transition, compute_session_status, make_activity_item_at},
     sessions_routes::{find_session_store_for_write, wake_driver},
     subflow_driver::restart_child,
 };
@@ -225,7 +225,8 @@ async fn retry_unit(db: &WorkspaceDb, link: &ChildSessionLink) -> Result<(), Spe
         let turn = session.turns.iter_mut().find(|t| t.id == cp.turn_id);
         let turn = turn.ok_or_else(|| Spec002ApiError::not_found("The step's turn is gone"))?;
         apply_turn_status_transition(turn, TurnStatus::Pending, now);
-        let said = make_turn_activity_item("Start it again asked for".to_owned(), now);
+        let asked = "Start it again asked for".to_owned();
+        let said = make_activity_item_at(flow_contracts::ActivityLevel::Info, asked, now);
         turn.activity.push(said);
         session.status = compute_session_status(&session.turns, &session.cards);
         session.updated_at_utc_ms = now;

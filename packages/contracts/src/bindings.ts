@@ -118,6 +118,20 @@ export type ActivityKind =
  */
 "decided_for_you";
 
+/**
+ *  How a step's activity line reads, said by the one who writes it, so no screen guesses it
+ *  from the words.
+ */
+export type ActivityLevel = 
+/**  What happened, nothing wrong. */
+"info" | 
+/**  Worth a look: a retry, a limit, a default taken, a wait. */
+"warning" | 
+/**  The work is held up: not put on the session branch, on hold, interrupted. */
+"held_up" | 
+/**  Something failed. */
+"error";
+
 /**  A day's shading for each metric, 0 (nothing) to 4 (among the busiest days of the window). */
 export type ActivityLevels = {
 	sessions: number,
@@ -2094,14 +2108,29 @@ export type CardTimelineEntry = {
 	artifact_id?: string | null,
 	/**  The column a move went to. */
 	column?: BoardColumn | null,
+	/**  Why a move happened; absent on a move logged before reasons existed. */
+	reason?: CardMoveReason | null,
 	succeeded?: boolean | null,
+	/**  Why a run that did not succeed ended (`cancelled`: it was stopped, not failed). */
+	error_class?: AdapterErrorClass | null,
 	duration_ms?: number | null,
 	tokens?: number | null,
 };
 
 export type CardTimelineEntryKind = "Moved" | "Invocation" | "Consult" | "Brief" | "OutputCheck" | "Artifact" | "HumanAction" | "Integration" | "Error" | 
 /**  The card's re-test on the combined code: started, passed, failed or not run. */
-"Retest";
+"Retest" | 
+/**
+ *  The card's work was merged into the session branch (`succeeded` true), could not be for
+ *  a conflict (`succeeded` false, the files in `label`), or had nothing to merge.
+ */
+"Merge" | 
+/**
+ *  The card's CLI hit a limit (`label`: `quota`, `outage` or `login_gone`; empty when not
+ *  known). What came of it (another model, a wait, a stop) follows in its own entries.
+ *  A session's own limits (`LimitReached`) are the session's, not a card's: not listed here.
+ */
+"Limit";
 
 /**  The entries of one iteration of a card, oldest first. */
 export type CardTimelineIteration = {
@@ -3159,6 +3188,12 @@ export type CreateSessionRequest = {
 	 *  of its local branches (never an app branch). It wins over `folder_bindings`.
 	 */
 	folder_target_branches?: { [key in string]: string } | null,
+	/**
+	 *  Branches to make when the session starts, by folder id: each one becomes its folder's
+	 *  target, made at its start branch's commit without switching any checkout. A folder named
+	 *  here is not also in `folder_target_branches`.
+	 */
+	folder_new_branches?: { [key in string]: NewTargetBranch } | null,
 	/**  How much work the session is held to; missing means `Auto` (the team sizes it). */
 	appetite?: AppetiteChoice | null,
 	/**  Values for what the flow takes (`FlowInterfaceDef::takes`), by name (`given.<name>`). */
@@ -6602,6 +6637,13 @@ export type InvocationProgressEvent = {
 	 *  reports no tool calls.
 	 */
 	tool_calls_total?: number | null,
+	/**
+	 *  How long the picture had not changed, in milliseconds, when this copy of the last frame
+	 *  sent was read: set on a late follow's catch-up and on the list of what runs now, so a
+	 *  screen opened during a silence can say how long it lasts. `None`: a frame sent at the
+	 *  change itself.
+	 */
+	quiet_ms?: number | null,
 };
 
 /**  `GET /api/invocations/{id}/prompt-parts`. */
@@ -7415,6 +7457,14 @@ export type NewReviewComment = {
 	 *  empty.
 	 */
 	media_anchor?: MediaCommentAnchor | null,
+};
+
+/**  A branch to make in one folder when the session starts; the folder's target becomes it. */
+export type NewTargetBranch = {
+	/**  The short name of the branch, which does not exist yet (`feature/login`). */
+	name: string,
+	/**  One of the folder's local branches: the new branch starts at its commit. */
+	start_from: string,
 };
 
 /**  How a cut run's node continues its work ([`CutRunRecord`]). */
@@ -11640,6 +11690,12 @@ export type Session = {
 	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
 	pause_reason?: PauseReason | null,
 	paused_at_utc_ms?: number | null,
+	/**
+	 *  When a `Paused` session's work actually stopped: stamped as it becomes `Paused` (after its
+	 *  last running CLI run finished, which `paused_at_utc_ms`, the time the pause was asked, does
+	 *  not wait for); cleared when it resumes. Missing on sessions paused before it existed.
+	 */
+	work_stopped_at_utc_ms?: number | null,
 	/**  CLI runs still finishing while the session is `Pausing`. */
 	finishing_runs_count?: number | null,
 	/**  When the user finished the session; the only sign that they did. */
@@ -11661,6 +11717,13 @@ export type Session = {
 	 *  sessions created before the switches were kept with the session.
 	 */
 	yolo?: YoloConfig | null,
+	/**
+	 *  How many cards the session's per-card steps run at once, as the person chose it on the
+	 *  Plan (1 to [`crate::settings::MAX_CHOSEN_PARALLEL_CARDS`]): it wins over the step's own
+	 *  number and the launch default, from the next card picked on. Missing: not chosen. Kept in
+	 *  the workspace store.
+	 */
+	max_parallel_cards?: number | null,
 	/**
 	 *  When the first Done card of this top-level session reached a target branch. Set once
 	 *  and never changed; kept in the workspace store.
@@ -11883,6 +11946,18 @@ export type SessionCard = {
 	 *  events; kept in the workspace store.
 	 */
 	retest?: CardRetest | null,
+	/**
+	 *  What the card asked (its brief and acceptance criteria, `asks_hash`) when its last run
+	 *  started and read it. Written by the driver when a run of the card starts; kept in the
+	 *  workspace store.
+	 */
+	asks_read_hash?: string | null,
+	/**
+	 *  What the card asks changed after its last run read it: that work did not see the change,
+	 *  and the card runs again with it before it is Done. Never stored: filled when the session
+	 *  is read.
+	 */
+	asks_changed?: boolean | null,
 };
 
 /**  What `GET /api/sessions/{id}/chats` answers. Reads only: it stores nothing. */
@@ -12421,7 +12496,20 @@ attempt?: number | null } |
  *  A verified leftover work process or process group from a stopped or crashed run was
  *  terminated by an orphan sweep. Never holds command-line arguments or env values (HC2).
  */
-{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[] } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle; 
+{ type: "orphan_process_terminated"; process_id: string; pid: number; pgid?: number | null; executable: string; reason: string; run_id?: RunId | null; turn_id?: TurnId | null; card_id?: CardId | null; node_id?: NodeId | null; agent_id?: AgentId | null } | { type: "turn_skipped"; turn_id: TurnId; step_id: StepId; round: number; reason: string } | { type: "turn_progress"; turn_id: TurnId; done: number; total: number } | { type: "card_updated"; card_id: CardId; changed_fields: string[]; 
+/**  The card's column when the person changed it; missing in events older than it. */
+column?: BoardColumn | null } | 
+/**
+ *  The card's work runs again instead of moving on: what it asks (its brief or acceptance
+ *  criteria) changed after its work read it, say. `reason` is its line on the card and its
+ *  turn; `note` what its next run is told (a rebuilt driver hands it on).
+ */
+{ type: "card_runs_again"; card_id: CardId; reason: string; note: string } | 
+/**
+ *  The person chose how many cards the session runs at once (`Session::max_parallel_cards`),
+ *  or went back to each step's own number (`count` missing).
+ */
+{ type: "cards_at_once_changed"; count?: number | null; by: Actor } | { type: "card_deleted"; card_id: CardId; code: string } | { type: "loop_iteration"; run_id: RunId; loop_id: NodeId; card_id?: CardId | null; iteration: number; max_iterations: number } | { type: "invocation_started"; invocation_id: string; kind: InvocationKind; run_id: RunId; node_id: NodeId; agent_id: AgentId; turn_id?: TurnId | null; card_id?: CardId | null; iteration: number; harness_id: HarnessId; model?: string | null; expected_output?: OutputKind | null } | { type: "invocation_finished"; invocation_id: string; run_id: RunId; node_id: NodeId; succeeded: boolean; duration_ms: number; error_class?: AdapterErrorClass | null; output_summary?: string | null } | { type: "tool_called"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; args_preview: string } | { type: "tool_returned"; invocation_id: string; call_id: string; seq: number; tool: AgentToolName; result_preview: string; is_error: boolean; duration_ms: number } | { type: "consult_asked"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; from_invocation_id?: string | null; consult_invocation_id?: string | null; preview: string } | { type: "consult_answered"; conversation_id: string; thread_id: string; from_node: NodeId; to_node: NodeId; consult_invocation_id?: string | null; preview: string } | { type: "handoff_sent"; run_id: RunId; from_node: NodeId; to_node: NodeId; card_id?: CardId | null; mode: HandoffMode; preview: string } | { type: "integration_result"; round: number; card_id?: CardId | null; passed: boolean; fix_iterations_used: number; summary?: string | null } | { type: "artifact_created"; artifact: ArtifactRecord } | { type: "asset_saved"; asset: AssetHandle; 
 /**  The try that made the file, when an asset worker's tools made it. */
 made?: AssetTry | null } | 
 /**  An agent asked the person to make a picture. */
@@ -13315,6 +13403,12 @@ export type StepGateDef = {
 	prompt?: string | null,
 };
 
+/**  How the handoff `link_id` hands its output over. */
+export type StepHandoffSet = {
+	link_id: string,
+	handoff_mode: HandoffMode,
+};
+
 /**  A step of a flow, as named in the flow definition (`FlowTurnDef::id`). */
 export type StepId = string;
 
@@ -13334,6 +13428,14 @@ export type StepInputDef =
 { mode: "selected_fields"; source: string; fields: string[] } | 
 /**  Nothing of it. The edge still orders the two steps. */
 { mode: "none"; source: string };
+
+/**  A handoff from the node `from_node` to the node `to_node`; one of them is in the step. */
+export type StepLinkAdd = {
+	from_node: NodeId,
+	to_node: NodeId,
+	/**  `None` hands over a brief. */
+	handoff_mode?: HandoffMode | null,
+};
 
 /**  How a flow step runs (`FlowTurnDef::step_mode`). `None` on the step means `Standard`. */
 export type StepMode = 
@@ -13375,6 +13477,13 @@ export type StepState =
 "WaitingForYou" | 
 /**  Going on in a paused session: its time stands at the pause. */
 "Paused";
+
+/**  A talk line between two agents of the step; `None` lets either ask the other. */
+export type StepTalkAdd = {
+	from_node: NodeId,
+	to_node: NodeId,
+	direction?: TalkDirection | null,
+};
 
 /**  One step's time: from its start to its end, or to the figures' time while it goes on. */
 export type StepTime = {
@@ -14711,6 +14820,10 @@ export type TimelineLaneSpan = {
 	card_code?: string | null,
 	/**  The run a click opens (`GET /api/invocations/{id}`). */
 	invocation_id?: string | null,
+	/**  How a finished run went; absent on anything else. */
+	succeeded?: boolean | null,
+	/**  Why a run that did not succeed ended (`cancelled`: it was stopped). */
+	error_class?: AdapterErrorClass | null,
 };
 
 /**  A moment on the timeline: a delivery, a limit, the start of a round, an asset. */
@@ -14989,6 +15102,8 @@ export type TurnActivityItem = {
 	id: string,
 	text: string,
 	timestamp_utc_ms: number,
+	/**  Absent on lines kept before levels existed, and from writers that do not say. */
+	level?: ActivityLevel | null,
 };
 
 export type TurnAgentExecution = {
@@ -15243,6 +15358,46 @@ export type UpdateSessionRequest = {
 	active_turn_id?: TurnId | null,
 	/**  What a restart does to this session, over the app's `after_restart` setting. */
 	after_restart?: AfterRestartPolicy | null,
+	/**
+	 *  How many cards run at once from the next card picked on (`Session::max_parallel_cards`);
+	 *  above [`crate::settings::MAX_CHOSEN_PARALLEL_CARDS`] it is refused.
+	 */
+	max_parallel_cards?: number | null,
+	/**
+	 *  `true`: the session goes back to each step's own number of cards at once (clears
+	 *  `Session::max_parallel_cards`). Refused together with `max_parallel_cards`.
+	 */
+	reset_max_parallel_cards?: boolean | null,
+};
+
+/**
+ *  A change to one step of a session before it runs (`PATCH /api/sessions/{id}/steps/{step_id}`).
+ *  What is set replaces the step's value in the flow as the session launched it, which the
+ *  session's driver reads again; a step that started, finished or was skipped is not changed.
+ */
+export type UpdateSessionStepRequest = {
+	/**  The name later steps read its output by. */
+	output_name?: string | null,
+	output_kind?: OutputKind | null,
+	/**  Whether the step may end without its output. */
+	output_optional?: boolean | null,
+	/**
+	 *  How many talking turns its agents take: `0` for none (one pass each), else
+	 *  [`MIN_CONVERSATION_TURNS`] to [`MAX_CONVERSATION_TURNS`].
+	 */
+	conversation_turns?: number | null,
+	/**  How much it takes of each value in its reach, all of them; empty takes all of each. */
+	inputs?: StepInputDef[] | null,
+	/**  New handoffs into or out of the step. */
+	add_links?: StepLinkAdd[] | null,
+	/**  Handoffs into or out of the step to take away, by connection id. */
+	remove_link_ids?: string[] | null,
+	/**  How a handoff into or out of the step hands its output over, by connection id. */
+	set_handoffs?: StepHandoffSet[] | null,
+	/**  New talk lines between two of the step's agents. */
+	add_talk_lines?: StepTalkAdd[] | null,
+	/**  Talk lines between the step's agents to take away, by id. */
+	remove_talk_line_ids?: string[] | null,
 };
 
 export type UpdateSessionTurnRequest = {

@@ -14,16 +14,22 @@ use axum::{
 use flow_contracts::session_runtime::{Actor, PauseReason, SessionCommand};
 use flow_contracts::{
     AttemptEnd, BoardColumn, CardExecutionState, CardId, FieldValidationError, NewEvent, NodeId,
-    Session, SessionCheckpoint, SessionEvent, SessionId, SessionPlanResponse, SessionStatus,
-    StepMode, TurnId, TurnStatus, UpdateSessionRequest, UpdateSessionYoloRequest, YoloConfig,
-    now_utc_ms,
+    ProjectId, Session, SessionCheckpoint, SessionEvent, SessionId, SessionPlanResponse,
+    SessionStatus, StepMode, TurnId, TurnStatus, UpdateSessionRequest, UpdateSessionYoloRequest,
+    YoloConfig, now_utc_ms,
 };
 use flow_contracts::{
-    DEFAULT_KEPT_ROUNDS, SessionRoundsResponse, SessionStop, StopCause, StopRoundsRequest, StopWhen,
+    DEFAULT_KEPT_ROUNDS, SessionRoundsResponse, SessionStop, StopCause, StopRoundsRequest,
+    StopWhen, settings::MAX_CHOSEN_PARALLEL_CARDS,
 };
 use flow_engine::session_engine::{
+    cards::asks_changed,
+    decide::CardsAtOnce,
     gates::EngineGate,
-    lifecycle::{Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition},
+    lifecycle::{
+        Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition,
+        work_stopped_at,
+    },
     progress::{
         active_nodes, round_selection, running_card_runs, turn_card_progress, works_on_cards,
     },
@@ -39,8 +45,11 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
     session_driver::{RUN_GONE, remove_session_card_worktrees},
-    sessions_db::{apply_turn_status_transition, make_turn_activity_item},
-    workspace_stores::{ORPHANED_RUN_REASON, WorkspaceSearch, WorkspaceStore},
+    session_estimates::refreshed_session,
+    sessions_db::{apply_turn_status_transition, make_activity_item_at},
+    workspace_stores::{
+        ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceSearch, WorkspaceStore, WorkspaceUnavailable,
+    },
 };
 
 use super::{
@@ -78,11 +87,24 @@ pub(super) async fn compare_two_sessions(
         .map_err(|refusal| Spec002ApiError::bad_request(refusal.message()))
 }
 
+/// `GET /api/sessions/{id}?project_id=`: the project the caller believes holds the session.
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct GetSessionQuery {
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
 pub(super) async fn get_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<GetSessionQuery>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
+    if let Some(project_id) = query.project_id {
+        return get_session_in_project(&state, &session_id, &ProjectId::new(project_id))
+            .await
+            .map(Json);
+    }
     let sid = &session_id;
     let state = &state;
     let found = (state.workspaces)
@@ -95,12 +117,37 @@ pub(super) async fn get_session(
             Ok(Some(with_stopped_by(&store, session).await?))
         })
         .await?;
-    let WorkspaceSearch::Found(session) = found else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
-    };
+    // A folder the daemon cannot open now may hold the session: 409 workspace_unavailable, not
+    // 404, so a page keeps it rather than closing it as gone.
+    let session = found.into_write_result(format!("Session '{session_id}' not found"))?;
     Ok(Json(session))
+}
+
+/// The session read from its project's folder only: 404 when the project or the session is not
+/// there, 409 workspace_unavailable only when that folder itself cannot be opened (another
+/// folder that cannot be opened changes nothing). Reads only.
+async fn get_session_in_project(
+    state: &AppState,
+    session_id: &SessionId,
+    project_id: &ProjectId,
+) -> Result<Session, Spec002ApiError> {
+    let not_found = || Spec002ApiError::not_found(format!("Session '{session_id}' not found"));
+    let Some(entry) = state.db.get_workspace(project_id).await? else {
+        return Err(not_found());
+    };
+    let store = match state.workspaces.lookup(&entry.root_path).await? {
+        WorkspaceLookup::Open(store) => store,
+        WorkspaceLookup::Unavailable(reason) => return Err(reason.into_api_error()),
+        WorkspaceLookup::Outdated(paths) => {
+            return Err(WorkspaceUnavailable::outdated(&paths.workspace_root).into_api_error());
+        }
+        WorkspaceLookup::Uninitialized(_) => return Err(not_found()),
+    };
+    let project = Some((&entry.id, entry.name.as_str()));
+    let Some(session) = store.db().get_session(session_id, project).await? else {
+        return Err(not_found());
+    };
+    Ok(with_stopped_by(&store, session).await?)
 }
 
 /// A session a route answers with, its stopped work marked from one read of its checkpoints.
@@ -120,6 +167,10 @@ pub(super) async fn with_stopped_by(
     };
     super::failures::fill_failures(&mut session, &checkpoints, &moves);
     Box::pin(fill_card_work(store, &mut session, &checkpoints)).await?;
+    // Which cards ask something their last run did not read.
+    for card in &mut session.cards {
+        card.asks_changed = asks_changed(card).then_some(true);
+    }
     Ok(crate::card_git::present_card_git(session))
 }
 
@@ -238,8 +289,9 @@ pub(super) async fn update_session(
     // `If-Match` names the version (`updated_at_utc_ms`) the client read; a stale one is a 409.
     let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok());
     let if_match = if_match.and_then(|v| v.trim().trim_matches('"').parse().ok());
+    let cards_at_once_before = session.max_parallel_cards;
     let mut tries = SessionTries::new(&store, session);
-    let (saved, yolo_changed, timing_changed) = loop {
+    let (mut saved, yolo_changed, timing_changed) = loop {
         let session = tries.next().await?;
         let req = req.clone();
         if let Some(done) = update_session_once(&state, &store, session, req, if_match).await? {
@@ -248,6 +300,23 @@ pub(super) async fn update_session(
     };
     if yolo_changed {
         wake_driver(&state, &store, &session_id).await;
+    }
+    if saved.max_parallel_cards != cards_at_once_before {
+        // The change is logged, the forecast worked out again under it, and a pass waiting on
+        // its runs picks cards again now.
+        let event = SessionEvent::CardsAtOnceChanged {
+            count: saved.max_parallel_cards,
+            by: Actor::User,
+        };
+        let runs = &state.run_manager;
+        // The number is kept already: a log that cannot be written is said, not answered.
+        let logged =
+            crate::session_driver::commit_session_event(&store, runs, &session_id, None, event);
+        if let Err(err) = logged.await {
+            tracing::warn!(session = %session_id, %err, "the change of cards at once was not logged");
+        }
+        saved = Box::pin(refreshed_session(&store, runs, saved)).await;
+        state.session_drivers.nudge(&session_id);
     }
     // A session that was stopped, cancelled or failed never delivers on its own: Deliver now
     // still does. One without a flow has no driver to ask.
@@ -302,6 +371,24 @@ async fn update_session_once(
         } else {
             trimmed.clone_into(&mut session.title);
         }
+    }
+
+    if let Some(cap) = req.max_parallel_cards
+        && cap.get() > MAX_CHOSEN_PARALLEL_CARDS
+    {
+        errors.push(FieldValidationError {
+            field: "max_parallel_cards".to_owned(),
+            code: "too_many".to_owned(),
+            message: format!("At most {MAX_CHOSEN_PARALLEL_CARDS} cards can run at once"),
+        });
+    }
+    if req.max_parallel_cards.is_some() && req.reset_max_parallel_cards == Some(true) {
+        errors.push(FieldValidationError {
+            field: "reset_max_parallel_cards".to_owned(),
+            code: "both_given".to_owned(),
+            message: "Choose a number of cards at once or each step's own number, not both"
+                .to_owned(),
+        });
     }
 
     if let Some(ref turn_id) = req.active_turn_id
@@ -392,6 +479,12 @@ async fn update_session_once(
     }
     if let Some(after_restart) = req.after_restart {
         session.after_restart = Some(after_restart);
+    }
+    if let Some(cap) = req.max_parallel_cards {
+        session.max_parallel_cards = Some(cap);
+    }
+    if req.reset_max_parallel_cards == Some(true) {
+        session.max_parallel_cards = None;
     }
 
     session.updated_at_utc_ms = now_utc_ms();
@@ -1075,12 +1168,21 @@ async fn apply_control_transition(
             });
             for turn in open {
                 apply_turn_status_transition(turn, TurnStatus::Skipped, now);
-                turn.activity
-                    .push(make_turn_activity_item(text.to_owned(), now));
+                turn.activity.push(make_activity_item_at(
+                    flow_contracts::ActivityLevel::Info,
+                    text.to_owned(),
+                    now,
+                ));
             }
         }
         let paused_at = session.paused_at_utc_ms.unwrap_or(now);
         session.paused_at_utc_ms = next.pause_reason.as_ref().map(|_| paused_at);
+        session.work_stopped_at_utc_ms = work_stopped_at(
+            session.status,
+            next.status,
+            session.work_stopped_at_utc_ms,
+            now,
+        );
         session.finishing_runs_count =
             (next.status == SessionStatus::Pausing).then_some(next.finishing_runs);
         if control == SessionControl::Finish {
@@ -1234,8 +1336,12 @@ pub(super) async fn get_session_plan(
     };
     let snap = session.launch_snapshot.as_ref();
     let steps = snap.map_or_default(|s| s.flow.turns.as_slice());
-    let default = snap.and_then(|s| s.default_max_parallel_cards);
-    let plan = compute_waves(session.id.clone(), &session.cards, steps, default);
+    let plan = compute_waves(
+        session.id.clone(),
+        &session.cards,
+        steps,
+        CardsAtOnce::of(&session),
+    );
     Ok(Json(plan))
 }
 

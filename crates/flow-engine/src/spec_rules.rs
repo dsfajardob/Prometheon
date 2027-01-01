@@ -899,6 +899,8 @@ mod tests {
             chat_draft: None,
             pending_chat_return: None,
             retest: None,
+            asks_read_hash: None,
+            asks_changed: None,
         }
     }
 
@@ -926,6 +928,7 @@ mod tests {
             step_mode: None,
             trigger_attribution: None,
             after_restart: None,
+            max_parallel_cards: None,
             yolo: None,
             launch_yolo: None,
             id: SessionId::new(id),
@@ -951,6 +954,7 @@ mod tests {
             settings_snapshot: None,
             pause_reason: None,
             paused_at_utc_ms: None,
+            work_stopped_at_utc_ms: None,
             finishing_runs_count: None,
             finished_by_user_at_utc_ms: None,
             guard_limits: None,

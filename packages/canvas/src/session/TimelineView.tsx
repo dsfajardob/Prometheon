@@ -1,6 +1,8 @@
 import { Fragment, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
+  ActivityLevel,
+  AdapterErrorClass,
   FlowAgentBindingDef,
   InsideChangedEvent,
   RunOverrideAudit,
@@ -32,6 +34,11 @@ import {
 } from './sessionFormatters';
 import { OverrideBadges } from './OverrideBadges';
 import { SessionInvocationContext } from './sessionInvocationContext';
+import { GLYPH_MIN_WIDTH_PCT, newestFirst, spanLook, timelineTone, tonePresentation } from './timelineTone';
+import type { TimelineTone } from './timelineTone';
+import { ToneGlyph } from './ToneGlyph';
+import { limitWords } from './cardTimelineModel';
+import { useKeepReadingPlace } from './useKeepReadingPlace';
 import { FlowStepLanes } from './NestedFlowSteps';
 
 export { OverrideBadges } from './OverrideBadges';
@@ -49,16 +56,30 @@ interface DisplaySpan {
   readonly card_code?: string | null | undefined;
   readonly invocation_id?: string | null | undefined;
   readonly override_audit?: RunOverrideAudit | null | undefined;
+  /** How a finished run went (the server's lanes only). */
+  readonly succeeded?: boolean | null | undefined;
+  readonly error_class?: AdapterErrorClass | null | undefined;
 }
+
+/** A bar's tone: a run that failed is red and one that was stopped yellow, else by its kind. */
+const spanToneOf = (span: DisplaySpan): TimelineTone => timelineTone({ kind: 'span', span: span.kind, succeeded: span.succeeded, errorClass: span.error_class });
 
 /** Waiting for a person is hatched: no agent works while it lasts. */
 const GATE_HATCH = 'bg-[image:repeating-linear-gradient(135deg,var(--border-strong)_0_2px,transparent_2px_6px)]';
 /** The height of one lane row, the arrows' unit. */
 const LANE_ROW_PX = 41;
 
+/** What a mark says: a limit in words when the daemon named what held the CLI back. */
+function markWords(mark: TimelineMark): string {
+  return mark.kind === 'Limit' ? limitWords(mark.label) ?? mark.label : mark.label;
+}
+
 function markClass(mark: TimelineMark): string {
+  // A delivery that did not land is orange, a limit yellow (`timelineTone`); the rest keep their colour.
+  const toned = tonePresentation(timelineTone({ kind: 'mark', mark })).mark;
+  if (toned !== null) return toned;
   switch (mark.kind) {
-    case 'Delivery': return mark.succeeded === false ? 'bg-status-error' : 'bg-status-success';
+    case 'Delivery': return 'bg-status-success';
     case 'Limit': return 'bg-status-warning';
     case 'Round':
     case 'Asset': return 'bg-border-strong';
@@ -92,6 +113,8 @@ export interface TimelineActivityEntry {
   readonly isProcessCleanup: boolean;
   /** A picture asked for or handed in, or a node's kept files: a quiet row. */
   readonly isAsset?: boolean | undefined;
+  /** How the line reads, as its writer said; absent: read from its words. */
+  readonly level?: ActivityLevel | null | undefined;
 }
 
 export function formatOrphanProcessTerminatedActivity(
@@ -104,6 +127,7 @@ export function formatOrphanProcessTerminatedActivity(
   return `Process cleanup: terminated leftover ${proc} — ${event.reason}`;
 }
 
+/** The session's activity, newest first (the order of every timeline list). */
 export function collectTimelineActivityEntries(session: Session, marks: readonly TimelineMark[] = []): readonly TimelineActivityEntry[] {
   const entries: TimelineActivityEntry[] = [];
   marks.forEach((mark, i) => {
@@ -117,12 +141,13 @@ export function collectTimelineActivityEntries(session: Session, marks: readonly
         text: item.text,
         timestamp_utc_ms: item.timestamp_utc_ms,
         turnTitle: turn.title,
+        level: item.level,
         isProcessCleanup:
           item.id.startsWith('act_orphan_') || item.text.startsWith('Process cleanup:'),
       });
     }
   }
-  entries.sort((a, b) => a.timestamp_utc_ms - b.timestamp_utc_ms || a.id.localeCompare(b.id));
+  entries.sort((a, b) => b.timestamp_utc_ms - a.timestamp_utc_ms || b.id.localeCompare(a.id));
   return entries;
 }
 
@@ -169,7 +194,8 @@ function getSpanPresentation(kind: TimelineSpanKind): {
     case 'Retry':
       return { label: tr('timeline.kind.retry'), tone: 'warning', swatchClass: 'bg-status-warning/75', barClass: 'bg-status-warning/70 hover:bg-status-warning/90' };
     case 'FallbackModel':
-      return { label: tr('timeline.kind.fallback'), tone: 'accent', swatchClass: 'bg-status-accent/75', barClass: 'bg-status-accent/70 hover:bg-status-accent/90' };
+      // An alert, as a new try is: yellow, drawn hollow so the two stay apart on a lane.
+      return { label: tr('timeline.kind.fallback'), tone: 'warning', swatchClass: 'bg-status-warning/30 ring-1 ring-inset ring-status-warning', barClass: 'bg-status-warning/30 ring-1 ring-inset ring-status-warning hover:bg-status-warning/50' };
     case 'Stuck':
       return { label: tr('timeline.kind.stuck'), tone: 'danger', swatchClass: 'bg-status-error/80', barClass: 'bg-status-error/75 hover:bg-status-error/95' };
     case 'CodeNode':
@@ -455,6 +481,9 @@ export function TimelineView(props: SessionViewProps): ReactElement {
     [session, serverTimeline],
   );
   const sessionQuestions = useQuestionStore(selectSessionQuestions(session.id));
+  // Newest on top: a reader further down the activity or the table keeps their place as lines come.
+  const activityRef = useKeepReadingPlace(`${String(activityEntries.length)}|${activityEntries[0]?.id ?? ''}`);
+  const tableRef = useKeepReadingPlace(`${String(spans.length)}|${String(Math.max(0, ...spans.map((span) => span.start_utc_ms)))}`);
 
   // A run that recorded sub-agents (or has some at work) unfolds into one lane per sub-agent.
   const records = useMemo(() => new Map((invocations?.invocations ?? []).map((r) => [r.id, r])), [invocations]);
@@ -634,6 +663,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                       const isSelected = selectedSpan?.id === span.id;
                       const pres = getSpanPresentation(span.kind);
                       const auto = isAutoApproved(span);
+                      const { tone: outcome, fill: barFill, label: outcomeLabel } = spanLook(span, pres.barClass);
+                      const outcomeWord = outcomeLabel === null ? '' : t(outcomeLabel);
                       return (
                         <button
                           key={span.id}
@@ -641,9 +672,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           {...part('timeline-item', { state: { selected: isSelected } })}
                           data-testid={`timeline-span-${span.id}`}
                           data-span-kind={span.kind}
+                          data-tone={outcome === 'normal' ? undefined : outcome}
                           data-auto-approved={auto ? 'true' : undefined}
-                          aria-label={`${span.agent_name} · ${pres.label} · ${span.label}${auto ? ` · ${t('board.autoApproved')}` : ''}`}
-                          title={`${span.agent_name}: ${span.label} (${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
+                          aria-label={`${span.agent_name} · ${pres.label}${outcomeWord === '' ? '' : ` · ${outcomeWord}`} · ${span.label}${auto ? ` · ${t('board.autoApproved')}` : ''}`}
+                          title={`${span.agent_name}: ${[outcomeWord, span.label].filter((said) => said !== '').join(' · ')} (${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
                           onClick={() => {
                             openSpan(span);
                           }}
@@ -656,8 +688,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                             width: `${widthPct.toFixed(2)}%`,
                             minWidth: `${String(SPAN_MIN_WIDTH_PX)}px`,
                           }}
-                          className={`absolute top-1 flex h-4 items-center justify-end overflow-hidden rounded-sm pr-0.5 transition-[left,width,box-shadow,background-color] ${pres.barClass} ${isSelected ? 'ring-2 ring-ring' : ''}`}
+                          className={`absolute top-1 flex h-4 items-center justify-end overflow-hidden rounded-sm pr-0.5 transition-[left,width,box-shadow,background-color,opacity] ${barFill} ${isSelected ? 'ring-2 ring-ring' : ''}`}
                         >
+                          {/* The glyph only where it fits; the fill and the label say it on a thin bar. */}
+                          {widthPct >= GLYPH_MIN_WIDTH_PCT ? <ToneGlyph tone={outcome} onFill className="size-2.5" /> : null}
                           {auto ? <Icon name="zap" aria-hidden="true" className="size-2.5 shrink-0 text-foreground" /> : null}
                         </button>
                       );
@@ -717,8 +751,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                   key={`mark-${String(i)}`}
                   role="img"
                   data-testid={`timeline-mark-${mark.kind.toLowerCase()}-${String(i)}`}
-                  aria-label={mark.label}
-                  title={`${mark.label} · ${formatClockTime(mark.at_utc_ms, false)}`}
+                  aria-label={markWords(mark)}
+                  title={`${markWords(mark)} · ${formatClockTime(mark.at_utc_ms, false)}`}
                   style={{ left: `${Math.max(0, Math.min(100, ((mark.at_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%` }}
                   className={`pointer-events-auto absolute inset-y-0 ${mark.kind === 'Delivery' ? 'w-0.5' : 'w-px opacity-70'} ${markClass(mark)}`}
                 />
@@ -800,25 +834,31 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             <h3 className="text-xs font-medium text-foreground">{t('turn.activity')}</h3>
             <span className="text-2xs tabular-nums text-muted-foreground">{String(activityEntries.length)}</span>
           </div>
-          <ul className="divide-y divide-border text-xs">
-            {activityEntries.map((entry) => (
-              <li
-                key={entry.id}
-                data-testid={`timeline-activity-${entry.id}`}
-                data-activity-kind={entry.isProcessCleanup ? 'process_cleanup' : entry.isAsset === true ? 'asset' : 'turn_activity'}
-                className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
-              >
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  {entry.isProcessCleanup ? (
-                    <Badge tone="warning" variant="outline" testId={`timeline-activity-cleanup-badge-${entry.id}`}>{t('timeline.processCleanup')}</Badge>
-                  ) : entry.turnTitle !== null ? (
-                    <Badge tone="neutral" variant="outline" testId={`timeline-activity-turn-badge-${entry.id}`}>{entry.turnTitle}</Badge>
-                  ) : null}
-                  <span className={entry.isAsset === true ? 'text-muted-foreground' : 'text-foreground'}>{entry.text}</span>
-                </div>
-                <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{formatDateTimeStamp(entry.timestamp_utc_ms)}</span>
-              </li>
-            ))}
+          <ul ref={activityRef} className="divide-y divide-border text-xs">
+            {activityEntries.map((entry) => {
+              const tone = entry.isAsset === true ? 'normal' : entry.isProcessCleanup ? 'warning' : timelineTone({ kind: 'activity', text: entry.text, level: entry.level });
+              const look = tonePresentation(tone);
+              return (
+                <li
+                  key={entry.id}
+                  data-testid={`timeline-activity-${entry.id}`}
+                  data-activity-kind={entry.isProcessCleanup ? 'process_cleanup' : entry.isAsset === true ? 'asset' : 'turn_activity'}
+                  data-tone={tone}
+                  className="flex flex-wrap items-center justify-between gap-2 py-2 first:pt-0 last:pb-0"
+                >
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    {look.icon !== null && look.label !== null ? <Icon name={look.icon} aria-label={t(look.label)} className={`size-3.5 shrink-0 ${look.glyph ?? ''}`} /> : null}
+                    {entry.isProcessCleanup ? (
+                      <Badge tone="warning" variant="outline" testId={`timeline-activity-cleanup-badge-${entry.id}`}>{t('timeline.processCleanup')}</Badge>
+                    ) : entry.turnTitle !== null ? (
+                      <Badge tone="neutral" variant="outline" testId={`timeline-activity-turn-badge-${entry.id}`}>{entry.turnTitle}</Badge>
+                    ) : null}
+                    <span className={look.text ?? (entry.isAsset === true ? 'text-muted-foreground' : 'text-foreground')}>{entry.text}</span>
+                  </div>
+                  <span className="shrink-0 text-2xs tabular-nums text-muted-foreground">{formatDateTimeStamp(entry.timestamp_utc_ms)}</span>
+                </li>
+              );
+            })}
           </ul>
         </section>
       ) : null}
@@ -848,16 +888,19 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                 <th scope="col" className="py-2 text-right font-medium">{t('turn.meta.duration')}</th>
               </tr>
             </thead>
-            <tbody className="text-secondary-foreground">
-              {spans.map((span) => (
-                <tr key={span.id} className="border-t border-border">
+            <tbody ref={tableRef} className="text-secondary-foreground">
+              {newestFirst(spans, (span) => span.start_utc_ms).map((span) => (
+                <tr key={span.id} data-tone={spanToneOf(span)} className="border-t border-border">
                   <th scope="row" className="py-1.5 pr-3 font-medium text-foreground">
                     {span.agent_name}
                   </th>
                   <td className="py-1.5 pr-3">
-                    <Badge tone={getSpanPresentation(span.kind).tone} testId={`timeline-table-kind-${span.id}`}>
-                      {getSpanPresentation(span.kind).label}
-                    </Badge>
+                    <span className="inline-flex items-center gap-1.5">
+                      <Badge tone={getSpanPresentation(span.kind).tone} testId={`timeline-table-kind-${span.id}`}>
+                        {getSpanPresentation(span.kind).label}
+                      </Badge>
+                      <ToneGlyph tone={spanToneOf(span)} className="size-3" />
+                    </span>
                   </td>
                   <td className="py-1.5 pr-3">
                     <span className="inline-flex flex-wrap items-center gap-1.5">

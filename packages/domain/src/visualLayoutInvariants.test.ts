@@ -1,3 +1,7 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   CANONICAL_PORTS,
@@ -24,6 +28,7 @@ import {
   turnRoundFlowEngine,
 } from './flowEngineClass';
 import type { TurnContainerLayout } from './flowEngineClass';
+import { parseFlowConfigFile } from './harnessApiClient';
 import {
   createBlankTurnAwareFlow,
   findBuiltInFlowGraphTemplate,
@@ -574,24 +579,25 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
 
     // Software Factory canonical agent labels & consult-chip footer alignment
     const pmPlanning = sf.nodes.find((n) => n.id === 'agent-pm');
-    const reviewGate = sf.nodes.find((n) => n.id === 'agent-review-gate');
     expect(pmPlanning?.label).toBe('PM');
     expect(
       pmPlanning !== undefined &&
         'Agent' in pmPlanning.kind &&
         pmPlanning.kind.Agent.agent_id,
     ).toBe('agt_starter_pm');
-    expect(reviewGate?.label).toBe('You · auto');
+    expect(
+      ['agent-backend-dev', 'agent-qa'].map((id) => sf.nodes.find((n) => n.id === id)?.label),
+    ).toEqual(['Backend Dev', 'QA']);
 
     const sfContainers = turnRoundFlowEngine.computeTurnGroupContainers(sf);
-    expect(sfContainers).toHaveLength(5);
-    // Talk lines draw no consult footer; the footer is checked on a copy whose Integration
-    // developers consult the Architect and the PM by name.
-    expect(sfContainers[4]?.consultAgentNames).toEqual([]);
+    expect(sfContainers).toHaveLength(3);
+    // Talk lines draw no consult footer; the footer is checked on a copy whose Implementation
+    // Backend Dev consults the Architect and the PM by name.
+    expect(sfContainers[2]?.consultAgentNames).toEqual([]);
     const consultingSf: FlowGraph = {
       ...sf,
       nodes: sf.nodes.map((n) =>
-        (n.id === 'agent-backend-int' || n.id === 'agent-frontend-int') &&
+        n.id === 'agent-backend-dev' &&
         n.ui_meta !== undefined &&
         n.ui_meta !== null
           ? { ...n, ui_meta: { ...n.ui_meta, consult_agent_names: ['Architect', 'PM'] } }
@@ -600,10 +606,19 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
     };
     assertGraphVisualInvariants('Consulting Standard product team', consultingSf);
     expect(
-      turnRoundFlowEngine.computeTurnGroupContainers(consultingSf)[4]
+      turnRoundFlowEngine.computeTurnGroupContainers(consultingSf)[2]
         ?.consultAgentNames,
     ).toEqual(['Architect', 'PM']);
-    expect(countContainerRows(sfContainers)).toBe(2);
+    expect(countContainerRows(sfContainers)).toBe(1);
+    // A flow wraps to a second row: the frozen old team, whose Integration step sits below.
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const teamV8 = turnRoundFlowEngine.compileConfigToGraph(
+      parseFlowConfigFile(
+        JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'flows', 'standard-team-v8.json'), 'utf8')) as unknown,
+      ),
+    );
+    assertGraphVisualInvariants('Standard product team v8', teamV8);
+    expect(countContainerRows(turnRoundFlowEngine.computeTurnGroupContainers(teamV8))).toBe(2);
 
     expect(
       turnRoundFlowEngine.computeTurnGroupContainers(
@@ -649,9 +664,9 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
     );
     const crossTurnEdge: FlowEdge = {
       id: 'edge-cross-turn-talk',
-      source_node: 'agent-architect',
+      source_node: 'agent-pm-spec',
       source_port: CANONICAL_PORTS.HARNESS_OUT_TEXT,
-      target_node: 'agent-review-gate',
+      target_node: 'agent-qa',
       target_port: CANONICAL_PORTS.HARNESS_IN_FEEDBACK,
       kind: 'Forward',
       interaction: 'Conversation',
@@ -664,10 +679,10 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
 
     const containers =
       turnRoundFlowEngine.computeTurnGroupContainers(withCrossTurnTalk);
-    const turn1 = containers.find((c) => c.turn.id === 'turn_1_spec');
-    const turn4 = containers.find((c) => c.turn.id === 'turn_4_assets');
-    expect(turn1?.consultAgentNames).toContain('You · auto');
-    expect(turn4?.consultAgentNames).toContain('Architect');
+    const spec = containers.find((c) => c.turn.id === 'turn_1_spec');
+    const implementation = containers.find((c) => c.turn.id === 'turn_3_impl');
+    expect(spec?.consultAgentNames).toContain('QA');
+    expect(implementation?.consultAgentNames).toContain('PM');
   });
 
   it('anchors Start and End snugly around turns in autoLayoutFlowGraph including empty turns', () => {
