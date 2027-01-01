@@ -47,7 +47,7 @@ describe('useNavigationStore', () => {
       'projects',
       'search',
       'dashboard',
-      'watch',
+      'sessions',
       'agents',
       'library',
       'flows',
@@ -96,6 +96,40 @@ describe('useNavigationStore', () => {
     expect(useNavigationStore.getState().activeSessionTab).toBe('summary');
     useNavigationStore.getState().closeSession();
     expect(useNavigationStore.getState().activeSessionId).toBeNull();
+  });
+
+  it('takes a session\'s back button to the page it was opened from, through the sessions opened from it', () => {
+    const nav = (): ReturnType<typeof useNavigationStore.getState> => useNavigationStore.getState();
+    nav().setActivePage('sessions');
+    nav().openSession('ses_top');
+    expect([nav().activePage, nav().sessionOpenedFrom]).toEqual(['home', 'sessions']);
+    // A session opened from the open one (its tree) keeps the first one's way back.
+    nav().openSession('ses_kid');
+    expect(nav().sessionOpenedFrom).toBe('sessions');
+    nav().leaveSession();
+    expect([nav().activePage, nav().activeSessionId, nav().sessionOpenedFrom]).toEqual(['sessions', null, 'home']);
+    // Opened from Home, it goes back to Home.
+    nav().setActivePage('home');
+    nav().openSession('ses_other');
+    nav().leaveSession();
+    expect([nav().activePage, nav().activeSessionId]).toEqual(['home', null]);
+    // Back into a session (from Flows, or from Home) keeps the way back it was opened with.
+    nav().setActivePage('sessions');
+    nav().openSession('ses_top');
+    nav().setActivePage('flows');
+    nav().openSession('ses_top', 'summary', 'history');
+    expect(nav().sessionOpenedFrom).toBe('sessions');
+    nav().setActivePage('home');
+    nav().openSession('ses_top', 'summary', 'history');
+    expect(nav().sessionOpenedFrom).toBe('sessions');
+    // A click opens it from where the person is now.
+    nav().setActivePage('projects');
+    nav().openSession('ses_top');
+    expect(nav().sessionOpenedFrom).toBe('projects');
+    // A pasted link: the page shown when it opens.
+    nav().resetNavigation();
+    nav().openSession('ses_new', 'summary', 'history');
+    expect(nav().sessionOpenedFrom).toBe('home');
   });
 
   it('opens one Settings section and keeps it when Settings is opened again', () => {

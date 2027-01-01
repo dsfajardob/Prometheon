@@ -271,8 +271,12 @@ describe('SessionWorkspace & 9 Views', () => {
       expect(screen.queryByText(/retrospective/i)).toBeNull();
     }
 
+    expect(screen.getByTestId('session-back-home').textContent).toBe('Home');
     fireEvent.click(screen.getByTestId('session-back-home'));
     expect(onBackToHome).toHaveBeenCalledTimes(1);
+    // Opened from Sessions, the button says so (and goes there).
+    act(() => { useNavigationStore.getState().setActivePage('sessions'); useNavigationStore.getState().openSession('ses_01JCALC_ROUND3'); });
+    expect(screen.getByTestId('session-back-home').textContent).toBe('Sessions');
   });
 
   it('words the stand, loop breaks, card moves and the new-session form from the catalog', () => {

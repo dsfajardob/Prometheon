@@ -7,6 +7,8 @@ export * from './expandedPipeline';
 export * from './navigationStore';
 export * from './navigationAddress';
 export * from './navigationAddressSync';
+export * from './navSection';
+export * from './sessionsPage';
 export * from './sidebarPrefs';
 export * from './keyboardShortcuts';
 export * from './flowGraphStore';

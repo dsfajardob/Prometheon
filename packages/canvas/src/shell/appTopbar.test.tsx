@@ -81,7 +81,34 @@ describe('computeVisibleNavCount', () => {
 });
 
 describe('AppTopbar (1440x900)', () => {
-  it('renders brand, all APP_PAGES, plugin pages, attention badge and watch live dot with matching testids', () => {
+  it('names the open session with its status (dot and word) and its live duration, and claims no run while unreachable (W7-LIVE)', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    try {
+      const now = Date.now();
+      useSessionStore.setState({ sessions: [makeSession({ id: 'ses_live', status: 'Running', title: 'Hop physics', created_at_utc_ms: now - 61_000 })] });
+      useNavigationStore.getState().openSession('ses_live');
+      render(<AppTopbar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />);
+      expect(screen.getByTestId('topbar-session-title').textContent).toBe('Hop physics');
+      expect(screen.getByTestId('topbar-session').textContent).toContain('Running');
+      expect(screen.getByTestId('topbar-session-dot').className).toContain('animate-pulse');
+      expect(screen.getByTestId('topbar-session-duration').textContent).toBe('1:01');
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(screen.getByTestId('topbar-session-duration').textContent).toBe('1:02');
+      act(() => { useRunTelemetryStore.setState({ liveUnreachableBySession: { ses_live: true } }); });
+      expect(screen.getByTestId('topbar-session-dot').className).not.toContain('animate-pulse');
+      expect(screen.getByTestId('topbar-session').textContent).toContain('Last known: Running');
+      act(() => { vi.advanceTimersByTime(2_000); });
+      expect(screen.getByTestId('topbar-session-duration').textContent).toBe('1:02');
+      // Leaving the session page takes the heading away.
+      act(() => { useNavigationStore.getState().setActivePage('flows'); });
+      expect(screen.queryByTestId('topbar-session')).toBeNull();
+    } finally {
+      useRunTelemetryStore.setState({ liveUnreachableBySession: {} });
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders brand, all APP_PAGES, plugin pages, attention badge and sessions live dot with matching testids', () => {
     const onSelectProject = vi.fn();
     useAttentionStore.setState({
       items: [{
@@ -111,7 +138,7 @@ describe('AppTopbar (1440x900)', () => {
     expect(homeBtn.getAttribute('data-state')).toContain('current');
     expect(homeBtn.getAttribute('data-state')).toContain('attention');
     expect(screen.getByTestId('nav-home-attention-count').textContent).toBe('1');
-    expect(screen.getByTestId('nav-watch-live-dot')).toBeTruthy();
+    expect(screen.getByTestId('nav-sessions-live-dot')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     expect(useNavigationStore.getState().activePage).toBe('flows');
@@ -299,6 +326,8 @@ describe('AppContextBar', () => {
       useNavigationStore.getState().openSession('ses_live');
     });
     expect(screen.getByTestId('context-bar-title').textContent).toBe('Hop physics');
+    expect(screen.getByTestId('context-bar-session-dot').className).toContain('animate-pulse');
+    expect(screen.getByTestId('context-bar-session-duration').className).toContain('tabular-nums');
 
     expect(screen.queryByTestId('context-bar-project-trigger')).toBeNull();
     expect(screen.queryByTestId('context-bar-flows-trigger')).toBeNull();
@@ -317,6 +346,31 @@ describe('AppContextBar', () => {
     expect(useNavigationStore.getState().activePage).toBe('plans');
 
     expect(screen.getByTestId('sidebar-stop-everything').closest('[data-protected="guarded"]')).not.toBeNull();
+  });
+
+  it('shows the open session\'s live duration, a second further each second, and an ended one\'s fixed time (W7-LIVE)', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+    try {
+      const now = Date.now();
+      useSessionStore.setState({ sessions: [
+        makeSession({ id: 'ses_live', status: 'Running', title: 'Hop physics', created_at_utc_ms: now - 125_000 }),
+        makeSession({ id: 'ses_done', status: 'Completed', title: 'Old', created_at_utc_ms: now - 600_000, updated_at_utc_ms: now - 540_000 }),
+      ] });
+      useNavigationStore.getState().openSession('ses_live');
+      render(<AppContextBar savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />);
+      expect(screen.getByTestId('context-bar-session-duration').textContent).toBe('2:05');
+      act(() => { vi.advanceTimersByTime(1_000); });
+      expect(screen.getByTestId('context-bar-session-duration').textContent).toBe('2:06');
+      act(() => { useNavigationStore.getState().openSession('ses_done'); });
+      expect(screen.getByTestId('context-bar-title').textContent).toBe('Old');
+      expect(screen.getByTestId('context-bar-session-duration').textContent).toBe('1:00');
+      expect(screen.getByTestId('context-bar-session-dot').className).not.toContain('animate-pulse');
+      // Another page than the session: its name, no session.
+      act(() => { useNavigationStore.getState().setActivePage('flows'); });
+      expect(screen.queryByTestId('context-bar-session-duration')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('omits Stop everything and brand mark when hideStop is set for rail pairing while keeping quota strip and footer', () => {

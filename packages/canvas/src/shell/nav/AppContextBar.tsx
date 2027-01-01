@@ -1,14 +1,16 @@
 import { useMemo } from 'react';
 import type { ReactElement } from 'react';
-import { createPlanMeterClient, useNavigationStore, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { createPlanMeterClient, useNavigationStore, useProjectStore } from '@prometheon/domain';
 import type { PlanMeterClient, Spec002ApiClient } from '@prometheon/domain';
 import { IconContext, part, useI18n } from '@prometheon/ui';
+import { SessionDuration } from '../../components/SessionDuration';
 import type { AppSidebarProps } from '../../AppSidebar';
 import { SidebarFooter } from '../../SidebarFooter';
 import { resolveApiBaseUrl } from '../../origin';
 import { ContextBarQuotaStrip } from './ContextBarQuotaStrip';
 import { NavBrand } from './NavBrand';
 import { NavFooterActions } from './NavFooterActions';
+import { SessionStatusDot, useOpenSession } from './OpenSessionHeading';
 import { getNavPageMeta } from './navPageMeta';
 import { useStopEverything } from './useStopEverything';
 
@@ -29,17 +31,37 @@ export function resolveNavPlanMeterClient(
 }
 
 /**
- * Purely informative top context bar for `rail` and `dock`: brand mark, current screen title,
- * live Claude / Antigravity / Codex quota strip, Stop everything, and utility actions.
+ * The bar's title: the open session's name with its status dot and live duration (a session
+ * page), else the page's or project's name. Its own component, so a session's refresh re-renders
+ * it alone.
+ */
+function ContextBarHeading(props: { readonly screenTitle: string }): ReactElement {
+  const session = useOpenSession();
+  const title = session !== null ? session.title : props.screenTitle;
+  return (
+    <span data-testid="context-bar-heading" className="flex min-w-16 flex-1 items-center gap-2">
+      {session !== null ? <SessionStatusDot session={session} testId="context-bar-session-dot" /> : null}
+      <span data-testid="context-bar-title" title={title} className="min-w-0 truncate text-mid font-semibold tracking-tight">
+        {title}
+      </span>
+      {session !== null ? (
+        <SessionDuration session={session} testId="context-bar-session-duration" className="text-xs opacity-75" />
+      ) : null}
+    </span>
+  );
+}
+
+/**
+ * Purely informative top context bar for `rail` and `dock`: brand mark, current screen title (an
+ * open session's with its status dot and live duration), live Claude / Antigravity / Codex quota
+ * strip, Stop everything, and utility actions.
  */
 export function AppContextBar(props: AppContextBarProps): ReactElement {
   const { spec002Client, recoveryClient, hideStop = false } = props;
   const { t } = useI18n();
   const activePage = useNavigationStore((s) => s.activePage);
-  const activeSessionId = useNavigationStore((s) => s.activeSessionId);
   const projects = useProjectStore((s) => s.projects);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const sessions = useSessionStore((s) => s.sessions);
 
   const planMeterClient = useMemo<PlanMeterClient | null>(
     () => resolveNavPlanMeterClient(props.planMeterClient, spec002Client),
@@ -51,17 +73,8 @@ export function AppContextBar(props: AppContextBarProps): ReactElement {
     () => projects.find((p) => p.id === activeProjectId) ?? null,
     [projects, activeProjectId],
   );
-  const activeSession = useMemo(
-    () => (activeSessionId === null ? null : sessions.find((s) => s.id === activeSessionId) ?? null),
-    [sessions, activeSessionId],
-  );
   const pageLabel = t(getNavPageMeta(activePage).label);
-  const screenTitle =
-    activePage === 'home' && activeSession !== null
-      ? activeSession.title
-      : activePage === 'projects' && activeProject !== null
-        ? activeProject.name
-        : pageLabel;
+  const screenTitle = activePage === 'projects' && activeProject !== null ? activeProject.name : pageLabel;
 
   return (
     <header
@@ -79,9 +92,7 @@ export function AppContextBar(props: AppContextBarProps): ReactElement {
           </span>
         ) : null}
         {/* The title takes the bar's ink, which a theme may set on the part. */}
-        <span data-testid="context-bar-title" className="min-w-16 flex-1 truncate text-mid font-semibold tracking-tight">
-          {screenTitle}
-        </span>
+        <ContextBarHeading screenTitle={screenTitle} />
 
         <ContextBarQuotaStrip client={planMeterClient} />
 
