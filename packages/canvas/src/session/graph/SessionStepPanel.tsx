@@ -2,30 +2,31 @@ import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import { FLOW_INPUT_SOURCE } from '@prometheon/contracts';
 import type { FlowTurnDef, OutputKind, Session, SessionTurn, StepInputDef, UpdateSessionStepRequest } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
+import { CONVERSATION_TURNS_MAX, CONVERSATION_TURNS_MIN, cleanOutputName, useSessionStore } from '@prometheon/domain';
 import { Button, FieldErrorText, Icon, Input, NativeSelect, ToggleGroup, ToggleGroupItem, part, toast, useI18n } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import { StepRelationsSection } from '../../steps/StepRelationsSection';
 import type { StepRelationEditor } from '../../steps/StepRelationsSection';
-import { inputTakeOf, sessionStepLock, stepRelations, withInputTake, worldFromConfig } from '../../steps/stepRelations';
-import type { InputTake, StepRelations } from '../../steps/stepRelations';
+import { canConverse, inputTakeOf, sessionStepLock, stepRelations, withInputTake, worldFromConfig } from '../../steps/stepRelations';
+import type { InputTake, SessionStepLock, StepRelations } from '../../steps/stepRelations';
 
 const OUTPUT_KINDS: readonly OutputKind[] = ['Text', 'Cards', 'Code', 'Verdict', 'Asset', 'Data', 'Any'];
-const MIN_TURNS = 2;
-const MAX_TURNS = 20;
 const TAKE_KEYS: Readonly<Record<InputTake, MessageKey>> = {
   whole: 'stepInspector.everything',
   selected_fields: 'stepInspector.someFields',
   none: 'stepInspector.nothing',
 };
 
-interface StepDraft {
+/** A step's unsaved changes in the panel. */
+export interface StepDraft {
   readonly outputName: string;
   readonly outputKind: OutputKind | null;
   readonly optional: boolean;
   /** 0: none, each agent works once. */
   readonly turns: number;
   readonly inputs: readonly StepInputDef[];
+  /** The fields being typed for a source, read into `inputs` on blur or Enter. */
+  readonly fieldText: Readonly<Record<string, string>>;
 }
 
 const draftOf = (step: FlowTurnDef): StepDraft => ({
@@ -34,6 +35,7 @@ const draftOf = (step: FlowTurnDef): StepDraft => ({
   optional: step.optional === true,
   turns: step.conversation_turns ?? 0,
   inputs: step.inputs ?? [],
+  fieldText: {},
 });
 
 const sameInputs = (a: readonly StepInputDef[], b: readonly StepInputDef[]): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -42,7 +44,9 @@ const sameInputs = (a: readonly StepInputDef[], b: readonly StepInputDef[]): boo
 export function stepChangeOf(step: FlowTurnDef, draft: StepDraft): UpdateSessionStepRequest | null {
   const was = draftOf(step);
   const req: UpdateSessionStepRequest = {};
-  if (draft.outputName.trim() !== was.outputName) req.output_name = draft.outputName.trim();
+  // The name as the daemon and the flow editor keep it.
+  const name = cleanOutputName(draft.outputName);
+  if (name !== was.outputName) req.output_name = name;
   if (draft.outputKind !== null && draft.outputKind !== was.outputKind) req.output_kind = draft.outputKind;
   if (draft.optional !== was.optional) req.output_optional = draft.optional;
   if (draft.turns !== was.turns) req.conversation_turns = draft.turns;
@@ -75,6 +79,14 @@ function takeRowsOf(relations: StepRelations, whatYouAsked: string, fromStep: (s
 export interface SessionStepPanelProps {
   readonly session: Session;
   readonly turn: SessionTurn;
+  /** The step's unsaved changes, kept by the Graph while the person looks at an agent. */
+  readonly draft: StepDraft | null;
+  readonly onDraft: (draft: StepDraft | null) => void;
+}
+
+/** Why the step does not change, in words. */
+function lockKey(lock: SessionStepLock): MessageKey {
+  return `stepPanel.locked.${lock}`;
 }
 
 /**
@@ -83,14 +95,13 @@ export interface SessionStepPanelProps {
  * the change and the session runs the step that way); one that started says why it does not.
  */
 export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
-  const { session, turn } = props;
+  const { session, turn, draft: kept, onDraft: setDraft } = props;
   const { t } = useI18n();
   const updateStep = useSessionStore((state) => state.updateStep);
   const flow = session.launch_snapshot?.flow;
   const step = flow?.turns.find((s) => s.id === turn.step_id);
   const world = useMemo(() => (flow === undefined ? null : worldFromConfig(flow)), [flow]);
   const relations = world === null || step === undefined ? null : stepRelations(world, step.id);
-  const [draft, setDraft] = useState<StepDraft | null>(null);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
 
@@ -103,6 +114,11 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
   }
   const lock = sessionStepLock(session, turn);
   const editable = lock === null;
+  const lockText = lock === null ? undefined : t(lockKey(lock), { round: Math.max(1, session.current_round - 1) });
+  // Once the step starts, what it runs with is what it shows; changes not saved by then are not kept.
+  const draft = editable ? kept : null;
+  const lostDraft = !editable && kept !== null && stepChangeOf(step, kept) !== null;
+  const converses = canConverse(relations);
   const started = new Set<string>();
   for (const other of session.turns) {
     if (other.step_id != null && sessionStepLock(session, other) !== null) started.add(other.step_id);
@@ -110,6 +126,10 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
   const shown = draft ?? draftOf(step);
   const change = draft === null ? null : stepChangeOf(step, draft);
   const edit = (patch: Partial<StepDraft>): void => { setDraft({ ...shown, ...patch }); setRefusal(null); };
+  const commitFields = (source: string, text: string): void => {
+    const { [source]: _typed, ...rest } = shown.fieldText;
+    edit({ inputs: withInputTake(shown.inputs, source, 'selected_fields', text.split(',')), fieldText: rest });
+  };
   const send = async (req: UpdateSessionStepRequest): Promise<string | null> => updateStep(session.id, step.id, req);
   const editor: StepRelationEditor | null = !editable ? null : {
     addLink: (from, to) => send({ add_links: [{ from_node: from, to_node: to }] }),
@@ -138,10 +158,11 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
 
   return (
     <div {...part('well')} data-testid="graph-step-panel" data-editable={editable ? 'true' : 'false'} className="grid gap-4 rounded-md bg-muted/50 p-3 md:grid-cols-2">
-      {lock !== null ? (
+      {lockText !== undefined ? (
         <p data-testid="graph-step-panel-locked" className="flex items-center gap-1.5 text-2xs text-muted-foreground md:col-span-2">
           <Icon name="lock" className="size-3 shrink-0" aria-hidden="true" />
-          {t(`stepPanel.locked.${lock}`)}
+          {lockText}
+          {lostDraft ? <span data-testid="graph-step-panel-draft-lost">{` ${t('stepPanel.draftLost')}`}</span> : null}
         </p>
       ) : null}
 
@@ -182,9 +203,13 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
                         <Input
                           ariaLabel={t('stepInspector.fieldsOf', { label: row.name })}
                           placeholder={t('stepInspector.fieldsPlaceholder')}
-                          value={take.fields.join(', ')}
+                          value={shown.fieldText[row.source] ?? take.fields.join(', ')}
                           testId={`graph-step-panel-take-${row.source}-fields`}
-                          onChange={(event): void => { edit({ inputs: withInputTake(shown.inputs, row.source, 'selected_fields', event.currentTarget.value.split(',')) }); }}
+                          onChange={(event): void => { edit({ fieldText: { ...shown.fieldText, [row.source]: event.currentTarget.value } }); }}
+                          onBlur={(event): void => { commitFields(row.source, event.currentTarget.value); }}
+                          onKeyDown={(event): void => {
+                            if (event.key === 'Enter') { event.preventDefault(); commitFields(row.source, event.currentTarget.value); }
+                          }}
                         />
                       ) : <p className="font-mono text-2xs text-muted-foreground">{take.fields.join(', ')}</p>
                     ) : null}
@@ -247,7 +272,7 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
           editor={editor}
           startedStepIds={started}
           entryLabel={t('stepInspector.whatYouAsked')}
-          readOnlyReason={lock === null ? undefined : t(`stepPanel.locked.${lock}`)}
+          readOnlyReason={lockText}
           testId="graph-step-relations"
         />
 
@@ -260,23 +285,26 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
                 value={shown.turns === 0 ? 'none' : 'some'}
                 ariaLabel={t('stepPanel.talkingTurns')}
                 testId="graph-step-panel-turns-mode"
-                onValueChange={(next): void => { edit({ turns: next === 'none' ? 0 : Math.max(MIN_TURNS, shown.turns || 4) }); }}
+                onValueChange={(next): void => {
+                  if (next === 'none') edit({ turns: 0 });
+                  else if (converses) edit({ turns: Math.max(CONVERSATION_TURNS_MIN, shown.turns || 4) });
+                }}
               >
                 <ToggleGroupItem value="none">{t('stepPanel.talkingTurns.none')}</ToggleGroupItem>
-                <ToggleGroupItem value="some">{t('stepPanel.talkingTurns.some')}</ToggleGroupItem>
+                <ToggleGroupItem value="some" disabled={!converses && shown.turns === 0}>{t('stepPanel.talkingTurns.some')}</ToggleGroupItem>
               </ToggleGroup>
               {shown.turns > 0 ? (
                 <input
                   {...part('field', { size: 'sm' })}
                   type="number"
-                  min={MIN_TURNS}
-                  max={MAX_TURNS}
+                  min={CONVERSATION_TURNS_MIN}
+                  max={CONVERSATION_TURNS_MAX}
                   aria-label={t('stepPanel.talkingTurns.count')}
                   data-testid="graph-step-panel-turns-count"
                   value={String(shown.turns)}
                   onChange={(event): void => {
                     const n = Math.floor(Number(event.currentTarget.value));
-                    if (Number.isFinite(n)) edit({ turns: Math.min(MAX_TURNS, Math.max(MIN_TURNS, n)) });
+                    if (Number.isFinite(n)) edit({ turns: Math.min(CONVERSATION_TURNS_MAX, Math.max(CONVERSATION_TURNS_MIN, n)) });
                   }}
                   className="h-7 w-14 rounded-md border border-input bg-field px-2 text-right text-xs tabular-nums text-foreground focus:border-ring focus:ring-2 focus:ring-ring/25 focus:outline-none"
                 />
@@ -288,6 +316,10 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
           <p data-testid="graph-step-panel-turns-meaning" className="text-2xs text-muted-foreground">
             {shown.turns === 0 ? t('stepPanel.talkingTurns.meaningNone') : t('stepPanel.talkingTurns.meaningSome', { n: shown.turns })}
           </p>
+          {editable && !converses ? (
+            // The engine holds no conversation here, so talking turns would do nothing.
+            <p data-testid="graph-step-panel-turns-why" className="text-2xs text-muted-foreground">{t('stepPanel.talkingTurns.cannot')}</p>
+          ) : null}
         </section>
       </div>
 

@@ -37,6 +37,7 @@ import { TalkingLine } from './talk/TalkingLine';
 import type { LiveTalk, SettledTalk, TalkPeer } from './talk/TalkingLine';
 import { AgentRowFacts, formatAgentRowIds } from './graph/AgentRowFacts';
 import { SessionStepPanel } from './graph/SessionStepPanel';
+import type { StepDraft } from './graph/SessionStepPanel';
 import { agentRowFactsOf, canTalkNamesOf, multiAgentSentenceOf, stepOutputLabelOf, triesOf } from './graph/agentSnapshot';
 import type { AgentRowFactsData, MultiAgentSentence } from './graph/agentSnapshot';
 import { STEP_CARD_MIN_HEIGHT, StepCardBack, stepCardBackFromTurn } from './graph/StepCardBack';
@@ -3137,6 +3138,8 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const [viewMode, setViewMode] = useState<ViewMode>('graph');
   const [heatMode, setHeatMode] = useState<HeatMode>('none');
   const [showTalkLines, setShowTalkLines] = useState<boolean>(true);
+  // A step's unsaved changes, kept per turn while the person looks at one of its agents.
+  const [stepDrafts, setStepDrafts] = useState<ReadonlyMap<string, StepDraft>>(() => new Map());
   const [followActive, setFollowActive] = useState<boolean>(false);
   const [focusTarget, setFocusTarget] = useState<FocusTarget | null>(null);
   const [selectedAgentKey, setSelectedAgentKey] = useState<{
@@ -3895,7 +3898,21 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
               </div>
             </div>
           ) : (
-            <SessionStepPanel key={inspectedTurn.id} session={session} turn={inspectedTurn} />
+            <SessionStepPanel
+              key={inspectedTurn.id}
+              session={session}
+              turn={inspectedTurn}
+              draft={stepDrafts.get(inspectedTurn.id) ?? null}
+              onDraft={(next): void => {
+                const turnId = inspectedTurn.id;
+                setStepDrafts((was) => {
+                  const map = new Map(was);
+                  if (next === null) map.delete(turnId);
+                  else map.set(turnId, next);
+                  return map;
+                });
+              }}
+            />
           )}
           {resolvedSelectedAgent === null && inspectedTurn.outputs.length > 0 ? (
             <div {...part('well')} className="space-y-1.5 rounded-md bg-muted/50 p-3">

@@ -98,11 +98,12 @@ describe('the step panel of a session\'s Graph (W7-STEP, 1440x900)', () => {
     expect(within(panel).getByTestId('graph-step-panel-take-n_arch').textContent).toContain('plan · Data from Plan');
     fireEvent.change(within(panel).getByTestId('graph-step-panel-output-name'), { target: { value: 'notes' } });
     fireEvent.click(within(panel).getByRole('button', { name: 'Optional' }));
-    fireEvent.click(within(panel).getByRole('button', { name: 'Turns' }));
-    expect(within(panel).getByTestId('graph-step-panel-turns-meaning').textContent).toBe('The step\'s agents take 4 turns talking to each other before the step hands over.');
+    // Build has one agent: the engine would hold no conversation, so no talking turns are offered.
+    expect(within(panel).getByRole('button', { name: 'Turns' }).hasAttribute('disabled')).toBe(true);
+    expect(within(panel).getByTestId('graph-step-panel-turns-why').textContent).toContain('two of the step\'s agents joined by a talk line');
     fireEvent.click(within(panel).getByTestId('graph-step-panel-save'));
     await waitFor(() => { expect(updateStep).toHaveBeenCalledTimes(1); });
-    expect(updateStep).toHaveBeenCalledWith('ses_step', 's3', { output_name: 'notes', output_optional: true, conversation_turns: 4 });
+    expect(updateStep).toHaveBeenCalledWith('ses_step', 's3', { output_name: 'notes', output_optional: true });
     await waitFor(() => { expect(within(panel).queryByTestId('graph-step-panel-save')).toBeNull(); });
 
     // A refusal from the daemon stays on the panel with the change.
@@ -140,6 +141,40 @@ describe('the step panel of a session\'s Graph (W7-STEP, 1440x900)', () => {
     await waitFor(() => { expect(updateStep).toHaveBeenCalledWith('ses_step', 's3', { add_links: [{ from_node: 'n_pm', to_node: 'n_code' }] }); });
     fireEvent.click(within(dialog).getByTestId('graph-step-relations-remove-e2'));
     await waitFor(() => { expect(updateStep).toHaveBeenLastCalledWith('ses_step', 's3', { remove_link_ids: ['e2'] }); });
+  });
+
+  it('keeps a step\'s unsaved changes across a look at one of its agents, takes a second field, and offers turns where its agents can talk', async () => {
+    const updateStep = spyUpdateStep();
+    const talking: FlowConfigFile = { ...FLOW, talk_lines: [{ id: 'tl_plan', from_node: 'n_arch', to_node: 'n_dev' }] };
+    const base = session();
+    const waiting: Session = {
+      ...base,
+      launch_snapshot: { flow: talking, skipped_step_ids: [], launched_at_utc_ms: 1 },
+      turns: base.turns.map((turn) => (turn.id !== 'trn_2' ? turn : {
+        ...turn, status: 'Pending', started_at_utc_ms: null, agents: turn.agents.map((a) => ({ ...a, status: 'Pending' })),
+      })),
+    };
+    render(<Harness session={waiting} first="trn_2" />);
+    const panel = (): HTMLElement => screen.getByTestId('graph-step-panel');
+    fireEvent.change(within(panel()).getByTestId('graph-step-panel-take-n_pm-mode'), { target: { value: 'selected_fields' } });
+    const fields = within(panel()).getByTestId('graph-step-panel-take-n_pm-fields');
+    // The comma and the space stay while the person types; the list is read on Enter.
+    fireEvent.change(fields, { target: { value: 'summary, ' } });
+    expect(within(panel()).getByTestId<HTMLInputElement>('graph-step-panel-take-n_pm-fields').value).toBe('summary, ');
+    fireEvent.change(fields, { target: { value: 'summary, risks' } });
+    fireEvent.keyDown(fields, { key: 'Enter' });
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Turns' }));
+    expect(within(panel()).queryByTestId('graph-step-panel-turns-why')).toBeNull();
+    // A look at an agent and back keeps what was not saved yet.
+    fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_arch'));
+    expect(screen.queryByTestId('graph-step-panel')).toBeNull();
+    fireEvent.click(screen.getByTestId('graph-inspector-step-chip'));
+    fireEvent.click(within(panel()).getByTestId('graph-step-panel-save'));
+    await waitFor(() => { expect(updateStep).toHaveBeenCalledTimes(1); });
+    expect(updateStep).toHaveBeenCalledWith('ses_step', 's2', {
+      conversation_turns: 4,
+      inputs: [{ mode: 'selected_fields', source: 'n_pm', fields: ['summary', 'risks'] }],
+    });
   });
 
   it('writes the model next to the CLI and effort, and "default model" when the agent runs the CLI\'s own', () => {
