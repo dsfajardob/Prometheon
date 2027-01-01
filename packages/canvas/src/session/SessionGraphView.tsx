@@ -36,6 +36,7 @@ import { AgentFace } from './talk/AgentFace';
 import { TalkingLine } from './talk/TalkingLine';
 import type { LiveTalk, SettledTalk, TalkPeer } from './talk/TalkingLine';
 import { AgentRowFacts, formatAgentRowIds } from './graph/AgentRowFacts';
+import { SessionStepPanel } from './graph/SessionStepPanel';
 import { agentRowFactsOf, canTalkNamesOf, multiAgentSentenceOf, stepOutputLabelOf, triesOf } from './graph/agentSnapshot';
 import type { AgentRowFactsData, MultiAgentSentence } from './graph/agentSnapshot';
 import { STEP_CARD_MIN_HEIGHT, StepCardBack, stepCardBackFromTurn } from './graph/StepCardBack';
@@ -3153,12 +3154,11 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
     return Array.from(set).sort((a, b) => a - b);
   }, [session.turns]);
 
+  // A step (its frame, its chip, its list row) opens the step panel; an agent row opens the agent's.
   const handleInspectTurn = useCallback(
     (turnId: TurnId) => {
       onSelectTurn(turnId);
-      setSelectedAgentKey((prev) =>
-        prev !== null && prev.turnId === turnId ? prev : null,
-      );
+      setSelectedAgentKey(null);
     },
     [onSelectTurn],
   );
@@ -3233,7 +3233,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
         return matched;
       }
     }
-    return inspectedTurn.agents[0] ?? null;
+    return null;
   }, [inspectedTurn, selectedAgentKey]);
 
   const effectiveSelectedAgentKey = useMemo<{
@@ -3666,6 +3666,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 {inspectedTurn.outputs.length > 0 ? <>&middot; {tr(inspectedTurn.outputs.length === 1 ? 'graph.outputs.one' : 'graph.outputs.other', { n: inspectedTurn.outputs.length })}{' '}</> : null}
                 &middot;{' '}
                 {tr(inspectedTurn.agents.length === 1 ? 'plans.count.agent.one' : 'plans.count.agent.other', { n: inspectedTurn.agents.length })}
+                {inspectedTurn.duration_ms > 0 ? <>{' '}&middot; {tr('stepPanel.took', { time: formatDurationCompact(inspectedTurn.duration_ms) })}</> : null}
               </div>
             </div>
 
@@ -3693,9 +3694,26 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
             </div>
           </div>
 
-          {/* A picker between the step's agents; one agent is named by the panel below, so no chip that does nothing. */}
-          {inspectedTurn.agents.length > 1 ? (
+          {/* The step, then each of its agents: a chip opens its panel. */}
+          {inspectedTurn.agents.length > 0 ? (
             <div role="group" aria-label={tr('shell.page.agents')} className="flex flex-wrap items-center gap-1">
+              <button
+                type="button"
+                {...part('chip', { tone: 'neutral', state: { selected: resolvedSelectedAgent === null } })}
+                data-testid="graph-inspector-step-chip"
+                aria-pressed={resolvedSelectedAgent === null}
+                onClick={() => {
+                  handleInspectTurn(inspectedTurn.id);
+                }}
+                className={`inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-2xs font-medium transition-colors ${
+                  resolvedSelectedAgent === null
+                    ? 'bg-primary/14 text-foreground'
+                    : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+                }`}
+              >
+                <Icon name="layers" className="size-3" aria-hidden="true" />
+                <span>{tr('stepPanel.stepChip')}</span>
+              </button>
               {inspectedTurn.agents.map((exec) => {
                 const agentKey = resolveTurnAgentKey(exec);
                 const isSelected =
@@ -3764,7 +3782,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 <div className="flex flex-wrap items-center gap-3 text-2xs text-muted-foreground">
                   <span data-testid="graph-agent-detail-ids" className="inline-flex min-w-0 items-center gap-1 font-mono text-foreground">
                     <Icon name="cpu" className="size-3 shrink-0 text-muted-foreground" />
-                    <span className="truncate">{(selectedAgentFacts === undefined ? '' : formatAgentRowIds(selectedAgentFacts)) || resolvedSelectedAgent.model_label}</span>
+                    <span className="truncate">{(selectedAgentFacts === undefined ? '' : formatAgentRowIds(selectedAgentFacts, tr('summary.defaultModel'))) || resolvedSelectedAgent.model_label || tr('summary.defaultModel')}</span>
                   </span>
                   {showSelectedTime ? (
                     <span data-testid="graph-agent-detail-time" className="inline-flex items-center gap-1 tabular-nums">
@@ -3876,7 +3894,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
                 )}
               </div>
             </div>
-          ) : inspectedTurn.outputs.length > 0 ? (
+          ) : (
+            <SessionStepPanel key={inspectedTurn.id} session={session} turn={inspectedTurn} />
+          )}
+          {resolvedSelectedAgent === null && inspectedTurn.outputs.length > 0 ? (
             <div {...part('well')} className="space-y-1.5 rounded-md bg-muted/50 p-3">
               <div className="text-xs font-medium text-muted-foreground">
                 {tr('graph.recordedOutputs')}

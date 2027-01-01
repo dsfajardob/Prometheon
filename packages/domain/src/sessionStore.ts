@@ -34,12 +34,14 @@ import type {
   SessionStatus,
   SessionTurn,
   SpecCheckAttempt,
+  StepId,
   SyncTurnCardsRequest,
   TurnId,
   TurnOutputRecord,
   TurnStatus,
   UpdateSessionCardRequest,
   UpdateSessionRequest,
+  UpdateSessionStepRequest,
   UpdateSessionTurnRequest,
 } from '@prometheon/contracts';
 import {
@@ -402,6 +404,15 @@ export interface SessionStoreState extends SessionStoreData {
     req: UpdateSessionTurnRequest,
     client?: Spec003ApiClient,
   ) => Promise<Session | null>;
+  /**
+   * Changes a step of the session that has not started (the daemon checks it and rebuilds the
+   * plan). Resolves to null once applied, else to the daemon's refusal in words.
+   */
+  readonly updateStep: (
+    sessionId: SessionId,
+    stepId: StepId,
+    req: UpdateSessionStepRequest,
+  ) => Promise<string | null>;
   readonly removeTurn: (
     sessionId: SessionId,
     turnId: TurnId,
@@ -1370,6 +1381,27 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         sessions: upsertSessionInList(state.sessions, updated),
       }));
       return updated;
+    },
+
+    async updateStep(
+      sessionId: SessionId,
+      stepId: StepId,
+      req: UpdateSessionStepRequest,
+    ): Promise<string | null> {
+      const activeClient = get().client;
+      if (activeClient === null) {
+        return 'No daemon to change the step';
+      }
+      try {
+        const updated = await activeClient.updateSessionStep(sessionId, stepId, req);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, updated) }));
+        return null;
+      } catch (err: unknown) {
+        if (err instanceof Spec002ApiError) {
+          return err.detail;
+        }
+        return err instanceof Error ? err.message : String(err);
+      }
     },
 
     async updateTurn(

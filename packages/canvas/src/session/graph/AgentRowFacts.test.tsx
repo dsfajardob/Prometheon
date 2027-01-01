@@ -100,6 +100,9 @@ describe('what an agent row reads from the session it ran in', () => {
   it('writes the ids and the figures that exist, and "Try N" only from the second', () => {
     const facts = { provider: 'ClaudeCode', cli: 'Claude Code', model: 'opus', effort: null, durationMs: 0, tokens: 0, tries: 1, multiAgent: false };
     expect(formatAgentRowIds(facts)).toBe('Claude Code · opus');
+    // On its CLI's own default model it says so; with no CLI there is no model to name.
+    expect(formatAgentRowIds({ ...facts, model: null, effort: 'high' }, 'default model')).toBe('Claude Code · default model · high');
+    expect(formatAgentRowIds({ ...facts, cli: null, provider: null, model: null }, 'default model')).toBe('');
     expect(formatAgentRowFigures(facts, trNow)).toBe('');
     expect(formatAgentRowFigures({ ...facts, durationMs: 692, tokens: 1_200, tries: 3 }, trNow)).toBe('692 ms · 1.2k tok · Try 3');
   });

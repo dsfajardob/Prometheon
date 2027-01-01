@@ -150,6 +150,7 @@ import type {
   SpecCheckAttempt,
   SpecDiffLine,
   StartPreviewRequest,
+  StepId,
   SyncTurnCardsRequest,
   TestCaseEntry,
   TestCaseState,
@@ -181,6 +182,7 @@ import type {
   TurnStatus,
   UpdateSessionCardRequest,
   UpdateSessionRequest,
+  UpdateSessionStepRequest,
   UpdateSessionTurnRequest,
   UpdateSessionYoloRequest,
   ViewedFile,
@@ -392,6 +394,12 @@ export interface Spec003ApiClient {
     sessionId: SessionId,
     turnId: TurnId,
     req: UpdateSessionTurnRequest,
+  ): Promise<Session>;
+  /** Changes a step of the session that has not started; 409 when it has, 422 when invalid. */
+  updateSessionStep(
+    sessionId: SessionId,
+    stepId: StepId,
+    req: UpdateSessionStepRequest,
   ): Promise<Session>;
   deleteSessionTurn(sessionId: SessionId, turnId: TurnId): Promise<Session>;
   createSessionCard(
@@ -3042,6 +3050,22 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns`,
         {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    updateSessionStep(
+      sessionId: SessionId,
+      stepId: StepId,
+      req: UpdateSessionStepRequest,
+    ): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/steps/${encodeURIComponent(stepId)}`,
+        {
+          method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(req),
         },

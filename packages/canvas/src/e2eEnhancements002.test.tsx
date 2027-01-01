@@ -533,6 +533,13 @@ function createE2EClientsBundle(): E2EClientsBundle {
       }
       return cloneSession(found);
     },
+    updateSessionStep: async (sessionId: SessionId): Promise<Session> => {
+      const found = sessions.find((s) => s.id === sessionId);
+      if (found === undefined) {
+        throw new Error(`Session "${sessionId}" not found`);
+      }
+      return cloneSession(found);
+    },
     deleteSessionTurn: async (
       sessionId: SessionId,
       _turnId: TurnId,
