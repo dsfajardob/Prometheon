@@ -168,8 +168,9 @@ describe("the header's delivery chip and the Summary agree", () => {
     // Drawn only from the daemon's summary: the sign that it is in.
     agents: [{ agent_name: 'Coder', runs: 1, tokens: 1_200, duration_ms: 60_000 }],
   });
-  const folder = (delivered: FolderDeliveryStatus['delivered'], changeSets: readonly string[] = []): FolderDeliveryStatus => ({
+  const folder = (delivered: FolderDeliveryStatus['delivered'], changeSets: readonly string[] = [], lastHead: string | null = null): FolderDeliveryStatus => ({
     folder_id: FOLDER.id, delivered, undelivered: [], ...(changeSets.length > 0 ? { delivered_change_sets: [...changeSets] } : {}), unverified_by_integration: false,
+    ...(lastHead === null ? {} : { last_delivery: { target_branch: 'main', delivered_head: lastHead, delivered_at_utc_ms: NOW - 60_000 } }),
   });
 
   function Workspace(): ReactElement {
@@ -198,6 +199,7 @@ describe("the header's delivery chip and the Summary agree", () => {
     ['nothing delivered', [folder([])], [], 'Not delivered', false],
     ['one card delivered', [folder(['crd_a'])], [DELIVERY], 'Delivered · 1 card', true],
     ['one step change delivered without a card', [folder([], ['chs_1'])], [DELIVERY], 'Delivered · 1 step change', true],
+    ['delivered by the squash at the round\'s end: where it went and the commit it left', [folder(['crd_a'], [], 'b2c3d4e5f6a7')], [DELIVERY], 'Delivered to main · b2c3d4e', true],
   ] as const)('%s', async (_name, folders, deliveries, headerWords, delivered) => {
     serve(folders, deliveries);
     render(<Workspace />);
@@ -207,7 +209,7 @@ describe("the header's delivery chip and the Summary agree", () => {
     const header = screen.getByTestId('session-delivery-trigger').textContent ?? '';
     const summaryLine = screen.queryByTestId(`summary-outcome-delivered-${FOLDER.id}`)?.textContent ?? null;
     expect(header).toContain(headerWords);
-    expect(summaryLine).toBe(delivered ? 'Delivered to main' : null);
+    expect(summaryLine).toBe(delivered ? 'Delivered to main · b2c3d4' : null);
     // The two never disagree: the header says delivered exactly when the Summary names a branch.
     expect(!header.includes('Not delivered')).toBe(summaryLine !== null);
   });

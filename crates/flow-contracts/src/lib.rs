@@ -119,14 +119,14 @@ pub use coordinator::{
 };
 pub use delivery::{
     APP_BRANCH_PREFIX, CardDiffFile, CardDiffResponse, CardWorktree, CleanCodeCheck,
-    CleanCodeViolation, DEFAULT_DOCUMENTS_PATH, DeliverRequest, DeliverResponse, DeliveryRecord,
-    DeliveryWaitInfo, DiffFileStat, DiffFileStatus, DiffHunk, DiffLinesResponse, DiffSummary,
-    DocumentSyncDirection, FolderDeliveryResult, FolderDeliveryStatus, FolderIdentity, GitIdentity,
-    GitIdentityReading, GitIdentitySource, IdentityOverview, MergeCardRequest, MergeOutcome,
-    MissingGitIdentity, OpenInEditorRequest, OpenInEditorResponse, ProjectDocumentsSettings,
-    PullRequestOutcome, RequeueTakenBackRequest, SessionBranch, SessionDocumentItem,
-    SessionDocumentKind, TakeBackBlocked, TakeBackOutcome, TakeBackPreview, TakeBackRequest,
-    TakenBackMark, UpdateViewedFilesRequest, ViewedFile, card_branch_name,
+    CleanCodeViolation, DEFAULT_DOCUMENTS_PATH, DeliverRequest, DeliverResponse, DeliveredCardHead,
+    DeliveryRecord, DeliveryWaitInfo, DiffFileStat, DiffFileStatus, DiffHunk, DiffLinesResponse,
+    DiffSummary, DocumentSyncDirection, FolderDeliveryResult, FolderDeliveryStatus, FolderIdentity,
+    FolderLastDelivery, GitIdentity, GitIdentityReading, GitIdentitySource, IdentityOverview,
+    MergeCardRequest, MergeOutcome, MissingGitIdentity, OpenInEditorRequest, OpenInEditorResponse,
+    ProjectDocumentsSettings, PullRequestOutcome, RequeueTakenBackRequest, SessionBranch,
+    SessionDocumentItem, SessionDocumentKind, TakeBackBlocked, TakeBackOutcome, TakeBackPreview,
+    TakeBackRequest, TakenBackMark, UpdateViewedFilesRequest, ViewedFile, card_branch_name,
     card_branch_prefix_of_session_branch, documents_of_record_paths, meeting_branch_name,
     session_branch_name, session_short_hash,
 };

@@ -189,7 +189,7 @@ describe('comments on a step\'s change, its send back and its delivery', () => {
     [{ wait: 'review', turn_id: 'trn_code' }, 'waits for your review'],
     [{ wait: 'you' }, 'waits for you to deliver'],
     [{ wait: 'final_turn' }, 'waits for the final turn'],
-    [{ wait: 'round_integration' }, 'waits for the end of the round'],
+    [{ wait: 'round_integration' }, 'lands after the round\'s Integration'],
     [{ wait: 'due' }, 'due now'],
   ])('the delivery bar shows a folder whose only waiting work is a step\'s change (%j)', async (waiting, words) => {
     folders = onlyChanges(waiting);

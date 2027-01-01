@@ -112,6 +112,7 @@ import { BlockedBanner, ReviewLater, YoloSwitchesPopover } from './YoloSwitchesP
 import { IdentityChangedNotice } from '../home/CommitIdentityChip';
 import { DeliveryTimingSelect } from '../workspace/TargetBranchPicker';
 import { DeliveryStatusBar } from './DeliveryStatusBar';
+import { deliveredToWords } from './cardLanding';
 import { CopyToProjectModal } from './CopyToProjectModal';
 import { partialLabel, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
@@ -841,12 +842,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
     onAddTurn: openAddTurnDialog,
   };
 
-  const deliveryStateLabel =
+  // What was delivered, counted, in the menu; the chip says where it went and the commit it left there.
+  const deliveredCountLabel =
     deliveredCount > 0
       ? t(deliveredCount === 1 ? 'session.delivered.one' : 'session.delivered.other', { count: deliveredCount })
       : deliveredChanges > 0
         ? t(deliveredChanges === 1 ? 'session.deliveredSteps.one' : 'session.deliveredSteps.other', { count: deliveredChanges })
-        : t('session.notDelivered');
+        : null;
+  const deliveryStateLabel = deliveredToWords(delivery?.folders) ?? deliveredCountLabel ?? t('session.notDelivered');
   const projectFolders = effectiveProjects.find((p) => p.id === session.project_id)?.linked_folders ?? [];
   // No bindings, or an empty list, means every folder of the project.
   const boundFolderIds = new Set((session.folder_bindings ?? []).map((b) => b.folder_id));
@@ -1096,7 +1099,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
               <div className="flex flex-col gap-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold tracking-tight text-foreground tabular-nums">
-                    {deliveredCount + deliveredChanges > 0 ? deliveryStateLabel : t('session.nothingDelivered')}
+                    {deliveredCountLabel ?? t('session.nothingDelivered')}
                   </span>
                   <Button
                     variant="secondary"

@@ -85,6 +85,12 @@ type DeleteLoss = 'commits' | 'uncommitted';
  * changes only a Backlog card (and deletes only one that no card waits for). Any other card says
  * that it goes back to the Backlog first.
  */
+/** Whether the card ever ran: a branch, a commit, tokens spent, a send-back, a column past the Backlog, or a step's output for it. */
+function cardHasRun(session: Session, card: SessionCard): boolean {
+  return card.branch_name != null || card.commits_count > 0 || card.total_tokens > 0 || card.sent_back_count > 0
+    || card.column !== 'Backlog' || session.turns.some((t) => t.outputs.some((o) => o.card_code === card.code));
+}
+
 function UnfinishedCards(props: { readonly session: Session; readonly cards: readonly SessionCard[] }): ReactElement {
   const { session, cards } = props;
   const [error, setError] = useState<string | null>(null);
@@ -131,7 +137,10 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
       ) : null}
       <ul>
         {cards.map((card) => {
-          const branch = card.branch_name ?? `card/${session.id}/${card.code}`;
+          // Whether it ran is read from its run, not its branch: a card run in a folder without
+          // Git has none. Without a branch there is nothing to keep.
+          const branch = card.branch_name ?? null;
+          const neverStarted = branch === null && !cardHasRun(session, card);
           const kept = card.keep_unfinished_branch === true;
           const inBacklog = card.column === 'Backlog';
           return (
@@ -144,9 +153,15 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                 <span className="mt-px w-10 shrink-0 font-mono text-xs text-muted-foreground">{card.code}</span>
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-foreground">{card.title}</p>
-                  <p className="mt-0.5 truncate text-2xs tabular-nums text-muted-foreground" title={branch}>
-                    {tr('summary.branchLine', { project: session.project_name, branch, count: card.commits_count })}
-                  </p>
+                  {neverStarted ? (
+                    <p data-testid={`summary-unstarted-${card.code}`} className="mt-0.5 truncate text-2xs text-muted-foreground">
+                      {tr('summary.neverStarted')}
+                    </p>
+                  ) : branch === null ? null : (
+                    <p className="mt-0.5 truncate text-2xs tabular-nums text-muted-foreground" title={branch}>
+                      {tr('summary.branchLine', { project: session.project_name, branch, count: card.commits_count })}
+                    </p>
+                  )}
                   {inBacklog ? null : (
                     <p data-testid={`summary-return-first-${card.code}`} className="mt-0.5 text-2xs text-muted-foreground">
                       {tr(kept ? 'summary.returnFirstToDelete' : 'summary.returnFirst', { backlog: tr('board.column.backlog') })}
@@ -159,7 +174,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                   <span data-testid={`summary-kept-${card.code}`} className="px-2 text-xs text-muted-foreground">
                     {tr('summary.branchKept')}
                   </span>
-                ) : inBacklog ? (
+                ) : inBacklog && branch !== null ? (
                   <Button
                     variant="ghost"
                     size="sm"
