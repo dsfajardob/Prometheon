@@ -766,7 +766,7 @@ export function FlowsTab(props: FlowsTabProps): ReactElement {
                               }}
                               testId="watch-launched-run-button"
                             >
-                              <span>{t('flowsTab.watch')}</span>
+                              <span>{t('flowsTab.seeInSessions')}</span>
                               <Icon name="external-link"
                                 className="h-3 w-3"
                                 aria-hidden="true"

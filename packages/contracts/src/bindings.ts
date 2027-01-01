@@ -3810,6 +3810,11 @@ export type DiffLinesResponse = {
 	 */
 	start_line: number,
 	lines: SpecDiffLine[],
+	/**
+	 *  Whether the window reached the file's last line; the next window starts after the last
+	 *  entry of `lines`. A window is cut by lines and by bytes, so a short one need not be the end.
+	 */
+	ended?: boolean | null,
 };
 
 /**  What changed between two commits, without the patch text. */

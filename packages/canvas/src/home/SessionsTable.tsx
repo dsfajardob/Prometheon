@@ -4,7 +4,8 @@ import type { RunningNowStrip } from '@prometheon/domain';
 import { Segments, StatusIndicator, part, useI18n, useListHotkeys } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
 import type { RunningLine } from './runningLine';
-import { AgentAvatarStack, RunningLineText, formatElapsed, turnSegmentState } from './runningNowPrimitives';
+import { SessionDuration } from '../components/SessionDuration';
+import { AgentAvatarStack, RunningLineText, turnSegmentState } from './runningNowPrimitives';
 
 export interface SessionsTableProps {
   readonly strips: readonly RunningNowStrip[];
@@ -121,9 +122,7 @@ export function SessionsTable(props: SessionsTableProps): ReactElement {
                   />
                 </td>
                 <td {...part('table-cell', { variant: 'body' })} className="whitespace-nowrap px-3 py-2 text-right text-xs tabular-nums text-muted-foreground">
-                  <span data-testid={`home-running-elapsed-${session.id}`} title={t('home.running.since')}>
-                    {strip.elapsedMs === null ? null : formatElapsed(strip.elapsedMs)}
-                  </span>
+                  <SessionDuration session={session} testId={`home-running-elapsed-${session.id}`} />
                 </td>
               </tr>
             );

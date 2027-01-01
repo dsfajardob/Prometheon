@@ -51,6 +51,7 @@ let listed: ChangeSetEntry[] = [];
 let diffReply: { status: number; body: unknown } = { status: 200, body: DIFF };
 let openGates: OpenGate[] = [];
 const lists: string[] = [];
+const lineReads: string[] = [];
 const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 
 beforeEach(() => {
@@ -58,12 +59,18 @@ beforeEach(() => {
   diffReply = { status: 200, body: DIFF };
   openGates = [];
   lists.length = 0;
-  vi.stubGlobal('fetch', vi.fn(async (url: string): Promise<Response> => {
+  lineReads.length = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
     if (url.endsWith('/api/attention')) {
       return json({ items: openGates.map((g) => ({ id: `att_${g.gate_id}`, kind: 'HumanReviewGate', session_id: 'ses_c', session_title: 'Code',
         project_name: 'demo', turn_id: g.turn_id, sentence: g.prompt, action_label: 'Approve', waiting_since_utc_ms: 1, gate: g })), notices: [], activity: [] });
     }
     if (url.includes('/change-sets?')) { lists.push(url); return json({ change_sets: listed }); }
+    if (url.includes('/diff/lines?')) {
+      lineReads.push(`${init?.method ?? 'GET'} ${new URL(url).pathname}${new URL(url).search}`);
+      if (url.includes('path=data.bin')) return json({ status: 409, detail: "'data.bin' is a binary file; it is not shown as text." }, 409);
+      return json({ path: 'src/a.ts', start_line: 1, lines: [{ kind: 'context', text: 'line 1', new_line: 1 }, { kind: 'context', text: 'line 2', new_line: 2 }] });
+    }
     if (url.includes('/change-sets/')) return json(diffReply.body, diffReply.status);
     return json(SESSION);
   }));
@@ -123,17 +130,24 @@ describe('a step\'s change set in its turn', () => {
     expect(screen.queryByTestId('turn-change-sets')).toBeNull();
   });
 
-  it('Review changes opens the stored diff with no Git reads offered; a cut diff its note, one no longer kept its sentence', async () => {
+  it('Review changes opens the stored diff in the reviewer, reads the whole file at the change set\'s head; a cut diff its note, one no longer kept its sentence', async () => {
     listed = [{ record: record('chs_1', { diff: 'cut', diff_note: 'This change is too large to show whole: 2 files are listed without their lines.' }) }];
     mount();
     fireEvent.click(await screen.findByTestId('change-set-review-chs_1'));
     const dialog = await screen.findByTestId('change-set-diff');
+    expect(dialog.getAttribute('role')).toBe('dialog');
     expect(await within(dialog).findAllByText('Binary file, not shown')).toHaveLength(2);
     expect(within(dialog).getByTestId('change-set-diff-note').textContent).toContain('too large to show whole');
-    expect(within(dialog).queryByText(/Show more lines/)).toBeNull();
-    expect(within(dialog).queryByRole('checkbox')).toBeNull();
+    // No viewed marks and no pictures: those belong to a card's diff.
+    expect(within(dialog).queryByRole('checkbox', { name: /viewed/i })).toBeNull();
     expect(within(dialog).queryByText(/viewed/i)).toBeNull();
     expect(dialog.querySelector('img')).toBeNull();
+    // A binary file offers no whole-file view; a text file reads its lines at the change set's head.
+    expect(within(dialog).queryByTestId('card-diff-view-data.bin')).toBeNull();
+    fireEvent.click(within(within(dialog).getByTestId('card-diff-view-src/a.ts')).getByText('Whole file'));
+    const whole = await within(dialog).findByTestId('card-diff-whole-src/a.ts');
+    expect((await within(whole).findByText('All 2 lines')).textContent).toBe('All 2 lines');
+    expect(lineReads).toEqual([`POST /api/sessions/ses_c/change-sets/chs_1/diff/lines?path=src%2Fa.ts&commit=${sha('b')}&start=1&count=500`]);
     expect(forbiddenIn()).toEqual([]);
     fireEvent.keyDown(window, { key: 'Escape' });
     diffReply = { status: 404, body: { status: 404, detail: KEPT_OFF } };

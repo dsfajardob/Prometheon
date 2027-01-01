@@ -28,6 +28,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
+import { SessionDuration } from '../components/SessionDuration';
 import { SessionFailureLine } from '../session/SessionFailureBanner';
 import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
 import { NewSessionModal } from '../session/NewSessionModal';
@@ -181,6 +182,8 @@ export function ProjectSessionsTab(
             <span data-testid={`project-session-stand-${session.id}`}>{rounds ?? formatSessionStand(session)}</span>
             <span aria-hidden="true">·</span>
             <span>{tr('projectSessions.turns', { done: doneTurns, total: session.turns.length })}</span>
+            <span aria-hidden="true">·</span>
+            <SessionDuration session={session} testId={`project-session-duration-${session.id}`} />
             <span aria-hidden="true">·</span>
             {rounds === null ? (
               <>

@@ -1403,7 +1403,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
     assertZeroCredentialInputs(container);
   });
 
-  it('3) enforces a team flow\'s 422 output check and Run disabled while a slot is unassigned, and runs Single Agent Flow with live WebSocket telemetry streaming into Watch', async () => {
+  it('3) enforces a team flow\'s 422 output check and Run disabled while a slot is unassigned, and runs Single Agent Flow with live WebSocket telemetry streaming into Sessions', async () => {
     const project = makeProjectFixture();
     const textAgent = makeAgentFixture({
       id: 'agt_spec_writer',
@@ -1487,7 +1487,7 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
       ).toContain('Ready');
     });
 
-    // 2. Switch to Single Agent Flow, bind worker, launch run, and stream telemetry into Watch
+    // 2. Switch to Single Agent Flow, bind worker, launch run, and stream telemetry into Sessions
     fireEvent.click(
       screen.getByTestId(`flow-selector-card-${TEST_SINGLE_FLOW_ID}`),
     );
@@ -1574,21 +1574,16 @@ describe('SPEC-002 End-to-End Workspace Shell Integration (1440x900)', () => {
       }
     });
 
-    // Sidebar Watch live indicator dot activates
-    expect(screen.getByTestId('nav-watch-live-dot')).toBeTruthy();
+    // The navigation's Sessions live dot lights up
+    expect(screen.getByTestId('nav-sessions-live-dot')).toBeTruthy();
 
-    // Click "Watch Telemetry" -> switches to Watch page showing live status, tokens, and logs
+    // "See it in Sessions" opens Sessions, where the run is listed under Running with its state and tokens
     fireEvent.click(screen.getByTestId('watch-launched-run-button'));
-    expect(screen.getByTestId('page-watch')).toBeTruthy();
-    const watchSummary = screen.getByTestId('watch-active-run');
-    expect(watchSummary.textContent).toContain('run_01J_SINGLE_LIVE');
-    expect(watchSummary.textContent).toContain('Running');
-    expect(watchSummary.textContent).toContain('WS: connected');
-    expect(watchSummary.textContent).toContain('420 in');
-    expect(watchSummary.textContent).toContain('180 out');
-    expect(screen.getByTestId('watch-live-logs').textContent).toContain(
-      'Writing src/health.rs into /Users/dev/prometheon-studio',
-    );
+    expect(await screen.findByTestId('page-sessions')).toBeTruthy();
+    const runRow = await screen.findByTestId('sessions-flow-run');
+    expect(screen.getByTestId('sessions-group-running').contains(runRow)).toBe(true);
+    expect(runRow.textContent).toContain('run_01J_SINGLE_LIVE');
+    expect(runRow.textContent).toContain('Running');
     assertZeroCredentialInputs(container);
   });
 

@@ -29,7 +29,7 @@ export const HOME_ADDRESS: NavigationAddress = { kind: 'page', page: 'home' };
 
 // Every page once; a page added to `AppPage` fails to compile until it is named here.
 const PAGES: Readonly<Record<AppPage, true>> = {
-  home: true, projects: true, search: true, dashboard: true, watch: true, agents: true, library: true,
+  home: true, projects: true, search: true, dashboard: true, sessions: true, agents: true, library: true,
   flows: true, builder: true, settings: true, glossary: true, compare: true, plans: true, diagnostics: true,
 };
 
@@ -88,6 +88,8 @@ export function parseNavigationAddress(hash: string): NavigationAddress | null {
   if (head === 'session') return id === undefined ? HOME_ADDRESS : { kind: 'session', sessionId: id, tab: sessionTab(view) };
   if (head === 'agents' && id !== undefined) return { kind: 'harness', harnessId: id };
   if (head === 'settings' && id !== undefined) return { kind: 'settings', sectionId: id };
+  // Watch became Sessions: an old link or history entry lands there.
+  if (head === 'watch') return { kind: 'page', page: 'sessions' };
   return isAppPage(head) ? { kind: 'page', page: head } : HOME_ADDRESS;
 }
 
