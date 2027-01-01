@@ -2,11 +2,15 @@
   "schema_version": 1,
   "definition_version": 1,
   "flow_id": "tpl_calculator_tdd",
-  "sort_index": 94,
-  "name": "Calculator: add division test-first",
-  "description": "A test-first example for the calculator in examples/calculator-tdd. An agent writes the tests for division, division by zero included, without touching calc.py; a Code node runs the project's run_tests.py and shows them failing; then a loop hands each test run to an agent that implements division in calc.py, until no test fails (at most 8 rounds or 10 minutes). Needs python3 only.",
+  "sort_index": 100,
+  "name": "Example: calculator, test first",
+  "description": "The example in examples/calculator-tdd. An agent writes the tests for division, division by zero included, without touching calc.py; a Code node runs the project's run_tests.py and shows them failing; then a loop hands each test run to an agent that implements division in calc.py, until no test fails (at most 5 rounds; the whole run stops within 10 minutes). Needs python3 and Claude Code.",
   "is_template": true,
   "template_badge": "3-Step DAG · Test first",
+  "prerequisites": [
+    "python3",
+    "Claude Code"
+  ],
   "engine_class": "TurnRoundFlowEngine",
   "start_node": {
     "node_id": "node-start",
@@ -78,6 +82,12 @@
       "agent_id": "agt_starter_breaker",
       "output_kind": "Code",
       "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 150,
+          "max_turns": 12,
+          "max_consults": 0
+        },
         "main_prompt": "The calculator in this project (calc.py, tested by test_calc.py with unittest) knows + - and *. Write the tests for a new operator /, in a new file test_division.py in the same style: calculate(8, \"/\", 2) is 4, and dividing by zero raises a ValueError whose message says it cannot divide by zero. Write tests only: do not touch calc.py, and do not run anything that changes it. Commit the test file.\n\n{{brief}}"
       },
       "turn_id": "turn_1_tests",
@@ -97,6 +107,13 @@
       "agent_id": "agt_starter_backend",
       "output_kind": "Code",
       "overrides": {
+        "provider": "ClaudeCode",
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 150,
+          "max_turns": 12,
+          "max_consults": 4
+        },
         "main_prompt": "Make the failing tests of this calculator pass by implementing the operator / in calc.py, and change only calc.py: never edit a test. The last run of python3 run_tests.py printed:\n\n{{feedback}}\n\nDo not run the tests: the next node runs them and hands you the result. Commit calc.py when you are done.\n\n{{brief}}"
       },
       "turn_id": "turn_3_green",
@@ -121,8 +138,8 @@
         "agent-implement"
       ],
       "policy": {
-        "max_iterations": 8,
-        "max_duration_ms": 600000,
+        "max_iterations": 5,
+        "max_duration_ms": 240000,
         "max_loop_tokens": null,
         "max_run_tokens": null,
         "break_on_quota_warning": true,
@@ -143,7 +160,7 @@
       "script": "",
       "output_kind": "Data",
       "writes_code": false,
-      "timeout_secs": 120,
+      "timeout_secs": 30,
       "env_names": [],
       "reviewed": true,
       "data_fields": [
@@ -190,7 +207,7 @@
       "script": "",
       "output_kind": "Data",
       "writes_code": false,
-      "timeout_secs": 120,
+      "timeout_secs": 30,
       "env_names": [],
       "reviewed": true,
       "data_fields": [

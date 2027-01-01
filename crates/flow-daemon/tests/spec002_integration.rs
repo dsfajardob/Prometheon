@@ -1547,8 +1547,8 @@ async fn ac5_base_flows_output_contract_compatibility_and_delete_protection() ->
             "tpl_game_studio",
             "tpl_game_studio_loop",
             "tpl_game_dev",
-            "tpl_pokemon_team",
             "tpl_calculator_tdd",
+            "tpl_pokemon_team",
         ]
     );
     let software_factory = templates

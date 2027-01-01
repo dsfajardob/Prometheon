@@ -2,11 +2,16 @@
   "schema_version": 1,
   "definition_version": 1,
   "flow_id": "tpl_pokemon_team",
-  "sort_index": 92,
-  "name": "Pokémon team",
-  "description": "A small example of Code nodes. Give the Pokémon names as the brief (without one, seven are used). An agent reads them into a list; a Python program fetches one Pokémon per round from the PokeAPI until the team is complete or 7 rounds have run; a second program writes the team to pokemon-team.md; a writer presents each Pokémon with its types and possible abilities. Needs python3 and the internet; nothing to install.",
+  "sort_index": 102,
+  "name": "Example: Pokémon team",
+  "description": "The example in examples/pokemon-team, and a small example of Code nodes. Give the Pokémon names as the brief (without one, seven are used). An agent reads them into a list; a Python program fetches one Pokémon per round from the PokeAPI until the team is complete or 7 rounds have run; a second program writes the team to pokemon-team.md; a writer presents each Pokémon with its types and possible abilities. Needs python3, the internet and Claude Code; nothing to install.",
   "is_template": true,
   "template_badge": "4-Step DAG · Code example",
+  "prerequisites": [
+    "python3",
+    "Internet",
+    "Claude Code"
+  ],
   "engine_class": "TurnRoundFlowEngine",
   "start_node": {
     "node_id": "node-start",
@@ -99,6 +104,12 @@
       "agent_id": "agt_starter_writer",
       "output_kind": "Data",
       "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 120,
+          "max_turns": 12,
+          "max_consults": 4
+        },
         "main_prompt": "Read the Pokémon names you are given and answer with only one JSON object, with no code fence and nothing before or after it: {\"names\": [\"pikachu\", \"eevee\"]}. Write each name in lower case as the PokeAPI spells it, at most 7 names, none twice. Change no file.\n\n{{brief}}"
       },
       "turn_id": "turn_1_names",
@@ -118,6 +129,12 @@
       "agent_id": "agt_starter_writer",
       "output_kind": "Text",
       "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 120,
+          "max_turns": 12,
+          "max_consults": 4
+        },
         "main_prompt": "Present the Pokémon team you are handed in pokemon-team-summary.md: for each Pokémon its name, its types and its possible abilities, in a few plain lines. Use only what you are handed; invent nothing, and say so when the team is empty.\n\n{{brief}}"
       },
       "turn_id": "turn_4_present",
@@ -241,7 +258,7 @@
       "script": "# Write the team fetched by the loop to pokemon-team.md, in the project folder.\nimport json\nimport sys\n\ngiven = json.load(sys.stdin).get(\"in\", {})\npokemons = given.get(\"pokemons\") or []\nlines = [\"# Pokemon team\", \"\"]\nfor p in pokemons:\n    lines.append(f\"## {str(p.get('name', '?')).title()}\")\n    lines.append(f\"- Types: {', '.join(p.get('types') or [])}\")\n    lines.append(f\"- Possible abilities: {', '.join(p.get('abilities') or [])}\")\n    lines.append(\"\")\nif not pokemons:\n    lines.append(\"No Pokemon could be fetched.\")\nwith open(\"pokemon-team.md\", \"w\", encoding=\"utf-8\") as f:\n    f.write(\"\\n\".join(lines) + \"\\n\")\nprint(f\"Wrote {len(pokemons)} Pokemon to pokemon-team.md\")\nprint(json.dumps({\"file\": \"pokemon-team.md\"}))\nprint(json.dumps({\"count\": len(pokemons)}))\nprint(json.dumps({\"pokemons\": pokemons}))\n",
       "output_kind": "Data",
       "writes_code": true,
-      "timeout_secs": 60,
+      "timeout_secs": 30,
       "env_names": [],
       "reviewed": true,
       "data_fields": [
