@@ -81,7 +81,8 @@ export interface ProjectsPageProps {
   readonly estimateClient?: EstimateApiClient | undefined;
   readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly flows?: readonly FlowGraph[] | undefined;
-  readonly onOpenWatch: () => void;
+  /** Opens Sessions, where a run just started shows its agents at work. */
+  readonly onOpenSessions: () => void;
   readonly onSelectProject: (projectId: ProjectId | null) => void;
   readonly onBackToDirectory: () => void;
   readonly onAddProject?: (() => void) | undefined;
@@ -125,7 +126,7 @@ export function ProjectsPage(props: ProjectsPageProps): ReactElement {
     estimateClient,
     harnessClient,
     flows,
-    onOpenWatch,
+    onOpenSessions,
     onSelectProject,
     onBackToDirectory,
     onAddProject,
@@ -259,7 +260,7 @@ export function ProjectsPage(props: ProjectsPageProps): ReactElement {
     ): Promise<StartRunResponse> => onRunSingleAgentFlow(projectId, req, flowId);
 
     const handleOpenRun = (_runId: RunId): void => {
-      onOpenWatch();
+      onOpenSessions();
     };
 
     const handleRefreshHarnesses = (): Promise<readonly HarnessOverview[] | undefined> =>

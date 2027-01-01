@@ -41,7 +41,7 @@ const SCREENS: readonly (readonly [string, () => Promise<void>])[] = [
     await flush();
     expect(view.getAttribute('data-active-tab')).toBe(tab);
   }] as const),
-  ['Watch', go('watch', 'page-watch')],
+  ['Sessions', go('sessions', 'page-sessions')],
   ['Agents', go('agents', 'agents-tab')],
   ['Library', go('library', 'page-library')],
   ['Search', go('search', 'page-search')],

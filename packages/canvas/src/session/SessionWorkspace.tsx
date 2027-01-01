@@ -100,6 +100,7 @@ import { createShellPluginRegistry } from '../shellRegistry';
 import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { OfflineGuard } from '../ConnectionStatusStrip';
+import { SessionDuration } from '../components/SessionDuration';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import { SessionFailureBanner, failureProblem, invocationFailure } from './SessionFailureBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
@@ -587,6 +588,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const unreachable = useRunTelemetryStore(selectLiveUnreachable(session.id));
   // While the whole app is offline its strip says so: the header does not say it again.
   const appOffline = useConnectionStore(selectOfflineReason) !== null;
+  // The back button names the page the session was opened from and goes there.
+  const backTo = useNavigationStore((state) => state.sessionOpenedFrom);
   const insideRead = useRunTelemetryStore(selectInvocationInside(inspectedInvocationId ?? ''));
   const liveInside = useRunTelemetryStore(selectLiveInside(inspectedInvocationId ?? ''));
   const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
@@ -914,7 +917,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             className="-ml-1"
           >
             <Icon name="arrow-left" />
-            {t('shell.page.home')}
+            {t(`shell.page.${backTo}`)}
           </Button>
 
           {/* Not connected, the status is what was last known: the dot claims no run. */}
@@ -994,6 +997,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {/* An ended session says how in one word, and no time is left. */}
             {sessionEnded ? <><span data-testid="session-ended" className="font-medium text-foreground">{t(session.status === 'Completed' ? 'session.ended.finished' : session.status === 'Failed' ? 'session.ended.failed' : 'session.ended.stopped')}</span><span aria-hidden="true">·</span></> : null}
             <span className="tabular-nums">{progressSummaryText}</span>
+            {/* How long it has gone on, moving each second until it ends; then the time it took. */}
+            <span aria-hidden="true">·</span>
+            <SessionDuration session={session} testId="session-duration" />
             {/* Nothing left to estimate (no cards to do, or none with an estimate) shows nothing. */}
             {!sessionEnded && session.current_estimate != null && session.current_estimate.duration_secs.max > 0 ? (
               <>
@@ -1433,12 +1439,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         onCreateTurn={handleCreateTurn}
       />
 
-      {detailCardRecord !== undefined ? (
+      {/* Under the expanded review page the card panel waits: collapsing the page brings it back. */}
+      {detailCardRecord !== undefined && !diffExpanded ? (
         <EstimateClientContext value={estimateClient ?? null}>
           <CardDetailDrawer
             key={detailCardRecord.id} session={session} card={detailCardRecord} client={effectiveClient}
             invocations={resolvedInvocations} onInspectInvocation={handleInspectInvocation}
-            onOpenChanges={() => { setDetailCard(null); useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id); }}
+            // The card panel stays under the review, so closing the review comes back to it.
+            onOpenChanges={(path) => { useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id, path); }}
             onClose={() => { setDetailCard(null); }}
           />
         </EstimateClientContext>

@@ -47,7 +47,7 @@ export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcut[] = [
   { id: 'go-needs-you', scope: 'go-to', keys: ['G', 'N'], description: 'The next thing that needs you', singleKey: true, action: { kind: 'next-needs-you' } },
   goTo('P', 'projects', 'Projects'),
   goTo('F', 'flows', 'Flows'),
-  goTo('W', 'watch', 'Watch'),
+  goTo('E', 'sessions', 'Sessions'),
   goTo('A', 'agents', 'Agents'),
   goTo('L', 'library', 'Library'),
   goTo('D', 'dashboard', 'Dashboard'),

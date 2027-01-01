@@ -131,6 +131,8 @@ export interface OpenCardDiff {
   readonly sessionId: SessionId;
   readonly cardId: CardId;
   readonly expanded: boolean;
+  /** The file the reviewer opens at, when one was asked for. */
+  readonly path?: string;
 }
 
 /**
@@ -490,10 +492,12 @@ export interface SessionStoreState extends SessionStoreData {
   ) => Promise<boolean>;
   /** Drops the gate notice; the view that showed it calls this when it goes away. */
   readonly clearGateNotice: () => void;
-  /** Opens the card's diff in the drawer. */
-  readonly openCardDiff: (sessionId: SessionId, cardId: CardId) => void;
+  /** Opens the card's diff in the reviewer, at `path` when given. */
+  readonly openCardDiff: (sessionId: SessionId, cardId: CardId, path?: string) => void;
   /** Shows the open diff as the full page (true) or in the drawer (false). */
   readonly expandCardDiff: (expanded: boolean) => void;
+  /** The file the review opened at was shown: a later view of the same review starts where the person is. */
+  readonly forgetCardDiffPath: () => void;
   readonly closeCardDiff: () => void;
   /**
    * Reads, resumes all of, or dismisses the sessions a restart or an emergency stop stopped;
@@ -825,6 +829,30 @@ function keepReadValues(previous: Session | undefined, answer: Session): Session
       return kept === undefined ? t : { ...t, card_progress: kept };
     }),
   };
+}
+
+/**
+ * The list after the app-wide watch read it again, or `null` when nothing changed. The store's
+ * copy of a session stays when it is as new as the answer's (the list route leaves out fields the
+ * session read fills: card failures, who stopped it, the cards chosen for the round...), and
+ * always for a session followed on its own (the open one), which is never dropped either: a
+ * folder the daemon cannot open for a moment leaves its sessions out of the list.
+ */
+export function mergeWatchedSessionList(
+  previous: readonly Session[],
+  fetched: readonly Session[],
+  followed: (sessionId: SessionId) => boolean,
+): readonly Session[] | null {
+  const held = new Map(previous.map((session) => [session.id, session] as const));
+  const answered = new Set(fetched.map((session) => session.id));
+  const kept = previous.filter((session) => !answered.has(session.id) && followed(session.id));
+  const next = [...kept, ...fetched.map((answer) => {
+    const mine = held.get(answer.id);
+    if (mine === undefined) return answer;
+    if (followed(answer.id) || mine.updated_at_utc_ms >= answer.updated_at_utc_ms) return mine;
+    return keepReadValues(mine, answer);
+  })];
+  return next.length === previous.length && next.every((session, i) => session === previous[i]) ? null : next;
 }
 
 /** Puts an answer other than the session read into the list (see `keepReadValues`). */
@@ -2235,6 +2263,8 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       let stopped = false;
       let refreshing = false, again = false, refreshQueued = false;
       let cancelRefreshFrame: (() => void) | null = null;
+      // A quiet read: the list's loading and error stay as they are (pages do not blink for it),
+      // and an answer older than a `loadSessions` started meanwhile, or than a reset, is dropped.
       const refreshAll = async (): Promise<void> => {
         const activeClient = get().client;
         if (stopped || activeClient === null) return;
@@ -2243,8 +2273,15 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         try {
           do {
             again = false;
-            await get().loadSessions(activeClient);
+            const started = nextReadTicket;
+            const fetched = await activeClient.listSessions().catch(() => null);
             if (stopped) return;
+            if (fetched !== null && sessionListRead <= started) {
+              set((state) => {
+                const merged = mergeWatchedSessionList(state.sessions, fetched, (id) => sessionWatches.has(id));
+                return merged === null ? {} : { sessions: merged };
+              });
+            }
           } while (again);
         }
         finally { refreshing = false; }
@@ -2392,12 +2429,19 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       set({ gateNotice: null });
     },
 
-    openCardDiff(sessionId: SessionId, cardId: CardId): void {
-      set({ cardDiff: { sessionId, cardId, expanded: false } });
+    openCardDiff(sessionId: SessionId, cardId: CardId, path?: string): void {
+      set({ cardDiff: { sessionId, cardId, expanded: false, ...(path === undefined ? {} : { path }) } });
     },
 
     expandCardDiff(expanded: boolean): void {
       set((state) => (state.cardDiff === null ? {} : { cardDiff: { ...state.cardDiff, expanded } }));
+    },
+
+    forgetCardDiffPath(): void {
+      set((state) => {
+        const open = state.cardDiff;
+        return open?.path === undefined ? {} : { cardDiff: { sessionId: open.sessionId, cardId: open.cardId, expanded: open.expanded } };
+      });
     },
 
     closeCardDiff(): void {

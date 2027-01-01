@@ -67,7 +67,7 @@ describe('DashboardPage (1440x900)', () => {
   beforeEach(() => { window.history.replaceState(null, '', '/?page=dashboard'); });
   afterEach(() => { cleanup(); });
 
-  it('shows the big numbers with their change, the disclosures, the KPI row and the Watch link', async () => {
+  it('shows the big numbers with their change, the disclosures, the KPI row and the link to Sessions', async () => {
     const client = fakeClient();
     const onWatch = vi.fn();
     const onOpenRun = vi.fn();
@@ -82,7 +82,7 @@ describe('DashboardPage (1440x900)', () => {
     fireEvent.click(screen.getByRole('button', { name: /2 runs with no price/ }));
     fireEvent.click(screen.getByRole('button', { name: 'run_b' }));
     expect(onOpenRun).toHaveBeenCalledWith('run_b');
-    fireEvent.click(screen.getByRole('button', { name: 'Watch 2 running' }));
+    fireEvent.click(screen.getByRole('button', { name: 'See 2 running' }));
     expect(onWatch).toHaveBeenCalledOnce();
     expect(screen.getByText('Removed')).toBeTruthy();
   });
