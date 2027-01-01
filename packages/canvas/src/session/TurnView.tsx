@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useState } from 'react';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { ALL_OUTPUT_KINDS, agentFailureState, sessionFailure } from '@prometheon/contracts';
 import type {
@@ -57,6 +57,7 @@ import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { TalkTranscript } from './talk/TalkTranscript';
 import { newestFirst, timelineTone, tonePresentation } from './timelineTone';
+import { useKeepReadingPlace } from './useKeepReadingPlace';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
 import { invocationFailure } from './SessionFailureBanner';
@@ -885,6 +886,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
     </section>
   );
 
+  // Newest on top: a reader further down the activity keeps their place when a line comes.
+  const activityRef = useRef<HTMLDivElement>(null);
+  useKeepReadingPlace(activityRef, `${String(turn.activity.length)}|${turn.activity.at(-1)?.id ?? ''}`);
+
   return (
     <div
       data-testid="session-view-turn"
@@ -1410,10 +1415,10 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             {t('turn.noActivity')}
           </p>
         ) : (
-          <div data-testid="turn-activity" className="space-y-1.5 text-xs">
+          <div ref={activityRef} data-testid="turn-activity" className="space-y-1.5 text-xs">
             {newestFirst(turn.activity, (entry) => entry.timestamp_utc_ms).map((entry) => {
               const appetite = isAppetiteNote(session, entry);
-              const tone = appetite ? 'warning' : timelineTone({ kind: 'activity', text: entry.text });
+              const tone = appetite ? 'warning' : timelineTone({ kind: 'activity', text: entry.text, level: entry.level });
               const look = tonePresentation(tone);
               return (
                 <div key={entry.id} data-testid={`turn-activity-${entry.id}`} data-tone={tone} className="flex items-baseline gap-4">

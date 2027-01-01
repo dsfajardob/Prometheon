@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { CardTimelineEntry, CardTimelineEntryKind, CardTimelineResponse, InvocationRecord, Session, SessionCard, SessionId, SubRunState } from '@prometheon/contracts';
-import { buildSubRunTree, liveElapsedMs, runningInvocationOf, selectLiveInvocation, selectLiveText, useAgentRosterStore, useRunTelemetryStore } from '@prometheon/domain';
+import type { CardTimelineEntry, CardTimelineEntryKind, CardTimelineResponse, InvocationRecord, LiveWorkerState, Session, SessionCard, SessionId, SubRunState } from '@prometheon/contracts';
+import { buildSubRunTree, liveElapsedMs, runningInvocationOf, selectLiveInside, selectLiveInvocation, selectLiveText, useAgentRosterStore, useRunTelemetryStore } from '@prometheon/domain';
+import { toolKind } from '@prometheon/inspectors';
 import type { InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
 import { Icon, StatusIndicator, cn, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams, StatusShape } from '@prometheon/ui';
@@ -15,6 +16,7 @@ import {
   formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact,
 } from './sessionFormatters';
 import { timelineTone, tonePresentation } from './timelineTone';
+import { useKeepReadingPlace } from './useKeepReadingPlace';
 import { useLiveClock } from './useLiveClock';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -74,6 +76,7 @@ function checkpointShape(mark: Checkpoint, running: boolean): StatusShape {
     case 'done': return 'done';
     case 'current': return running ? 'running' : 'waiting';
     case 'todo': return 'idle';
+    case 'skipped': return 'skipped';
     case 'stopped': return 'failed';
     default: return mark.state satisfies never;
   }
@@ -110,7 +113,7 @@ function CheckpointStepper(props: { readonly marks: readonly Checkpoint[]; reado
               {checkpointLabel(mark)}
             </span>
             <span className="min-h-3.5 max-w-full truncate text-3xs tabular-nums text-muted-foreground">
-              {[checking ? tr('cardTimeline.beingChecked') : null, mark.atMs === null ? null : formatClockTime(mark.atMs, false)].filter((p) => p !== null).join(' · ')}
+              {[checking ? tr('cardTimeline.beingChecked') : null, mark.state === 'skipped' ? tr('cardTimeline.skipped') : null, mark.atMs === null ? null : formatClockTime(mark.atMs, false)].filter((p) => p !== null).join(' · ')}
             </span>
           </li>
         );
@@ -121,23 +124,6 @@ function CheckpointStepper(props: { readonly marks: readonly Checkpoint[]; reado
 
 // ─── Now ────────────────────────────────────────────────────────────────────
 
-/**
- * The local time the streamed thinking or answer last grew. The first of each seen is no sign of
- * life: a follow brings what was said so far in one piece (and a new run's first words come with
- * a state change, which dates itself).
- */
-function useTextGrowth(reasoning: number, answer: number): number | null {
-  const seen = useRef<{ reasoning: number | null; answer: number | null }>({ reasoning: null, answer: null });
-  const [grownAt, setGrownAt] = useState<number | null>(null);
-  useEffect(() => {
-    const was = seen.current;
-    const grew = (was.reasoning !== null && reasoning > was.reasoning) || (was.answer !== null && answer > was.answer);
-    seen.current = { reasoning: reasoning > 0 ? reasoning : was.reasoning, answer: answer > 0 ? answer : was.answer };
-    if (grew) setGrownAt(Date.now());
-  }, [reasoning, answer]);
-  return grownAt;
-}
-
 interface LiveNowProps {
   readonly sessionId: SessionId;
   readonly invocationId: string;
@@ -145,41 +131,68 @@ interface LiveNowProps {
   readonly agentName: string;
 }
 
+/** What the silence line says, and how loud: a wait on purpose or sub-agents at work is no alarm. */
+function silenceLine(props: {
+  readonly stuck: boolean;
+  readonly state: LiveWorkerState | null;
+  readonly askedYou: boolean;
+  readonly helpers: number;
+  readonly quietMs: number | null;
+}): { readonly text: string; readonly tone: 'error' | 'warning' | 'muted'; readonly quiet: boolean } {
+  const { stuck, state, askedYou, helpers, quietMs } = props;
+  if (stuck) return { text: tr('cardLive.stuck'), tone: 'error', quiet: false };
+  if (state?.kind === 'waiting_answer' && askedYou) return { text: tr('cardLive.waitingForYou'), tone: 'muted', quiet: false };
+  if (quietMs === null) return { text: tr('cardLive.waitingFirst'), tone: 'muted', quiet: false };
+  const silence = silenceWords(quietMs);
+  if (!silence.quiet) return { text: tr(silence.key, silence.params), tone: 'muted', quiet: false };
+  // Sub-agents work inside the run: their lines may not reach the run's own picture.
+  if (helpers > 0) return { text: tr(helpers === 1 ? 'cardLive.helpers.one' : 'cardLive.helpers.other', { n: helpers }), tone: 'muted', quiet: false };
+  if (waitsOnPurpose(state)) return { text: tr('cardLive.updatedMinutes', { n: Math.floor(quietMs / 60_000) }), tone: 'muted', quiet: false };
+  return { text: tr(silence.key, silence.params), tone: 'warning', quiet: true };
+}
+
 /**
  * What the card's agent does right now: who, a calm working mark, the latest tool call in words,
  * its thinking when the CLI streams it, how long it has run and how fresh its last sign of life
- * is, so working and stuck never look alike. Shown only while a run of the card goes on.
+ * is, so working and stuck never look alike. Shown only while a run of the card goes on. Its
+ * lines keep their room as they fill, and only a turn to quiet or stuck is announced.
  */
 function CardLiveNow(props: LiveNowProps): ReactElement {
   const { sessionId, invocationId, agentId, agentName } = props;
   const [open, setOpen] = useState(false);
+  const blockRef = useRef<HTMLElement>(null);
   // The panel reads like an inspector: a pinned follow brings the thinking from its first word.
   useEffect(() => useRunTelemetryStore.getState().watchLiveInvocation(sessionId, invocationId, true), [sessionId, invocationId]);
   const view = useRunTelemetryStore(selectLiveInvocation(invocationId));
   const text = useRunTelemetryStore(selectLiveText(invocationId));
+  const inside = useRunTelemetryStore(selectLiveInside(invocationId));
   const nowMs = useLiveClock(true);
   const reasoning = text?.reasoning ?? '', answer = text?.text ?? '';
-  const grownAt = useTextGrowth(reasoning.length, answer.length);
   const state = view?.state ?? null;
   const stuck = state?.kind === 'stuck';
-  const lastSign = Math.max(view?.changedAtMs ?? Number.NEGATIVE_INFINITY, grownAt ?? Number.NEGATIVE_INFINITY);
-  const silence = Number.isFinite(lastSign) ? silenceWords(nowMs - lastSign) : null;
-  const quiet = silence !== null && silence.quiet && !waitsOnPurpose(state) && !stuck;
   const calls = (view?.toolCalls ?? []).slice(-3).toReversed();
   const newest = calls[0];
+  // Every frame of the run (text, thinking, a raw line, the inside) moves its last sign of life on.
+  const line = silenceLine({
+    stuck, state, askedYou: newest !== undefined && toolKind(newest.name) === 'askUser', helpers: inside?.active_subagents ?? 0,
+    quietMs: view === undefined ? null : nowMs - view.changedAtMs,
+  });
   const doing = newest === undefined ? null : toolCallWords(newest.name, newest.summary);
   const lastAction = doing === null && view?.lastAction != null && view.lastAction.length > 0 ? formatLastAction(view.lastAction) : null;
-  const shown = reasoning.length > 0 ? { label: 'live.state.thinking' as const, body: reasoning } : answer.length > 0 ? { label: 'live.state.writing' as const, body: answer } : null;
+  // While it writes its answer the answer shows; else its thinking, once it streams any.
+  const writes = state?.kind === 'writing' && answer.length > 0;
+  const shown = !writes && reasoning.length > 0 ? { label: 'live.state.thinking' as const, body: reasoning } : answer.length > 0 ? { label: 'live.state.writing' as const, body: answer } : null;
   const excerpt = shown === null ? '' : open ? lastLines(shown.body, 60, 6_000) : lastLines(shown.body, 3, 280);
   const tokens = view?.tokens ?? null;
+  useKeepReadingPlace(blockRef, `${doing !== null || lastAction !== null ? 'doing' : ''}|${shown === null ? '' : 'shown'}|${String(open)}`);
   return (
     <section
+      ref={blockRef}
       {...part('well')}
       data-testid="card-live-now"
-      data-quiet={quiet ? 'true' : undefined}
+      data-quiet={line.quiet ? 'true' : undefined}
       data-stuck={stuck ? 'true' : undefined}
       aria-label={tr('cardLive.title')}
-      aria-live="polite"
       className="space-y-1.5 rounded-md bg-muted/50 px-3 py-2.5 text-xs"
     >
       <div className="flex min-w-0 items-center gap-2">
@@ -194,7 +207,8 @@ function CardLiveNow(props: LiveNowProps): ReactElement {
         </span>
       </div>
       {doing !== null || lastAction !== null ? (
-        <ul data-testid="card-live-doing" className="space-y-0.5 pl-7">
+        // Room for three calls from the first, so the lines under it never move as they come.
+        <ul data-testid="card-live-doing" className="min-h-13 space-y-0.5 pl-7">
           <li className="break-words text-foreground">{doing ?? lastAction}</li>
           {calls.slice(1).map((call) => (
             <li key={call.seq} className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
@@ -207,7 +221,7 @@ function CardLiveNow(props: LiveNowProps): ReactElement {
       {shown !== null ? (
         <div data-testid="card-live-thinking" className="pl-7">
           <p className="text-2xs text-muted-foreground">{tr(shown.label)}</p>
-          <p className={cn('whitespace-pre-wrap break-words text-secondary-foreground', open ? 'max-h-60 overflow-y-auto' : 'line-clamp-3')}>{excerpt}</p>
+          <p className={cn('whitespace-pre-wrap break-words text-secondary-foreground', open ? 'max-h-60 overflow-y-auto' : 'line-clamp-3 min-h-12')}>{excerpt}</p>
           {shown.body.length > excerpt.length || open ? (
             <button
               type="button"
@@ -222,8 +236,12 @@ function CardLiveNow(props: LiveNowProps): ReactElement {
           ) : null}
         </div>
       ) : null}
-      <p data-testid="card-live-silence" className={cn('pl-7 text-2xs tabular-nums', stuck ? 'text-status-error' : quiet ? 'text-status-warning' : 'text-muted-foreground')}>
-        {stuck ? tr('cardLive.stuck') : silence === null ? tr('cardLive.waitingFirst') : tr(silence.key, silence.params)}
+      <p data-testid="card-live-silence" className={cn('truncate pl-7 text-2xs tabular-nums', line.tone === 'error' ? 'text-status-error' : line.tone === 'warning' ? 'text-status-warning' : 'text-muted-foreground')}>
+        {line.text}
+      </p>
+      {/* The line above ticks every second: only its turn to quiet or stuck is read out. */}
+      <p role="status" data-testid="card-live-announce" className="sr-only">
+        {stuck ? tr('cardLive.stuck') : line.quiet ? tr('cardLive.wentQuiet') : ''}
       </p>
     </section>
   );
@@ -237,11 +255,16 @@ function kindDot(kind: CardTimelineEntryKind): string {
     case 'Moved': case 'Consult': return 'bg-status-accent';
     case 'Invocation': return 'bg-status-running';
     case 'OutputCheck': case 'Integration': case 'Merge': return 'bg-status-success';
-    case 'HumanAction': return 'bg-status-warning';
+    case 'HumanAction': return 'bg-status-accent';
     case 'Brief': case 'Artifact': case 'Limit': case 'Error': return 'bg-status-idle';
     default: return kind satisfies never;
   }
 }
+
+/** The daemon's word for what held a card's CLI back; what came of it has its own lines. */
+const LIMIT_WORDS: Readonly<Record<string, MessageKey>> = {
+  quota: 'cardTimeline.limitQuota', outage: 'cardTimeline.limitOutage', login_gone: 'cardTimeline.limitSignedOut',
+};
 
 const HUMAN_WORDS: Readonly<Record<string, MessageKey>> = {
   approve: 'cardTimeline.human.approve', send_back: 'cardTimeline.human.sendBack', stop: 'cardTimeline.human.stop', select: 'cardTimeline.human.select',
@@ -261,7 +284,7 @@ export function cardEntryTitle(entry: CardTimelineEntry): string {
         : entry.succeeded === false ? tr(label.length > 0 ? 'cardTimeline.conflict' : 'cardTimeline.conflictPlain', { files: label })
           : tr('cardTimeline.nothingToMerge');
     case 'Limit':
-      return tr(label.length > 0 ? 'cardTimeline.limit' : 'cardTimeline.limitPlain', { what: label });
+      return tr(LIMIT_WORDS[label] ?? 'cardTimeline.limitPlain');
     case 'OutputCheck':
       return label.length > 0 ? label : tr(entry.succeeded === false ? 'cardTimeline.checkFailed' : 'cardTimeline.checkPassed');
     case 'HumanAction': {
@@ -271,7 +294,9 @@ export function cardEntryTitle(entry: CardTimelineEntry): string {
     case 'Integration':
       return label.length > 0 ? label : tr(entry.succeeded === false ? 'cardTimeline.integrationFailed' : 'cardTimeline.integrationPassed');
     case 'Invocation':
-      return label.length > 0 ? label : tr(entry.succeeded === false ? 'cardTimeline.runFailed' : 'cardTimeline.ran');
+      if (label.length > 0) return label;
+      if (entry.succeeded !== false) return tr('cardTimeline.ran');
+      return tr(entry.error_class === 'cancelled' ? 'cardTimeline.runStopped' : 'cardTimeline.runFailed');
     case 'Brief':
       // A hand-off of data (a workspace, a list) is named, never printed raw.
       return label.length === 0 || label.startsWith('{') || label.startsWith('[') ? tr('cardTimeline.brief') : label;
@@ -429,8 +454,12 @@ export function CardTimeline(props: CardTimelineProps): ReactElement {
   const agentName = (agentId === null ? undefined : session.turns.flatMap((t) => t.agents).find((a) => a.agent_id === agentId)?.agent_name)
     ?? (agentId === null ? undefined : roster.find((a) => a.id === agentId)?.name)
     ?? card.assigned_agent_name ?? agentId ?? tr('talk.anAgent');
+  const rootRef = useRef<HTMLDivElement>(null);
+  const entries = timeline === null ? [] : timeline.iterations.flatMap((i) => i.entries);
+  // Newest on top: a reader further down keeps their place when a line or the live block comes.
+  useKeepReadingPlace(rootRef, `${String(entries.length)}|${String(Math.max(0, ...entries.map((e) => e.seq)))}|${liveId ?? ''}`);
   return (
-    <div data-testid="card-timeline" className="space-y-4">
+    <div ref={rootRef} data-testid="card-timeline" className="space-y-4">
       <CheckpointStepper marks={cardCheckpoints(card, timeline)} running={liveId !== null} />
       {liveId !== null ? <CardLiveNow key={liveId} sessionId={session.id} invocationId={liveId} agentId={agentId} agentName={agentName} /> : null}
       <CardHistory timeline={timeline} onInspect={onInspect} invocations={invocations} readInside={client?.getInvocationInside ?? null} />

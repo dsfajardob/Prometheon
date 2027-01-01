@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import type { ReactElement } from 'react';
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CardDependencyEdge,
@@ -757,7 +757,7 @@ describe('session effects hygiene (P7-SESSION-EFFECTS-HYGIENE)', () => {
     }
   });
 
-  it('SessionChatDrawer does not rewrite feed scrollTop on composer typing, and scrolls when a new message arrives', async () => {
+  it('SessionChatDrawer does not rewrite feed scrollTop on composer typing, and shows a new message on top without scrolling', async () => {
     const chatId = 'cht_scroll_1';
     const listing: SessionChatsResponse = {
       chats: [{ id: chatId, session_id: 'ses_chat_scroll', title: 'Main', is_default: true, created_at_utc_ms: 1 }],
@@ -832,7 +832,9 @@ describe('session effects hygiene (P7-SESSION-EFFECTS-HYGIENE)', () => {
     };
     act(() => { listener?.onEvent?.(frame); });
     await screen.findByTestId('chat-message-cmg_2');
-    expect(scrollWrites).toBe(1);
-    expect(storedTop).toBe(400);
+    // Newest on top: a reader at the top sees it come with no scroll at all.
+    expect(scrollWrites).toBe(0);
+    expect(storedTop).toBe(0);
+    expect(within(feed).getAllByTestId(/^chat-message-/).map((el) => el.dataset['testid'])).toEqual(['chat-message-cmg_2', 'chat-message-cmg_1']);
   });
 });

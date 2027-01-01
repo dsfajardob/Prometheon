@@ -1,4 +1,6 @@
 import type {
+  ActivityLevel,
+  AdapterErrorClass,
   CardMoveReason,
   CardTimelineEntry,
   ThemeIconName,
@@ -17,11 +19,17 @@ export type TimelineTone = 'error' | 'caution' | 'warning' | 'normal';
 
 /** What an entry is, in the words of the timeline that shows it. */
 export type TimelineToneSource =
-  | { readonly kind: 'card'; readonly entry: Pick<CardTimelineEntry, 'kind' | 'succeeded' | 'column' | 'label'> & { readonly reason?: CardMoveReason | null | undefined } }
-  | { readonly kind: 'span'; readonly span: TimelineSpanKind }
+  | { readonly kind: 'card'; readonly entry: Pick<CardTimelineEntry, 'kind' | 'succeeded' | 'column' | 'label'> & { readonly reason?: CardMoveReason | null | undefined; readonly error_class?: AdapterErrorClass | null | undefined } }
+  | { readonly kind: 'span'; readonly span: TimelineSpanKind; readonly succeeded?: boolean | null | undefined; readonly errorClass?: AdapterErrorClass | null | undefined }
   | { readonly kind: 'mark'; readonly mark: Pick<TimelineMark, 'kind' | 'succeeded'> }
   | { readonly kind: 'talk'; readonly outcome?: 'succeeded' | 'failed' | 'stopped' | undefined; readonly note?: TalkNoteKind | undefined }
-  | { readonly kind: 'activity'; readonly text: string };
+  | { readonly kind: 'activity'; readonly text: string; readonly level?: ActivityLevel | null | undefined };
+
+/** A run that did not succeed: stopped (by the person or the run) is an alert, anything else a failure. */
+function runTone(succeeded: boolean | null | undefined, errorClass: AdapterErrorClass | null | undefined): TimelineTone | null {
+  if (succeeded !== false) return null;
+  return errorClass === 'cancelled' ? 'warning' : 'error';
+}
 
 /** The kinds of a step's notes in Talk (`TalkNote['kind']`). */
 export type TalkNoteKind = 'limit' | 'ended' | 'handoff' | 'brief' | 'no-answer' | 'default' | 'left-to';
@@ -58,7 +66,7 @@ function cardTone(entry: Extract<TimelineToneSource, { readonly kind: 'card' }>[
       return 'error';
     case 'Invocation':
     case 'Consult':
-      return entry.succeeded === false ? 'error' : 'normal';
+      return runTone(entry.succeeded, entry.error_class) ?? 'normal';
     case 'OutputCheck':
       return entry.succeeded === false ? 'warning' : 'normal';
     case 'Integration':
@@ -117,12 +125,31 @@ function talkTone(source: Extract<TimelineToneSource, { readonly kind: 'talk' }>
   }
 }
 
-// The daemon writes a step's activity as English sentences; these are its words for each tone.
-const ACTIVITY_ERROR = /\b(?:fail(?:ed|s|ure)?|errors?|crash(?:ed)?|broke)\b/i;
-const ACTIVITY_CAUTION = /\b(?:conflicts?|not merged|could not (?:be )?merged?|was not put on|not delivered|blocked|on hold|interrupted)\b/i;
-const ACTIVITY_WARNING = /\b(?:retr(?:y|ied|ies)|new try|warnings?|limits?|quota|rate.limit|stuck|missing|timed out|took the default|process cleanup|over (?:its|the) appetite)\b/i;
+function levelTone(level: ActivityLevel): TimelineTone {
+  switch (level) {
+    case 'error':
+      return 'error';
+    case 'held_up':
+      return 'caution';
+    case 'warning':
+      return 'warning';
+    case 'info':
+      return 'normal';
+    default:
+      return level satisfies never;
+  }
+}
 
-function activityTone(text: string): TimelineTone {
+// A line kept before lines said their level is read from the daemon's English words. The
+// screens' own notes name a step or a card in them ("Completed Error handling"): never guessed.
+const ACTIVITY_PLAIN = /^(?:Started|Completed|Operator sent note in|Reviewer posted preview note in|Retry asked for|Start it again asked for|Spec revised to|Skipped:) /;
+const ACTIVITY_ERROR = /\b(?:failed|fails|failure|crashed|did not succeed)\b/i;
+const ACTIVITY_CAUTION = /\b(?:conflicts?|not merged|could not (?:be )?merged?|(?:was|could) not (?:be )?put on|not delivered|blocked|on hold|interrupted)\b/i;
+const ACTIVITY_WARNING = /\b(?:retried|new try|warnings?|limit (?:hit|reached)|quota|stuck|timed out|took the default|process cleanup|over (?:its|the) appetite|not recorded)\b/i;
+
+function activityTone(text: string, level: ActivityLevel | null | undefined): TimelineTone {
+  if (level != null) return levelTone(level);
+  if (ACTIVITY_PLAIN.test(text)) return 'normal';
   if (ACTIVITY_ERROR.test(text)) return 'error';
   if (ACTIVITY_CAUTION.test(text)) return 'caution';
   if (ACTIVITY_WARNING.test(text)) return 'warning';
@@ -135,14 +162,14 @@ export function timelineTone(source: TimelineToneSource): TimelineTone {
     case 'card':
       return cardTone(source.entry);
     case 'span':
-      return spanTone(source.span);
+      return source.span === 'Stuck' ? 'error' : runTone(source.succeeded, source.errorClass) ?? spanTone(source.span);
     case 'mark':
       if (source.mark.kind === 'Delivery') return source.mark.succeeded === false ? 'caution' : 'normal';
       return source.mark.kind === 'Limit' ? 'warning' : 'normal';
     case 'talk':
       return talkTone(source);
     case 'activity':
-      return activityTone(source.text);
+      return activityTone(source.text, source.level);
     default:
       return source satisfies never;
   }

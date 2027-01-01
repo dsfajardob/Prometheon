@@ -140,13 +140,14 @@ describe('A failed session explains itself (1440x900)', () => {
         sentence: "Turn 'Spec' failed", action_label: 'Retry', waiting_since_utc_ms: Date.now(), turn_id: 'trn_spec', failure: REFUSED,
       }],
       notices: [],
+      // Oldest first, as a feed may come: the section shows the newest on top.
       activity: [{
-        id: 'act_1', kind: 'session_ended', sentence: "Session 'Pepito web page' failed", session_title: 'Pepito web page', project_name: 'pepito',
-        at_utc_ms: Date.now(), session_id: 'ses_p', failure: REFUSED,
-      }, {
         id: 'act_0', kind: 'delivered', sentence: "Session 'Pepito web page' delivered a first try", session_title: 'Pepito web page', project_name: 'pepito',
         at_utc_ms: Date.now() - 60_000, session_id: 'ses_p',
-      }].toReversed(),
+      }, {
+        id: 'act_1', kind: 'session_ended', sentence: "Session 'Pepito web page' failed", session_title: 'Pepito web page', project_name: 'pepito',
+        at_utc_ms: Date.now(), session_id: 'ses_p', failure: REFUSED,
+      }],
       loaded: true,
     });
     render(

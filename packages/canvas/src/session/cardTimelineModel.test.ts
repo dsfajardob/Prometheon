@@ -32,6 +32,14 @@ describe('cardCheckpoints', () => {
     expect(marks('Blocked', conflict, 7_000)).toEqual(['Backlog:done:-', 'InProgress:done:1000', 'ToTest:done:2000', 'Blocked:stopped:7000', 'Done:todo:-']);
     // Blocked with no story read yet: it stopped while in progress.
     expect(marks('Blocked', null)).toEqual(['Backlog:done:-', 'InProgress:done:-', 'Blocked:stopped:-', 'ToTest:todo:-', 'Done:todo:-']);
+    // Blocked straight from the backlog: it never was in progress.
+    expect(marks('Blocked', story([moved(1, 'Blocked', 2_000, 'prerequisite_blocked')]), 2_000))
+      .toEqual(['Backlog:done:-', 'Blocked:stopped:2000', 'InProgress:todo:-', 'ToTest:todo:-', 'Done:todo:-']);
+  });
+
+  it('never marks as passed a step the card went past without stopping there', () => {
+    const straight = story([moved(1, 'InProgress', 1_000), moved(2, 'Done', 4_000, 'finished')]);
+    expect(marks('Done', straight, 4_000)).toEqual(['Backlog:done:-', 'InProgress:done:1000', 'ToTest:skipped:-', 'Done:done:4000']);
   });
 
   it('sends the later marks back to be done again when QA returns the card', () => {
@@ -58,6 +66,11 @@ describe('what the agent does now, in words', () => {
     expect(toolCallWords('Read', 'src/app.ts')).toBe('Reading src/app.ts');
     expect(toolCallWords('Bash', '{"command":"pnpm vitest run"}')).toBe('Running tests: pnpm vitest run');
     expect(toolCallWords('Bash', 'git status')).toBe('Running a command: git status');
+    expect(toolCallWords('Bash', 'cd web && CI=1 npm run test:unit')).toBe('Running tests: cd web && CI=1 npm run test:unit');
+    expect(toolCallWords('Bash', 'cargo test -p flow-engine')).toBe('Running tests: cargo test -p flow-engine');
+    // A command that only names tests runs none.
+    expect(toolCallWords('Bash', 'ls tests/')).toBe('Running a command: ls tests/');
+    expect(toolCallWords('Bash', 'git add src/spec/a.ts')).toBe('Running a command: git add src/spec/a.ts');
     expect(toolCallWords('Write', null)).toBe('Writing a file');
     expect(toolCallWords('mcp__lint__check', 'src')).toBe('Using mcp__lint__check: src');
   });

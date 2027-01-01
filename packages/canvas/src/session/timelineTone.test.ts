@@ -65,6 +65,33 @@ describe('timelineTone: one rule for every timeline', () => {
     ].map((text) => timelineTone({ kind: 'activity', text }))).toEqual(['error', 'caution', 'caution', 'warning', 'warning', 'normal', 'normal']);
   });
 
+  it('takes the level its writer gave a line, and guesses from words only for lines kept before levels', () => {
+    expect([
+      timelineTone({ kind: 'activity', text: 'Build failed', level: 'info' }),
+      timelineTone({ kind: 'activity', text: 'C-3 was not merged', level: 'held_up' }),
+      timelineTone({ kind: 'activity', text: 'Anything', level: 'warning' }),
+      timelineTone({ kind: 'activity', text: 'Anything', level: 'error' }),
+    ]).toEqual(['normal', 'caution', 'warning', 'error']);
+    // A step or a card named in a line says nothing of how it went.
+    expect([
+      'Completed Error handling',
+      'Started Rate limit middleware',
+      'Rate limit middleware',
+      "The step's run did not succeed",
+      "The run's work could not be put on prometheon/session-adb7a3bd",
+    ].map((text) => timelineTone({ kind: 'activity', text }))).toEqual(['normal', 'normal', 'normal', 'error', 'caution']);
+  });
+
+  it('reads a run by how it ended: failed red, stopped yellow, in the lanes as on a card', () => {
+    expect([
+      timelineTone({ kind: 'span', span: 'Work', succeeded: false }),
+      timelineTone({ kind: 'span', span: 'Work', succeeded: false, errorClass: 'cancelled' }),
+      timelineTone({ kind: 'span', span: 'Retry', succeeded: true }),
+      timelineTone({ kind: 'card', entry: { kind: 'Invocation', label: '', succeeded: false, error_class: 'cancelled' } }),
+      timelineTone({ kind: 'card', entry: { kind: 'Invocation', label: '', succeeded: false, error_class: 'timeout' } }),
+    ]).toEqual(['error', 'warning', 'warning', 'warning', 'error']);
+  });
+
   it('draws each tone with status tokens and a glyph, so no tone reads by colour alone', () => {
     const tones: readonly TimelineTone[] = ['error', 'caution', 'warning'];
     for (const tone of tones) {

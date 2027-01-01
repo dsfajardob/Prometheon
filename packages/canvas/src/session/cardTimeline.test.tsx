@@ -31,8 +31,10 @@ const TIMELINE: CardTimelineResponse = {
   iterations: [{ iteration: 1, entries: [
     { seq: 1, at_utc_ms: NOW - 600_000, kind: 'Moved', label: '', column: 'InProgress', reason: 'started' },
     { seq: 2, at_utc_ms: NOW - 400_000, kind: 'Merge', label: 'src/app.ts', succeeded: false },
-    { seq: 3, at_utc_ms: NOW - 300_000, kind: 'Limit', label: 'token budget' },
-    { seq: 4, at_utc_ms: NOW - 200_000, kind: 'Invocation', label: 'Builder worked', agent_name: 'Builder', invocation_id: 'inv_old', succeeded: false },
+    { seq: 3, at_utc_ms: NOW - 300_000, kind: 'Limit', label: 'quota' },
+    { seq: 4, at_utc_ms: NOW - 250_000, kind: 'Invocation', label: '', agent_name: 'Builder', invocation_id: 'inv_stop', succeeded: false, error_class: 'cancelled' },
+    { seq: 5, at_utc_ms: NOW - 240_000, kind: 'HumanAction', label: 'approve' },
+    { seq: 6, at_utc_ms: NOW - 200_000, kind: 'Invocation', label: 'Builder worked', agent_name: 'Builder', invocation_id: 'inv_old', succeeded: false },
   ] }],
 };
 
@@ -79,11 +81,23 @@ describe('the card timeline while its agent works (1440x900)', () => {
     expect([now.getAttribute('data-quiet'), within(now).getByTestId('card-live-silence').textContent]).toEqual(['true', 'Quiet for 3 min, still running']);
     expect(within(now).getByTestId('card-live-silence').className).toContain('text-status-warning');
     expect(within(now).getByTestId('card-live-elapsed').textContent).toBe('4:07');
-    // The first words of its answer a follow brings are no sign of life; more thinking is.
-    socket().emit(frame({ type: 'text_delta', text: 'Here is the form.' }));
+    // Only the turn to quiet is read out, not the line that ticks.
+    expect(within(now).getByTestId('card-live-announce').textContent).toBe('It has gone quiet, still running');
+    // What a follow brings again is no sign of life; a new piece of its answer is.
+    socket().emit(frame({ type: 'text_so_far', text: 'Here is the form.' }));
     expect(within(now).getByTestId('card-live-silence').textContent).toBe('Quiet for 3 min, still running');
-    socket().emit(frame({ type: 'reasoning_delta', text: '\nThe tests pass.' }));
+    socket().emit(frame({ type: 'text_delta', text: ' It checks on submit.' }));
     expect([now.getAttribute('data-quiet'), within(now).getByTestId('card-live-silence').textContent]).toEqual([null, 'Updated just now']);
+    expect(within(now).getByTestId('card-live-announce').textContent).toBe('');
+    // Sub-agents at work inside the run: a long silence of the run itself is no alarm.
+    socket().emit(frame({ type: 'inside_changed', active_subagents: 3 }));
+    act(() => { vi.advanceTimersByTime(180_000); });
+    expect([now.getAttribute('data-quiet'), within(now).getByTestId('card-live-silence').textContent]).toEqual([null, '3 sub-agents at work']);
+    // Asking the person: it waits for them, it is not quiet.
+    socket().emit(frame({ type: 'progress', state: { kind: 'waiting_answer' }, telemetry: 'not_reported_until_end', elapsed_ms: 430_000, last_action: 'ask_user',
+      recent_tool_calls: [{ seq: 3, name: 'mcp__prometheon__ask_user', summary: 'Which colour?', ok: null }], tool_calls_total: 3 }));
+    act(() => { vi.advanceTimersByTime(300_000); });
+    expect(within(now).getByTestId('card-live-silence').textContent).toBe('Waiting for your answer');
 
     // Its checkpoints: passed Backlog, in progress now, the rest to come.
     const marks = screen.getByTestId('card-checkpoints');
@@ -93,13 +107,20 @@ describe('the card timeline while its agent works (1440x900)', () => {
     // The story newest first: the failed run red, the limit yellow, the conflict orange, the move plain.
     await waitFor(() => { expect(screen.getByTestId('card-timeline-iteration-1')).toBeTruthy(); });
     const lines = within(screen.getByTestId('card-timeline-iteration-1')).getAllByRole('listitem');
-    expect(lines.map((li) => `${li.getAttribute('data-kind') ?? ''}:${li.getAttribute('data-tone') ?? ''}`)).toEqual(['Invocation:error', 'Limit:warning', 'Merge:caution', 'Moved:normal']);
+    expect(lines.map((li) => `${li.getAttribute('data-kind') ?? ''}:${li.getAttribute('data-tone') ?? ''}`)).toEqual([
+      'Invocation:error', 'HumanAction:normal', 'Invocation:warning', 'Limit:warning', 'Merge:caution', 'Moved:normal',
+    ]);
     expect(lines.map((li) => li.textContent)).toEqual([
       expect.stringContaining('Builder worked'),
-      expect.stringContaining('A limit stopped the run (token budget)'),
+      // The person's approval wears the person's colour, not an alert's.
+      expect.stringContaining('Approved'),
+      // A run that was stopped is an alert, never a failure.
+      expect.stringContaining('The run was stopped'),
+      expect.stringContaining("Hit its plan's limit"),
       expect.stringContaining('Not merged: a conflict in src/app.ts'),
       expect.stringContaining('Moved to In progress · Started'),
     ]);
+    expect(lines[1]?.querySelector('.bg-status-warning')).toBeNull();
     expect(FORBIDDEN_TOKEN_RE.test(screen.getByTestId('card-timeline').outerHTML)).toBe(false);
   });
 

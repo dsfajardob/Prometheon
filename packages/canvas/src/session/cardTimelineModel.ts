@@ -10,12 +10,13 @@ import { newestFirst } from './timelineTone';
 export type CheckpointId = 'Backlog' | 'InProgress' | 'ToTest' | 'HumanReview' | 'Done';
 
 /**
- * One mark of the card's stepper. `done`: passed; `current`: the card is there now; `todo`: not
+ * One mark of the card's stepper. `done`: passed; `skipped`: the card went past it without
+ * stopping there (In progress straight to Done); `current`: the card is there now; `todo`: not
  * reached (again); `stopped`: where the card stands blocked or failed, drawn in red.
  */
 export interface Checkpoint {
   readonly id: CheckpointId | 'Blocked' | 'Failed';
-  readonly state: 'done' | 'current' | 'todo' | 'stopped';
+  readonly state: 'done' | 'skipped' | 'current' | 'todo' | 'stopped';
   /** When the card last got there; `null`: not known or not reached. */
   readonly atMs: number | null;
 }
@@ -41,9 +42,11 @@ function movesOf(timeline: CardTimelineResponse | null): readonly Move[] {
 
 /**
  * The card's checkpoints, from its column now and the moves of its timeline: Backlog, In progress,
- * To test, Human review (only when it went there), Done, each with the last time it got there. A
- * blocked card shows where it stopped, after the last mark it reached: `Failed` when its run
- * failed, else `Blocked`. Without a timeline (not read yet) the card's column alone places it.
+ * To test, Human review (only when it went there), Done, each with the last time it got there; a
+ * mark before the card's place it never stood on is `skipped`. A blocked card shows where it
+ * stopped, after the last mark it reached (Backlog when it never moved before): `Failed` when its
+ * run failed, else `Blocked`. Without a timeline (not read yet) the card's column alone places it,
+ * a blocked one in progress, and every mark before it reads as passed.
  */
 export function cardCheckpoints(card: Pick<SessionCard, 'column' | 'column_entered_at_utc_ms'>, timeline: CardTimelineResponse | null): readonly Checkpoint[] {
   const moves = movesOf(timeline);
@@ -59,17 +62,18 @@ export function cardCheckpoints(card: Pick<SessionCard, 'column' | 'column_enter
     // Where it was when it got blocked: the column of the move before the last move to Blocked.
     const blockedAt = moves.findLastIndex((m) => m.column === 'Blocked');
     const before = blockedAt > 0 ? moves.slice(0, blockedAt).findLast((m) => m.column !== 'Blocked') : undefined;
-    place = before === undefined || before.column === 'Blocked' ? 'InProgress' : before.column;
+    place = before === undefined || before.column === 'Blocked' ? (timeline === null ? 'InProgress' : 'Backlog') : before.column;
     const reason = blockedAt >= 0 ? moves[blockedAt]?.reason ?? null : null;
     stop = { id: reason === 'failed' ? 'Failed' : 'Blocked', state: 'stopped', atMs: enteredNow };
   } else {
     place = card.column;
   }
-  // A place the marks do not hold (a card blocked straight from Done, say) reads as In progress.
-  const placeIndex = marks.includes(place) ? marks.indexOf(place) : marks.indexOf('InProgress');
+  const placeIndex = Math.max(0, marks.indexOf(place));
+  // A card starts in the backlog; with its story read, any other mark it never stood on was skipped.
+  const stoodOn = (id: CheckpointId): boolean => timeline === null || id === 'Backlog' || lastAt.has(id);
   const result: Checkpoint[] = [];
   marks.forEach((id, index) => {
-    if (index < placeIndex) result.push({ id, state: 'done', atMs: lastAt.get(id) ?? null });
+    if (index < placeIndex) result.push({ id, state: stoodOn(id) ? 'done' : 'skipped', atMs: lastAt.get(id) ?? null });
     else if (index === placeIndex) {
       // Blocked: the place was reached and left for the stop; else the card is there now.
       result.push(stop === null ? { id, state: card.column === 'Done' ? 'done' : 'current', atMs: enteredNow } : { id, state: 'done', atMs: lastAt.get(id) ?? null });
@@ -105,7 +109,9 @@ export function waitsOnPurpose(state: LiveWorkerState | null): boolean {
   return state?.kind === 'waiting_answer' || state?.kind === 'waiting_plan' || state?.kind === 'checking_output';
 }
 
-const TEST_COMMAND = /\b(?:test|tests|pytest|jest|vitest|spec|cargo test|go test)\b/i;
+// A test runner at the head of the command (after a `cd … &&`, variables and a package runner):
+// `ls tests/` or `git add src/spec/a.ts` only name tests.
+const TEST_COMMAND = /^(?:cd\s+\S+\s*&&\s*)?(?:\w+=\S*\s+)*(?:(?:npx|bunx|pnpm(?:\s+exec)?|yarn|uv\s+run|poetry\s+run|python3?\s+-m)\s+)?(?:vitest|jest|pytest|mocha|rspec|phpunit|playwright\s+test|(?:cargo|go|dotnet|mvn|gradle|deno|bun|make|swift)\s+test|(?:npm|pnpm|yarn)\s+(?:run\s+)?test(?::\S+)?)(?:\s|$)/i;
 
 /**
  * What a tool call does, in the inspector's words ("Reading src/app.ts", "Searching: TODO"); a

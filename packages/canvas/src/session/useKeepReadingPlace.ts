@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { RefObject } from 'react';
 
 // The nearest box that scrolls the list; the page itself when none does.
@@ -26,7 +26,16 @@ function anchorsItself(scroller: HTMLElement): boolean {
  */
 export function useKeepReadingPlace(listRef: RefObject<HTMLElement | null>, key: string): void {
   // The list's height when its rows were last `key`: only what new rows add moves the place.
-  const seen = useRef<{ readonly key: string; readonly height: number } | null>(null);
+  const seen = useRef<{ readonly key: string; height: number } | null>(null);
+  // A change that is not new rows (a line that opens, a part inside that grows and keeps its own
+  // place) moves nothing: the height is kept up to date so the next rows count only themselves.
+  useEffect(() => {
+    const list = listRef.current;
+    if (list === null || typeof ResizeObserver === 'undefined') return undefined;
+    const watch = new ResizeObserver(() => { if (seen.current !== null) seen.current.height = list.offsetHeight; });
+    watch.observe(list);
+    return (): void => { watch.disconnect(); };
+  }, [listRef]);
   useLayoutEffect(() => {
     const list = listRef.current;
     if (list === null || seen.current?.key === key) return;
