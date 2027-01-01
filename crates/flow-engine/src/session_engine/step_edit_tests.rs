@@ -119,11 +119,17 @@ fn only_a_step_that_has_not_started_may_change() -> TestResult {
 #[test]
 fn output_and_talking_turns_change_the_flow_and_the_turn() -> TestResult {
     let s = session()?;
+    // Talking turns come with a talk line between the step's two agents.
     let req = UpdateSessionStepRequest {
         output_name: Some(" brief ".to_owned()),
         output_kind: Some(OutputKind::Data),
         output_optional: Some(true),
         conversation_turns: Some(4),
+        add_talk_lines: Some(vec![StepTalkAdd {
+            from_node: node("a2"),
+            to_node: node("a3"),
+            direction: None,
+        }]),
         ..Default::default()
     };
     let edit = edit_session_step(&s, &step("s2"), &req).map_err(|e| format!("{e:?}"))?;
@@ -148,7 +154,7 @@ fn output_and_talking_turns_change_the_flow_and_the_turn() -> TestResult {
         TurnOutputRequirement::Optional
     );
     assert_eq!(turn.output_spec.expected_kind, Some(OutputKind::Data));
-    assert_eq!(edit.changed, ["output", "talking turns"]);
+    assert_eq!(edit.changed, ["output", "talking turns", "talk lines"]);
 
     // None clears the conversation; one turn, a bad name or a name taken is refused.
     let none = UpdateSessionStepRequest {
@@ -171,8 +177,17 @@ fn output_and_talking_turns_change_the_flow_and_the_turn() -> TestResult {
         .err()
         .ok_or("accepted")?;
     assert_eq!(codes(&err), ["duplicate_output_name", "out_of_range"]);
+    // A name is kept as the flow editor keeps it; one with nothing left is refused.
+    let spaced = UpdateSessionStepRequest {
+        output_name: Some(" two words!".to_owned()),
+        ..Default::default()
+    };
+    let edit = edit_session_step(&s, &step("s2"), &spaced).map_err(|e| format!("{e:?}"))?;
+    let snap = edit.session.launch_snapshot.as_ref().ok_or("no snapshot")?;
+    let name = snap.flow.turns.get(1).and_then(|t| t.output_name.clone());
+    assert_eq!(name.as_deref(), Some("two_words"));
     let bad = UpdateSessionStepRequest {
-        output_name: Some("two words".to_owned()),
+        output_name: Some(" !? ".to_owned()),
         ..Default::default()
     };
     let err = edit_session_step(&s, &step("s2"), &bad)
@@ -183,10 +198,130 @@ fn output_and_talking_turns_change_the_flow_and_the_turn() -> TestResult {
 }
 
 #[test]
+fn a_change_of_nothing_turns_no_agent_can_hold_or_a_blank_field_is_refused() -> TestResult {
+    let s = session()?;
+    let err = edit_session_step(&s, &step("s2"), &UpdateSessionStepRequest::default())
+        .err()
+        .ok_or("accepted")?;
+    assert_eq!(codes(&err), ["nothing_to_change"]);
+    // s3 has one agent, s2 two with no talk line between them: neither holds a conversation.
+    let turns = UpdateSessionStepRequest {
+        conversation_turns: Some(3),
+        ..Default::default()
+    };
+    for id in ["s3", "s2"] {
+        let err = edit_session_step(&s, &step(id), &turns)
+            .err()
+            .ok_or("accepted")?;
+        assert_eq!(codes(&err), ["cannot_converse"]);
+    }
+    let blank = UpdateSessionStepRequest {
+        inputs: Some(vec![StepInputDef::SelectedFields {
+            source: "a1".to_owned(),
+            fields: vec!["a".to_owned(), String::new()],
+        }]),
+        ..Default::default()
+    };
+    let err = edit_session_step(&s, &step("s2"), &blank)
+        .err()
+        .ok_or("accepted")?;
+    assert_eq!(codes(&err), ["blank_field"]);
+    Ok(())
+}
+
+#[test]
+fn a_step_that_ran_in_an_earlier_round_stays_but_one_that_never_got_going_may_change() -> TestResult
+{
+    let lock_of = |s: &Session, id: &str| {
+        let turn = s.turns.iter().find(|t| t.step_id == Some(step(id)));
+        turn.and_then(|t| step_lock(s, t))
+    };
+    // A new round sets its steps back to pending; they ran in the round before.
+    let mut s = session()?;
+    s.current_round = 3;
+    assert_eq!(lock_of(&s, "s3"), Some(StepLock::RanInRound(2)));
+    let mut s = session()?;
+    set_status(&mut s, "s3", TurnStatus::Failed);
+    assert_eq!(lock_of(&s, "s3"), None);
+    let agent = (s.turns.get_mut(2)).and_then(|t| t.agents.first_mut());
+    agent.ok_or("no agent")?.duration_ms = 40;
+    assert_eq!(lock_of(&s, "s3"), Some(StepLock::Finished));
+    Ok(())
+}
+
+#[test]
+fn a_change_a_launch_would_refuse_is_named_and_one_it_found_before_is_not() -> TestResult {
+    use flow_contracts::{AgentId, AgentProfile, HarnessId, OutputContract};
+    use std::collections::BTreeMap;
+    let s = session()?;
+    let text_agent: AgentProfile = serde_json::from_value(json!({
+        "id": "agt_x", "project_id": null, "name": "x", "role": "worker", "avatar_cas_hash": null,
+        "runtime": {"runtime_kind": "cli_harness", "provider": "ClaudeCode", "model": "", "effort": null,
+            "system_prompt": "", "main_prompt": "Run",
+            "tools": {"read": true, "edit": true, "shell": false, "web": false, "library_item_ids": []}},
+        "output_contract": {"kind": "text", "expected_files": []},
+        "budgets": {"timeout_secs": 300, "max_turns": null, "max_consults": null},
+        "created_at_utc_ms": 0, "updated_at_utc_ms": 0,
+    }))?;
+    assert!(matches!(
+        text_agent.output_contract,
+        OutputContract::Text { .. }
+    ));
+    let agents: BTreeMap<AgentId, AgentProfile> = [(text_agent.id.clone(), text_agent)].into();
+    let (harnesses, installed, off) = (
+        BTreeMap::new(),
+        BTreeSet::<HarnessId>::new(),
+        BTreeSet::new(),
+    );
+    let ctx = crate::flow_validation::ValidationContext {
+        agents: &agents,
+        harnesses: &harnesses,
+        installed_harnesses: &installed,
+        disabled_nodes: &off,
+    };
+    // Its agents make text: cards from the step is what a launch refuses. An uninstalled CLI is
+    // a problem before the change too, so it is not the change's.
+    let cards = UpdateSessionStepRequest {
+        output_kind: Some(OutputKind::Cards),
+        ..Default::default()
+    };
+    let edit = edit_session_step(&s, &step("s3"), &cards).map_err(|e| format!("{e:?}"))?;
+    let found = super::new_launch_problems(&s, &edit.session, &ctx);
+    let found: Vec<_> = found.iter().map(|f| f.code.as_str()).collect();
+    assert_eq!(found, ["turn_incompatible_output"]);
+    let kept = UpdateSessionStepRequest {
+        output_name: Some("notes".to_owned()),
+        ..Default::default()
+    };
+    let edit = edit_session_step(&s, &step("s3"), &kept).map_err(|e| format!("{e:?}"))?;
+    assert!(super::new_launch_problems(&s, &edit.session, &ctx).is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_next_round_handoff_is_no_handoff_of_the_round() -> TestResult {
+    let mut s = session()?;
+    let snap = s.launch_snapshot.as_mut().ok_or("no snapshot")?;
+    snap.flow.connections.push(serde_json::from_value(json!({
+        "id": "nr", "from_node": "a4", "from_port": "text", "to_node": "a1", "to_port": "feedback",
+        "kind": "Forward", "interaction": "NextRound",
+    }))?);
+    let remove = UpdateSessionStepRequest {
+        remove_link_ids: Some(vec!["nr".to_owned()]),
+        ..Default::default()
+    };
+    let err = edit_session_step(&s, &step("s3"), &remove)
+        .err()
+        .ok_or("accepted")?;
+    assert_eq!(codes(&err), ["not_a_handoff"]);
+    Ok(())
+}
+
+#[test]
 fn handoffs_join_an_earlier_step_to_a_later_one_that_has_not_started() -> TestResult {
     let mut s = session()?;
     set_status(&mut s, "s1", TurnStatus::Done);
-    // s1 (done) may feed s3; the new handoff joins text to prompt.
+    // s1 (done) may feed s3; the new handoff joins the ports the flow editor would.
     let add = |from: &str, to: &str| UpdateSessionStepRequest {
         add_links: Some(vec![StepLinkAdd {
             from_node: node(from),
@@ -206,7 +341,7 @@ fn handoffs_join_an_earlier_step_to_a_later_one_that_has_not_started() -> TestRe
         .ok_or("no link")?;
     assert_eq!(
         (link.from_port.as_str(), link.to_port.as_str()),
-        ("text", "prompt")
+        ("workspace", "feedback")
     );
     // A later step never feeds an earlier one (no circle), a handoff is not added twice, and one
     // into a step that started is refused.
@@ -351,5 +486,64 @@ fn talk_lines_join_two_agents_of_the_step() -> TestResult {
         .map(|o| o.turn_id.as_str())
         .collect();
     assert_eq!(off_in, ["s1", "s3"]);
+
+    // A step it talks in keeps it on; the way asked for is the way it talks.
+    let mut on_in_s3 = session()?;
+    if let Some(snap) = on_in_s3.launch_snapshot.as_mut() {
+        snap.flow.talk_lines = Some(vec![serde_json::from_value(json!({
+            "id": "tl", "from_node": "a3", "to_node": "a2", "enabled": false,
+            "step_overrides": [{"turn_id": "s3", "enabled": true}],
+        }))?]);
+    }
+    let one_way = UpdateSessionStepRequest {
+        add_talk_lines: Some(vec![StepTalkAdd {
+            from_node: node("a2"),
+            to_node: node("a3"),
+            direction: Some(flow_contracts::TalkDirection::OneWay),
+        }]),
+        ..Default::default()
+    };
+    let edit = edit_session_step(&on_in_s3, &step("s2"), &one_way).map_err(|e| format!("{e:?}"))?;
+    let snap = edit.session.launch_snapshot.as_ref().ok_or("no snapshot")?;
+    let lines = snap.flow.talk_lines.as_ref().ok_or("no lines")?;
+    let kinds: Vec<_> = lines
+        .iter()
+        .map(|l| (l.id.as_str(), l.from_node.as_str(), l.direction))
+        .collect();
+    // On in s3 two ways, it stays so there; a one-way line of s2 is drawn.
+    assert_eq!(
+        kinds,
+        [
+            ("tl", "a3", None),
+            (
+                "talk_a2_a3",
+                "a2",
+                Some(flow_contracts::TalkDirection::OneWay)
+            )
+        ]
+    );
+    let tl = lines.first().ok_or("no line")?;
+    let overrides: Vec<_> = (tl.step_overrides.iter().flatten())
+        .map(|o| (o.turn_id.as_str(), o.enabled))
+        .collect();
+    assert_eq!(overrides, [("s3", Some(true))]);
+    Ok(())
+}
+
+#[test]
+fn a_new_handoff_joins_the_ports_the_flow_editor_joins() -> TestResult {
+    let doc: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../tests/fixtures/link-ports.json"))?;
+    let cases = doc
+        .get("cases")
+        .and_then(|c| c.as_array())
+        .ok_or("no cases")?;
+    for case in cases {
+        let from: flow_contracts::FlowNode = serde_json::from_value(case["from"].clone())?;
+        let to: flow_contracts::FlowNode = serde_json::from_value(case["to"].clone())?;
+        let want: Option<(String, String)> = serde_json::from_value(case["expect"].clone())?;
+        let got = super::link_ports(&from, &to).map(|(o, i)| (o.to_string(), i.to_string()));
+        assert_eq!(got, want, "{}", case["name"]);
+    }
     Ok(())
 }

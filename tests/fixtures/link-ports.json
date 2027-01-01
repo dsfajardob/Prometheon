@@ -1,0 +1,310 @@
+{
+ "about": "Which ports a new handoff joins. Both link_ports (crates/flow-engine, step_edit.rs) and pickLinkPorts (packages/domain) are checked against these cases.",
+ "cases": [
+  {
+   "name": "an agent's first output that fits goes to the best input it fits",
+   "from": {
+    "id": "a",
+    "label": "a",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Start": {}
+    },
+    "inputs": [],
+    "outputs": [
+     {
+      "id": "workspace",
+      "label": "workspace",
+      "data_type": "Workspace",
+      "required": false,
+      "is_loop_feedback": false
+     },
+     {
+      "id": "text",
+      "label": "text",
+      "data_type": "Text",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ]
+   },
+   "to": {
+    "id": "b",
+    "label": "b",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Start": {}
+    },
+    "inputs": [
+     {
+      "id": "prompt",
+      "label": "prompt",
+      "data_type": "Text",
+      "required": false,
+      "is_loop_feedback": false
+     },
+     {
+      "id": "feedback",
+      "label": "feedback",
+      "data_type": "Any",
+      "required": false,
+      "is_loop_feedback": false
+     },
+     {
+      "id": "workspace",
+      "label": "workspace",
+      "data_type": "Workspace",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ],
+    "outputs": []
+   },
+   "expect": [
+    "workspace",
+    "feedback"
+   ]
+  },
+  {
+   "name": "text goes to the prompt",
+   "from": {
+    "id": "a",
+    "label": "a",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Start": {}
+    },
+    "inputs": [],
+    "outputs": [
+     {
+      "id": "text",
+      "label": "text",
+      "data_type": "Text",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ]
+   },
+   "to": {
+    "id": "b",
+    "label": "b",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Start": {}
+    },
+    "inputs": [
+     {
+      "id": "prompt",
+      "label": "prompt",
+      "data_type": "Text",
+      "required": false,
+      "is_loop_feedback": false
+     },
+     {
+      "id": "feedback",
+      "label": "feedback",
+      "data_type": "Any",
+      "required": false,
+      "is_loop_feedback": false
+     },
+     {
+      "id": "workspace",
+      "label": "workspace",
+      "data_type": "Workspace",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ],
+    "outputs": []
+   },
+   "expect": [
+    "text",
+    "prompt"
+   ]
+  },
+  {
+   "name": "a workspace input goes to the workspace",
+   "from": {
+    "id": "w",
+    "label": "w",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Input": {
+      "value": {
+       "Text": ""
+      }
+     }
+    },
+    "inputs": [],
+    "outputs": [
+     {
+      "id": "workspace",
+      "label": "workspace",
+      "data_type": "Workspace",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ],
+    "ui_meta": {
+     "input_media_kind": "Workspace"
+    }
+   },
+   "to": {
+    "id": "b",
+    "label": "b",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Start": {}
+    },
+    "inputs": [
+     {
+      "id": "prompt",
+      "label": "prompt",
+      "data_type": "Text",
+      "required": false,
+      "is_loop_feedback": false
+     },
+     {
+      "id": "feedback",
+      "label": "feedback",
+      "data_type": "Any",
+      "required": false,
+      "is_loop_feedback": false
+     },
+     {
+      "id": "workspace",
+      "label": "workspace",
+      "data_type": "Workspace",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ],
+    "outputs": []
+   },
+   "expect": [
+    "workspace",
+    "workspace"
+   ]
+  },
+  {
+   "name": "a loop's feedback port takes no handoff",
+   "from": {
+    "id": "a",
+    "label": "a",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Start": {}
+    },
+    "inputs": [],
+    "outputs": [
+     {
+      "id": "text",
+      "label": "text",
+      "data_type": "Any",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ]
+   },
+   "to": {
+    "id": "b",
+    "label": "b",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Start": {}
+    },
+    "inputs": [
+     {
+      "id": "feedback",
+      "label": "feedback",
+      "data_type": "Any",
+      "required": false,
+      "is_loop_feedback": true
+     },
+     {
+      "id": "in",
+      "label": "in",
+      "data_type": "Any",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ],
+    "outputs": []
+   },
+   "expect": [
+    "text",
+    "in"
+   ]
+  },
+  {
+   "name": "nothing fits",
+   "from": {
+    "id": "a",
+    "label": "a",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Start": {}
+    },
+    "inputs": [],
+    "outputs": [
+     {
+      "id": "picture",
+      "label": "picture",
+      "data_type": "Asset",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ]
+   },
+   "to": {
+    "id": "b",
+    "label": "b",
+    "position": {
+     "x": 0,
+     "y": 0
+    },
+    "kind": {
+     "Start": {}
+    },
+    "inputs": [
+     {
+      "id": "prompt",
+      "label": "prompt",
+      "data_type": "Text",
+      "required": false,
+      "is_loop_feedback": false
+     }
+    ],
+    "outputs": []
+   },
+   "expect": null
+  }
+ ]
+}

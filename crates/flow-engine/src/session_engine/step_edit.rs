@@ -1,23 +1,25 @@
 //! Changing one step of a session before it runs: which steps may still change, and the change
 //! laid over the flow as the session launched it, checked the way a launch checks a flow (it must
-//! compile: no cycle, no port that does not fit). Pure: the route writes what this returns and
-//! rebuilds the session's driver, which reads the flow again.
+//! compile: no cycle, no port that does not fit; [`new_launch_problems`] adds what a launch would
+//! refuse). Pure: the route writes what this returns and tells the session's driver to read the
+//! flow again.
 
 use std::collections::BTreeSet;
 
 use flow_contracts::{
     EdgeInteraction, EdgeKind, FLOW_INPUT_SOURCE, FieldValidationError, FlowConnectionDef,
-    FlowEngineBackend, FlowGraph, FlowNode, FlowTalkLineDef, FlowTurnDef, HandoffMode,
-    MAX_CONVERSATION_TURNS, MIN_CONVERSATION_TURNS, NodeId, NodeKind, PortDataType, PortId,
-    Session, SessionStatus, SessionTurn, StepId, StepInputDef, StepLinkAdd, StepTalkAdd,
-    TalkDirection, TurnId, TurnOutputRequirement, TurnStatus, UpdateSessionStepRequest,
+    FlowEngineBackend, FlowGraph, FlowInputMediaKind, FlowNode, FlowTalkLineDef, FlowTurnDef,
+    FlowValue, HandoffMode, MAX_CONVERSATION_TURNS, MIN_CONVERSATION_TURNS, NodeId, NodeKind,
+    PortId, Session, SessionStatus, SessionTurn, StepId, StepInputDef, StepLinkAdd, StepTalkAdd,
+    TalkDirection, TokenUsage, TurnId, TurnOutputRequirement, TurnStatus, UpdateSessionStepRequest,
+    ValidationDiagnostic,
 };
 
-use super::run_graph::session_run_graph;
-use crate::TurnRoundFlowEngine;
-
-/// The longest name a step's output may have, in characters.
-pub const OUTPUT_NAME_MAX_CHARS: usize = 40;
+use super::{conversation::can_converse, run_graph::session_run_graph};
+use crate::{
+    TurnRoundFlowEngine,
+    flow_validation::{ValidationContext, validate_flow_diagnostics},
+};
 
 /// Why a step of a session may not change now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,27 +31,32 @@ pub enum StepLock {
     WaitsForYou,
     /// It ran to its end, done or failed.
     Finished,
-    /// It ran before (an earlier round, or a retry waits for it).
+    /// It ran before and a retry waits for it.
     Started,
+    /// The session repeats and the step ran in this round or an earlier one.
+    RanInRound(u32),
 }
 
 impl StepLock {
     /// What the person reads about it.
     #[must_use]
-    pub const fn reason(self) -> &'static str {
+    pub fn reason(self) -> String {
         match self {
-            Self::SessionEnded => "The session has ended; its steps no longer change.",
-            Self::Skipped => "This step is skipped in this session.",
-            Self::Running => "This step is running; only steps that have not started can change.",
+            Self::SessionEnded => "The session has ended; its steps no longer change.".to_owned(),
+            Self::Skipped => "This step is skipped in this session.".to_owned(),
+            Self::Running => {
+                "This step is running; only steps that have not started can change.".to_owned()
+            }
             Self::WaitsForYou => {
-                "This step waits for you; only steps that have not started can change."
+                "This step waits for you; only steps that have not started can change.".to_owned()
             }
             Self::Finished => {
-                "This step has finished; only steps that have not started can change."
+                "This step has finished; only steps that have not started can change.".to_owned()
             }
-            Self::Started => {
-                "This step has already run in this session; only steps that have not started can change."
-            }
+            Self::Started => "This step has already run in this session; only steps that have not started can change.".to_owned(),
+            Self::RanInRound(round) => format!(
+                "This step ran in round {round}; change it in the flow for new sessions."
+            ),
         }
     }
 }
@@ -66,13 +73,27 @@ pub fn step_lock(session: &Session, turn: &SessionTurn) -> Option<StepLock> {
     ) {
         return Some(StepLock::SessionEnded);
     }
+    // A new round sets its steps back to pending: one that ran in an earlier round stays as it ran.
+    let earlier =
+        (session.current_round > 1).then(|| StepLock::RanInRound(session.current_round - 1));
     match turn.status {
         TurnStatus::Skipped => Some(StepLock::Skipped),
         TurnStatus::Running => Some(StepLock::Running),
         TurnStatus::WaitingForYou => Some(StepLock::WaitsForYou),
-        TurnStatus::Done | TurnStatus::Failed => Some(StepLock::Finished),
-        TurnStatus::Pending => turn.started_at_utc_ms.map(|_| StepLock::Started),
+        TurnStatus::Done => Some(StepLock::Finished),
+        // An attempt that failed before any of its runs got going may still change.
+        TurnStatus::Failed if never_ran(turn) => earlier,
+        TurnStatus::Failed => Some(StepLock::Finished),
+        TurnStatus::Pending => {
+            earlier.or_else(|| turn.started_at_utc_ms.map(|_| StepLock::Started))
+        }
     }
+}
+
+/// Whether no run of `turn` got going: its attempt failed first (a CLI missing, a check at start).
+fn never_ran(turn: &SessionTurn) -> bool {
+    turn.outputs.is_empty()
+        && (turn.agents.iter()).all(|a| a.duration_ms == 0 && a.tokens == TokenUsage::default())
 }
 
 /// Why a change to a step was refused.
@@ -124,23 +145,33 @@ fn is_worker(node: &FlowNode) -> bool {
     }
 }
 
+/// A handoff in the round: not a talk edge, not a handoff to the next round.
 fn is_data_link(c: &FlowConnectionDef) -> bool {
-    c.kind == EdgeKind::Forward && c.interaction != EdgeInteraction::Conversation
+    c.kind == EdgeKind::Forward && c.interaction == EdgeInteraction::OutputHandoff
 }
 
-/// The ports a new handoff from `from` to `to` joins: the target's prompt first, then feedback,
-/// then any other, its workspace last (a workspace input goes to the workspace first); of the
-/// source's outputs its text first. `None` when no output fits an input.
+/// Whether `node` is an input that hands over a workspace.
+fn hands_workspace(node: &FlowNode) -> bool {
+    let media = node.ui_meta.as_ref().and_then(|m| m.input_media_kind);
+    match &node.kind {
+        NodeKind::Input { value } => {
+            matches!(value, FlowValue::Workspace(_)) || media == Some(FlowInputMediaKind::Workspace)
+        }
+        _ => false,
+    }
+}
+
+/// The ports a new handoff from `from` to `to` joins, ranked as the flow editor ranks them
+/// (`pickLinkPorts` in `packages/domain`, both checked against `tests/fixtures/link-ports.json`):
+/// the target's inputs by prompt, feedback, any other, workspace last (a workspace input's own
+/// workspace first); the first of the source's outputs, in its order, that fits one of them.
+/// `None` when no output fits an input.
 #[must_use]
 pub fn link_ports(from: &FlowNode, to: &FlowNode) -> Option<(PortId, PortId)> {
-    let workspace_source = from
-        .outputs
-        .iter()
-        .all(|p| p.data_type == PortDataType::Workspace)
-        && !from.outputs.is_empty();
-    let target_rank = |id: &str, data: PortDataType| -> u8 {
-        if workspace_source {
-            return if data == PortDataType::Workspace {
+    let workspace = hands_workspace(from);
+    let rank = |id: &str, data: flow_contracts::PortDataType| -> u8 {
+        if workspace {
+            return if id == "workspace" || data == flow_contracts::PortDataType::Workspace {
                 0
             } else {
                 2
@@ -153,31 +184,13 @@ pub fn link_ports(from: &FlowNode, to: &FlowNode) -> Option<(PortId, PortId)> {
             _ => 2,
         }
     };
-    let source_rank = |data: PortDataType| -> u8 {
-        match data {
-            PortDataType::Text => 0,
-            PortDataType::Json => 1,
-            PortDataType::Any => 2,
-            PortDataType::Asset => 3,
-            PortDataType::Workspace => 4,
-        }
-    };
-    let mut best: Option<((u8, u8), (PortId, PortId))> = None;
-    for input in to.inputs.iter().filter(|p| !p.is_loop_feedback) {
-        for output in &from.outputs {
-            if !output.data_type.is_compatible_with(input.data_type) {
-                continue;
-            }
-            let rank = (
-                target_rank(input.id.as_str(), input.data_type),
-                source_rank(output.data_type),
-            );
-            if best.as_ref().is_none_or(|(r, _)| rank < *r) {
-                best = Some((rank, (output.id.clone(), input.id.clone())));
-            }
-        }
-    }
-    best.map(|(_, ports)| ports)
+    let mut targets: Vec<_> = to.inputs.iter().filter(|p| !p.is_loop_feedback).collect();
+    targets.sort_by_key(|p| rank(p.id.as_str(), p.data_type));
+    from.outputs.iter().find_map(|output| {
+        (targets.iter())
+            .find(|input| output.data_type.is_compatible_with(input.data_type))
+            .map(|input| (output.id.clone(), input.id.clone()))
+    })
 }
 
 /// An id `base` not already in `taken`, with a number after it when it is.
@@ -192,16 +205,17 @@ fn fresh_id(base: &str, taken: &BTreeSet<String>) -> String {
         .unwrap_or_else(|| base.to_owned())
 }
 
-/// Whether `name` may name a step's output: letters, digits and `_`, not starting with a digit.
+/// A step's output name as the flow editor keeps it (`cleanOutputName` in `packages/domain`):
+/// trimmed, each run of spaces one `_`, and only letters, digits, `_`, `.` and `-` kept. Empty
+/// when nothing is left.
 #[must_use]
-pub fn is_output_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    let first_ok = chars
-        .next()
-        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
-    first_ok
-        && name.chars().count() <= OUTPUT_NAME_MAX_CHARS
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+pub fn clean_output_name(raw: &str) -> String {
+    raw.split_whitespace()
+        .collect::<Vec<_>>()
+        .join("_")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+        .collect()
 }
 
 /// What the flow knows about the steps and nodes while one step is changed.
@@ -313,6 +327,20 @@ pub fn edit_session_step(
         next.inputs = (!inputs.is_empty()).then(|| inputs.clone());
         changed.push("inputs");
     }
+    // Turns only where the step's agents can talk, as the engine holds a conversation then.
+    if next.conversation_turns.is_some() && req.conversation_turns.is_some_and(|n| n > 0) {
+        let after = TurnRoundFlowEngine.compile_config_to_graph(&flow).ok();
+        if after.is_none_or(|g| !can_converse(&g, &next)) {
+            errors.push(field(
+                "conversation_turns",
+                "cannot_converse",
+                "Talking turns need two agents of the step joined by a talk line, in a step that runs once with no loop",
+            ));
+        }
+    }
+    if changed.is_empty() && errors.is_empty() {
+        errors.push(field("step", "nothing_to_change", "Nothing to change"));
+    }
     if !errors.is_empty() {
         return Err(StepEditError::Invalid(errors));
     }
@@ -356,6 +384,39 @@ pub fn edit_session_step(
     })
 }
 
+/// What a launch would refuse in `after`'s flow and did not refuse in `before`'s: the errors of
+/// [`validate_flow_diagnostics`] the change brings (an output kind no agent of the step makes, a
+/// handoff into a port that does not take it), each with its field. A problem the flow had
+/// already, such as a CLI uninstalled since the launch, is not the change's and holds nothing back.
+#[must_use]
+pub fn new_launch_problems(
+    before: &Session,
+    after: &Session,
+    ctx: &ValidationContext<'_>,
+) -> Vec<FieldValidationError> {
+    let errors = |s: &Session| -> Vec<ValidationDiagnostic> {
+        (s.launch_snapshot.as_ref())
+            .and_then(|snap| session_run_graph(snap).ok())
+            .map(|graph| validate_flow_diagnostics(&graph, ctx).errors)
+            .unwrap_or_default()
+    };
+    let key = |d: &ValidationDiagnostic| {
+        let at = (d.node_id.clone(), d.edge_id.clone(), d.turn_id.clone());
+        (d.code.clone(), d.message.clone(), at)
+    };
+    let had: BTreeSet<_> = errors(before).iter().map(key).collect();
+    (errors(after).into_iter())
+        .filter(|d| !had.contains(&key(d)))
+        .map(|d| {
+            let place = (d.node_id.as_ref().map(|id| format!("nodes.{id}")))
+                .or_else(|| d.edge_id.as_ref().map(|id| format!("edges.{id}")))
+                .or_else(|| d.turn_id.as_ref().map(|id| format!("turns.{id}")))
+                .unwrap_or_else(|| "graph".to_owned());
+            field(&place, &d.code, d.message)
+        })
+        .collect()
+}
+
 fn edit_output(
     reach: &Reach<'_>,
     req: &UpdateSessionStepRequest,
@@ -364,15 +425,14 @@ fn edit_output(
     changed: &mut Vec<&'static str>,
 ) {
     if let Some(raw) = &req.output_name {
-        let name = raw.trim();
+        let cleaned = clean_output_name(raw);
+        let name = cleaned.as_str();
         let old = reach.step.output_name.as_deref();
-        if !is_output_name(name) {
+        if name.is_empty() {
             errors.push(field(
                 "output_name",
                 "invalid_output_name",
-                format!(
-                    "An output name is letters, digits and _, at most {OUTPUT_NAME_MAX_CHARS} characters"
-                ),
+                "An output needs a name: letters, digits, _, . or -",
             ));
         } else if old != Some(name) {
             let others = reach.steps.iter().filter(|s| s.id != reach.step.id);
@@ -650,6 +710,22 @@ fn set_off_in(line: &mut FlowTalkLineDef, step: &StepId, off: bool) {
     }
 }
 
+/// Who may speak to whom on a line from `from` to `to` that runs `direction`.
+fn talks(from: &NodeId, to: &NodeId, direction: TalkDirection) -> BTreeSet<(NodeId, NodeId)> {
+    let (ab, ba) = ((from.clone(), to.clone()), (to.clone(), from.clone()));
+    match direction {
+        TalkDirection::TwoWay => [ab, ba].into_iter().collect(),
+        TalkDirection::OneWay => [ab].into_iter().collect(),
+        TalkDirection::Reverse => [ba].into_iter().collect(),
+    }
+}
+
+/// [`talks`] of `line`, two-way when it names no direction.
+fn line_talks(line: &FlowTalkLineDef) -> BTreeSet<(NodeId, NodeId)> {
+    let direction = line.direction.unwrap_or(TalkDirection::TwoWay);
+    talks(&line.from_node, &line.to_node, direction)
+}
+
 /// Lets the two agents of `add` talk: a line between them that is off in the step is turned on,
 /// else a new line of the step is drawn.
 fn add_talk_line(
@@ -683,25 +759,45 @@ fn add_talk_line(
         .map(|l| l.id.clone())
         .chain(flow.connections.iter().map(|c| c.id.clone()))
         .collect();
+    let direction = add.direction.unwrap_or(TalkDirection::TwoWay);
+    let wanted = talks(&add.from_node, &add.to_node, direction);
+    let others: Vec<&StepId> = (reach.steps.iter())
+        .map(|s| &s.id)
+        .filter(|id| *id != step)
+        .collect();
     let lines = flow.talk_lines.get_or_insert_with(Vec::new);
-    let off = (lines.iter_mut())
-        .find(|l| same(&l.from_node, &l.to_node) && l.turn_id.as_ref().is_none_or(|t| t == step));
+    // A line between them that is off here comes back on, in this step only. One that talks the
+    // other way, and talks in another step, stays as it is there: a line of this step is drawn.
+    let off = (lines.iter_mut()).find(|l| {
+        same(&l.from_node, &l.to_node)
+            && l.turn_id.as_ref().is_none_or(|t| t == step)
+            && (line_talks(l) == wanted || !others.iter().any(|o| talks_in(l, o)))
+    });
     if let Some(line) = off {
+        let on_elsewhere: Vec<&StepId> = others
+            .iter()
+            .copied()
+            .filter(|o| talks_in(line, o))
+            .collect();
         if line.enabled == Some(false) {
             line.enabled = None;
-            // On here only: the other steps keep it off.
-            for other in (reach.steps.iter()).filter(|s| &s.id != step) {
-                set_off_in(line, &other.id, true);
+            // The steps it was off in keep it off; those it was on in keep it on.
+            for other in others.iter().filter(|o| !on_elsewhere.contains(o)) {
+                set_off_in(line, other, true);
             }
         }
         set_off_in(line, step, false);
+        if line_talks(line) != wanted {
+            (line.from_node, line.to_node) = (add.from_node.clone(), add.to_node.clone());
+            line.direction = Some(direction);
+        }
         return Ok(());
     }
     lines.push(FlowTalkLineDef {
         id: fresh_id(&format!("talk_{}_{}", add.from_node, add.to_node), &taken),
         from_node: add.from_node.clone(),
         to_node: add.to_node.clone(),
-        direction: Some(add.direction.unwrap_or(TalkDirection::TwoWay)),
+        direction: Some(direction),
         turn_id: Some(step.clone()),
         enabled: None,
         max_messages: None,
@@ -739,14 +835,20 @@ fn check_inputs(
                 format!("Nothing from '{source}' reaches this step"),
             ));
         }
-        if let StepInputDef::SelectedFields { fields, .. } = input
-            && fields.iter().all(|f| f.trim().is_empty())
-        {
-            errors.push(field(
-                "inputs",
-                "no_fields",
-                format!("Name at least one field of '{source}'"),
-            ));
+        if let StepInputDef::SelectedFields { fields, .. } = input {
+            if fields.is_empty() {
+                errors.push(field(
+                    "inputs",
+                    "no_fields",
+                    format!("Name at least one field of '{source}'"),
+                ));
+            } else if fields.iter().any(|f| f.trim().is_empty() || f.trim() != f) {
+                errors.push(field(
+                    "inputs",
+                    "blank_field",
+                    format!("A field of '{source}' is blank or has spaces around it"),
+                ));
+            }
         }
     }
 }
