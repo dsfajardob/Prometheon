@@ -30,7 +30,7 @@ use tokio::io::AsyncReadExt as _;
 use crate::{
     WorkspaceDb,
     delivery_routes::refused,
-    diff_routes::{bad, git_err, read_query, safe_path},
+    diff_routes::{bad, git_err, read_query, require_git, safe_path},
     error::{DaemonError, Spec002ApiError},
     folder_probe::detect_git_repo_readonly,
     round_compaction::remove_inside,
@@ -157,6 +157,7 @@ async fn post_change_set_lines(
         return Err(bad("start", "bad_start", "Lines are counted from 1."));
     };
     let path = safe_path(&query.path)?;
+    require_git().await?;
     let sid = SessionId::new(id);
     let missing = || Spec002ApiError::not_found(format!("Change set '{change_set_id}' not found"));
     let csid = change_set_id_of(change_set_id.clone()).ok_or_else(missing)?;

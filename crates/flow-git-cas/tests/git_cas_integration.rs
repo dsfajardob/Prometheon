@@ -18,12 +18,12 @@ use flow_contracts::{
 };
 use flow_git_cas::{
     BundleOmitReason, DiffFrom, ExportBundleOutcome, ExportBundleRequest, FsAssetStore,
-    GitDeliveryDriver, GitWorktreeDriver, MAX_WINDOW_LINES, SharedRepoLocks, WorktreeLease,
-    card_diff, commit_on_submit, confirm_git_init, create_export_bundle, file_lines, file_raw,
-    get_lease, init_worktree_leases_schema, inspect_repo_facts, is_session_created_repo,
-    list_branches, list_expired_leases, list_leases_for_run, now_unix_ms,
-    parse_producer_node_from_ref, preview_git_init, upsert_lease, validate_blake3_hash,
-    validate_hidden_ref,
+    GitDeliveryDriver, GitWorktreeDriver, LINE_CUT_MARK, MAX_WINDOW_BYTES, MAX_WINDOW_LINES,
+    SharedRepoLocks, WorktreeLease, card_diff, commit_on_submit, confirm_git_init,
+    create_export_bundle, file_lines, file_raw, get_lease, init_worktree_leases_schema,
+    inspect_repo_facts, is_session_created_repo, list_branches, list_expired_leases,
+    list_leases_for_run, now_unix_ms, parse_producer_node_from_ref, preview_git_init, upsert_lease,
+    validate_blake3_hash, validate_hidden_ref,
 };
 use sqlx::{
     SqlitePool,
@@ -2273,6 +2273,7 @@ async fn line_windows_and_raw_files_are_read_from_git_objects_under_caps() -> Te
     )
     .await?;
     assert_eq!(capped.lines.len(), usize::try_from(MAX_WINDOW_LINES)?);
+    assert_eq!((window.ended, capped.ended), (Some(true), Some(false)));
     assert!(
         file_lines(repo, &head, "big.txt", (0, 1), &flow_engine::mask_secrets)
             .await
@@ -2313,6 +2314,43 @@ async fn line_windows_refuse_links_and_binary_files() -> TestResult {
         assert!(msg.contains(needle), "{path}: {msg}");
     }
     assert_eq!(file_raw(repo, &head, "out").await?, b"../../../etc/hosts");
+    Ok(())
+}
+
+/// A window also ends at a byte budget: a minified line is cut, and `ended` says whether more
+/// lines follow, so a short window is never taken for the end of the file.
+#[tokio::test]
+async fn line_windows_stop_at_a_byte_budget_and_say_when_they_end() -> TestResult {
+    let dir = TempDir::new()?;
+    let repo = dir.path();
+    run_git_test(repo, &["init", "-q", "-b", "main"]).await?;
+    let minified = format!("{}\nb\nc\n", "é".repeat(MAX_WINDOW_BYTES));
+    let wide = "x".repeat(1023) + "\n";
+    let head = commit_files(
+        repo,
+        &[
+            ("min.js", minified.as_bytes()),
+            ("wide.txt", wide.repeat(600).as_bytes()),
+        ],
+        "files",
+    )
+    .await?;
+    let read = |path: &'static str, start: u32| {
+        file_lines(repo, &head, path, (start, 500), &flow_engine::mask_secrets)
+    };
+    let first = read("min.js", 1).await?;
+    let [cut] = first.lines.as_slice() else {
+        return Err(format!("one cut line expected, got {}", first.lines.len()).into());
+    };
+    assert!(cut.text.ends_with(LINE_CUT_MARK));
+    assert!(cut.text.len() <= MAX_WINDOW_BYTES + LINE_CUT_MARK.len());
+    assert_eq!(first.ended, Some(false));
+    let rest = read("min.js", 2).await?;
+    let texts: Vec<_> = rest.lines.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!((texts, rest.ended), (vec!["b", "c"], Some(true)));
+    let wide_window = read("wide.txt", 1).await?;
+    assert_eq!(wide_window.lines.len(), MAX_WINDOW_BYTES / 1023);
+    assert_eq!(wide_window.ended, Some(false));
     Ok(())
 }
 

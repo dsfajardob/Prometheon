@@ -38,6 +38,11 @@ pub const MAX_DIFF_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_FILE_PATCH_BYTES: usize = 4 * 1024 * 1024;
 /// The most lines one [`file_lines`] window holds.
 pub const MAX_WINDOW_LINES: u32 = 500;
+/// The most text one window of [`file_lines`] carries: a window ends early at this budget, and a
+/// single line longer than it is cut, so a minified file never arrives as megabytes at once.
+pub const MAX_WINDOW_BYTES: usize = 256 * 1024;
+/// What ends a line [`file_lines`] had to cut at [`MAX_WINDOW_BYTES`].
+pub const LINE_CUT_MARK: &str = " … [line cut]";
 /// The largest file (bytes) [`file_raw`] and [`file_lines`] read.
 pub const MAX_RAW_FILE_BYTES: u64 = 10 * 1024 * 1024;
 /// Suffix of the [`ContractError::InvalidInput`] sentence when a path does not exist at a commit.
@@ -351,7 +356,9 @@ async fn stream_patch(
 }
 
 /// A bounded window of the lines of `path` at `commit`: from `start_line` (1-based), at most
-/// `count` lines and never more than [`MAX_WINDOW_LINES`]. CRLF endings are kept as they are.
+/// `count` lines and never more than [`MAX_WINDOW_LINES`] or [`MAX_WINDOW_BYTES`] of text (a
+/// longer single line is cut), with `ended` set once the window reached the last line. CRLF
+/// endings are kept as they are.
 /// The whole file passes through `mask` before the window is cut, so a window that starts
 /// inside a key block shows none of it; a mask that changes the number of lines marks them all.
 ///
@@ -390,7 +397,7 @@ pub async fn file_lines(
     let masked = mask(&text);
     let lines_of = |t: &str| t.split_terminator('\n').count();
     let kept = lines_of(&masked) == lines_of(&text);
-    let lines = (if kept { masked.as_ref() } else { text.as_ref() })
+    let mut all = (if kept { masked.as_ref() } else { text.as_ref() })
         .split_terminator('\n')
         .map(|line| {
             if kept {
@@ -401,19 +408,43 @@ pub async fn file_lines(
         })
         .zip(1u32..)
         .skip(skip)
-        .take(take)
-        .map(|(text, number)| SpecDiffLine {
+        .peekable();
+    let (mut lines, mut used) = (Vec::new(), 0usize);
+    while lines.len() < take {
+        let Some(&(line, number)) = all.peek() else {
+            break;
+        };
+        if !lines.is_empty() && used + line.len() > MAX_WINDOW_BYTES {
+            break;
+        }
+        all.next();
+        used += line.len();
+        lines.push(SpecDiffLine {
             kind: SpecDiffLineKind::Context,
-            text: text.to_owned(),
+            text: cut_line(line),
             old_line: None,
             new_line: Some(number),
-        })
-        .collect();
+        });
+    }
+    let ended = all.peek().is_none();
     Ok(DiffLinesResponse {
         path: path.to_owned(),
         start_line,
         lines,
+        ended: Some(ended),
     })
+}
+
+/// `line`, or its first [`MAX_WINDOW_BYTES`] (at a character boundary) and [`LINE_CUT_MARK`].
+fn cut_line(line: &str) -> String {
+    if line.len() <= MAX_WINDOW_BYTES {
+        return line.to_owned();
+    }
+    let mut end = MAX_WINDOW_BYTES;
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}{LINE_CUT_MARK}", &line[..end])
 }
 
 /// The bytes of the file `path` at `commit`, read from Git's objects (never the working tree,

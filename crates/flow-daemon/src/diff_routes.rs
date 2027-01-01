@@ -25,10 +25,10 @@ use axum::{
     routing::{get, post, put},
 };
 use flow_contracts::{
-    CHANGE_SET_DIFF_SECONDS, CHANGE_SET_FILE_MAX_BYTES, CHANGE_SET_MAX_FILES, CardDiffResponse,
-    CardFolderCommits, CardId, ChangeSetId, ContractError, DiffFileStatus, DiffLinesResponse,
-    FieldValidationError, LinkedFolder, Session, SessionCard, SessionId, UpdateViewedFilesRequest,
-    card_branch_name, is_safe_relative_path, session_branch_name,
+    CHANGE_SET_DIFF_SECONDS, CHANGE_SET_FILE_MAX_BYTES, CHANGE_SET_MAX_FILES, CardDiffFile,
+    CardDiffResponse, CardFolderCommits, CardId, ChangeSetId, ContractError, DiffFileStatus,
+    DiffLinesResponse, FieldValidationError, LinkedFolder, Session, SessionCard, SessionId,
+    UpdateViewedFilesRequest, card_branch_name, is_safe_relative_path, session_branch_name,
 };
 use flow_engine::{
     asset_probe::{probe_file_type, type_named_by},
@@ -147,8 +147,8 @@ pub(crate) fn git_err(err: ContractError) -> Spec002ApiError {
         | ContractError::Database(_)
         | ContractError::Cancelled
         | ContractError::Other(_)) => {
-            tracing::error!(error = %other, "card diff git operation failed");
-            Spec002ApiError::internal("Git could not read the card's diff.")
+            tracing::error!(error = %other, "a diff read from git failed");
+            Spec002ApiError::internal("Git could not read this diff.")
         }
     }
 }
@@ -422,7 +422,7 @@ async fn find(
 
 /// Whether the Git on `PATH` is 2.44 or newer (`check-attr --source`, `GIT_NO_LAZY_FETCH`),
 /// asked once per daemon on first use: `None` when it is, else the sentence why not.
-async fn require_git() -> ApiResult<()> {
+pub(crate) async fn require_git() -> ApiResult<()> {
     static TOO_OLD: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
     let too_old = TOO_OLD.get_or_init(|| async {
         let mut git = tokio::process::Command::new("git");
@@ -632,9 +632,10 @@ fn not_in_diff(path: &str) -> Spec002ApiError {
     Spec002ApiError::not_found(format!("'{path}' is not a file of the card's diff."))
 }
 
-/// The card and its folder, once `commit` is one of the two commits of a current diff of the
-/// card and `path` a file of that diff: 422 for an unsafe or inexact path, 409 `diff_changed`
-/// for another commit, 404 for a path not in the diff.
+/// The card's folder, once `commit` is one of the two commits of a diff of the card and `path` a
+/// file of that diff: 422 for an unsafe or inexact path, 409 `diff_changed` for another commit,
+/// 404 for a path not in the diff. The stored diffs answer first, from the store and files only;
+/// the card's diff is made again with Git only when neither holds `commit` (it may be newer).
 async fn checked_file(
     state: &AppState,
     ids: (String, String),
@@ -643,23 +644,37 @@ async fn checked_file(
     safe_path(&query.path)?;
     let card = find(state, ids, query.folder.clone(), false).await?;
     require_git().await?;
+    let path = query.path.as_str();
+    let lists = |files: &[CardDiffFile]| {
+        (files.iter()).any(|f| f.path == path || f.old_path.as_deref() == Some(path))
+    };
     let mut commit_known = false;
+    for since in [false, true] {
+        let Some(diff) = stored_diff(&card, since).await else {
+            continue;
+        };
+        if diff.base_sha != query.commit && diff.head_sha != query.commit {
+            continue;
+        }
+        commit_known = true;
+        if lists(&diff.files) {
+            return Ok(card.repo);
+        }
+    }
+    if commit_known {
+        return Err(not_in_diff(path));
+    }
     for diff in current_diffs(&card).await? {
         if diff.base_sha != query.commit && diff.head_sha != query.commit {
             continue;
         }
         commit_known = true;
-        let path = Some(query.path.as_str());
-        if diff
-            .files
-            .iter()
-            .any(|f| path == Some(&f.path) || path == f.old_path.as_deref())
-        {
+        if lists(&diff.files) {
             return Ok(card.repo);
         }
     }
     if commit_known {
-        return Err(not_in_diff(&query.path));
+        return Err(not_in_diff(path));
     }
     Err(diff_changed())
 }
