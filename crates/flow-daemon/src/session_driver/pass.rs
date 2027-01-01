@@ -201,12 +201,17 @@ impl Driver {
                     release_run(&self.held, db, &self.sid, run_id).await;
                 }
                 Box::pin(self.finish_run(key.clone(), result)).await?;
-                // Paused before its output passed: the unit runs again once resumed.
+                // Paused before its output passed: the unit runs again once resumed. One already
+                // set to run again (what its card asks changed) is settled: its next attempt
+                // starts whole, never picking up the run that read the old text.
                 let unit = self.state.current_unit(&key.turn_id, key.card_id.as_ref());
                 let open = unit.is_some_and(|u| {
                     !matches!(
                         u.phase,
-                        UnitPhase::Succeeded | UnitPhase::Failed | UnitPhase::Asked
+                        UnitPhase::Succeeded
+                            | UnitPhase::Failed
+                            | UnitPhase::Asked
+                            | UnitPhase::Retry
                     )
                 });
                 if open && self.sync().await? == Some(Halt::Paused) {

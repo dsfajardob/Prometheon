@@ -12330,10 +12330,11 @@ attempt?: number | null } |
 /**  The card's column when the person changed it; missing in events older than it. */
 column?: BoardColumn | null } | 
 /**
- *  A per-card run ended while what the card asks (its brief or acceptance criteria) had
- *  changed under it: the card does not move on, it runs once more with what it asks now.
+ *  The card's work runs again instead of moving on: what it asks (its brief or acceptance
+ *  criteria) changed after its work read it, say. `reason` is its line on the card and its
+ *  turn; `note` what its next run is told (a rebuilt driver hands it on).
  */
-{ type: "card_runs_again"; card_id: CardId; reason: string } | 
+{ type: "card_runs_again"; card_id: CardId; reason: string; note: string } | 
 /**
  *  The person chose how many cards the session runs at once (`Session::max_parallel_cards`),
  *  or went back to each step's own number (`count` missing).

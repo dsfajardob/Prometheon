@@ -50,7 +50,7 @@ use crate::{
 };
 
 use super::{
-    Along, Answer, Driver, DriverRefusal, PREREQUISITE_CUT, RETURNED_CUT, ReturnCardOutcome,
+    Along, Answer, Driver, DriverRefusal, Halt, PREREQUISITE_CUT, RETURNED_CUT, ReturnCardOutcome,
     UnitSlot,
     delivery::{DeliveryFolder, card_repos, own_card_branch},
     git_merge::{
@@ -58,18 +58,20 @@ use super::{
         conflict_by_hand_sentence, record_folder_commits, remove_clean_card_worktree,
     },
     pass::{EDIT_TRIES, edit_session, edit_session_logged},
-    run_lifecycle::{ASKS_CHANGED_NOTE, CHANGED_WHILE_RUNNING},
+    run_lifecycle::{
+        ASKS_CHANGED_NOTE, CHANGED_AT_REVIEW, CHANGED_NO_STEP, CHANGED_WHILE_FINISHING,
+    },
 };
 
 /// How [`Driver::rework_card`] sends a card back to work: its line on the turn (`text`), what
 /// its move and its first step's next run say (`brief`), the events logged with the move, the
 /// branch heads a person reviewed, and whether the card's one retry after a conflict is spent.
-struct Rework<'a> {
-    text: String,
-    brief: String,
-    events: Vec<SessionEvent>,
-    reviewed: &'a [(String, String)],
-    conflict_retry: bool,
+pub(super) struct Rework<'a> {
+    pub(super) text: String,
+    pub(super) brief: String,
+    pub(super) events: Vec<SessionEvent>,
+    pub(super) reviewed: &'a [(String, String)],
+    pub(super) conflict_retry: bool,
 }
 
 impl Driver {
@@ -97,14 +99,31 @@ impl Driver {
             Vec::new()
         };
         // What the card asks changed after its work read it (at its review, say, or between its
-        // last run and now): that work does not make it Done, nothing of it is merged, and the
-        // card runs again with what it asks now. Edits reach the card through this driver, so
-        // none lands between this check and the move.
-        if Box::pin(self.asks_changed(card_id)).await?
-            && Box::pin(self.run_card_again(card_id, &reviewed)).await?
-        {
-            self.replan = true;
-            return Ok(true);
+        // last run and now): that work does not make it Done, this finish merges none of it, and
+        // the card runs again with what it asks now. Edits reach the card through this driver,
+        // so none lands between this check and the move.
+        if Box::pin(self.asks_changed(card_id)).await? {
+            if Box::pin(self.run_card_again(card_id, &reviewed)).await? {
+                self.replan = true;
+                return Ok(true);
+            }
+            // No step of its own to run again: it waits for the person, never Done on work
+            // that read the old text.
+            self.merge_held = true;
+            if from != BoardColumn::Blocked {
+                let comment =
+                    "It waits in Blocked: return it to the Backlog to run it with what it asks now";
+                let why = CHANGED_NO_STEP.to_owned();
+                let block = self.block_card(
+                    card_id,
+                    why,
+                    Some(comment.to_owned()),
+                    Vec::new(),
+                    &reviewed,
+                );
+                Box::pin(block).await?;
+            }
+            return Ok(false);
         }
         let (refused, merges, merged_pairs) = Box::pin(self.merge_before_done(card_id)).await?;
         if let Some(refusal) = refused {
@@ -744,20 +763,27 @@ impl Driver {
 
     /// Sends a card whose work read what it asks before it changed back to work instead of
     /// Done, as a merge its agent can fix does ([`Self::send_card_back`]): the card, its turn
-    /// and its `CardRunsAgain` say why, and its first step's next run is told to read what it
-    /// asks again. Its one retry after a conflict stays unused. `false` when it has no per-card
-    /// unit to run again.
+    /// and its `CardRunsAgain` say why (and, in a finishing session, that it runs only once the
+    /// session is reopened), and its first step's next run is told to read what it asks again.
+    /// Its one retry after a conflict stays unused. `false` when it has no per-card unit to run
+    /// again.
     pub(super) async fn run_card_again(
         &mut self,
         card_id: &CardId,
         reviewed: &[(String, String)],
     ) -> Result<bool, DaemonError> {
+        let reason = if self.finishing_now().await? {
+            CHANGED_WHILE_FINISHING
+        } else {
+            CHANGED_AT_REVIEW
+        };
         let again = SessionEvent::CardRunsAgain {
             card_id: card_id.clone(),
-            reason: CHANGED_WHILE_RUNNING.to_owned(),
+            reason: reason.to_owned(),
+            note: ASKS_CHANGED_NOTE.to_owned(),
         };
         let rework = Rework {
-            text: CHANGED_WHILE_RUNNING.to_owned(),
+            text: reason.to_owned(),
             brief: ASKS_CHANGED_NOTE.to_owned(),
             events: vec![again],
             reviewed,
@@ -766,8 +792,33 @@ impl Driver {
         Box::pin(self.rework_card(card_id, rework)).await
     }
 
-    /// The send back to work of [`Self::send_card_back`] and [`Self::run_card_again`].
-    async fn rework_card(
+    /// Whether the person asked the session to finish: nothing new starts, so a card sent back
+    /// to work now runs only once the session is reopened.
+    pub(super) async fn finishing_now(&mut self) -> Result<bool, DaemonError> {
+        let session = self.session().await?;
+        Ok(self.halt(&session) == Some(Halt::Finishing))
+    }
+
+    /// Whether `slot` is the first step of the card's work this round: no per-card step of
+    /// the card ran before it (a check after its build is not).
+    pub(super) fn is_card_first_slot(&self, card_id: &CardId, slot: &UnitSlot) -> bool {
+        let Some(order) = self.state.turn(&slot.0).map(|t| t.step.order_index) else {
+            return true;
+        };
+        let round = self.state.round;
+        !(self.state.units.iter()).any(|((t, c), u)| {
+            c.as_ref() == Some(card_id)
+                && u.round == round
+                && self
+                    .state
+                    .turn(t)
+                    .is_some_and(|p| p.per_card() && p.step.order_index < order)
+        })
+    }
+
+    /// The send back to work of [`Self::send_card_back`], [`Self::run_card_again`] and a later
+    /// step's run whose card changed (`run_unit_again`).
+    pub(super) async fn rework_card(
         &mut self,
         card_id: &CardId,
         rework: Rework<'_>,

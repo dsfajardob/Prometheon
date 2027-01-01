@@ -208,9 +208,9 @@ pub fn project_card_timeline(
                 };
                 (current, entry(CardTimelineEntryKind::Brief, label))
             }
-            SessionEvent::CardRunsAgain { card_id: c, reason } if c == card_id => {
-                (current, entry(CardTimelineEntryKind::Brief, reason.clone()))
-            }
+            SessionEvent::CardRunsAgain {
+                card_id: c, reason, ..
+            } if c == card_id => (current, entry(CardTimelineEntryKind::Brief, reason.clone())),
             // A variant above whose guard did not hold, or an event never on a card's line.
             // Named one by one so a new event has to be placed.
             SessionEvent::InvocationStarted { .. }
@@ -517,6 +517,7 @@ mod tests {
                 SessionEvent::CardRunsAgain {
                     card_id: card.clone(),
                     reason: "running again".to_owned(),
+                    note: "Read them again".to_owned(),
                 },
             )?,
             session(6, 60, updated(&["brief"], Some(BoardColumn::HumanReview)))?,

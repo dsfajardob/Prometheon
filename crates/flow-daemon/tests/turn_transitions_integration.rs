@@ -1798,3 +1798,90 @@ async fn the_chosen_number_of_cards_at_once_holds_from_the_next_pick() -> TestRe
     d.shutdown().await;
     Ok(())
 }
+
+/// The pause variant of [`the_chosen_number_of_cards_at_once_holds_from_the_next_pick`]: a card
+/// whose acceptance criteria change while its run works, with the session paused before that
+/// run ends, runs again whole once resumed, its agent called again, never picking up the run
+/// that read the old text.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_card_changed_while_a_pause_drains_its_run_runs_again_whole() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+    let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    // Each call of the agent is counted, and takes long enough to edit and pause under it.
+    let calls = bin.path().join("calls");
+    let cli = bin.path().join("hermes-slow");
+    let script = format!(
+        "#!/bin/sh\necho call >> '{}'\nsleep 3\necho done\n",
+        calls.display()
+    );
+    std::fs::write(&cli, script)?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    let one = json!({"step_mode": "per_card_loop", "max_parallel_cards": 1});
+    let steps = [("plan", "agt_ok", json!({})), ("build", "agt_ok", one)];
+    let flows = vec![flow("flw_pause", &steps)?];
+    let (d, project) = boot_with(data.path(), ws.path(), flows, Some(cli)).await?;
+    let s = launch(&d, &project, "flw_pause").await?;
+    let uri = format!("/api/sessions/{}", s.id);
+    let card = json!({"code": "C-1", "title": "C-1", "brief": "", "column": "Backlog", "group_name": null, "tags": [], "depends_on_codes": [], "assigned_agent_name": null});
+    let (st, body) = send(&d, Method::POST, &format!("{uri}/cards"), card).await?;
+    assert!(st.is_success(), "{body}");
+    let build = s
+        .turns
+        .get(1)
+        .map(|t| t.id.clone())
+        .ok_or("no build turn")?;
+    let mut working = None;
+    for _ in 0..400 {
+        let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+        let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;
+        let now: Session = serde_json::from_value(body)?;
+        working = (now.cards.into_iter())
+            .find(|c| c.column == BoardColumn::InProgress)
+            .filter(|_| !build_runs(&events, &build).is_empty());
+        if working.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let working = working.ok_or("the card's build never started")?;
+    let card_uri = format!("{uri}/cards/{}", working.id);
+    let ask = json!({"acceptance_criteria": "It works\nIt is fast"});
+    let (st, body) = send(&d, Method::PATCH, &card_uri, ask).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    let (st, body) = send(&d, Method::POST, &format!("{uri}/pause"), json!({})).await?;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let mut paused = false;
+    for _ in 0..400 {
+        let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;
+        let now: Session = serde_json::from_value(body)?;
+        if now.status == SessionStatus::Paused {
+            paused = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(paused, "the session pauses once the run going ends");
+    let (st, body) = send(&d, Method::POST, &format!("{uri}/resume"), json!({})).await?;
+    assert_eq!(st, StatusCode::ACCEPTED, "{body}");
+    let done = wait_turns(&d, &s, &[TurnStatus::Done, TurnStatus::Done]).await?;
+    assert!(done.cards.iter().all(|c| c.column == BoardColumn::Done));
+    let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let starts = (build_runs(&events, &build).iter())
+        .filter(|(start, _)| *start)
+        .count();
+    assert_eq!(starts, 2, "the build ran again after the pause");
+    let again = events.iter().any(
+        |e| matches!(e, SessionEvent::CardRunsAgain { card_id, .. } if card_id == &working.id),
+    );
+    assert!(again, "the edited card runs again");
+    // The plan's agent, the build's, and the build's again: nothing was kept from the run
+    // that read the old criteria.
+    let called = std::fs::read_to_string(&calls)?.lines().count();
+    assert_eq!(called, 3, "the rerun called its agent");
+    let kept = (done.turns.iter().flat_map(|t| &t.activity))
+        .any(|a| a.text.starts_with("Kept the finished work"));
+    assert!(!kept, "nothing of the stale run was kept");
+    d.shutdown().await;
+    Ok(())
+}

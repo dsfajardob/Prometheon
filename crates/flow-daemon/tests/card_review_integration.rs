@@ -466,8 +466,24 @@ async fn criteria_changed_at_review(b: &Bench) -> TestResult {
     );
     let delivered = |e: &SessionEvent| matches!(e, SessionEvent::DeliveryFinished { .. });
     assert!(!log.iter().any(delivered), "nor delivered");
-    let again = |e: &SessionEvent| matches!(e, SessionEvent::CardRunsAgain { card_id, .. } if card_id == &a.id);
-    assert_eq!(log.iter().filter(|e| again(e)).count(), 1);
+    let reasons: Vec<&str> = (log.iter())
+        .filter_map(|e| {
+            if let SessionEvent::CardRunsAgain {
+                card_id, reason, ..
+            } = e
+                && card_id == &a.id
+            {
+                Some(reason.as_str())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(
+        reasons,
+        ["Criteria changed after its work was done — running again to meet them"],
+        "changed at its review, not while it ran"
+    );
     let back = moves(&log, c)
         .into_iter()
         .find(|m| m.2 == Some(CardMoveReason::SentBackToFix));
@@ -478,7 +494,7 @@ async fn criteria_changed_at_review(b: &Bench) -> TestResult {
     let mut told = false;
     for entry in std::fs::read_dir(b.root.join("prompts"))? {
         let text = std::fs::read_to_string(entry?.path())?;
-        told |= text.contains(FAST) && text.contains("changed while you worked");
+        told |= text.contains(FAST) && text.contains("changed after you read them");
     }
     assert!(
         told,
