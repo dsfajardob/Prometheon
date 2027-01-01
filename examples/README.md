@@ -6,7 +6,15 @@ its agents and programs work in it, and the result lands on its branch.
 | Example | What happens | Needs | About |
 |---|---|---|---|
 | [Calculator, test first](calculator-tdd/) | An agent writes failing tests, a program runs them, another agent writes the code until they pass | python3, Claude Code | 3 min |
+| [Release notes from Git](release-notes/) | A program reads the history, an agent writes the notes, a program checks none is missing; nothing lands until you approve | python3, git, Claude Code | 3 min |
 | [Pokémon team](pokemon-team/) | A program fetches one Pokémon a round from a web API until the team is complete | python3, the internet, Claude Code | 2 min |
+| [Two agents talk it through](plain-words/) | Antigravity rewrites a README in plain words; Claude Code edits turn by turn until it agrees; a program counts what is left | python3, Antigravity, Claude Code | 5 min |
+| [A page with generated pictures](picture-page/) | Claude Code asks you which look, Antigravity paints three pictures, Claude Code builds the page until a program finds every picture on it | python3, Antigravity, Claude Code | 7 min |
+| [A small team on the Board](converter-board/) | A PM plans three cards, developers build them at once, and each approved card lands as its own commit after a re-test | python3, Claude Code | 8 min |
+| [A 3D scene, rendered by Blender](blender-scene/) | Claude Code writes the Blender script, Blender renders it with no window, Antigravity judges the picture, up to three rounds | Blender, python3, Claude Code, Antigravity | 6 min |
+
+Every run is bounded: each agent, program and loop has a time limit, and each example's README
+gives its worst case. The agents run on Claude Code and Antigravity only.
 
 ## Try one
 

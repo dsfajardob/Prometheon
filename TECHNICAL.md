@@ -44,8 +44,8 @@ flowchart LR
   variables, never as arguments. What it prints is read as one JSON document, or line by line
   (JSON or Python-style objects, `key: value` for a declared field), checked against the node's
   fields, streamed live and masked; a loop can break on those values (`output.total > 0 and output.failed == 0`).
-  `tpl_pokemon_team` and `tpl_calculator_tdd` (with `examples/calculator-tdd/`) are the shipped
-  examples.
+  The shipped examples in `examples/` (each a project, a manifest and an `Example:` template)
+  show Code nodes as the source of facts, as a check in a loop and as the caller of a real app.
 - **Session:** a flow run on one workspace, turn by turn. The UI shows it in nine views:
   Summary, Turn, Board, Plan, Graph, Usage, Assets, Timeline and Replay.
 - **Workspace:** the user's project folder. Everything a run produces and records lives there.
@@ -134,6 +134,7 @@ flowchart LR
 | Path | Responsibility |
 | --- | --- |
 | [`definitions/`](definitions) | Shipped agents, flows, harness descriptors, session templates, theme contract and secret patterns, as JSON. |
+| [`examples/`](examples) | Example projects for "Try an example": each folder holds `example.json` (its entry, what it needs, its template and brief), `project/` (the starting files) and, for some, `history/` (commits replayed after "Start"). |
 | [`scripts/`](scripts) | `sync-definitions.mjs` (validates `definitions/` and writes the offline bundle), `export-compiled-flows.mjs`, `verify-types.mjs`, `install.sh` / `install.ps1`, `dev/sync-extensions.mjs`, and `orchestration/` (worktrees, the verification gate, isolated UI captures). |
 | [`tests/fixtures/`](tests/fixtures) | Deterministic fake CLIs (tokens, quota signals, questions, streams) and the compiled-flow golden files. |
 

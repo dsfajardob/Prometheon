@@ -98,6 +98,9 @@ You need Git 2.38 or newer and at least one of the CLIs above, installed and sig
 4. **Answer when it needs you.** Questions and reviews wait on Home under *Needs you*.
 5. **Deliver.** When you like the result, deliver it to your branch as one commit, or open a pull request.
 
+New here? **Try an example** (on Home and on the Flows page) makes a small project and starts a
+session on it. The seven examples are in [examples/](examples/README.md).
+
 ## Learn more
 
 <img src="docs/images/icons/book-open.svg" width="18" alt="">

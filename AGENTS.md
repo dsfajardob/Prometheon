@@ -81,6 +81,7 @@ This repo is the core. It sits in a workspace folder beside its sibling repos: `
 ├── components.json           # shadcn/ui (nova + Tailwind v4) workspace configuration
 ├── tsconfig.base.json        # TypeScript 7 (Go native compiler) strict config
 ├── plugins/                  # Optional plugins (prometheon-plugin.json + stdio MCP server each); SDK guide in docs/PLUGINS.md
+├── examples/                 # "Try an example" projects: example.json + project/ (+ history/) each, run by an Example: template
 ├── definitions/              # Versioned external JSON definitions (synced + runtime-loaded)
 │   ├── agents/               # Built-in raw CLI & role agent config JSONs (*.json)
 │   ├── flows/                # Built-in FlowConfigFile template JSONs (*.json)
