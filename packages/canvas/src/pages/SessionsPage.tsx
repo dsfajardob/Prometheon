@@ -310,7 +310,7 @@ function SessionRowView(props: SessionRowProps): ReactElement {
         <SessionDuration session={session} testId={`sessions-duration-${session.id}`} className="relative z-[1] min-w-16 text-right text-xs text-muted-foreground" />
       </button>
       {props.insideSlot ? (
-        <span className="relative z-10 flex w-20 shrink-0 justify-end">
+        <span className="relative z-10 flex min-w-20 shrink-0 justify-end">
           {top ? <SessionsInsideCount inside={inside} open={open} onToggle={(): void => { props.onToggleInside(session.id); }} testId={`sessions-inside-${session.id}`} /> : null}
         </span>
       ) : null}
