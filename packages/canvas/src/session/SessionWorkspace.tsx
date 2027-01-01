@@ -1434,12 +1434,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
       />
 
       {detailCardRecord !== undefined ? (
-        <CardDetailDrawer
-          key={detailCardRecord.id} session={session} card={detailCardRecord} client={effectiveClient}
-          invocations={resolvedInvocations} onInspectInvocation={handleInspectInvocation}
-          onOpenChanges={() => { setDetailCard(null); useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id); }}
-          onClose={() => { setDetailCard(null); }}
-        />
+        <EstimateClientContext value={estimateClient ?? null}>
+          <CardDetailDrawer
+            key={detailCardRecord.id} session={session} card={detailCardRecord} client={effectiveClient}
+            invocations={resolvedInvocations} onInspectInvocation={handleInspectInvocation}
+            onOpenChanges={() => { setDetailCard(null); useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id); }}
+            onClose={() => { setDetailCard(null); }}
+          />
+        </EstimateClientContext>
       ) : null}
 
       {inspectedInvocationId !== null ? (

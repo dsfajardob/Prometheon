@@ -1,10 +1,12 @@
+import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { OpenGate, SessionPlanResponse, SessionViewProps } from '@prometheon/contracts';
+import type { OpenGate, SessionPlanResponse, SessionViewProps, UpdateSessionRequest } from '@prometheon/contracts';
 import { Spec002ApiError, createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { BoardView } from './BoardView';
+import { CardDetailContext, CardDetailDrawer } from './CardDetailDrawer';
 import { PlanView } from './PlanView';
 
 const S = 'ses_plan';
@@ -31,12 +33,22 @@ const client = {
   addCardDependency: vi.fn(async () => { throw new Spec002ApiError(422, CYCLE); }),
   removeCardDependency: vi.fn(async () => ({ ...SESSION, updated_at_utc_ms: SESSION.updated_at_utc_ms + 1 })),
   updateSessionCard: vi.fn(async () => ({ ...SESSION, updated_at_utc_ms: SESSION.updated_at_utc_ms + 2 })),
+  updateSession: vi.fn(async (_id: string, req: UpdateSessionRequest) => ({ ...SESSION, max_parallel_cards: req.max_parallel_cards ?? null, updated_at_utc_ms: SESSION.updated_at_utc_ms + 4 })),
   selectGateCards: vi.fn(async () => {}),
 };
 const props = (): SessionViewProps => ({ session: useSessionStore.getState().sessions[0] ?? SESSION, agents: [], flows: [], selectedTurnId: null, onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['plan', 'board'], onAddTurn: () => {} });
+/** The view under test, with the card panel the session page opens for Board and Plan alike. */
 function Live(p: { readonly board?: boolean }): ReactElement {
   useSessionStore((s) => s.sessions);
-  return p.board === true ? <BoardView {...props()} /> : <PlanView {...props()} />;
+  const [open, setOpen] = useState<string | null>(null);
+  const view = props();
+  const shown = view.session.cards.find((c) => c.id === open);
+  return (
+    <CardDetailContext value={setOpen}>
+      {p.board === true ? <BoardView {...view} /> : <PlanView {...view} />}
+      {shown !== undefined ? <CardDetailDrawer key={shown.id} session={view.session} card={shown} client={null} artifactsClient={null} invocations={[]} onInspectInvocation={() => {}} onClose={() => { setOpen(null); }} /> : null}
+    </CardDetailContext>
+  );
 }
 const cardEl = (code: string): HTMLElement => screen.getByTestId(`plan-card-${code}`);
 const ticked = (...codes: string[]): boolean[] => codes.map((c) => screen.getByTestId<HTMLInputElement>(`plan-card-select-${c}`).checked);
@@ -61,7 +73,7 @@ describe('Plan view', () => {
     const { container } = render(<Live />);
     const wave1 = await screen.findByTestId('plan-lane-wave-1');
     expect(wave1.textContent).toContain('Wave 1');
-    expect(wave1.textContent).toContain('Can run 2 at a time');
+    expect(screen.getByTestId('plan-cards-at-once-value').textContent).toBe('2');
     expect(screen.getByTestId('plan-lane-later').textContent).toContain('Later');
     expect(screen.getByTestId('plan-arrows').querySelectorAll('[data-testid^="plan-arrow-C"]')).toHaveLength(4);
     // Drag C-3 onto C-2: C-2 would wait for C-3; the daemon names the cycle at the card.
@@ -130,9 +142,8 @@ describe('Plan view', () => {
     expect(screen.getByTestId('plan-card-later-C-8').textContent).toContain('because it waits for C-7');
     expect(screen.getByTestId<HTMLInputElement>('plan-card-select-C-8').disabled).toBe(true);
     fireEvent.click(cardEl('C-3'));
-    const drawer = screen.getByTestId('plan-card-drawer');
-    expect(drawer.textContent).toContain('Waits for');
-    expect(drawer.textContent).toContain('C-2');
+    const drawer = screen.getByTestId('card-detail-drawer');
+    expect(within(drawer).getByTestId('card-panel-waits-for').textContent).toContain('C-2');
     fireEvent.click(screen.getByTestId('plan-implement-selected'));
     await waitFor(() => { expect(client.selectGateCards).toHaveBeenCalledTimes(1); });
     expect(client.selectGateCards).toHaveBeenCalledWith(S, 'gt_sel', { expected_version: 3, round: 1, card_ids: ['crd_C-3', 'crd_C-2'] });
@@ -168,8 +179,8 @@ describe('Plan view', () => {
     expect(cardEl('C-9').textContent).toContain('Waits for a card that no longer exists');
     expect(screen.getByTestId<HTMLInputElement>('plan-card-select-C-9').disabled).toBe(true);
     fireEvent.click(cardEl('C-9'));
-    expect(screen.getByTestId('plan-card-drawer-missing').textContent).toContain('GONE');
-    fireEvent.click(screen.getByTestId('plan-card-drawer-remove-GONE'));
+    expect(screen.getByTestId('card-panel-missing').textContent).toContain('GONE');
+    fireEvent.click(screen.getByTestId('card-panel-remove-GONE'));
     await waitFor(() => { expect(client.removeCardDependency).toHaveBeenCalledWith(S, 'crd_C-9', 'GONE'); });
   });
 
@@ -212,12 +223,14 @@ describe('Plan view', () => {
 
   it('putting a ticked card off for later unticks it', async () => {
     useSessionStore.setState({ gates: [GATE] });
+    const putOff = { ...SESSION, cards: SESSION.cards.map((c) => (c.code === 'C-2' ? { ...c, later: true } : c)), updated_at_utc_ms: SESSION.updated_at_utc_ms + 2 };
+    client.updateSessionCard.mockImplementationOnce(async () => putOff);
     render(<Live />);
     await screen.findByTestId('plan-lane-wave-1');
     fireEvent.click(screen.getByTestId('plan-select-wave-1'));
     expect(ticked('C-2')).toEqual([true]);
     fireEvent.click(cardEl('C-2'));
-    fireEvent.click(screen.getByTestId('plan-card-drawer-later-toggle'));
+    fireEvent.click(screen.getByTestId('card-panel-later-toggle'));
     await waitFor(() => { expect(client.updateSessionCard).toHaveBeenCalledWith(S, 'crd_C-2', { later: true }); });
     await waitFor(() => { expect(client.getSessionPlan).toHaveBeenCalledTimes(2); });
     expect(ticked('C-2')).toEqual([false]);
@@ -262,6 +275,25 @@ describe('Plan view', () => {
     first.settle({ ...PLAN, critical_path_codes: ['C-2'] });
     expect(await older).toBeNull();
     expect(useSessionStore.getState().plans[S]?.critical_path_codes).toEqual(['C-3']);
+  });
+
+  it('changes how many cards run at once, one at a time from 1 to 8, with a quota note past 2, and never after the end', async () => {
+    render(<Live />);
+    const more = await screen.findByTestId('plan-cards-at-once-more');
+    expect(screen.queryByTestId('plan-cards-at-once-quota')).toBeNull();
+    fireEvent.click(more);
+    await waitFor(() => { expect(client.updateSession).toHaveBeenCalledWith(S, { max_parallel_cards: 3 }); });
+    await waitFor(() => { expect(screen.getByTestId('plan-cards-at-once-value').textContent).toBe('3'); });
+    expect(screen.getByTestId('plan-cards-at-once-quota').textContent).toContain('quota');
+    act(() => { useSessionStore.setState({ sessions: [{ ...SESSION, max_parallel_cards: 8 }] }); });
+    await waitFor(() => { expect(screen.getByTestId<HTMLButtonElement>('plan-cards-at-once-more').disabled).toBe(true); });
+    fireEvent.click(screen.getByTestId('plan-cards-at-once-fewer'));
+    await waitFor(() => { expect(client.updateSession).toHaveBeenLastCalledWith(S, { max_parallel_cards: 7 }); });
+    cleanup();
+    useSessionStore.setState({ sessions: [{ ...SESSION, status: 'Completed' }] });
+    render(<Live />);
+    expect((await screen.findByTestId<HTMLButtonElement>('plan-cards-at-once-more')).disabled).toBe(true);
+    expect(screen.getByTestId<HTMLButtonElement>('plan-cards-at-once-fewer').disabled).toBe(true);
   });
 
   it('explains chat_draft cards in the Later lane, disables selecting them, and guards empty waitsOn reasons', async () => {

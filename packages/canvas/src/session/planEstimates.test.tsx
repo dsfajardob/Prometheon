@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactElement } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5,6 +6,7 @@ import type { CardActual, CardEstimate, OpenGate, Session, SessionEstimate, Sess
 import { createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
 import type { EstimateApiClient } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
+import { CardDetailContext, CardDetailDrawer } from './CardDetailDrawer';
 import { PlanView } from './PlanView';
 import { SummaryView } from './SummaryView';
 import { CardEstimateLine, EstimateClientContext } from './EstimateRanges';
@@ -47,6 +49,17 @@ const fake = (fails = false, actual: CardActual = ACTUAL) => ({
 }) satisfies EstimateApiClient;
 const props = (session: Session): SessionViewProps => ({ session, agents: [], flows: [], selectedTurnId: null, onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['plan', 'summary'], onAddTurn: () => {} });
 const view = (client: EstimateApiClient, el: ReactElement): ReactElement => <EstimateClientContext value={client}>{el}</EstimateClientContext>;
+/** The Plan with the card panel the session page opens from it. */
+function PlanWithPanel(p: { readonly session: Session }): ReactElement {
+  const [open, setOpen] = useState<string | null>(null);
+  const shown = p.session.cards.find((c) => c.id === open);
+  return (
+    <CardDetailContext value={setOpen}>
+      <PlanView {...props(p.session)} />
+      {shown !== undefined ? <CardDetailDrawer key={shown.id} session={p.session} card={shown} client={null} artifactsClient={null} invocations={[]} onInspectInvocation={() => {}} onClose={() => { setOpen(null); }} /> : null}
+    </CardDetailContext>
+  );
+}
 const text = (id: string): string => screen.getByTestId(id).textContent ?? '';
 const TOOK = 'Took 7 min · at least 42k tokens · No USD: 2 runs reported no usage';
 const SOURCE = 'Rough, from the harness defaults';
@@ -139,9 +152,10 @@ describe('first estimate, forecast and actuals', () => {
 
   it('compares them in the drawer and the Summary, names runs with no usage and says once what is not counted and what tokens count', async () => {
     const client = fake();
-    render(view(client, <PlanView {...props(SESSION)} />));
+    render(view(client, <PlanWithPanel session={SESSION} />));
     await screen.findByTestId('card-actual-C-1');
     fireEvent.click(screen.getByTestId('plan-card-C-1'));
+    await screen.findByTestId('card-estimate-took');
     expect(text('card-estimate-first')).toBe(`First said ${RANGES}`);
     expect(text('card-estimate-took')).toBe(TOOK);
     expect(screen.getByTestId('card-estimate-missing-usage')).toHaveProperty('title', 'run_a, run_b');

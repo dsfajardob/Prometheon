@@ -518,6 +518,11 @@ export interface SessionStoreState extends SessionStoreData {
   readonly bringTargetIn: (sessionId: SessionId, folderId: string, client?: Spec003ApiClient) => Promise<void>;
   /** Switches the session's delivery timing mid-session, then reads the status again. */
   readonly setDeliveryTiming: (sessionId: SessionId, policy: DeliveryPolicy, client?: Spec003ApiClient) => Promise<void>;
+  /**
+   * How many cards the session runs at once from its next card pick (`max_parallel_cards`). Answers
+   * the daemon's refusal in its own words, or null once it is kept; never the session-wide error.
+   */
+  readonly setCardsAtOnce: (sessionId: SessionId, count: number, client?: Spec003ApiClient) => Promise<string | null>;
   readonly setTakeBackClient: (client: TakeBackApiClient | null) => void;
   /** Takes one delivery back, then reads the session and its delivery status again; null when it was taken back. */
   readonly takeBackDelivery: (sessionId: SessionId, deliveryId: DeliveryId) => Promise<RefusalText | null>;
@@ -2554,6 +2559,18 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         if (saved !== undefined) set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
         return null;
       });
+    },
+
+    async setCardsAtOnce(sessionId: SessionId, count: number, client?: Spec003ApiClient): Promise<string | null> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient === undefined) return 'Choosing how many cards run at once needs the Prometheon service.';
+      try {
+        const saved = await activeClient.updateSession(sessionId, { max_parallel_cards: count });
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
+        return null;
+      } catch (err: unknown) {
+        return err instanceof Spec002ApiError ? err.detail : err instanceof Error ? err.message : String(err);
+      }
     },
 
     setTakeBackClient(takeBackClient: TakeBackApiClient | null): void {
