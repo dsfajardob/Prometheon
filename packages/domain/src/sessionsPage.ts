@@ -1,4 +1,4 @@
-import type { Session, SessionStatus } from '@prometheon/contracts';
+import type { RunStatus, Session, SessionStatus } from '@prometheon/contracts';
 
 /** The three groups of the Sessions page, in the order the page shows them. */
 export type SessionsGroupKey = 'running' | 'needs_you' | 'finished';
@@ -37,9 +37,23 @@ export function sessionEndMs(session: Session): number | null {
   return Math.max(session.created_at_utc_ms, end ?? session.finished_by_user_at_utc_ms ?? session.updated_at_utc_ms);
 }
 
-/** A session's duration: from its start to its end, or to `nowMs` while it goes on. Never negative. */
+/**
+ * When a session's clock stopped: its end once it ended, the pause of a `Paused` session (else its
+ * last change), `null` while its clock runs. A session resumed after a pause counts on from its start.
+ */
+export function sessionClockStoppedAtMs(session: Session): number | null {
+  if (session.status === 'Paused') return Math.max(session.created_at_utc_ms, session.paused_at_utc_ms ?? session.updated_at_utc_ms);
+  return sessionEndMs(session);
+}
+
+/** A session's duration: from its start to when its clock stopped, or to `nowMs` while it runs. Never negative. */
 export function sessionDurationMs(session: Session, nowMs: number): number {
-  return Math.max(0, (sessionEndMs(session) ?? nowMs) - session.created_at_utc_ms);
+  return Math.max(0, (sessionClockStoppedAtMs(session) ?? nowMs) - session.created_at_utc_ms);
+}
+
+/** A flow run followed outside a session still goes on: it waits for a place or runs. */
+export function flowRunGoesOn(status: RunStatus | null): boolean {
+  return status === 'Queued' || status === 'Running';
 }
 
 export type SessionsGroups = Readonly<Record<SessionsGroupKey, readonly Session[]>>;

@@ -52,6 +52,7 @@ function useRunningLines(
   props: Pick<RunningNowSectionProps, 'sessions' | 'linesReader' | 'linesStream'>,
   strips: ReturnType<typeof computeRunningNowStrips>,
   agents: readonly AgentProfile[],
+  now: number,
 ): ReadonlyMap<SessionId, RunningLine> {
   const { t } = useI18n();
   const appClient = useSessionStore((state) => state.client);
@@ -78,22 +79,24 @@ function useRunningLines(
       const id = strip.session.id;
       const atWork = sessionAtWork({ bySession, lastSeen, stale }, [id, ...(inside.get(id) ?? [])]);
       const names = strip.workingAgentIds.map((agentId) => agents.find((agent) => agent.id === agentId)?.name ?? agentId);
-      return [id, runningLine(atWork, names, t)];
+      return [id, runningLine(atWork, names, t, now)];
     }));
-  }, [sessions, strips, agents, bySession, lastSeen, stale, t]);
+  }, [sessions, strips, agents, bySession, lastSeen, stale, t, now]);
 }
 
 /** "Running now": one plain row per session whose work goes on, with what its agents do; left out when none does. */
 export function RunningNowSection(props: RunningNowSectionProps): ReactElement | null {
   const { sessions, onOpenSession } = props;
+  // Home's minute moves a quiet agent's line from Starting to Working; each row's duration ticks on
+  // the shared clock by itself, so the strips need no time of their own.
   const now = useMinuteNow();
-  const strips = useMemo(() => computeRunningNowStrips(sessions.filter(isTopSession), now), [sessions, now]);
+  const strips = useMemo(() => computeRunningNowStrips(sessions.filter(isTopSession), 0), [sessions]);
   const projectIds = useMemo(
     () => [...new Set(strips.flatMap((s): ProjectId[] => (s.session.project_id === undefined || s.session.project_id === null ? [] : [s.session.project_id])))],
     [strips],
   );
   const agents = useWithProjectAgents(props.agents, projectIds, props.agentsClient);
-  const lines = useRunningLines(props, strips, agents);
+  const lines = useRunningLines(props, strips, agents, now);
   const { t } = useI18n();
   const homeLayout = useThemeSlot('home.layout');
   const presentation = useThemeSlot('home.sessions');

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Session, WatchActiveInvocation, WatchActiveResponse } from '@prometheon/contracts';
-import { useNavigationStore, useRunTelemetryStore } from '@prometheon/domain';
+import { useNavigationStore, useRunTelemetryStore, useWatchWallStore } from '@prometheon/domain';
 import type { WatchWallStream } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import { FINISHED_SHOWN, SessionsPage } from './SessionsPage';
@@ -83,7 +83,8 @@ describe('SessionsPage (W7-LIVE, 1440x900)', () => {
     expect(screen.getByTestId('sessions-duration-ses_a').textContent).toMatch(/^1:0\d$/);
     expect(screen.getByTestId('sessions-duration-ses_done').textContent).toBe('1:00:00');
     expect(screen.getByTestId('sessions-row-ses_done').textContent).toContain('Site');
-    fireEvent.click(within(screen.getByTestId('sessions-row-ses_ask')).getByRole('button', { name: 'Open Pick a font' }));
+    // The row's button is named by all it says: the status, the name, the project and where the session stands.
+    fireEvent.click(within(screen.getByTestId('sessions-row-ses_ask')).getByRole('button', { name: /^\S.* Pick a font Site · / }));
     expect(useNavigationStore.getState()).toMatchObject({ activePage: 'home', activeSessionId: 'ses_ask' });
     expect(document.body.innerHTML).not.toMatch(FORBIDDEN);
   });
@@ -111,10 +112,11 @@ describe('SessionsPage (W7-LIVE, 1440x900)', () => {
     expect(screen.queryByTestId('sessions-show-more')).toBeNull();
   });
 
-  it('shows the agents at work inside Running: 12 live tiles, the others listed below', async () => {
+  it('shows the agents at work under Running with their own count: 12 live tiles, the others listed below', async () => {
     page({ agents: 14 });
     const grid = await screen.findByTestId('wall-grid');
-    expect(screen.getByTestId('sessions-group-running').contains(grid)).toBe(true);
+    expect(screen.getByTestId('sessions-at-work').contains(grid)).toBe(true);
+    expect(screen.getByTestId('sessions-at-work-count').textContent).toBe('14');
     expect(grid.querySelectorAll('[data-testid^="wall-tile-"]')).toHaveLength(12);
     const rows = screen.getByTestId('wall-overflow').querySelectorAll('[data-testid^="wall-row-"]');
     expect([...rows].map((r) => r.getAttribute('data-testid'))).toEqual(['wall-row-inv_12', 'wall-row-inv_13']);
@@ -170,6 +172,51 @@ describe('SessionsPage (W7-LIVE, 1440x900)', () => {
     expect(screen.getByTestId('wall-state-inv_00').textContent).toBe('Working');
     expect(screen.getByTestId('wall-row-inv_12').textContent).toContain('Working');
     expect(screen.getByTestId('invocation-inspector-drawer').getAttribute('data-live')).toBe('Agent 0 · Working');
+  });
+
+  it('counts the agents at work of a session that waits for the person on their own, and finds nothing when the search finds nothing', async () => {
+    const waiting = [makeSession({ id: 'ses_a', title: 'Login', project_name: 'P', status: 'NeedsYou', created_at_utc_ms: NOW - 65_000 })];
+    page({ sessions: waiting, agents: 2 });
+    expect((await screen.findByTestId('sessions-at-work-count')).textContent).toBe('2');
+    // No "Running 0": the session waits, its agents work.
+    expect(screen.queryByTestId('sessions-group-running')).toBeNull();
+    expect(rowIds('needs_you')).toEqual(['ses_a']);
+    fireEvent.change(screen.getByTestId('sessions-search'), { target: { value: 'nothing like it' } });
+    expect(screen.queryByTestId('sessions-at-work')).toBeNull();
+    expect(screen.queryByTestId('sessions-group-running')).toBeNull();
+    expect(screen.getByTestId('sessions-empty').textContent).toBe('No session matches “nothing like it”.');
+  });
+
+  it('keeps an agent\'s inspector open when its agent ends and no agent works any more', async () => {
+    page({ agents: 1 });
+    fireEvent.click(await screen.findByTestId('wall-tile-inv_00'));
+    expect((await screen.findByTestId('invocation-inspector-drawer')).textContent).toBe('inv_00');
+    act(() => { useWatchWallStore.setState({ agents: [], tiles: [], overflow: [] }); });
+    expect(screen.queryByTestId('sessions-at-work')).toBeNull();
+    expect(screen.getByTestId('invocation-inspector-drawer').textContent).toBe('inv_00');
+  });
+
+  it('shows a top session\'s sessions inside on asking, indented under it', () => {
+    const top = makeSession({ id: 'ses_top', title: 'Game', project_name: 'P', status: 'Running', created_at_utc_ms: NOW - 60_000 });
+    const kid = makeSession({
+      id: 'ses_kid', title: 'Art', project_name: 'P', status: 'Running', created_at_utc_ms: NOW - 30_000,
+      child_of: { parent_session_id: 'ses_top', top_session_id: 'ses_top', parent_node_id: 'art', parent_run_key: 'k', attempt: 1, depth: 1, session_path: ['ses_top'], start_commits: {} },
+    });
+    page({ sessions: [top, kid], reader: undefined, stream: undefined });
+    expect(rowIds('running')).toEqual(['ses_top']);
+    const toggle = screen.getByTestId('sessions-inside-ses_top');
+    expect(toggle.textContent).toBe('1 inside');
+    fireEvent.click(toggle);
+    expect(rowIds('running')).toEqual(['ses_top', 'ses_kid']);
+    expect(screen.getByTestId('sessions-row-ses_kid').className).toContain('pl-10');
+    expect(screen.getByTestId('sessions-duration-ses_kid').textContent).toMatch(/^0:3\d$/);
+  });
+
+  it('leaves out a flow run that ended', () => {
+    useRunTelemetryStore.setState({ activeRunId: 'run_01J_DONE', runStatus: 'Succeeded' });
+    page({ sessions: [], reader: undefined, stream: undefined, onOpenFlows: vi.fn() });
+    expect(screen.queryByTestId('sessions-flow-run')).toBeNull();
+    expect(screen.getByTestId('sessions-empty')).toBeTruthy();
   });
 
   it('lists a followed flow run in Running with the way to its graph, and the one New session action', () => {

@@ -57,6 +57,18 @@ function subscribe(listener: () => void): () => void {
 
 const stayStill = (): (() => void) => (): void => {};
 const readNow = (): number => nowMs;
+/**
+ * The first render of a running time after the clock rested reads the time now, not the last
+ * tick's: with no timer running, a time a second or more old is renewed. Calls within the same
+ * second give the same value, as `useSyncExternalStore` asks.
+ */
+const readLiveNow = (): number => {
+  if (timer === null && !pageHidden()) {
+    const now = Date.now();
+    if (now - nowMs >= LIVE_CLOCK_TICK_MS) nowMs = now;
+  }
+  return nowMs;
+};
 
 /**
  * The clock every live elapsed time reads (through `liveElapsedMs` or `sessionDurationMs`): one
@@ -64,5 +76,5 @@ const readNow = (): number => nowMs;
  * `running`, and while the tab is hidden.
  */
 export function useLiveClock(running: boolean): number {
-  return useSyncExternalStore(running ? subscribe : stayStill, readNow);
+  return useSyncExternalStore(running ? subscribe : stayStill, running ? readLiveNow : readNow);
 }

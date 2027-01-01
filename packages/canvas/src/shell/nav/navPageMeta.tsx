@@ -1,5 +1,8 @@
 import type { ReactElement } from 'react';
-import { selectNavSection, sessionsGroupOf, useNavigationStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
+import {
+  flowRunGoesOn, selectNavSection, sessionsGroupOf, useNavigationStore, useRunTelemetryStore, useRunningLinesStore, useSessionStore,
+  useWatchWallStore,
+} from '@prometheon/domain';
 import type { AppPage } from '@prometheon/domain';
 import { Icon } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -23,13 +26,17 @@ export function useNavSection(): AppPage {
 }
 
 /**
- * Whether work goes on now: a session runs, or a flow run does. Sessions' live dot reads it; each
- * read is a boolean, so a session's update re-renders the dot only when this answer changes.
+ * Whether work goes on now: a session runs, an agent works (in a session waiting for the person
+ * too, as Sessions or Home read them), or a flow run waits or runs. Sessions' live dot reads it;
+ * each read is a boolean, so an update re-renders the dot only when this answer changes.
  */
 export function useWorkGoesOn(): boolean {
-  const runRuns = useRunTelemetryStore((state) => state.runStatus === 'Running');
-  const sessionRuns = useSessionStore((state) => state.sessions.some((session) => session.child_of == null && sessionsGroupOf(session.status) === 'running'));
-  return runRuns || sessionRuns;
+  const runGoesOn = useRunTelemetryStore((state) => flowRunGoesOn(state.runStatus));
+  const sessionRuns = useSessionStore((state) => state.sessions.some((session) =>
+    session.child_of == null && session.deleted_at_utc_ms == null && sessionsGroupOf(session.status) === 'running'));
+  const agentsOnWall = useWatchWallStore((state) => state.agents.length > 0);
+  const agentsOnHome = useRunningLinesStore((state) => Object.values(state.bySession).some((agents) => agents.length > 0));
+  return runGoesOn || sessionRuns || agentsOnWall || agentsOnHome;
 }
 
 /** How a navigation lays out its sections: a column (sidebar, rail) or a bar (top bar, dock). */

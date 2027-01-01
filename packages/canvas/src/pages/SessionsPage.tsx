@@ -1,7 +1,9 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react';
+import { Suspense, lazy, memo, useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { LiveLimitKind, LiveWorkerState, Session, SessionId, SessionViewTab, SubRunLive, WatchActiveInvocation } from '@prometheon/contracts';
-import { groupSessionsForPage, sessionEndMs, subAgentCounts, useAppSettingsStore, useRunTelemetryStore, useWatchWallStore } from '@prometheon/domain';
+import {
+  flowRunGoesOn, groupSessionsForPage, sessionEndMs, subAgentCounts, useAppSettingsStore, useRunTelemetryStore, useWatchWallStore,
+} from '@prometheon/domain';
 import type { SessionsGroupKey, Spec003ApiClient, WatchLive, WatchWallReader, WatchWallState, WatchWallStream } from '@prometheon/domain';
 import type { InvocationInspectorDrawerProps } from '@prometheon/inspectors';
 import { loadInvocationInspectorDrawer } from '@prometheon/inspectors';
@@ -12,10 +14,13 @@ import {
 } from '@prometheon/ui';
 import type { MessageKey, UseI18nResult } from '@prometheon/ui';
 import { SessionDuration } from '../components/SessionDuration';
+import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
+import type { SessionsInsideOf } from '../home/SessionsInside';
 import { agentStateWord } from '../home/runningLine';
-import { formatLastAction, formatLiveElapsed, formatSessionStand, formatSessionStatusDotClass, formatSessionStatusLabel, formatSessionStop } from '../session/sessionFormatters';
+import { formatLastAction, formatLiveElapsed, formatSessionStand, formatSessionStop } from '../session/sessionFormatters';
 import { SubagentBadge } from '../session/subagents/SubagentBadge';
 import { useLiveClock } from '../session/useLiveClock';
+import { SessionStatusDot } from '../shell/nav/OpenSessionHeading';
 
 const LazyInvocationInspectorDrawer = lazy(() => loadInvocationInspectorDrawer());
 
@@ -187,47 +192,22 @@ function agentFound(agent: WatchActiveInvocation, query: string): boolean {
 
 /**
  * The agents at work now, as Watch showed them: a tile each (the first twelve, followed live with
- * their last lines), the others listed below; a tile or a row opens that agent's inspector.
+ * their last lines), the others listed below; a tile or a row opens or closes that agent's inspector.
  */
 function AgentsAtWork(props: {
-  readonly query: string;
-  readonly apiBaseUrl: string;
-  readonly loadInvocationDetail?: Spec003ApiClient['getInvocationDetail'] | undefined;
-  readonly onOpenSession: (sessionId: SessionId, tab?: SessionViewTab) => void;
-}): ReactElement | null {
+  readonly tiles: readonly WatchActiveInvocation[];
+  readonly overflow: readonly WatchActiveInvocation[];
+  readonly now: number;
+  readonly onToggle: (agent: WatchActiveInvocation) => void;
+}): ReactElement {
+  const { tiles, overflow, now, onToggle } = props;
   const { t } = useI18n();
-  const allTiles = useWatchWallStore((s) => s.tiles);
-  const allOverflow = useWatchWallStore((s) => s.overflow);
-  const error = useWatchWallStore((s) => s.error);
-  const q = props.query.trim().toLowerCase();
-  const tiles = useMemo(() => allTiles.filter((a) => agentFound(a, q)), [allTiles, q]);
-  const overflow = useMemo(() => allOverflow.filter((a) => agentFound(a, q)), [allOverflow, q]);
-  const [inspected, setInspected] = useState<string | null>(null);
-  // The session of the agent whose tile or row opened the inspector: its "Open session" goes there.
-  const [inspectedSession, setInspectedSession] = useState<SessionId | null>(null);
-  // The same tile opens and closes the inspector.
-  const toggleInspected = (agent: WatchActiveInvocation): void => {
-    const id = agent.running.invocation_id;
-    setInspectedSession(agent.session_id);
-    setInspected((open) => (open === id ? null : id));
-  };
-  const now = useLiveClock(tiles.length + overflow.length > 0);
-  const inspectedAgent = useWatchWallStore((s) =>
-    inspected === null
-      ? undefined
-      : (s.tiles.find((a) => a.running.invocation_id === inspected) ??
-         s.overflow.find((a) => a.running.invocation_id === inspected)),
-  );
-  const inspectedLive = useWatchWallStore((s) => (inspected === null ? undefined : s.live[inspected]));
-  if (tiles.length === 0 && overflow.length === 0 && error === null && inspected === null) return null;
-
   return (
-    <div data-testid="sessions-agents-at-work" className="space-y-3 pt-2">
-      {error !== null ? <p role="alert" className="text-xs text-status-error">{error}</p> : null}
+    <div className="space-y-3 pt-1">
       {tiles.length > 0 ? (
         <div data-testid="wall-grid" className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(17rem,1fr))]">
           {tiles.map((agent) => (
-            <WallTile key={agent.running.invocation_id} agent={agent} now={now} onOpen={(): void => { toggleInspected(agent); }} />
+            <WallTile key={agent.running.invocation_id} agent={agent} now={now} onOpen={(): void => { onToggle(agent); }} />
           ))}
         </div>
       ) : null}
@@ -239,7 +219,7 @@ function AgentsAtWork(props: {
                 {...part('row')}
                 type="button"
                 data-testid={`wall-row-${agent.running.invocation_id}`}
-                onClick={(): void => { toggleInspected(agent); }}
+                onClick={(): void => { onToggle(agent); }}
                 className="flex w-full items-center gap-3 px-3 py-2 text-left text-xs transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <IdenticonAvatar seed={agent.running.agent_id} name={agent.agent_name} size={16} />
@@ -252,46 +232,23 @@ function AgentsAtWork(props: {
           ))}
         </ul>
       ) : null}
-      {inspected !== null ? (
-        <DrawerLayer testId="watch-inspector-layer">
-          <Suspense fallback={null}>
-            <LazyInvocationInspectorDrawer
-              key={inspected} autoFocus
-              invocationId={inspected}
-              loadInvocationDetail={props.loadInvocationDetail}
-              apiBaseUrl={props.apiBaseUrl}
-              onInspectInvocation={setInspected}
-              // While the agent works its record is not written yet: the inspector shows the
-              // page's live picture of it. Once it ended, it reads the record.
-              live={inspectedAgent === undefined ? undefined : wallLiveView(inspectedAgent, inspectedLive, now, t)}
-              onOpenSession={inspectedSession === null ? undefined : (): void => {
-                setInspected(null);
-                props.onOpenSession(inspectedSession, 'turn');
-              }}
-              onClose={(): void => { setInspected(null); }}
-            />
-          </Suspense>
-        </DrawerLayer>
-      ) : null}
     </div>
   );
 }
 
 /**
- * A flow run started outside a session (a project's flow run) while it is followed: its id, its
- * state and its tokens, with the way to its graph. Nothing without one.
+ * A flow run started outside a session (a project's flow run) while it waits or runs: its id, its
+ * state and its tokens, with the way to its graph.
  */
-function FlowRunRow(props: { readonly onOpenFlows?: (() => void) | undefined }): ReactElement | null {
+function FlowRunRow(props: { readonly runId: string; readonly onOpenFlows?: (() => void) | undefined }): ReactElement {
   const { t } = useI18n();
-  const runId = useRunTelemetryStore((state) => state.activeRunId);
   const status = useRunTelemetryStore((state) => state.runStatus);
   const tokens = useRunTelemetryStore((state) => state.totalTokens);
-  if (runId === null) return null;
   return (
     <li data-testid="sessions-flow-run" className="flex min-w-0 items-center gap-3 rounded-md px-2 py-1.5 text-mid">
       <span aria-hidden="true" className="size-2 shrink-0 animate-pulse rounded-full bg-status-running" />
       <span className="shrink-0 font-medium text-foreground">{t('workspacePages.activeRun')}</span>
-      <span title={runId} className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">{runId}</span>
+      <span title={props.runId} className="min-w-0 flex-1 truncate font-mono text-2xs text-muted-foreground">{props.runId}</span>
       {status !== null ? <RunStatusBadge status={status} /> : null}
       <TokenChip inputTokens={tokens.input_tokens} outputTokens={tokens.output_tokens} compact />
       {props.onOpenFlows !== undefined ? (
@@ -304,50 +261,80 @@ function FlowRunRow(props: { readonly onOpenFlows?: (() => void) | undefined }):
   );
 }
 
-/** One session of a group: its dot, its name, where it stands and its duration; the row opens it. */
-function SessionRow(props: {
+interface SessionRowProps {
   readonly session: Session;
   readonly group: SessionsGroupKey;
-  readonly onOpen: () => void;
-}): ReactElement {
-  const { session, group } = props;
-  const { t, locale } = useI18n();
+  readonly inside: SessionsInsideOf | undefined;
+  readonly open: boolean;
+  readonly onOpenSession: (sessionId: SessionId) => void;
+  readonly onToggleInside: (sessionId: SessionId) => void;
+}
+
+/**
+ * One session of a group: its dot, its name and where it stands (the row's button, named by all
+ * of it), its sessions inside, when it ended and its duration. A session inside shows indented
+ * under its top.
+ */
+function SessionRowView(props: SessionRowProps): ReactElement {
+  const { session, group, inside, open } = props;
+  const { locale } = useI18n();
   const prefs = useAppSettingsStore((s) => s.settings.locale);
   const stand = group === 'finished' ? (formatSessionStop(session) ?? formatSessionStand(session)) : formatSessionStand(session);
   const end = sessionEndMs(session);
+  const top = isTopSession(session);
   return (
-    <li data-testid={`sessions-row-${session.id}`} data-group={group}>
+    <li
+      data-testid={`sessions-row-${session.id}`}
+      data-group={group}
+      className={cn('flex min-w-0 items-center gap-3 rounded-md py-1.5 pr-2 text-mid transition-colors hover:bg-accent/60', top ? 'pl-2' : insideIndent(session))}
+    >
       <button
         {...part('row')}
         type="button"
-        aria-label={t('sessions.open', { title: session.title })}
-        onClick={props.onOpen}
-        className="flex w-full min-w-0 cursor-pointer items-center gap-3 rounded-md px-2 py-1.5 text-left text-mid transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        onClick={(): void => { props.onOpenSession(session.id); }}
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
-        <span
-          aria-hidden="true"
-          title={formatSessionStatusLabel(session.status)}
-          className={cn('size-2 shrink-0 rounded-full', formatSessionStatusDotClass(session.status), session.status === 'Running' && 'animate-pulse')}
-        />
+        <SessionStatusDot session={session} />
         <span title={session.title} className="min-w-0 max-w-2/5 shrink-0 truncate font-medium text-foreground">{session.title}</span>
         <span title={`${session.project_name} · ${stand}`} className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {`${session.project_name} · ${stand}`}
         </span>
-        {end !== null ? (
-          <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground md:inline">{formatDateTime(end, locale, { hourCycle: prefs?.hour_cycle, dateStyle: prefs?.date_style })}</span>
-        ) : null}
-        <SessionDuration session={session} testId={`sessions-duration-${session.id}`} className="min-w-16 text-right text-xs text-muted-foreground" />
       </button>
+      {top ? (
+        <SessionsInsideCount inside={inside} open={open} onToggle={(): void => { props.onToggleInside(session.id); }} testId={`sessions-inside-${session.id}`} />
+      ) : null}
+      {end !== null ? (
+        <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground md:inline">
+          {formatDateTime(end, locale, { hourCycle: prefs?.hour_cycle, dateStyle: prefs?.date_style })}
+        </span>
+      ) : null}
+      <SessionDuration session={session} testId={`sessions-duration-${session.id}`} className="min-w-16 text-right text-xs text-muted-foreground" />
     </li>
   );
 }
+
+/**
+ * The session list is read again after each burst of events: a row renders again only when what
+ * it shows may have changed. Its callbacks read the current state when called, so a new one with
+ * the same meaning does not count.
+ */
+const SessionRow = memo(SessionRowView, (prev, next) => {
+  const a = prev.session, b = next.session;
+  return a === b || (
+    a.id === b.id && a.status === b.status && a.title === b.title && a.project_name === b.project_name
+    && a.updated_at_utc_ms === b.updated_at_utc_ms && a.created_at_utc_ms === b.created_at_utc_ms
+    && a.paused_at_utc_ms === b.paused_at_utc_ms && a.finished_by_user_at_utc_ms === b.finished_by_user_at_utc_ms
+    && a.turns.length === b.turns.length && a.current_round === b.current_round
+  ) && prev.group === next.group && prev.open === next.open
+    && prev.inside?.rows.length === next.inside?.rows.length && prev.inside?.waiting === next.inside?.waiting;
+});
 
 export interface SessionsPageProps {
   /** Every session the app knows, of every project; the page keeps the top ones not archived or deleted. */
   readonly sessions: readonly Session[];
   /** The sessions are still being read: no empty-page line yet. */
   readonly loading?: boolean | undefined;
-  /** Reads the agents at work; without it (no daemon) the Running group lists its sessions only. */
+  /** Reads the agents at work; without it (no daemon) the page lists the sessions only. */
   readonly reader?: WatchWallReader | undefined;
   readonly stream?: WatchWallStream | undefined;
   readonly apiBaseUrl: string;
@@ -360,49 +347,87 @@ export interface SessionsPageProps {
 }
 
 /**
- * Every session across projects, in three groups: Running (with the agents at work in it, as
- * Watch showed them), Needs you, and Finished, newest first, with one search over the names of
- * the sessions and their projects. Each row shows the session's live duration.
+ * Every session across projects: Running, then the agents at work (as Watch showed them, in any
+ * session), Needs you and Finished, newest first, with one search over the names of the sessions,
+ * their projects and the agents. Each row shows the session's live duration.
  */
 export function SessionsPage(props: SessionsPageProps): ReactElement {
   const { sessions, reader, stream, onOpenSession } = props;
   const { t } = useI18n();
   const [query, setQuery] = useState<string>('');
   const [showAllFinished, setShowAllFinished] = useState<boolean>(false);
+  const q = query.trim().toLowerCase();
+  const searching = q.length > 0;
   const groups = useMemo(() => groupSessionsForPage(sessions, query), [sessions, query]);
+  const sessionsInside = useSessionsInside(sessions);
+  const [openTrees, toggleTree] = useOpenTrees();
+  const openSession = useCallback((id: SessionId): void => { onOpenSession(id); }, [onOpenSession]);
+
   useEffect(() => (reader === undefined || stream === undefined ? undefined : useWatchWallStore.getState().start(reader, stream)), [reader, stream]);
-  const tilesCount = useWatchWallStore((s) => s.tiles.length);
+  const wallOn = reader !== undefined && stream !== undefined;
+  const allTiles = useWatchWallStore((s) => s.tiles);
+  const allOverflow = useWatchWallStore((s) => s.overflow);
+  const wallError = useWatchWallStore((s) => s.error);
   const agentsCount = useWatchWallStore((s) => s.agents.length);
   const subAgents = useWatchWallStore(selectActiveSubagentCount);
-  const wallOn = reader !== undefined && stream !== undefined;
-  const flowRunOn = useRunTelemetryStore((state) => state.activeRunId !== null);
-  const total = groups.running.length + groups.needs_you.length + groups.finished.length;
-  const searching = query.trim().length > 0;
+  const tiles = useMemo(() => (wallOn ? allTiles.filter((a) => agentFound(a, q)) : []), [wallOn, allTiles, q]);
+  const overflow = useMemo(() => (wallOn ? allOverflow.filter((a) => agentFound(a, q)) : []), [wallOn, allOverflow, q]);
+  const agentsShown = tiles.length + overflow.length;
+
+  // The agent whose inspector is open, and its session ("Open session" goes there). Held by the
+  // page, so the inspector stays open while the agent ends or the search hides it.
+  const [inspected, setInspected] = useState<string | null>(null);
+  const [inspectedSession, setInspectedSession] = useState<SessionId | null>(null);
+  const toggleInspected = (agent: WatchActiveInvocation): void => {
+    const id = agent.running.invocation_id;
+    setInspectedSession(agent.session_id);
+    setInspected((open) => (open === id ? null : id));
+  };
+  const now = useLiveClock(agentsShown > 0 || inspected !== null);
+  const inspectedAgent = useWatchWallStore((s) =>
+    inspected === null
+      ? undefined
+      : (s.tiles.find((a) => a.running.invocation_id === inspected) ?? s.overflow.find((a) => a.running.invocation_id === inspected)),
+  );
+  const inspectedLive = useWatchWallStore((s) => (inspected === null ? undefined : s.live[inspected]));
+
+  // A flow run followed outside a session, while it waits or runs; a search finds it by its id.
+  const flowRunId = useRunTelemetryStore((state) => (flowRunGoesOn(state.runStatus) ? state.activeRunId : null));
+  const flowRunShown = flowRunId !== null && (!searching || flowRunId.toLowerCase().includes(q));
+
+  const runningCount = groups.running.length + (flowRunShown ? 1 : 0);
+  const total = runningCount + groups.needs_you.length + groups.finished.length + agentsShown;
+
+  const renderRows = (key: SessionsGroupKey, list: readonly Session[]): ReactElement[] =>
+    withRowsInside(list, sessionsInside, openTrees).map((session) => (
+      <SessionRow
+        key={session.id}
+        session={session}
+        group={key}
+        inside={sessionsInside.get(session.id)}
+        open={openTrees.has(session.id)}
+        onOpenSession={openSession}
+        onToggleInside={toggleTree}
+      />
+    ));
 
   const renderGroup = (key: SessionsGroupKey): ReactElement | null => {
     const list = groups[key];
-    const atWork = key === 'running' && ((wallOn && agentsCount > 0) || flowRunOn);
-    if (list.length === 0 && !atWork) return null;
+    const count = key === 'running' ? runningCount : list.length;
+    if (count === 0) return null;
     const shown = key === 'finished' && !showAllFinished ? list.slice(0, FINISHED_SHOWN) : list;
     const hidden = list.length - shown.length;
     return (
       <section key={key} data-testid={`sessions-group-${key}`} aria-label={t(GROUP_WORDS[key])} className="space-y-1">
-        <SectionHeading title={t(GROUP_WORDS[key])} count={list.length} countTestId={`sessions-group-count-${key}`} />
-        {shown.length > 0 || (key === 'running' && flowRunOn) ? (
-          <ul>
-            {key === 'running' ? <FlowRunRow onOpenFlows={props.onOpenFlows} /> : null}
-            {shown.map((session) => (
-              <SessionRow key={session.id} session={session} group={key} onOpen={(): void => { onOpenSession(session.id); }} />
-            ))}
-          </ul>
-        ) : null}
+        <SectionHeading title={t(GROUP_WORDS[key])} count={count} countTestId={`sessions-group-count-${key}`} />
+        <ul>
+          {key === 'running' && flowRunShown ? <FlowRunRow runId={flowRunId} onOpenFlows={props.onOpenFlows} /> : null}
+          {renderRows(key, shown)}
+        </ul>
         {hidden > 0 ? (
           <Button variant="ghost" size="sm" testId="sessions-show-more" onClick={(): void => { setShowAllFinished(true); }}>
             {t('sessions.showMore', { n: hidden })}
           </Button>
-        ) : null}
-        {key === 'running' && wallOn ? (
-          <AgentsAtWork query={query} apiBaseUrl={props.apiBaseUrl} loadInvocationDetail={props.loadInvocationDetail} onOpenSession={onOpenSession} />
         ) : null}
       </section>
     );
@@ -414,7 +439,7 @@ export function SessionsPage(props: SessionsPageProps): ReactElement {
         <PageHeader
           title={t('shell.page.sessions')}
           meta={agentsCount > 0 ? (
-            <span data-testid="wall-at-work" className="text-xs tabular-nums text-muted-foreground">{atWorkLabel(agentsCount, subAgents, tilesCount, t)}</span>
+            <span data-testid="wall-at-work" className="text-xs tabular-nums text-muted-foreground">{atWorkLabel(agentsCount, subAgents, allTiles.length, t)}</span>
           ) : undefined}
           actions={props.onNewSession === undefined ? undefined : (
             <Button variant="primary" testId="sessions-new" onClick={props.onNewSession}>{t('sessions.new')}</Button>
@@ -429,7 +454,8 @@ export function SessionsPage(props: SessionsPageProps): ReactElement {
           onChange={(event): void => { setQuery(event.currentTarget.value); }}
           className="max-w-sm"
         />
-        {total === 0 && !(wallOn && agentsCount > 0) && !flowRunOn ? (
+        {wallOn && wallError !== null ? <p role="alert" className="text-xs text-status-error">{wallError}</p> : null}
+        {total === 0 ? (
           props.loading === true && !searching ? null : (
             <p data-testid="sessions-empty" className="text-mid text-muted-foreground">
               {searching ? t('sessions.noMatch', { query: query.trim() }) : t('sessions.empty')}
@@ -438,11 +464,38 @@ export function SessionsPage(props: SessionsPageProps): ReactElement {
         ) : (
           <div className="space-y-6">
             {renderGroup('running')}
+            {agentsShown > 0 ? (
+              <section data-testid="sessions-at-work" aria-label={t('sessions.atWork')} className="space-y-1">
+                <SectionHeading title={t('sessions.atWork')} count={agentsShown} countTestId="sessions-at-work-count" />
+                <AgentsAtWork tiles={tiles} overflow={overflow} now={now} onToggle={toggleInspected} />
+              </section>
+            ) : null}
             {renderGroup('needs_you')}
             {renderGroup('finished')}
           </div>
         )}
       </PageContainer>
+      {inspected !== null ? (
+        <DrawerLayer testId="watch-inspector-layer">
+          <Suspense fallback={null}>
+            <LazyInvocationInspectorDrawer
+              key={inspected} autoFocus
+              invocationId={inspected}
+              loadInvocationDetail={props.loadInvocationDetail}
+              apiBaseUrl={props.apiBaseUrl}
+              onInspectInvocation={setInspected}
+              // While the agent works its record is not written yet: the inspector shows the
+              // page's live picture of it. Once it ended, it reads the record.
+              live={inspectedAgent === undefined ? undefined : wallLiveView(inspectedAgent, inspectedLive, now, t)}
+              onOpenSession={inspectedSession === null ? undefined : (): void => {
+                setInspected(null);
+                onOpenSession(inspectedSession, 'turn');
+              }}
+              onClose={(): void => { setInspected(null); }}
+            />
+          </Suspense>
+        </DrawerLayer>
+      ) : null}
     </div>
   );
 }
