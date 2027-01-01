@@ -260,8 +260,9 @@ try {
   text = await answer();
 } catch (err) {
   // A crash is the test's to read: it lands in FAKE_REC/errors.log and the run fails.
-  if (rec) fs.appendFileSync(path.join(rec, 'errors.log'), `${node} (${role}): ${err?.stack ?? err}\n`);
-  process.stderr.write(`${err}\n`);
+  const detail = err instanceof Error ? (err.stack ?? err.message) : String(err);
+  if (rec) fs.appendFileSync(path.join(rec, 'errors.log'), `${node} (${String(role)}): ${detail}\n`);
+  process.stderr.write(`${detail}\n`);
   process.exit(1);
 }
 const call = { node, role, cli, cwd: process.cwd(), prompt };

@@ -3,7 +3,7 @@ objects, seconds, file, engine and notes, one JSON value per line.
 
     python3 render.py              # render.png and scene.blend, in this folder
     python3 render.py --check      # builds and renders, writes nothing: prints ok and notes
-    python3 render.py --timeout 30 # Blender's own limit, in seconds (120 by default)
+    python3 render.py --timeout 30 # Blender's own limit, in seconds (60 by default)
 
 It first reads scene.py: a syntax error or an import outside the rules is a result, and Blender
 is not started. That is a seat belt, not a sandbox: scene.py is code, run with your rights."""
@@ -58,7 +58,7 @@ def refused(path):
 
 def main(argv):
     check = "--check" in argv
-    limit = int(argv[argv.index("--timeout") + 1]) if "--timeout" in argv else 120
+    limit = int(argv[argv.index("--timeout") + 1]) if "--timeout" in argv else 60
     blender, _ = find_blender.find()
     if not blender or not find_blender.version(blender):
         print(find_blender.NOT_FOUND)
