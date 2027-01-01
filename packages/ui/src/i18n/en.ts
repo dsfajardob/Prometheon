@@ -7236,6 +7236,8 @@ export const en = {
   'cardEdit.create': 'Create card',
   'cardEdit.createMore': 'Create more',
   'cardEdit.created': '{code} added to the {backlog}',
+  'board.noOwner': 'No owner',
+  'board.display.stages': 'Stages',
   // W8-EXAMPLES: "Try an example" (Home's empty line, the Flows Templates heading)
   'examples.about': 'about {n} min',
   'examples.appMissing': 'Needs {name}, which was not found.',
