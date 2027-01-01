@@ -3,10 +3,17 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useKeepReadingPlace } from './useKeepReadingPlace';
 
+// jsdom lays nothing out: the scroller is said to hold more than it shows.
+const holdsMore = (el: HTMLElement | null): void => {
+  if (el === null) return;
+  Object.defineProperty(el, 'scrollHeight', { configurable: true, value: 2_000 });
+  Object.defineProperty(el, 'clientHeight', { configurable: true, value: 300 });
+};
+
 function Feed(props: { readonly rows: readonly string[] }): ReactElement {
   const listRef = useKeepReadingPlace(`${String(props.rows.length)}|${props.rows[0] ?? ''}`);
   return (
-    <div data-testid="scroller" style={{ overflowY: 'auto', overflowAnchor: 'none', height: 300 }}>
+    <div ref={holdsMore} data-testid="scroller" style={{ overflowY: 'auto', overflowAnchor: 'none', height: 300 }}>
       <ul ref={listRef} data-testid="list">{props.rows.map((row) => <li key={row}>{row}</li>)}</ul>
     </div>
   );
@@ -47,6 +54,14 @@ describe('useKeepReadingPlace (newest on top)', () => {
     const scroller = readTo(120);
     rerender(<Feed rows={['c', 'b', 'a']} />);
     expect(scroller.scrollTop).toBe(80);
+  });
+
+  it('leaves the newest in sight when the list was moved to its top just before a row came (a send)', () => {
+    const { rerender } = render(<Feed rows={['c', 'b', 'a']} />);
+    const scroller = readTo(80);
+    scroller.scrollTop = 0;
+    rerender(<Feed rows={['d', 'c', 'b', 'a']} />);
+    expect(scroller.scrollTop).toBe(0);
   });
 
   it('shows the new rows to a reader at the top', () => {

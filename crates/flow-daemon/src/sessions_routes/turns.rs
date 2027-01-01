@@ -462,11 +462,12 @@ async fn answer_check_with(
         previous: None,
     };
     let next = step_check(&stored.phase(step), event, &ctx).map_err(|_| waits())?;
-    let (decision, pending, text) = match next.effect {
+    let (decision, pending, text, level) = match next.effect {
         CheckEffect::GoOnUnchecked => (
             GateDecision::Approve,
             Vec::new(),
             WENT_ON_UNCHECKED.to_owned(),
+            flow_contracts::ActivityLevel::Warning,
         ),
         CheckEffect::Revise { .. } if retry_check => (
             GateDecision::SendBack {
@@ -474,6 +475,7 @@ async fn answer_check_with(
             },
             Vec::new(),
             RETRY_THE_CHECK.to_owned(),
+            flow_contracts::ActivityLevel::Info,
         ),
         CheckEffect::Revise { comment } => {
             let mut latest: BTreeMap<Option<CardId>, SessionCheckpoint> = BTreeMap::new();
@@ -496,7 +498,13 @@ async fn answer_check_with(
                 })
                 .collect();
             let text = format!("Revise asked for: {comment}");
-            (GateDecision::SendBack { note: comment }, pending, text)
+            let level = flow_contracts::ActivityLevel::Warning;
+            (
+                GateDecision::SendBack { note: comment },
+                pending,
+                text,
+                level,
+            )
         }
         CheckEffect::NoCheck
         | CheckEffect::RunChecker { .. }
@@ -535,11 +543,8 @@ async fn answer_check_with(
                 TurnStatus::Pending
             };
             apply_turn_status_transition(t, to, now);
-            t.activity.push(make_activity_item_at(
-                flow_contracts::ActivityLevel::Info,
-                text.clone(),
-                now,
-            ));
+            t.activity
+                .push(make_activity_item_at(level, text.clone(), now));
         }
         Ok(true)
     });

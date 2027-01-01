@@ -197,6 +197,26 @@ const PRESENTATION: Readonly<Record<TimelineTone, TonePresentation>> = {
   normal: { mark: null, glyph: null, text: null, icon: null, label: null },
 };
 
+/** The share of a lane a bar needs before its tone glyph fits in it. */
+export const GLYPH_MIN_WIDTH_PCT: number = 2.5;
+
+/** How a run's bar on a lane looks: its tone, its fill and the word for how it ended. */
+export interface SpanLook {
+  readonly tone: TimelineTone;
+  /** A run that failed or was stopped is filled in its tone, never the colour of work done. */
+  readonly fill: string;
+  readonly label: MessageKey | null;
+}
+
+export function spanLook(
+  span: { readonly kind: TimelineSpanKind; readonly succeeded?: boolean | null | undefined; readonly error_class?: AdapterErrorClass | null | undefined },
+  barClass: string,
+): SpanLook {
+  const tone = span.succeeded === false ? timelineTone({ kind: 'span', span: span.kind, succeeded: span.succeeded, errorClass: span.error_class }) : 'normal';
+  const look = tonePresentation(tone);
+  return { tone, fill: look.mark === null ? barClass : `${look.mark} hover:opacity-90`, label: look.label };
+}
+
 export function tonePresentation(tone: TimelineTone): TonePresentation {
   return PRESENTATION[tone];
 }

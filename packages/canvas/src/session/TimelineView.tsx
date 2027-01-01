@@ -34,7 +34,7 @@ import {
 } from './sessionFormatters';
 import { OverrideBadges } from './OverrideBadges';
 import { SessionInvocationContext } from './sessionInvocationContext';
-import { newestFirst, timelineTone, tonePresentation } from './timelineTone';
+import { GLYPH_MIN_WIDTH_PCT, newestFirst, spanLook, timelineTone, tonePresentation } from './timelineTone';
 import type { TimelineTone } from './timelineTone';
 import { ToneGlyph } from './ToneGlyph';
 import { limitWords } from './cardTimelineModel';
@@ -158,8 +158,6 @@ const LEGEND_KINDS: readonly TimelineSpanKind[] = [
 const AXIS_MIN_SPAN_MS = 10_000;
 /** The narrowest a bar is drawn, so a run of a few hundred milliseconds stays in sight. */
 const SPAN_MIN_WIDTH_PX = 6;
-/** The share of the lane a bar needs before its tone glyph fits in it. */
-const GLYPH_MIN_WIDTH_PCT = 2.5;
 
 /**
  * The names a turn's agent may have as a lane: the daemon names a lane after its flow node's
@@ -665,11 +663,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                       const isSelected = selectedSpan?.id === span.id;
                       const pres = getSpanPresentation(span.kind);
                       const auto = isAutoApproved(span);
-                      const outcome = span.succeeded === false ? spanToneOf(span) : 'normal';
-                      const outcomeLook = tonePresentation(outcome);
-                      const outcomeLabel = outcomeLook.label;
-                      // A run that failed or was stopped is filled in its tone, never the colour of work done.
-                      const barFill = outcomeLook.mark === null ? pres.barClass : `${outcomeLook.mark} hover:opacity-90`;
+                      const { tone: outcome, fill: barFill, label: outcomeLabel } = spanLook(span, pres.barClass);
+                      const outcomeWord = outcomeLabel === null ? '' : t(outcomeLabel);
                       return (
                         <button
                           key={span.id}
@@ -679,8 +674,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                           data-span-kind={span.kind}
                           data-tone={outcome === 'normal' ? undefined : outcome}
                           data-auto-approved={auto ? 'true' : undefined}
-                          aria-label={`${span.agent_name} · ${pres.label}${outcomeLabel === null ? '' : ` · ${t(outcomeLabel)}`} · ${span.label}${auto ? ` · ${t('board.autoApproved')}` : ''}`}
-                          title={`${span.agent_name}: ${span.label} (${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
+                          aria-label={`${span.agent_name} · ${pres.label}${outcomeWord === '' ? '' : ` · ${outcomeWord}`} · ${span.label}${auto ? ` · ${t('board.autoApproved')}` : ''}`}
+                          title={`${span.agent_name}: ${[outcomeWord, span.label].filter((said) => said !== '').join(' · ')} (${formatDurationCompact(span.end_utc_ms - span.start_utc_ms)})`}
                           onClick={() => {
                             openSpan(span);
                           }}

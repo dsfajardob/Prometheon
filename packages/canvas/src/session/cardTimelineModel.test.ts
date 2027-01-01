@@ -32,6 +32,9 @@ describe('cardCheckpoints', () => {
     expect(marks('Blocked', conflict, 7_000)).toEqual(['Backlog:done:-', 'InProgress:done:1000', 'ToTest:done:2000', 'Blocked:stopped:7000', 'Done:todo:-']);
     // Blocked with no story read yet: it stopped while in progress.
     expect(marks('Blocked', null)).toEqual(['Backlog:done:-', 'InProgress:done:-', 'Blocked:stopped:-', 'ToTest:todo:-', 'Done:todo:-']);
+    // Blocked again, the second block not in the story read yet: the last move, not the first block's.
+    expect(marks('Blocked', story([moved(1, 'InProgress', 1_000), moved(2, 'Blocked', 2_000, 'failed'), moved(3, 'ToTest', 2_500)]), 3_000))
+      .toEqual(['Backlog:done:-', 'InProgress:done:1000', 'ToTest:done:2500', 'Blocked:stopped:3000', 'Done:todo:-']);
     // Blocked just now, its move not in the story read yet: it stands on its last move.
     expect(marks('Blocked', story([moved(1, 'InProgress', 1_000)]), 3_000))
       .toEqual(['Backlog:done:-', 'InProgress:done:1000', 'Blocked:stopped:3000', 'ToTest:todo:-', 'Done:todo:-']);

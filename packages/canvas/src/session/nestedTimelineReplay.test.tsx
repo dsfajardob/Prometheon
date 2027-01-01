@@ -53,7 +53,7 @@ const lane = (name: string, kind: 'Work' | 'GateWait', from: number, to: number)
 const TIMELINES: Readonly<Record<string, SessionTimelineResponse>> = {
   ses_top: { lanes: [], arrows: [], marks: [] },
   ses_c1: { lanes: [lane('Coder', 'Work', 10, 30), lane('You', 'GateWait', 30, 40)], arrows: [], marks: [] },
-  ses_c2: { lanes: [lane('Coder', 'Work', 20, 50)], arrows: [], marks: [] },
+  ses_c2: { lanes: [lane('Coder', 'Work', 20, 50), { name: 'Tester', spans: [{ kind: 'Work', label: 'Check', start_utc_ms: at(20), end_utc_ms: at(50), open: false, succeeded: false }] }], arrows: [], marks: [] },
   ses_g: { lanes: [lane('Checker', 'Work', 50, 60)], arrows: [], marks: [] },
 };
 const CHILD: Session = makeSession({
@@ -97,6 +97,9 @@ describe('Flows inside in Timeline, Replay and Home (1440x900)', () => {
     expect(gate.getAttribute('data-span-kind')).toBe('GateWait');
     expect(gate.className).toContain('repeating-linear-gradient');
     expect(screen.getByTestId('timeline-child-span-ses_c2-Coder-0').getAttribute('aria-label')).toBe('Coder · Work · Coder Work');
+    // A run that failed is filled in its tone and says so, as on the session's own lanes.
+    const failed = screen.getByTestId('timeline-child-span-ses_c2-Tester-0');
+    expect([failed.getAttribute('aria-label'), failed.dataset['tone'], failed.className.includes('bg-status-error')]).toEqual(['Tester · Work · Failed · Check', 'error', true]);
     expect(screen.getByText('Card C-1')).toBeTruthy();
 
     // The running child's own flow step is a lane of its own, folded until asked.

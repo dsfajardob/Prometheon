@@ -536,6 +536,9 @@ pub(super) async fn move_unit_branch(
     let order = RunOrder::of(graph);
     let mut nodes = named;
     nodes.sort_by_key(|n| order.rank(n));
+    // Rewritten commits and a branch moved back are said as warnings; a run that only started
+    // before the latest work is not.
+    let warns = merged && (replayed || unit.fresh);
     let merged = merged.then(|| {
         if replayed {
             format!(
@@ -559,7 +562,7 @@ pub(super) async fn move_unit_branch(
     });
     let mut moved = Moved {
         note: merged.clone(),
-        note_warns: false,
+        note_warns: warns,
         head: (!same).then_some(target),
         nodes,
     };
@@ -587,7 +590,7 @@ pub(super) async fn move_unit_branch(
             wt.display()
         )),
     };
-    moved.note_warns = shown.is_some();
+    moved.note_warns |= shown.is_some();
     moved.note = match (merged, shown) {
         (Some(merged), Some(shown)) => Some(format!("{merged}. {shown}")),
         (merged, shown) => merged.or(shown),

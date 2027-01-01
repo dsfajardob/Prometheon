@@ -2771,7 +2771,7 @@ pub(super) async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult
     }
 }
 
-/// How a branch move's note reads: a warning when the worktree does not show the run's work.
+/// How a branch move's note reads: a warning when it says something went other than planned.
 fn moved_note_level(moved: &Moved) -> flow_contracts::ActivityLevel {
     if moved.note_warns {
         flow_contracts::ActivityLevel::Warning

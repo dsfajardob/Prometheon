@@ -74,7 +74,8 @@ impl Driver {
         let writable = (folders.into_iter())
             .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
         for folder in writable {
-            if self.due(&session, &folder.id, triggers).await? {
+            // Boxed: what is due reads and recovers deliveries, a large future to hold inline.
+            if Box::pin(self.due(&session, &folder.id, triggers)).await? {
                 let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
                 let result = self.deliver_folder(delivery_id, &folder.id).await?;
                 if let (None, DeliveryOutcome::Refused { reason, .. }) =
@@ -988,8 +989,14 @@ impl Driver {
             codes.join(", ")
         );
         let ids = cards.iter().map(|c| c.id.clone()).collect();
-        self.reopen(SessionStatus::Completed, &reopen, reason, Some(ids))
-            .await
+        let level = flow_contracts::ActivityLevel::Info;
+        self.reopen(
+            SessionStatus::Completed,
+            &reopen,
+            (level, reason),
+            Some(ids),
+        )
+        .await
     }
 
     /// Cards on the Backlog that the engine still has in Done (put back after a take-back)
@@ -1132,7 +1139,7 @@ impl Driver {
         match step {
             BringTargetStep::DeliverAgain => {
                 let merged = [DeliveryTrigger::CardMerged { regression: false }];
-                if self.due(&session, &folder.id, &merged).await? {
+                if Box::pin(self.due(&session, &folder.id, &merged)).await? {
                     let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
                     self.deliver_folder(delivery_id, &folder.id).await?;
                 }
@@ -1145,7 +1152,8 @@ impl Driver {
                 let reason = format!(
                     "Round {max_rounds} added to fix the conflict brought in from {target}"
                 );
-                self.reopen(status, &reopen, reason, None).await?;
+                let level = flow_contracts::ActivityLevel::Warning;
+                self.reopen(status, &reopen, (level, reason), None).await?;
             }
             BringTargetStep::FixConflicts { reopen: None, .. }
                 if status == SessionStatus::Completed =>
@@ -1181,14 +1189,14 @@ impl Driver {
     }
 
     /// Reopens a `Completed` session for its fix card, or for the cards put back on the Backlog
-    /// (`requeued_cards`), for `reason`: `SessionReopened` is logged first, then the session
+    /// (`requeued_cards`), for `reason` (said on the turn at its `level`): `SessionReopened` is logged first, then the session
     /// gets its added round (in the stored snapshot too) and goes on; for a fix card the
     /// selection gate opens again in that round.
     pub(super) async fn reopen(
         &mut self,
         status: SessionStatus,
         reopen: &Reopen,
-        reason: String,
+        (level, reason): (flow_contracts::ActivityLevel, String),
         requeued_cards: Option<Vec<CardId>>,
     ) -> Result<(), DaemonError> {
         let now = Lifecycle {
@@ -1220,11 +1228,8 @@ impl Driver {
             let now = now_utc_ms();
             let turn = s.turns.iter_mut().find(|t| t.id == reopen.turn_id);
             if let Some(t) = turn {
-                t.activity.push(make_activity_item_at(
-                    flow_contracts::ActivityLevel::Info,
-                    reason.clone(),
-                    now,
-                ));
+                t.activity
+                    .push(make_activity_item_at(level, reason.clone(), now));
             }
         })
         .await?;

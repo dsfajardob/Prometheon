@@ -60,8 +60,9 @@ export function cardCheckpoints(card: Pick<SessionCard, 'column' | 'column_enter
   let stop: Checkpoint | null = null;
   if (card.column === 'Blocked') {
     // Where it was when it got blocked: the column of the move before the last move to Blocked.
-    // A story read before its move to Blocked was logged places it by its last move.
-    const blockedAt = moves.findLastIndex((m) => m.column === 'Blocked');
+    // A story read before this move to Blocked was logged (the story's last move goes elsewhere,
+    // an earlier block included) places it by its last move, with no reason yet.
+    const blockedAt = moves.at(-1)?.column === 'Blocked' ? moves.length - 1 : -1;
     const before = (blockedAt >= 0 ? moves.slice(0, blockedAt) : moves).findLast((m) => m.column !== 'Blocked');
     place = before === undefined || before.column === 'Blocked' ? (timeline === null ? 'InProgress' : 'Backlog') : before.column;
     const reason = blockedAt >= 0 ? moves[blockedAt]?.reason ?? null : null;
