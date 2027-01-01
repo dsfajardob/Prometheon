@@ -16,6 +16,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  useConnectionStore.setState({ reach: 'connecting' });
   useSessionStore.getState().reset();
   vi.unstubAllGlobals();
 });
@@ -71,26 +72,34 @@ describe('opening an archived session (1440x900)', () => {
     expect(useNavigationStore.getState().activePage).toBe('sessions');
   });
 
-  it('keeps a session the list held while it was open when the daemon answers 404 (its folder may be locked for a moment), and reads it again when the daemon answers', async () => {
+  it('keeps showing the last listed copy while its folder is unavailable (409), reads it again when the daemon answers, and closes on a real 404', async () => {
     const listed = makeSession({ id: 'ses_listed', title: 'Listed', project_id: 'prj_1', project_name: 'calc', status: 'Running' });
     useSessionStore.getState().setSessions([listed]);
+    useConnectionStore.setState({ reach: 'connecting' });
     useNavigationStore.getState().openSession('ses_listed');
-    const gone = vi.fn(() => Promise.reject(new Spec002ApiError(404, 'Workspace unavailable')));
+    let answer: Spec002ApiError = new Spec002ApiError(409, 'Workspace folder is missing', [{ field: 'root_path', code: 'workspace_unavailable', message: 'missing' }]);
+    const read = vi.fn(() => Promise.reject(answer));
     render(
       <WorkspacePages
         activePage="home" activeProject={undefined} savedFlows={[]} spec002Client={createSpec002ApiClient('http://127.0.0.1:1')}
-        spec003Client={{ ...createSpec003ApiClient('http://127.0.0.1:1'), getSession: gone }} registry={createDefaultPluginRegistry()} onOpenFlows={vi.fn()} onOpenSessions={vi.fn()}
+        spec003Client={{ ...createSpec003ApiClient('http://127.0.0.1:1'), getSession: read }} registry={createDefaultPluginRegistry()} onOpenFlows={vi.fn()} onOpenSessions={vi.fn()}
         onSelectFlow={vi.fn()} onSelectWorkspaceProject={vi.fn()} onRunSingleAgentFlow={vi.fn()}
         renderSessionWorkspace={(session) => <p data-testid="session-shown">{session.title}</p>}
       />,
     );
     expect((await screen.findByTestId('session-shown')).textContent).toBe('Listed');
+    // The list leaves the session out (its folder cannot be opened): the page keeps its last copy.
     act(() => { useSessionStore.getState().setSessions([]); });
-    await waitFor(() => { expect(gone).toHaveBeenCalledTimes(1); });
+    await waitFor(() => { expect(read).toHaveBeenCalledTimes(1); });
+    expect([useNavigationStore.getState().activeSessionId, screen.getByTestId('session-shown').textContent]).toEqual(['ses_listed', 'Listed']);
+    // Once the daemon answers (connecting, then online), the session is read again.
+    act(() => { useConnectionStore.setState({ reach: 'online' }); });
+    await waitFor(() => { expect(read).toHaveBeenCalledTimes(2); });
     expect(useNavigationStore.getState().activeSessionId).toBe('ses_listed');
     act(() => { useConnectionStore.setState({ reach: 'offline' }); });
+    answer = new Spec002ApiError(404, 'Session not found');
     act(() => { useConnectionStore.setState({ reach: 'online' }); });
-    await waitFor(() => { expect(gone).toHaveBeenCalledTimes(2); });
-    expect(useNavigationStore.getState().activeSessionId).toBe('ses_listed');
+    await waitFor(() => { expect(useNavigationStore.getState().activeSessionId).toBeNull(); });
+    expect(read).toHaveBeenCalledTimes(3);
   });
 });

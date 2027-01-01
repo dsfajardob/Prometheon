@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { replacingNavigationEntry, startNavigationAddressSync } from './navigationAddressSync';
+import { leaveGoneSession, replacingNavigationEntry, startNavigationAddressSync } from './navigationAddressSync';
 import { useNavigationStore } from './navigationStore';
 
 // The sync writes after the store's changes of one go have landed.
@@ -60,6 +60,35 @@ describe('the address follows the place (R7)', () => {
     nav().setActivePage('flows');
     await settle();
     expect([at(), entries() - before]).toEqual(['#/flows', 3]);
+  });
+
+  it('takes back the entry a click pushed for a gone session, and replaces the one the page started on', async () => {
+    start();
+    const before = entries();
+    nav().setActivePage('sessions');
+    await settle();
+    nav().openSession('ses_gone');
+    await settle();
+    leaveGoneSession('ses_gone');
+    await settle();
+    expect([at(), nav().activePage]).toEqual(['#/sessions', 'sessions']);
+    expect(entries() - before).toBe(2);
+    stop?.();
+    stop = null;
+
+    // A pasted link: the entry the page started on is replaced by where the session was opened from.
+    window.history.replaceState(null, '', '/#/session/ses_pasted/summary');
+    nav().resetNavigation();
+    start();
+    expect(nav().activeSessionId).toBe('ses_pasted');
+    const pasted = entries();
+    leaveGoneSession('ses_pasted');
+    await settle();
+    expect([at(), nav().activeSessionId, entries()]).toEqual(['#/', null, pasted]);
+    // Another session open: nothing happens.
+    nav().openSession('ses_other');
+    leaveGoneSession('ses_gone');
+    expect(nav().activeSessionId).toBe('ses_other');
   });
 
   it('never changes the query or the path', async () => {
