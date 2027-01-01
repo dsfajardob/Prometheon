@@ -12,9 +12,10 @@ import {
 import type { AssetCatalogApiClient, DeliveryToolsClient, MediaReviewApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
 import type { CardDiffViewerProps, DiffSide } from '@prometheon/inspectors';
-import { Badge, Button, DrawerLayer, DrawerShell, FIELD_CLASS, Icon, getLocale, isDialogOpen, isEditableElementFocused, part, translate, useI18n } from '@prometheon/ui';
+import { Badge, Button, FIELD_CLASS, Icon, getLocale, isDialogOpen, isEditableElementFocused, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
+import { REVIEWER_LAYOUT_KEY, ReviewerOverlay } from './ReviewerOverlay';
 import { formatCardKindLabel } from './sessionFormatters';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -23,9 +24,6 @@ const diffNotice = (err: unknown): string => (err instanceof Error ? diffRefusal
 
 const CardDiffViewer = lazy(loadCardDiffViewer);
 
-/** One remembered width for every card's diff drawer, and one Unified/Split choice. */
-export const CARD_DIFF_DRAWER_KEY = 'prometheon.card-diff.drawer-width.v1';
-const CARD_DIFF_LAYOUT_KEY = 'prometheon.card-diff.layout.v1';
 
 export interface CardDiffPageProps {
   readonly session: Session;
@@ -83,6 +81,8 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
   const openCardDiff = useSessionStore((s) => s.openCardDiff);
   const expandCardDiff = useSessionStore((s) => s.expandCardDiff);
   const closeCardDiff = useSessionStore((s) => s.closeCardDiff);
+  // The file asked for when the reviewer opened (a file picked in the card's panel).
+  const initialPath = useSessionStore((s) => (s.cardDiff?.sessionId === session.id && s.cardDiff.cardId === card.id ? s.cardDiff.path : undefined));
   const storeCards = useSessionStore((s) => s.sessions.find((item) => item.id === session.id)?.cards);
   // Per path, the last mark the daemon confirmed (or loaded): a failed change goes back to it.
   const confirmed = useRef(new Map<string, boolean>());
@@ -239,6 +239,17 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     return asked;
   };
 
+  /** A window of the whole file at the diff's base or head, for the reviewer's whole-file view; a refusal reads as its sentence. */
+  const loadFileLines = (shown: CardDiffResponse, path: string, side: DiffSide, start: number, count: number): Promise<DiffLinesResponse> => {
+    const lines = client?.getCardDiffLines;
+    if (lines === undefined) return Promise.reject(new Error(tr('cardDiff.needsDaemon')));
+    const commit = side === 'base' ? shown.base_sha : shown.head_sha;
+    return lines(session.id, card.id, { folder, path, commit }, start, count).catch((err: unknown) => {
+      reloadOnce(err);
+      throw new Error(diffNotice(err));
+    });
+  };
+
   const loadFileDiff = (shown: CardDiffResponse, path: string): Promise<CardDiffFile> => {
     const get = client?.getCardDiffFile;
     if (get === undefined) return Promise.reject(new Error(tr('cardDiff.needsDaemon')));
@@ -357,7 +368,8 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
   const body = (
     <div className="flex h-full min-h-0 flex-1 flex-col gap-2">
       {relatedLine}
-      {topBar ?? null}
+      {/* The card's bar scrolls on its own, so the code keeps most of the height. */}
+      {topBar === undefined ? null : <div className="max-h-[40%] shrink-0 overflow-y-auto">{topBar}</div>}
       {notice !== null ? <p role="alert" data-testid="card-diff-notice" className="text-xs text-status-error">{notice}</p> : null}
       {diff === null ? (notice === null ? <p className={quiet}>{tr('cardDiff.loading')}</p> : null) : (
         <>
@@ -373,7 +385,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
                 sinceLastReview={since}
                 onSinceLastReviewChange={(next) => { switchTo({ since: next }); }}
                 hasEarlierReview={hasEarlierReview}
-                storageKey={CARD_DIFF_LAYOUT_KEY}
+                storageKey={REVIEWER_LAYOUT_KEY}
                 comments={folderComments}
                 onCreateComment={client?.createCardComment === undefined ? undefined : createComment}
                 onUpdateComment={client?.updateCardComment === undefined ? undefined : updateComment}
@@ -381,6 +393,8 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
                 media={mediaSupport}
                 singleKeysEnabled={singleKeyShortcutsEnabled}
                 onOpenFile={toolsClient === null ? undefined : openFile}
+                onLoadFileLines={client?.getCardDiffLines === undefined ? undefined : (path, side, start, count) => loadFileLines(diff, path, side, start, count)}
+                initialPath={initialPath}
               />
             </Suspense>
           </div>
@@ -405,28 +419,24 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
       </section>
     );
   }
+  // Almost a page: the reviewer covers the window but a margin, so the code reads at full width.
   return (
-    <DrawerLayer>
-      <DrawerShell
-        title={card.title}
-        subtitle={card.code}
-        onClose={closeCardDiff}
-        testId="card-diff-drawer"
-        defaultWidth={720}
-        minWidth={480}
-        maxWidth={960}
-        storageKey={CARD_DIFF_DRAWER_KEY}
-        headerActions={(
-          <>
-            {controls}
-            <Button variant="ghost" size="icon-sm" testId="card-diff-expand" ariaLabel={tr('cardDiff.expand')} title={tr('cardDiff.expand')} onClick={() => { expandCardDiff(true); }}>
-              <Icon name="maximize-2" />
-            </Button>
-          </>
-        )}
-      >
-        {body}
-      </DrawerShell>
-    </DrawerLayer>
+    <ReviewerOverlay
+      title={card.title}
+      subtitle={card.code}
+      ariaLabel={tr('cardDiff.changesOf', { code: card.code })}
+      onClose={closeCardDiff}
+      testId="card-diff-drawer"
+      headerActions={(
+        <>
+          {controls}
+          <Button variant="ghost" size="icon-sm" testId="card-diff-expand" ariaLabel={tr('cardDiff.expand')} title={tr('cardDiff.expand')} onClick={() => { expandCardDiff(true); }}>
+            <Icon name="maximize-2" />
+          </Button>
+        </>
+      )}
+    >
+      <div className="flex min-h-0 flex-1 flex-col px-4 pb-3 pt-1">{body}</div>
+    </ReviewerOverlay>
   );
 }

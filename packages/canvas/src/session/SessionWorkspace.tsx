@@ -1437,7 +1437,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         <CardDetailDrawer
           key={detailCardRecord.id} session={session} card={detailCardRecord} client={effectiveClient}
           invocations={resolvedInvocations} onInspectInvocation={handleInspectInvocation}
-          onOpenChanges={() => { setDetailCard(null); useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id); }}
+          onOpenChanges={(path) => { setDetailCard(null); useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id, path); }}
           onClose={() => { setDetailCard(null); }}
         />
       ) : null}
