@@ -16,6 +16,7 @@ import type {
   FlowId,
   FlowNode,
   FlowTemplateListEntry,
+  NewTargetBranch,
   Project,
   ProjectId,
   ProjectSpecSummary,
@@ -78,6 +79,8 @@ import {
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { EnvironmentStartLine, sessionHarnessIds } from '../workspace/ProjectEnvironmentPanel';
 import { branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
+import { branchProblemText, newBranchProblem } from '../workspace/newBranchName';
+import type { NewBranchDraft } from '../workspace/newBranchName';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { extractInputFields, formatLaunchSummary, isRepeatField, launchRepeat } from './launchFormHelpers';
 import { AppetiteChoiceField, PlanPreviewLine, PreRunEstimate, usePreRunEstimate } from './newSession/NewSessionEstimateWidgets';
@@ -241,6 +244,8 @@ function NewSessionModalBody(
   const [userEditedBranchIds, setUserEditedBranchIds] = useState<ReadonlySet<string>>(() => new Set());
   const userEditedBranchIdsRef = useRef<Set<string>>(new Set());
   const [localBranchesByFolderId, setLocalBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
+  // Branches to make when the session starts, by folder id (made by the daemon at the start).
+  const [newBranchByFolderId, setNewBranchByFolderId] = useState<Readonly<Record<string, NewBranchDraft>>>({});
   // "Where the work goes": the launch's own timing (none keeps the project's).
   const [timingOverride, setTimingOverride] = useState<DeliveryPolicy | null>(null);
   // Auto (the team sizes it) is sent as nothing.
@@ -442,6 +447,7 @@ function NewSessionModalBody(
       setCheckedFolderIds(defaultCheckedFolderIds(chosenProject));
       setTargetBranchByFolderId(defaultBranchMap(chosenProject));
       setUserEditedBranchIds(new Set());
+      setNewBranchByFolderId({});
     }
   }, [chosenProject]);
 
@@ -500,6 +506,17 @@ function NewSessionModalBody(
     if (selectedFlowProducesCode && !checked.some(isWritableGitFolder)) return translate(locale, 'newSession.needsWritableGit');
     return null;
   }, [chosenProject, checkedFolderIds, selectedFlowProducesCode, locale]);
+
+  // The folders' branches as the picker lists them, and the new branches this start makes.
+  const branchesOf = (folderId: string): readonly string[] =>
+    [...(localBranchesByFolderId[folderId] ?? []), ...(storeFolderBranches[folderId] ?? [])].filter((b) => isUsableTargetBranch(b));
+  const newBranches = (chosenProject?.linked_folders ?? [])
+    .filter((f) => selectedFlowProducesCode && checkedFolderIds.has(f.id) && folderHasGit(f) && f.access === 'ReadWrite')
+    .flatMap((f) => {
+      const draft = newBranchByFolderId[f.id];
+      return draft !== undefined ? [{ folder: f, draft, problem: newBranchProblem(draft, branchesOf(f.id)) }] : [];
+    });
+  const newBranchBlock = newBranches.find((b) => b.problem !== null);
 
   const selectedTemplateDoc = templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
   const selectedFlow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
@@ -576,6 +593,7 @@ function NewSessionModalBody(
     const folderBindings: SessionFolderBinding[] = project.linked_folders
       .filter((f) => checkedFolderIds.has(f.id))
       .map((f) => {
+        if (newBranches.some((b) => b.folder.id === f.id)) return { folder_id: f.id, target_branch: null, session_branch: null };
         const rawSelected = (targetBranchByFolderId[f.id] ?? '').trim();
         const loadedBranches = localBranchesByFolderId[f.id];
         const branch = !folderHasGit(f)
@@ -594,6 +612,9 @@ function NewSessionModalBody(
         chosenTargets[binding.folder_id] = branch;
       }
     }
+    const madeBranches: Record<string, NewTargetBranch> = Object.fromEntries(
+      newBranches.map((b) => [b.folder.id, { name: b.draft.name.trim(), start_from: b.draft.startFrom }]),
+    );
     const { title: _title, brief: _brief, yolo_enabled: _yolo, turns: _turns, ...launchChoices } = choices;
 
     return {
@@ -610,6 +631,7 @@ function NewSessionModalBody(
       ...(briefSourceMode === 'spec' && selectedSpec !== undefined ? { spec_id: selectedSpec.id, spec_version: selectedSpecVersion ?? selectedSpec.current_version, skip_spec_turn: skipSpecTurn } : {}),
       ...(project.linked_folders.length > 0 || folderBindings.length > 0 ? { folder_bindings: folderBindings } : {}),
       ...(Object.keys(chosenTargets).length > 0 ? { folder_target_branches: chosenTargets } : {}),
+      ...(Object.keys(madeBranches).length > 0 ? { folder_new_branches: madeBranches } : {}),
       ...(resolvedDeliveryPolicy !== null ? { delivery_policy: resolvedDeliveryPolicy } : {}),
       ...(resolvedCommitAuthorMode !== null ? { commit_author_mode: resolvedCommitAuthorMode } : {}),
       ...(sizesTheFlow && appetite !== 'auto' ? { appetite } : {}),
@@ -617,7 +639,7 @@ function NewSessionModalBody(
   };
 
   const launchReq = flowLaunch && chosenProject !== undefined && selectedFlowId !== null ? buildRequest(chosenProject) : null;
-  const preflightKey = launchReq === null ? '' : JSON.stringify({ ...launchReq, title: '', brief: '', named_inputs: null, attachments: null });
+  const preflightKey = launchReq === null ? '' : JSON.stringify({ ...launchReq, title: '', brief: '', named_inputs: null, attachments: null, folder_new_branches: null });
 
   const givenTypedRef = useRef<boolean>(false);
   const launchReqRef = useRef<CreateSessionRequest | null>(null);
@@ -705,7 +727,7 @@ function NewSessionModalBody(
   };
   const repeatRefused = launchReq !== null && !flowSteps.some((s) => s.step_mode === 'per_card_loop') &&
     repeatProblems(launchRepeat(launchReq, selectedFlow?.ui_meta?.repeat ?? null), false).length > 0;
-  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0) || repeatRefused || (launchReq !== null && preflightRefusal !== null);
+  const cannotStart = submitting || needsDisclaimer || !hasChosenProject || folderScopeError !== null || (briefSourceMode === 'spec' && selectedSpec === undefined) || (launchReq !== null && preflight?.report.can_launch === false) || (launchReq !== null && missingIdentity.length > 0) || repeatRefused || (launchReq !== null && preflightRefusal !== null) || newBranchBlock !== undefined;
   // Why Start is off, in the order the checks above run: shown as its title.
   const startOffReason = ((): string | undefined => {
     if (submitting) return undefined;
@@ -719,6 +741,7 @@ function NewSessionModalBody(
     if (launchReq !== null && missingIdentity.length > 0) return tr('newSession.gitIdentity');
     if (repeatRefused) return tr('newSession.moreOptionsNeedChange');
     if (launchReq !== null && preflightRefusal !== null) return preflightRefusal;
+    if (newBranchBlock?.problem != null) return tr('newSession.startOff.newBranch', { folder: newBranchBlock.folder.label, problem: branchProblemText(newBranchBlock.problem) });
     return undefined;
   })();
 
@@ -843,6 +866,7 @@ function NewSessionModalBody(
                           setTargetBranchByFolderId(defaultBranchMap(matched));
                           setUserEditedBranchIds(new Set());
                           setLocalBranchesByFolderId({});
+                          setNewBranchByFolderId({});
                         }
                         if (!userToggledYoloRef.current && matched?.settings?.yolo_defaults !== undefined && matched.settings.yolo_defaults !== null) {
                           setYoloEnabled(matched.settings.yolo_defaults);
@@ -1070,6 +1094,11 @@ function NewSessionModalBody(
               localBranchesByFolderId={localBranchesByFolderId}
               storeFolderBranches={storeFolderBranches}
               branchErrorByFolderId={branchErrorByFolderId}
+              newBranchByFolderId={newBranchByFolderId}
+              newBranchBlocked={newBranchBlock !== undefined && newBranchBlock.draft.name.length > 0}
+              onChangeNewBranch={(folderId, draft): void => {
+                setNewBranchByFolderId(({ [folderId]: _was, ...rest }) => (draft === null ? rest : { ...rest, [folderId]: draft }));
+              }}
               onToggleFolder={(folderId, checked): void => {
                 setCheckedFolderIds((prev) => {
                   const next = new Set(prev);
