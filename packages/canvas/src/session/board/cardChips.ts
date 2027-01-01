@@ -15,7 +15,7 @@ export type CardChipId =
 
 /** How a chip is drawn: a borderless tinted fill, or the Badge primitive where the card used one. */
 export type CardChipLook =
-  | 'warning' | 'secondary' | 'secondary_warning' | 'secondary_success' | 'running' | 'folder' | 'group'
+  | 'warning' | 'secondary' | 'secondary_warning' | 'secondary_success' | 'folder' | 'group'
   | 'badge_danger' | 'badge_warning' | 'badge_neutral' | 'badge_warning_outline';
 
 export interface CardChip {
@@ -106,7 +106,7 @@ export function cardChips(input: CardChipsInput): CardChips {
     all.push(chip('loop', code, `${String(card.iteration)}/${String(card.max_iterations)}`, 'secondary', { icon: 'repeat', title: tr('board.loop', { n: card.iteration, max: card.max_iterations }) }));
   }
   if (props.plan) {
-    if (card.column === 'Backlog' && card.chat_draft !== true) all.push(chip('wave', code, tr('board.wave', { n: input.wave }), 'running'));
+    if (card.column === 'Backlog' && card.chat_draft !== true) all.push(chip('wave', code, tr('board.wave', { n: input.wave }), 'secondary'));
     const kind = formatCardKindLabel(card.kind);
     if (kind !== null) all.push(chip('kind', code, kind, 'badge_neutral'));
     if (card.auto_approved === true) all.push(chip('auto_approved', code, tr('board.autoApproved'), 'badge_warning_outline', { icon: 'zap', title: tr('board.autoApprovedHint') }));

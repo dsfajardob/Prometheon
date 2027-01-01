@@ -82,13 +82,14 @@ export function setBoardCardRenderProbe(probe: ((code: string) => void) | null):
   renderProbe = probe;
 }
 
-const CHIP_BASE = 'inline-flex h-5 shrink-0 items-center gap-1 rounded-sm px-1.5 text-2xs leading-4 tabular-nums';
+// Chips give way when a wide type fills the row: each shrinks to its ellipsis (its words in the
+// title), the "+N" keeps its width.
+const CHIP_BASE = 'inline-flex h-5 min-w-0 items-center gap-1 rounded-sm px-1.5 text-2xs leading-4 tabular-nums';
 const CHIP_LOOK: Readonly<Record<CardChipLook, string>> = {
   warning: 'bg-status-warning/14 font-medium text-status-warning',
   secondary: 'bg-secondary text-secondary-foreground',
   secondary_warning: 'bg-status-warning/14 text-status-warning',
   secondary_success: 'bg-secondary text-status-success',
-  running: 'bg-status-running/14 font-medium text-status-running',
   folder: 'bg-primary/14 font-medium text-foreground',
   group: 'bg-status-accent/14 font-medium text-status-accent',
   badge_danger: '',
@@ -98,25 +99,25 @@ const CHIP_LOOK: Readonly<Record<CardChipLook, string>> = {
 };
 
 function ChipIcon(props: { readonly chip: CardChip }): ReactElement | null {
-  return props.chip.icon === null ? null : <Icon name={props.chip.icon} className="size-3" aria-hidden="true" />;
+  return props.chip.icon === null ? null : <Icon name={props.chip.icon} className="size-3 shrink-0" aria-hidden="true" />;
 }
 
 function InsideChip(props: { readonly chip: CardChip; readonly face: CardFace }): ReactElement {
   const { chip, face } = props;
   const [open, setOpen] = useState(false);
   return (
-    <Popover open={open} onOpenChange={setOpen} className="shrink-0">
+    <Popover open={open} onOpenChange={setOpen} className="flex min-w-0">
       <button
         {...part('chip')}
         type="button"
         data-testid={chip.testId ?? undefined}
         aria-expanded={open}
-        title={chip.title ?? undefined}
+        title={chip.title ?? chip.text}
         onClick={() => { setOpen(!open); }}
         className={cn(CHIP_BASE, CHIP_LOOK[chip.look], 'cursor-pointer transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50')}
       >
         <ChipIcon chip={chip} />
-        {chip.text}
+        <span className="truncate">{chip.text}</span>
       </button>
       <PopoverContent align="start" testId={`board-card-inside-runs-${face.code}`} className="w-72 p-2">
         <CardChildRuns runs={face.insideRuns} />
@@ -125,22 +126,23 @@ function InsideChip(props: { readonly chip: CardChip; readonly face: CardFace })
   );
 }
 
-function Chip(props: { readonly chip: CardChip; readonly face: CardFace; readonly handlers: BoardCardHandlers }): ReactElement {
+function Chip(props: { readonly chip: CardChip; readonly face: CardFace; readonly handlers: BoardCardHandlers; readonly keep?: boolean }): ReactElement {
   const { chip, face, handlers } = props;
-  const title = chip.title ?? undefined;
+  const title = chip.title ?? chip.text;
   const testId = chip.testId ?? undefined;
+  const words = <span className="truncate">{chip.text}</span>;
+  const give = props.keep === true ? 'shrink-0' : 'min-w-0';
   switch (chip.look) {
     case 'badge_danger':
     case 'badge_warning':
     case 'badge_neutral':
-      return <Badge tone={chip.look === 'badge_danger' ? 'danger' : chip.look === 'badge_warning' ? 'warning' : 'neutral'} testId={testId} title={title} className="h-5 shrink-0">{chip.text}</Badge>;
+      return <Badge tone={chip.look === 'badge_danger' ? 'danger' : chip.look === 'badge_warning' ? 'warning' : 'neutral'} testId={testId} title={title} className={cn('h-5', give)}>{words}</Badge>;
     case 'badge_warning_outline':
-      return <Badge tone="warning" variant="outline" testId={testId} title={title} className="h-5 shrink-0 gap-1"><ChipIcon chip={chip} />{chip.text}</Badge>;
+      return <Badge tone="warning" variant="outline" testId={testId} title={title} className={cn('h-5 gap-1', give)}><ChipIcon chip={chip} />{words}</Badge>;
     case 'warning':
     case 'secondary':
     case 'secondary_warning':
     case 'secondary_success':
-    case 'running':
     case 'folder':
     case 'group':
       break;
@@ -159,9 +161,9 @@ function Chip(props: { readonly chip: CardChip; readonly face: CardFace; readonl
       }
     : {};
   return (
-    <span data-testid={testId} title={title} className={cn(CHIP_BASE, CHIP_LOOK[chip.look], chip.id === 'waits_on' && 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50')} {...relations}>
+    <span data-testid={testId} title={title} className={cn(CHIP_BASE, give, CHIP_LOOK[chip.look], chip.id === 'waits_on' && 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50')} {...relations}>
       <ChipIcon chip={chip} />
-      {chip.text}
+      {words}
     </span>
   );
 }
@@ -390,7 +392,7 @@ function BoardCardView(props: BoardCardProps): ReactElement {
       {face.chips.length > 0 || face.more !== null ? (
         <div data-testid={`board-card-chips-${code}`} className="mt-2 flex items-center gap-1 overflow-hidden">
           {face.chips.map((chip) => <Chip key={chip.key} chip={chip} face={face} handlers={handlers} />)}
-          {face.more !== null ? <Chip chip={face.more} face={face} handlers={handlers} /> : null}
+          {face.more !== null ? <Chip chip={face.more} face={face} handlers={handlers} keep /> : null}
         </div>
       ) : null}
     </div>

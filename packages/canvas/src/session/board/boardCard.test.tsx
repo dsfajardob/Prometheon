@@ -115,6 +115,23 @@ describe('a Board card (W8-BOARD §5.4)', () => {
     expect([hover('K-1'), hover('K-2'), hover('K-3')]).toEqual(['related', undefined, undefined]);
   });
 
+  it('lets the chips give way in a narrow row: each truncates with its words in the title, "+N" keeps its width', () => {
+    const tags = ['a-rather-long-tag-name', 'another-long-tag', 'third-tag', 'fourth-tag', 'fifth-tag'];
+    const session = makeSession({ id: S, status: 'Running', cards: [card('K-1', { column: 'InProgress', tags })] });
+    useSessionStore.setState({ sessions: [session] });
+    render(<BoardView {...props(session)} />);
+    const row = screen.getByTestId('board-card-chips-K-1');
+    const chips = [...row.children].filter((el): el is HTMLElement => el instanceof HTMLElement);
+    const more = screen.getByTestId('board-card-more-K-1');
+    expect(chips.at(-1)).toBe(more);
+    expect(more.className).toContain('shrink-0');
+    for (const chip of chips.slice(0, -1)) {
+      expect(chip.className).toContain('min-w-0');
+      expect(chip.querySelector('.truncate')).not.toBeNull();
+      expect(chip.title).toContain(chip.textContent ?? '-');
+    }
+  });
+
   it('draws the lanes as fixed columns that scroll sideways, each column on its own', () => {
     const session = makeSession({ id: S, cards: [card('K-1')] });
     useSessionStore.setState({ sessions: [session] });
