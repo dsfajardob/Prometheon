@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { useNavigationStore } from '@prometheon/domain';
+import { flowRunGoesOn, selectNavSection, sessionHasEnded, sessionsGroupOf, useNavigationStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
 import type { AppPage } from '@prometheon/domain';
 import { Icon } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -15,6 +15,25 @@ export function goToNavPage(page: AppPage, openProject: (projectId: null) => voi
   if (useNavigationStore.getState().activePage !== page) return;
   if (wasOn) useNavigationStore.getState().reselectPage();
   if (page === 'home' || (page === 'projects' && wasOn)) openProject(null);
+}
+
+/** The navigation item of the page shown: a session lights Sessions, wherever it was opened from. */
+export function useNavSection(): AppPage {
+  return useNavigationStore(selectNavSection);
+}
+
+/**
+ * Whether work goes on now, read from the app-wide session list on every page: a session runs, a
+ * step of a session not ended runs (in a session waiting for the person too), or a flow run waits
+ * or runs. Sessions' live dot reads it; each read is a boolean, so an update re-renders the dot
+ * only when this answer changes.
+ */
+export function useWorkGoesOn(): boolean {
+  const runGoesOn = useRunTelemetryStore((state) => flowRunGoesOn(state.runStatus));
+  const sessionWorks = useSessionStore((state) => state.sessions.some((session) =>
+    session.deleted_at_utc_ms == null && !sessionHasEnded(session.status)
+    && ((session.child_of == null && sessionsGroupOf(session.status) === 'running') || session.turns.some((turn) => turn.status === 'Running'))));
+  return runGoesOn || sessionWorks;
 }
 
 /** How a navigation lays out its sections: a column (sidebar, rail) or a bar (top bar, dock). */
@@ -75,11 +94,11 @@ export function getNavPageMeta(page: AppPage): NavPageMeta {
           <Icon name="layout-dashboard" className="h-4 w-4 shrink-0" aria-hidden="true" />
         ),
       };
-    case 'watch':
+    case 'sessions':
       return {
-        label: 'shell.page.watch',
-        testId: 'nav-item-watch',
-        icon: <Icon name="eye" className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        label: 'shell.page.sessions',
+        testId: 'nav-item-sessions',
+        icon: <Icon name="activity" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'agents':
       return {

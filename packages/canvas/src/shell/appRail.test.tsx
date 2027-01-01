@@ -60,7 +60,7 @@ afterEach(() => {
 });
 
 describe('AppRail rendering, testids and nav.side (1440x900)', () => {
-  it('flips APP_RAIL_IMPLEMENTED to true and renders all APP_PAGES, plugin pages, attention badge and watch dot icon-over-label', () => {
+  it('flips APP_RAIL_IMPLEMENTED to true and renders all APP_PAGES, plugin pages, attention badge and sessions dot icon-over-label', () => {
     expect(APP_RAIL_IMPLEMENTED).toBe(true);
     const onSelectProject = vi.fn();
     useAttentionStore.setState({
@@ -93,7 +93,7 @@ describe('AppRail rendering, testids and nav.side (1440x900)', () => {
     expect(homeBtn.getAttribute('data-state')).toContain('current');
     expect(homeBtn.getAttribute('data-state')).toContain('attention');
     expect(screen.getByTestId('nav-home-attention-count').textContent).toBe('1');
-    expect(screen.getByTestId('nav-watch-live-dot')).toBeTruthy();
+    expect(screen.getByTestId('nav-sessions-live-dot')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     expect(useNavigationStore.getState().activePage).toBe('flows');

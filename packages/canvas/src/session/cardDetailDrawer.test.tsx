@@ -107,6 +107,9 @@ describe('Card detail drawer (1440x900)', () => {
 
     fireEvent.click(screen.getByTestId('card-detail-tab-review'));
     await waitFor(() => { expect(screen.getByTestId('card-detail-diff-files').textContent).toContain('src/app.ts'); });
+    // A file opens the reviewer at that file.
+    fireEvent.click(screen.getByRole('button', { name: 'Open src/app.ts in the review' }));
+    expect(useSessionStore.getState().cardDiff).toEqual({ sessionId: SESSION_ID, cardId: 'crd_1', expanded: false, path: 'src/app.ts' });
     fireEvent.click(screen.getByTestId('card-detail-tab-artifacts'));
     await waitFor(() => { expect(screen.getByTestId('artifact-row-art_1')).toBeTruthy(); });
     fireEvent.click(screen.getByTestId('card-detail-tab-conversation'));

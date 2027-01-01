@@ -73,11 +73,11 @@ describe('keyboard shortcuts (ACCESS-02, 1440x900)', () => {
     const screenKey = (e: KeyboardEvent): void => { screenKeys.push(e.key); };
     window.addEventListener('keydown', screenKey);
     render(<Shell calls={calls} />);
-    for (const [first, second] of [['g', 'f'], ['g', 'w'], ['g', 'a'], ['g', 'l'], ['g', 'h']] as const) {
+    for (const [first, second] of [['g', 'f'], ['g', 'e'], ['g', 'a'], ['g', 'l'], ['g', 'h']] as const) {
       fireEvent.keyDown(window, { key: first });
       fireEvent.keyDown(window, { key: second });
     }
-    expect(calls).toEqual(['go:flows', 'go:watch', 'go:agents', 'go:library', 'go:home']);
+    expect(calls).toEqual(['go:flows', 'go:sessions', 'go:agents', 'go:library', 'go:home']);
     // The second key is the shell's: a canvas `f` (fit) never hears it.
     expect(screenKeys).toEqual(['g', 'g', 'g', 'g', 'g']);
     fireEvent.keyDown(window, { key: 'g' });

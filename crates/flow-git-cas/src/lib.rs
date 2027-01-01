@@ -18,8 +18,9 @@ pub use delivery::{
     GitDeliveryDriver, GitOut, commit_on_submit, ensure_card_checkout, git_raw_below,
 };
 pub use diff::{
-    CardDiffFiles, DiffFrom, LARGE_FILE_CHANGED_LINES, LARGE_PATCH_BYTES, MAX_PATCH_BYTES,
-    MAX_RAW_FILE_BYTES, MAX_WINDOW_LINES, card_diff, file_lines, file_raw,
+    CardDiffFiles, DiffFrom, LARGE_FILE_CHANGED_LINES, LARGE_PATCH_BYTES, LINE_CUT_MARK,
+    MAX_PATCH_BYTES, MAX_RAW_FILE_BYTES, MAX_WINDOW_BYTES, MAX_WINDOW_LINES, card_diff, file_lines,
+    file_raw,
 };
 pub use documents::{extract_changed_documents, probe_documents};
 pub use export_bundle::{

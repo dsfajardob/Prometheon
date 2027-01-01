@@ -833,12 +833,13 @@ export function parseCardDiffResponse(value: unknown, field: string = 'CardDiffR
   };
 }
 
-function parseDiffLinesResponse(value: unknown, field: string): DiffLinesResponse {
+export function parseDiffLinesResponse(value: unknown, field: string): DiffLinesResponse {
   const rec = expectRecord(value, field);
   return {
     path: expectString(rec['path'], `${field}.path`),
     start_line: expectNumber(rec['start_line'], `${field}.start_line`),
     lines: parseDiffLines(rec['lines'], `${field}.lines`),
+    ...(rec['ended'] === undefined || rec['ended'] === null ? {} : { ended: expectBoolean(rec['ended'], `${field}.ended`) }),
   };
 }
 

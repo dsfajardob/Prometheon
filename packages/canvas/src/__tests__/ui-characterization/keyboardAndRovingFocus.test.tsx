@@ -317,15 +317,15 @@ describe('isEditableElementFocused and keyboard shortcut guard characterization'
     act(() => {
       vi.advanceTimersByTime(GO_SEQUENCE_TIMEOUT_MS + 10);
     });
-    fireEvent.keyDown(window, { key: 'w' });
+    fireEvent.keyDown(window, { key: 'e' });
     expect(pages).toEqual([]);
 
     fireEvent.keyDown(window, { key: 'g' });
     act(() => {
       vi.advanceTimersByTime(GO_SEQUENCE_TIMEOUT_MS - 10);
     });
-    fireEvent.keyDown(window, { key: 'w' });
-    expect(pages).toEqual(['watch']);
+    fireEvent.keyDown(window, { key: 'e' });
+    expect(pages).toEqual(['sessions']);
   });
 });
 

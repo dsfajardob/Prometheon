@@ -278,7 +278,7 @@ export function PreviewControlsPanel(props: PreviewControlsPanelProps): ReactEle
           {attachments.length > 0 ? (
             <div className="flex flex-wrap gap-1.5">
               {attachments.map((att, idx) => (
-                <span {...part('chip')} key={`${att.hash}-${String(idx)}`} data-testid={`${testIdPrefix}-attachment-chip`} data-asset-url={att.assetUrl} title={att.assetUrl} className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-2xs text-secondary-foreground">
+                <span {...part('chip')} key={`${att.hash}-${String(idx)}`} data-draft-attachment="" data-testid={`${testIdPrefix}-attachment-chip`} data-asset-url={att.assetUrl} title={att.assetUrl} className="inline-flex items-center gap-1.5 rounded-md bg-secondary px-2 py-1 text-2xs text-secondary-foreground">
                   <Icon name="image" className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" /><span className="font-medium text-foreground">{att.name}</span>
                   <span className="tabular-nums text-muted-foreground">{att.sizeBytes < 1024 ? `${String(att.sizeBytes)} B` : `${(att.sizeBytes / 1024).toFixed(1)} KB`}</span>
                   <span className="font-mono text-muted-foreground">{att.assetUrl.slice(0, 24)}</span>
