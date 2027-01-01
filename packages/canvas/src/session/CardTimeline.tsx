@@ -253,11 +253,12 @@ function CardLiveNow(props: LiveNowProps): ReactElement {
 
 // ─── History ────────────────────────────────────────────────────────────────
 
-/** The dot of a line that went as planned, by what happened. */
-function kindDot(kind: CardTimelineEntryKind): string {
+/** The dot of a line that went as planned, by what happened (a re-test: running until it passed). */
+function kindDot(kind: CardTimelineEntryKind, succeeded: boolean | null | undefined): string {
   switch (kind) {
     case 'Moved': case 'Consult': return 'bg-status-accent';
     case 'Invocation': return 'bg-status-running';
+    case 'Retest': return succeeded === true ? 'bg-status-success' : 'bg-status-running';
     case 'OutputCheck': case 'Integration': case 'Merge': return 'bg-status-success';
     case 'HumanAction': return 'bg-status-accent';
     case 'Brief': case 'Artifact': case 'Limit': case 'Error': return 'bg-status-idle';
@@ -299,7 +300,7 @@ export function cardEntryTitle(entry: CardTimelineEntry): string {
     case 'Brief':
       // A hand-off of data (a workspace, a list) is named, never printed raw.
       return label.length === 0 || label.startsWith('{') || label.startsWith('[') ? tr('cardTimeline.brief') : label;
-    case 'Consult': case 'Artifact': case 'Error':
+    case 'Consult': case 'Artifact': case 'Error': case 'Retest':
       return label;
     default:
       return entry.kind satisfies never;
@@ -320,7 +321,7 @@ function TimelineLine(props: { readonly entry: CardTimelineEntry; readonly onIns
       {look.icon !== null && look.label !== null ? (
         <Icon name={look.icon} aria-label={tr(look.label)} className={cn('mt-0.5 size-3 shrink-0', look.glyph)} />
       ) : (
-        <span aria-hidden="true" className={cn('mx-0.5 mt-1 size-2 shrink-0 rounded-full', kindDot(entry.kind))} />
+        <span aria-hidden="true" className={cn('mx-0.5 mt-1 size-2 shrink-0 rounded-full', kindDot(entry.kind, entry.succeeded))} />
       )}
       <span className="min-w-0 flex-1">
         <span className={cn('block break-words', look.text ?? 'text-foreground', tone === 'normal' ? '' : 'font-medium')}>{cardEntryTitle(entry)}</span>

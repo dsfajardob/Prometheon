@@ -69,7 +69,7 @@ import { formatBoardColumnLabel, formatCardKindLabel, formatRefusal, formatToken
 import { HOVER_CLASS, cardEdges } from './PlanDependencyOverlay';
 import type { HoverMark } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
-import { cardLanding, useDeliveryFolders } from './cardLanding';
+import { cardLanding, cardRetestLine, useDeliveryFolders } from './cardLanding';
 import { CardDetailContext } from './cardDetailContext';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
@@ -1174,6 +1174,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           {t('session.stand.waitingOn', { name: unmetDeps.join(', ') })}
                         </div>
                       ) : null}
+
+                      {(() => {
+                        const retest = cardRetestLine(card);
+                        if (retest === null) return null;
+                        const tone = retest.state === 'failed' ? 'text-status-warning' : 'text-muted-foreground';
+                        return <p data-testid={`board-card-retest-${card.code}`} data-retest={retest.state} className={`mt-1.5 truncate text-2xs ${tone}`} title={retest.text}>{retest.text}</p>;
+                      })()}
 
                       {(() => {
                         const landing = cardLanding(session, card, deliveryFolders);

@@ -2257,6 +2257,7 @@ mod tests {
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            retest: None,
             asks_read_hash: None,
             asks_changed: None,
         }
@@ -2466,6 +2467,7 @@ mod tests {
             spec_unchecked: None,
             active_nodes: None,
             card_failures: None,
+            check_offers: None,
             archived_at_utc_ms: None,
             deleted_at_utc_ms: None,
         };

@@ -953,6 +953,35 @@ pub struct OutputFinding {
     pub path: Option<String>,
 }
 
+/// How a card's re-test on the combined code ended ([`SessionEvent::CardRetestFinished`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum RetestOutcome {
+    Passed,
+    /// The check command failed on the combined code: what it did, and the card branch's head
+    /// it ran on (the merge of the landed work into the card).
+    Failed {
+        evidence: CheckCommandEvidence,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commit: Option<String>,
+    },
+    /// No re-test ran: the card lands as it is.
+    NotRun {
+        reason: RetestNotRun,
+    },
+}
+
+/// Why a card's re-test did not run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum RetestNotRun {
+    /// The folder has no check command.
+    NoCheckCommand,
+    /// The card's checkout could not take the landed work: it is missing, not the card's own,
+    /// holds changes to tracked files, or has files where the landed work goes.
+    WorktreeInUse,
+}
+
 /// What a folder's check command did. Gathered by the daemon, judged by the pure check.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CheckCommandEvidence {
@@ -1234,6 +1263,25 @@ pub enum SessionEvent {
     CardMerged {
         card_id: CardId,
         outcome: MergeOutcome,
+    },
+    /// Cards landed on the session branch while this card was built: their work was (or is
+    /// being) merged into the card's own branch in `folder_id`, and the folder's check command
+    /// runs on that combined code. `session_head` and `card_head` are the heads before the
+    /// merge; `with_cards` the codes of the cards that landed meanwhile (empty: other changes).
+    CardRetestStarted {
+        card_id: CardId,
+        folder_id: String,
+        with_cards: Vec<String>,
+        session_head: String,
+        card_head: String,
+    },
+    /// How the re-test of a card on the combined code of `folder_id` ended: passed, failed
+    /// (the card goes back to its builder), or not run (it lands as it is, said so).
+    CardRetestFinished {
+        card_id: CardId,
+        folder_id: String,
+        with_cards: Vec<String>,
+        outcome: RetestOutcome,
     },
     /// A question was recorded (`question.asked` in the product's words). For an agent's
     /// question to the person (FTR-QUESTIONS) one event per question of the asking, committed

@@ -342,6 +342,7 @@ fn blank_card(
         chosen_for_round: None,
         chat_draft: None,
         pending_chat_return: None,
+        retest: None,
         asks_read_hash: None,
         asks_changed: None,
     }
@@ -391,6 +392,7 @@ pub fn regression_of(card: &SessionCard, finding: Option<&str>) -> SessionCard {
         column: BoardColumn::Backlog,
         brief: append_brief(&card.brief, &note),
         pending_chat_return: None,
+        retest: None,
         // A card of its own: no run has read what it asks yet.
         asks_read_hash: None,
         ..card.clone()

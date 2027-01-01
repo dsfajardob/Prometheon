@@ -31,8 +31,8 @@ use axum::{
 use flow_contracts::{
     BoardColumn, CardMoveReason, CardReviewEntry, CliProviderDetector, DeliveryOutcome,
     EventFilter, EventPayload, EventStore, FlowConfigFile, FlowEngineBackend as _, GateDecision,
-    GateKind, HarnessDetection, HarnessId, LoginState, MergeOutcome, Session, SessionCard,
-    SessionEvent, SessionStatus, TurnStatus, card_branch_name, session_branch_name,
+    GateKind, HarnessDetection, HarnessId, LoginState, MergeOutcome, RetestOutcome, Session,
+    SessionCard, SessionEvent, SessionStatus, TurnStatus, card_branch_name, session_branch_name,
     session_runtime::OpenGate,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup};
@@ -134,6 +134,16 @@ async fn bench_with(
     session_opts: impl FnOnce(&mut Value),
     cards: &[(&str, &str)],
 ) -> TestResult<Bench> {
+    bench_checked(change, session_opts, None, cards).await
+}
+
+/// [`bench_with`], the workspace folder running `check` as its check command.
+async fn bench_checked(
+    change: impl FnOnce(&mut Value),
+    session_opts: impl FnOnce(&mut Value),
+    check: Option<&str>,
+    cards: &[(&str, &str)],
+) -> TestResult<Bench> {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let (bin, ws, prompts) = (root.join("bin"), root.join("ws"), root.join("prompts"));
@@ -176,6 +186,17 @@ async fn bench_with(
     send(&d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await?;
     let req = json!({"name": "Notes", "description": "", "root_path": ws});
     let project = send(&d, Method::POST, "/api/projects", req).await?;
+    if let Some(check) = check {
+        let folder = &project["linked_folders"][0];
+        let body = json!({"id": folder["id"], "path": folder["path"], "label": folder["label"],
+            "is_primary_output": true, "access": "ReadWrite", "description": "", "check_command": check});
+        let uri = format!(
+            "/api/projects/{}/folders/{}",
+            project["id"].as_str().ok_or("no id")?,
+            folder["id"].as_str().ok_or("no folder id")?
+        );
+        send(&d, Method::PUT, &uri, body).await?;
+    }
     let mut req = json!({"project_id": project["id"], "flow_id": "flw_team_copy", "title": "Notes",
         "brief": "A notes app.", "yolo_enabled": false, "turns": [], "cards_by": "user",
         "delivery_policy": "AfterEachCard"});
@@ -747,6 +768,480 @@ async fn a_conflict_at_approval_retries_once_and_merges_on_second_approval() -> 
             .ok_or("no CardMerged of B")?;
         git(&b.ws, &["merge-base", "--is-ancestor", &commit, &branch])?;
         assert_eq!(card(&s, "B")?.column, BoardColumn::Done);
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// W7-RETEST, right before a reviewed card lands: A and B are built at once and both wait for
+/// review; A is approved and lands. B passed its own check, but the folder's check fails once
+/// A's work is there too: approving B re-tests it on the combined code, which fails, so B goes
+/// back to its builder, told that A landed and that its branch now holds A's work. Its fix
+/// passes, B waits for review again, and a second approval lands it, not re-tested again.
+#[tokio::test]
+async fn an_approved_card_is_retested_with_what_landed_and_a_failure_goes_back_to_its_builder()
+-> TestResult {
+    let check = "test \"$(ls work | wc -l)\" -lt 2 -o -f ok.txt";
+    let cards = [("A", "Any."), ("B", "Any.")];
+    let b = bench_checked(no_review, |_| {}, Some(check), &cards).await?;
+    let outcome = async {
+        let both = |s: &Session, g: &[OpenGate]| s.cards.iter().all(|c| gate_of(g, c).is_some());
+        let (s, gates) = b.wait(false, both).await?;
+        let (a, bc) = (card(&s, "A")?.clone(), card(&s, "B")?.clone());
+        b.decide(gate_of(&gates, &a).ok_or("no gate A")?, GateDecision::Approve)
+            .await?;
+        let a_done =
+            |s: &Session, _: &[OpenGate]| card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done);
+        let (_, gates) = b.wait(false, a_done).await?;
+        let g1 = gate_of(&gates, &bc).ok_or("no gate B")?.clone();
+        b.decide(&g1, GateDecision::Approve).await?;
+        let again = |s: &Session, g: &[OpenGate]| {
+            card(s, "B").is_ok_and(|c| gate_of(g, c).is_some_and(|g| g.gate_id != g1.gate_id))
+        };
+        let (_, gates) = b.wait(false, again).await?;
+        let log = b.events().await?;
+        let failed: Vec<&flow_contracts::CheckCommandEvidence> = (log.iter())
+            .filter_map(|e| {
+                let SessionEvent::CardRetestFinished {
+                    card_id,
+                    with_cards,
+                    outcome: RetestOutcome::Failed { evidence, .. },
+                    ..
+                } = e
+                else {
+                    return None;
+                };
+                (card_id == &bc.id && with_cards == &["A".to_owned()]).then_some(evidence)
+            })
+            .collect();
+        assert_eq!(failed.len(), 1, "{log:?}");
+        assert_eq!(failed.first().map(|e| e.exit_code), Some(Some(1)));
+        let retested = |e: &SessionEvent| {
+            matches!(e, SessionEvent::CardRetestStarted { card_id, .. } if card_id == &a.id)
+        };
+        assert!(!log.iter().any(retested), "A is never re-tested");
+        let briefed = std::fs::read_dir(b.root.join("prompts"))?.any(|entry| {
+            entry.is_ok_and(|e| {
+                std::fs::read_to_string(e.path()).is_ok_and(|t| {
+                    t.contains("B passed its own checks, but not together with the work that \
+                                landed while it was built: A \"Card A\"")
+                        && t.contains("Do not undo the merge")
+                })
+            })
+        });
+        assert!(briefed, "B's builder was never told A landed");
+        // The re-test is B's next served check run, after its own: it failed, with the
+        // command's exit code; the fix's own check passed after it.
+        let uri = format!("/api/sessions/{}/cards/{}/test-results", b.sid, bc.id);
+        let served: flow_contracts::TestResultsResponse =
+            serde_json::from_value(send(&b.d, Method::GET, &uri, Value::Null).await?)?;
+        let mut runs: Vec<(u32, bool, Option<i32>)> = (served.runs.iter())
+            .map(|r| (r.iteration, r.passed, r.exit_code))
+            .collect();
+        runs.sort_unstable();
+        assert_eq!(
+            runs,
+            [(1, true, Some(0)), (2, false, Some(1)), (3, true, Some(0))],
+            "{:?}",
+            served.runs
+        );
+        let g2 = gate_of(&gates, &bc).ok_or("no second gate B")?.clone();
+        b.decide(&g2, GateDecision::Approve).await?;
+        let b_done =
+            |s: &Session, _: &[OpenGate]| card(s, "B").is_ok_and(|c| c.column == BoardColumn::Done);
+        let (s, _) = b.wait(false, b_done).await?;
+        let log = b.events().await?;
+        let runs = (log.iter())
+            .filter(|e| matches!(e, SessionEvent::CardRetestStarted { card_id, .. } if card_id == &bc.id))
+            .count();
+        assert_eq!(runs, 1, "its fix was tested by its own check");
+        let branch = session_branch_name(&s.id);
+        assert_eq!(git(&b.ws, &["show", &format!("{branch}:ok.txt")])?, "ok");
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// Card `code` is Done.
+fn done(code: &str) -> impl FnMut(&Session, &[OpenGate]) -> bool + '_ {
+    move |s, _| card(s, code).is_ok_and(|c| c.column == BoardColumn::Done)
+}
+
+/// How card `c`'s finished re-tests ended, in order: the cards each ran with, and whether it
+/// passed.
+fn retests_of<'a>(log: &'a [SessionEvent], c: &SessionCard) -> Vec<(&'a [String], bool)> {
+    (log.iter())
+        .filter_map(|e| {
+            let SessionEvent::CardRetestFinished {
+                card_id,
+                with_cards,
+                outcome,
+                ..
+            } = e
+            else {
+                return None;
+            };
+            let passed = matches!(outcome, RetestOutcome::Passed);
+            (card_id == &c.id).then_some((with_cards.as_slice(), passed))
+        })
+        .collect()
+}
+
+/// How many re-tests of card `c` started.
+fn retests_started(log: &[SessionEvent], c: &SessionCard) -> usize {
+    (log.iter())
+        .filter(
+            |e| matches!(e, SessionEvent::CardRetestStarted { card_id, .. } if card_id == &c.id),
+        )
+        .count()
+}
+
+/// The checkout of `branch` among `repo`'s worktrees.
+fn worktree_of(repo: &Path, branch: &str) -> TestResult<PathBuf> {
+    let listed = git(repo, &["worktree", "list", "--porcelain"])?;
+    let wanted = format!("branch refs/heads/{branch}");
+    let found = (listed.split("\n\n"))
+        .find(|block| block.lines().any(|l| l == wanted))
+        .and_then(|block| block.lines().next())
+        .and_then(|l| l.strip_prefix("worktree "));
+    Ok(PathBuf::from(
+        found.ok_or(format!("no worktree of {branch}"))?,
+    ))
+}
+
+/// W7-RETEST at a reviewer's verdict, where the gated team's line ends (QA's Verdict holds each
+/// card at its gate; YOLO approves the gates here, so A lands while B is still being built):
+/// QA approves B, whose check then fails with A's work in. B goes back to its builder with the
+/// brief before any gate opens for it, no review counted; its fix passes and B lands, re-tested
+/// once.
+#[tokio::test]
+async fn a_failed_retest_at_the_reviewers_verdict_sends_the_card_back_before_its_gate() -> TestResult
+{
+    retest_at_a_verdict(true).await
+}
+
+/// W7-RETEST where an ungated line ends at QA's Verdict: QA approves B in To test, its check
+/// fails with A's work in, and B moves from To test back to its builder with the brief on the
+/// move (kept in the log for a restart), its one retry spent; its fix passes and B lands.
+#[tokio::test]
+async fn a_failed_retest_at_the_end_of_an_ungated_line_sends_the_card_back_from_to_test()
+-> TestResult {
+    retest_at_a_verdict(false).await
+}
+
+async fn retest_at_a_verdict(gated: bool) -> TestResult {
+    let go_dir = tempfile::TempDir::new()?;
+    let go = std::fs::canonicalize(go_dir.path())?.join("go");
+    let wait_for_go = format!("Build once {} exists.", go.display());
+    let check = "test \"$(ls work | wc -l)\" -lt 2 -o -f ok.txt";
+    let cards = [("A", "Any."), ("B", wait_for_go.as_str())];
+    // Only the review step may hold a card at a gate.
+    let review_gates = |f: &mut Value| {
+        if let Some(build) = f["turns"][2].as_object_mut() {
+            build.remove("gate");
+        }
+        if !gated && let Some(review) = f["turns"][3].as_object_mut() {
+            review.remove("gate");
+        }
+    };
+    let yolo = |req: &mut Value| {
+        if gated {
+            req["yolo_enabled"] = json!(true);
+            req["yolo"] = json!({"auto_resolve_gates": ["approve_card"]});
+        }
+    };
+    let b = bench_checked(review_gates, yolo, Some(check), &cards).await?;
+    let outcome = async {
+        b.wait(false, done("A")).await?;
+        std::fs::write(&go, "")?;
+        let (s, _) = b.wait(false, done("B")).await?;
+        let bc = card(&s, "B")?.clone();
+        let log = b.events().await?;
+        let with_a: &[String] = &["A".to_owned()];
+        assert_eq!(retests_of(&log, &bc), [(with_a, false)], "{log:?}");
+        let sent_back = |e: &SessionEvent| {
+            matches!(e, SessionEvent::CardMoved { card_id, reason: Some(CardMoveReason::SentBackToFix), .. } if card_id == &bc.id)
+        };
+        let gate = |e: &SessionEvent| {
+            matches!(e, SessionEvent::GateOpened { kind: GateKind::ApproveCard, card_id: Some(id), .. } if id == &bc.id)
+        };
+        let back = log.iter().position(sent_back).ok_or("B was never sent back")?;
+        assert!(
+            log.iter().position(gate).is_none_or(|g| g > back),
+            "B's gate opened before its fix: {log:?}"
+        );
+        if !gated {
+            assert!(log.iter().position(gate).is_none(), "no gate: {log:?}");
+        }
+        let back: Vec<Move> = (moves(&log, &bc).into_iter())
+            .filter(|m| m.2 == Some(CardMoveReason::SentBackToFix))
+            .collect();
+        assert_eq!(back.len(), 1, "{:?}", moves(&log, &bc));
+        if !gated {
+            assert_eq!(back.first().map(|m| m.0), Some(BoardColumn::ToTest), "{back:?}");
+        }
+        let brief = back.first().and_then(|m| m.3.clone()).unwrap_or_default();
+        assert!(
+            brief.contains("not together with the work that landed while it was built: A"),
+            "{brief}"
+        );
+        // QA approved it: no review is counted, and its one retry is spent.
+        assert_eq!(bc.sent_back_count, 0);
+        assert_eq!(bc.conflict_retry_used, Some(true));
+        let branch = session_branch_name(&s.id);
+        assert_eq!(git(&b.ws, &["show", &format!("{branch}:ok.txt")])?, "ok");
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// How many runs of an agent started for card `c`.
+fn invocations_of(log: &[SessionEvent], c: &SessionCard) -> usize {
+    (log.iter())
+        .filter(|e| {
+            matches!(e, SessionEvent::InvocationStarted { card_id: Some(id), .. } if id == &c.id)
+        })
+        .count()
+}
+
+/// W7-RETEST across a restart at a card's merge: A lands; B, approved at its gate, is re-tested
+/// with A, and the daemon stops while the check runs on the combined code. Started again, B's
+/// builder does not run again and B is not landed untested: the re-test the log owes runs once
+/// more, named for A, passes, and only then is B merged.
+#[tokio::test]
+async fn a_retest_cut_by_a_restart_at_the_merge_runs_again_before_the_card_lands() -> TestResult {
+    let marks = tempfile::TempDir::new()?;
+    let marks = std::fs::canonicalize(marks.path())?;
+    let (slept, runs) = (marks.join("slept"), marks.join("runs.log"));
+    // On the combined code the check notes each run; the first one hangs past the stop.
+    let check = format!(
+        "if test -f a.txt -a -f b.txt; then echo ran >> '{}'; if test ! -f '{}'; then touch '{}'; sleep 30; fi; fi; true",
+        runs.display(),
+        slept.display(),
+        slept.display()
+    );
+    let cards = [("A", "Also write a.txt."), ("B", "Also write b.txt.")];
+    let b = bench_checked(no_review, |_| {}, Some(&check), &cards).await?;
+    let before = async {
+        let all = |s: &Session, g: &[OpenGate]| s.cards.iter().all(|c| gate_of(g, c).is_some());
+        let (s, gates) = b.wait(false, all).await?;
+        let (a, bc) = (card(&s, "A")?.clone(), card(&s, "B")?.clone());
+        b.decide(
+            gate_of(&gates, &a).ok_or("no gate A")?,
+            GateDecision::Approve,
+        )
+        .await?;
+        let (_, gates) = b.wait(false, done("A")).await?;
+        b.decide(
+            gate_of(&gates, &bc).ok_or("no gate B")?,
+            GateDecision::Approve,
+        )
+        .await?;
+        let start = Instant::now();
+        while !slept.exists() {
+            assert!(
+                start.elapsed() < WAIT,
+                "the check never ran on the combined code"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let log = b.events().await?;
+        assert_eq!(retests_started(&log, &bc), 1, "{log:?}");
+        assert_eq!(retests_of(&log, &bc), [], "cut before it ended: {log:?}");
+        Ok::<_, Box<dyn std::error::Error>>((bc.clone(), invocations_of(&log, &bc)))
+    }
+    .await;
+    let Bench {
+        _tmp,
+        root,
+        ws,
+        d,
+        sid,
+    } = b;
+    d.shutdown().await;
+    let (bc, ran_before) = before?;
+    std::fs::write(
+        root.join("data").join("settings.json"),
+        r#"{"after_restart":"auto_resume"}"#,
+    )?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(FakeTeam(root.join("bin")));
+    let d = flow_daemon::start_daemon_with_detector(support::accepted(config), detector).await?;
+    let b = Bench {
+        _tmp,
+        root,
+        ws,
+        d,
+        sid,
+    };
+    let outcome = async {
+        let start = Instant::now();
+        let s = loop {
+            let (s, _) = b.wait(true, |_, _| true).await?;
+            if card(&s, "B")?.column == BoardColumn::Done {
+                break s;
+            }
+            if start.elapsed() > WAIT {
+                let log = b.events().await?;
+                let status = (s.status, &s.pause_reason);
+                return Err(format!("B never landed: {status:?} {:?} {log:?}", card(&s, "B")?).into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let log = b.events().await?;
+        assert_eq!(retests_started(&log, &bc), 2, "{log:?}");
+        let with_a: &[String] = &["A".to_owned()];
+        assert_eq!(retests_of(&log, &bc), [(with_a, true)], "{log:?}");
+        assert_eq!(invocations_of(&log, &bc), ran_before, "B's builder never ran again");
+        assert_eq!(std::fs::read_to_string(&runs)?.lines().count(), 2);
+        let passed = (log.iter()).position(|e| {
+            matches!(e, SessionEvent::CardRetestFinished { card_id, outcome: RetestOutcome::Passed, .. } if card_id == &bc.id)
+        });
+        let merged: Vec<usize> = (log.iter().enumerate())
+            .filter(|(_, e)| {
+                matches!(e, SessionEvent::CardMerged { card_id, outcome: MergeOutcome::Merged { .. } } if card_id == &bc.id)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let passed = passed.ok_or("no pass")?;
+        assert!(!merged.is_empty() && merged.iter().all(|m| *m > passed), "{log:?}");
+        assert_eq!(card(&s, "B")?.retest, None);
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// W7-RETEST's one retry: A lands; B's re-test with A fails, B goes back to its builder and its
+/// fix passes; C lands meanwhile. B's second approval re-tests it with C, which fails again, so
+/// B waits in Blocked with the failure's sentence. A commit made by hand on B's branch there is
+/// re-tested on the next pass, with no "try again" asked: it passes and B lands.
+#[tokio::test]
+async fn a_second_failed_retest_blocks_the_card_and_a_commit_by_hand_is_retested() -> TestResult {
+    let check = "if test -f a.txt -a -f b.txt -a ! -f ok.txt || test -f b.txt -a -f c.txt -a ! -f hand.txt; then exit 1; fi";
+    let cards = [
+        ("A", "Also write a.txt."),
+        ("B", "Also write b.txt."),
+        ("C", "Also write c.txt."),
+    ];
+    let b = bench_checked(no_review, |_| {}, Some(check), &cards).await?;
+    let outcome = async {
+        let all = |s: &Session, g: &[OpenGate]| s.cards.iter().all(|c| gate_of(g, c).is_some());
+        let (s, gates) = b.wait(false, all).await?;
+        let (a, bc, c) = (
+            card(&s, "A")?.clone(),
+            card(&s, "B")?.clone(),
+            card(&s, "C")?.clone(),
+        );
+        b.decide(
+            gate_of(&gates, &a).ok_or("no gate A")?,
+            GateDecision::Approve,
+        )
+        .await?;
+        let (_, gates) = b.wait(false, done("A")).await?;
+        let g1 = gate_of(&gates, &bc).ok_or("no gate B")?.clone();
+        b.decide(&g1, GateDecision::Approve).await?;
+        let again = |s: &Session, g: &[OpenGate]| {
+            card(s, "B").is_ok_and(|c| gate_of(g, c).is_some_and(|g| g.gate_id != g1.gate_id))
+        };
+        let (_, gates) = b.wait(false, again).await?;
+        let g2 = gate_of(&gates, &bc).ok_or("no second gate B")?.clone();
+        b.decide(
+            gate_of(&gates, &c).ok_or("no gate C")?,
+            GateDecision::Approve,
+        )
+        .await?;
+        b.wait(false, done("C")).await?;
+        b.decide(&g2, GateDecision::Approve).await?;
+        let blocked = |s: &Session, _: &[OpenGate]| {
+            card(s, "B").is_ok_and(|c| c.column == BoardColumn::Blocked)
+        };
+        let (s, _) = b.wait(false, blocked).await?;
+        let log = b.events().await?;
+        let (with_a, with_c): (&[String], &[String]) = (&["A".to_owned()], &["C".to_owned()]);
+        assert_eq!(
+            retests_of(&log, &bc),
+            [(with_a, false), (with_c, false)],
+            "{log:?}"
+        );
+        let last = moves(&log, &bc).pop().ok_or("no CardMoved")?;
+        assert_eq!(last.2, Some(CardMoveReason::MergeBlocked), "{last:?}");
+        let sentence = last.3.unwrap_or_default();
+        assert!(sentence.contains('C'), "{sentence}");
+        let shown = card(&s, "B")?.retest.as_ref().map(|r| r.state);
+        assert_eq!(shown, Some(flow_contracts::CardRetestState::Failed));
+        // A commit made by hand on B's branch, then a pass with nothing asked.
+        let branch = card_branch_name(&s.id, "B").ok_or("no branch")?;
+        let wt = worktree_of(&b.ws, &branch)?;
+        std::fs::write(wt.join("hand.txt"), "hand\n")?;
+        git(&wt, &["add", "-A"])?;
+        git(&wt, &["commit", "-q", "-m", "By hand"])?;
+        let WorkspaceLookup::Open(store) = b.d.state().workspaces.lookup(&b.ws).await? else {
+            return Err("the workspace's store is not open".into());
+        };
+        let runs = Arc::clone(&b.d.state().run_manager);
+        let sid = flow_contracts::SessionId::new(b.sid.as_str());
+        b.d.state().session_drivers.rebuild(store, runs, sid).await;
+        let (s, _) = b.wait(false, done("B")).await?;
+        let log = b.events().await?;
+        assert_eq!(retests_started(&log, &bc), 3, "{log:?}");
+        assert_eq!(retests_of(&log, &bc).last().map(|r| r.1), Some(true));
+        let session = session_branch_name(&s.id);
+        assert_eq!(
+            git(&b.ws, &["show", &format!("{session}:hand.txt")])?,
+            "hand"
+        );
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// W7-RETEST with two cards approved in one batch (one review of the whole step): B is
+/// re-tested with A, which landed just before it in the same merge; A, already in the session
+/// branch when it then goes Done, has nothing left to land and is never re-tested nor brought
+/// anything.
+#[tokio::test]
+async fn two_cards_approved_at_once_retest_only_the_one_that_lands_second() -> TestResult {
+    let whole_review = |f: &mut Value| {
+        if let Some(build) = f["turns"][2].as_object_mut() {
+            build.remove("gate");
+        }
+        if let Some(review) = f["turns"][3].as_object_mut() {
+            review.remove("step_mode");
+            review.remove("gate");
+        }
+    };
+    let cards = [("A", "Any."), ("B", "Any.")];
+    let b = bench_checked(whole_review, |_| {}, Some("true"), &cards).await?;
+    let outcome = async {
+        let both =
+            |s: &Session, _: &[OpenGate]| s.cards.iter().all(|c| c.column == BoardColumn::Done);
+        let (s, _) = b.wait(false, both).await?;
+        let (a, bc) = (card(&s, "A")?.clone(), card(&s, "B")?.clone());
+        let log = b.events().await?;
+        assert_eq!(retests_started(&log, &a), 0, "{log:?}");
+        let with_a: &[String] = &["A".to_owned()];
+        assert_eq!(retests_of(&log, &bc), [(with_a, true)], "{log:?}");
+        let a_branch = card_branch_name(&s.id, "A").ok_or("no branch")?;
+        assert_eq!(
+            git(&b.ws, &["rev-list", "--merges", &a_branch])?,
+            "",
+            "nothing brought into A"
+        );
         Ok(())
     }
     .await;

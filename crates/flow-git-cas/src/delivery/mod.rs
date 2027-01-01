@@ -20,9 +20,10 @@ use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use flow_contracts::{
-    CardWorktree, ContractError, ContractResult, DeliverRequest, DeliveryDriver, DeliveryOutcome,
-    DiffSummary, GitIdentityReading, MergeCardRequest, MergeOutcome, SessionBranch, SessionId,
-    TakeBackOutcome, TakeBackPreview, TakeBackRequest, UndeliveredBranch,
+    BringInOutcome, BringSessionInRequest, CardWorktree, ContractError, ContractResult,
+    DeliverRequest, DeliveryDriver, DeliveryOutcome, DiffSummary, GitIdentityReading,
+    MergeCardRequest, MergeOutcome, SessionBranch, SessionId, TakeBackOutcome, TakeBackPreview,
+    TakeBackRequest, UndeliveredBranch,
 };
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
@@ -198,6 +199,13 @@ impl DeliveryDriver for GitDeliveryDriver {
 
     async fn merge_card(&self, req: &MergeCardRequest) -> ContractResult<MergeOutcome> {
         self.merge_card_impl(req).await
+    }
+
+    async fn bring_session_in(
+        &self,
+        req: &BringSessionInRequest,
+    ) -> ContractResult<BringInOutcome> {
+        self.bring_session_in_impl(req).await
     }
 
     async fn deliver(&self, req: &DeliverRequest) -> ContractResult<DeliveryOutcome> {

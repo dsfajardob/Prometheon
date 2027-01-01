@@ -68,6 +68,8 @@ function cardTone(entry: Extract<TimelineToneSource, { readonly kind: 'card' }>[
     case 'Consult':
       return runTone(entry.succeeded, entry.error_class) ?? 'normal';
     case 'OutputCheck':
+    // A re-test that failed or could not run is worth a look: its builder fixes it, nothing broke.
+    case 'Retest':
       return entry.succeeded === false ? 'warning' : 'normal';
     case 'Integration':
     case 'Merge':

@@ -1257,7 +1257,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         }}
         onOpenLog={openFailureLog}
       />
-      {isChildSession ? null : <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} />}
+      {isChildSession ? null : <DeliveryStatusBar session={session} folders={projectFolders} client={spec003Client} folderClient={spec002Client} />}
 
       <SessionPauseBanner
         session={session}
