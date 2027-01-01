@@ -3,12 +3,14 @@ import type { ReactElement } from 'react';
 import type {
   CardDiffResponse, ChangeSetRecord, NewReviewComment, ReviewComment, ReviewCommentId, ReviewCommentPatch, Session, SessionTurn,
 } from '@prometheon/contracts';
-import { createChangeSetsApiClient, singleKeyShortcutsEnabled, useProjectStore } from '@prometheon/domain';
+import { createChangeSetsApiClient, diffRefusal, singleKeyShortcutsEnabled, useProjectStore } from '@prometheon/domain';
 import type { ChangeSetsApiClient } from '@prometheon/domain';
 import { loadCardDiffViewer } from '@prometheon/inspectors';
-import { Button, Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import type { DiffSide } from '@prometheon/inspectors';
+import { Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
+import { REVIEWER_LAYOUT_KEY, ReviewerOverlay } from './ReviewerOverlay';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -46,11 +48,16 @@ interface ChangeSetDiffProps {
   readonly onCreateComment: (comment: NewReviewComment) => Promise<void>;
   readonly onUpdateComment: (commentId: ReviewCommentId, patch: ReviewCommentPatch) => Promise<void>;
   readonly onDeleteComment: (commentId: ReviewCommentId) => Promise<void>;
+  readonly onClose: () => void;
 }
 
-/** The stored diff of one change set; a diff no longer kept shows the daemon's sentence with its two commits. */
+/**
+ * The stored diff of one change set in the reviewer; a diff no longer kept shows the daemon's
+ * sentence with its two commits. More lines and the whole file are read from Git at the change
+ * set's two commits, when the daemon offers it.
+ */
 function ChangeSetDiff(props: ChangeSetDiffProps): ReactElement {
-  const { client, session, turn, record, folder, comments, onCreateComment, onUpdateComment, onDeleteComment } = props;
+  const { client, session, turn, record, folder, comments, onCreateComment, onUpdateComment, onDeleteComment, onClose } = props;
   const [diff, setDiff] = useState<CardDiffResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -61,15 +68,20 @@ function ChangeSetDiff(props: ChangeSetDiffProps): ReactElement {
     );
     return (): void => { live = false; };
   }, [client, session.id, record.id]);
+  const getLines = client.getChangeSetDiffLines;
+  const readLines = getLines === undefined ? undefined : (path: string, side: DiffSide, start: number, lines: number) =>
+    getLines(session.id, record.id, { path, commit: side === 'base' ? record.review_base_sha : record.head_sha }, start, lines).catch((err: unknown) => {
+      throw new Error(diffRefusal(err).sentence);
+    });
   return (
-    <DialogContent className="h-[85vh] max-w-6xl" testId="change-set-diff">
-      <DialogHeader>
-        <DialogTitle>{tr('cardDiff.changesOf', { code: turn.title })}</DialogTitle>
-        <DialogDescription className="font-mono tabular-nums">
-          {`${folder} · ${short(record.review_base_sha)}..${short(record.head_sha)}`}
-        </DialogDescription>
-      </DialogHeader>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 p-3">
+    <ReviewerOverlay
+      title={tr('cardDiff.changesOf', { code: turn.title })}
+      subtitle={`${folder} · ${short(record.review_base_sha)}..${short(record.head_sha)}`}
+      ariaLabel={tr('cardDiff.changesOf', { code: turn.title })}
+      onClose={onClose}
+      testId="change-set-diff"
+    >
+      <div className="flex min-h-0 flex-1 flex-col gap-2 px-4 pb-3 pt-1">
         {error !== null ? <p role="alert" data-testid="change-set-diff-error" className="text-xs text-status-error">{error}</p> : null}
         {diff === null ? (error === null ? <p className={quiet}>{tr('cardDiff.loading')}</p> : null) : (
           <>
@@ -78,6 +90,9 @@ function ChangeSetDiff(props: ChangeSetDiffProps): ReactElement {
               <Suspense fallback={<p className={quiet}>{tr('cardDiff.loading')}</p>}>
                 <CardDiffViewer
                   diff={diff}
+                  storageKey={REVIEWER_LAYOUT_KEY}
+                  onLoadLines={readLines === undefined ? undefined : (path, start, lines) => readLines(path, 'head', start, lines)}
+                  onLoadFileLines={readLines}
                   comments={comments}
                   onCreateComment={onCreateComment}
                   onUpdateComment={onUpdateComment}
@@ -89,7 +104,7 @@ function ChangeSetDiff(props: ChangeSetDiffProps): ReactElement {
           </>
         )}
       </div>
-    </DialogContent>
+    </ReviewerOverlay>
   );
 }
 
@@ -215,8 +230,7 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
           ];
         })}
       </ul>
-      <Dialog open={open !== null} onOpenChange={(next) => { if (!next) setOpen(null); }}>
-        {open !== null ? (
+      {open !== null ? (
           <ChangeSetDiff
             key={open.id}
             client={client}
@@ -228,9 +242,9 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
             onCreateComment={commentOn(open.folder_id)}
             onUpdateComment={updateComment}
             onDeleteComment={deleteComment}
+            onClose={() => { setOpen(null); }}
           />
         ) : null}
-      </Dialog>
     </section>
   );
 }

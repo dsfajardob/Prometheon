@@ -14,6 +14,7 @@ import type {
 import {
   getLocalStorage,
   isUsableLanguagePack,
+  startPageToAppPage,
   useAppSettingsStore,
   useLanguagesStore,
   useNavigationStore,
@@ -276,7 +277,7 @@ export function startApplyingSettings(
   // The start screen applies once, when the app starts: from the copy now, or from the first
   // load when there is no copy and the user has not navigated meanwhile.
   let startScreenPending = copy.start_page === undefined;
-  if (copy.start_page !== undefined) useNavigationStore.getState().setActivePage(copy.start_page);
+  if (copy.start_page !== undefined) useNavigationStore.getState().setActivePage(startPageToAppPage(copy.start_page));
   const stopNavigation = useNavigationStore.subscribe((state, prev) => {
     if (state.activePage !== prev.activePage || state.activeSessionId !== prev.activeSessionId) {
       startScreenPending = false;
@@ -376,7 +377,7 @@ export function startApplyingSettings(
       language?.apply();
     }
     if (startScreenPending && copy.start_page !== undefined) {
-      useNavigationStore.getState().setActivePage(copy.start_page);
+      useNavigationStore.getState().setActivePage(startPageToAppPage(copy.start_page));
     }
     startScreenPending = false;
   });

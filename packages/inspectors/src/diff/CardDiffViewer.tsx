@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
 import type {
   AssetCatalogRecord,
   Blake3Hash,
@@ -58,11 +58,23 @@ export interface CardDiffViewerProps {
   readonly singleKeysEnabled?: (() => boolean) | undefined;
   /** Opens the file in the person's editor; without it no Open in editor button. */
   readonly onOpenFile?: ((path: string) => void) | undefined;
+  /**
+   * A window of a file's lines at the diff's base or head commit, for the read-only whole-file view;
+   * the daemon may answer fewer than asked (it also cuts by bytes) and says when the file ended.
+   * Without it no Whole file switch.
+   */
+  readonly onLoadFileLines?: ((path: string, side: DiffSide, startLine: number, count: number) => Promise<DiffLinesResponse>) | undefined;
+  /** The file shown first: it opens and scrolls into view once the diff is on screen. */
+  readonly initialPath?: string | undefined;
+  /** Told once `initialPath` was shown, so a later viewer of the same review does not jump to it again. */
+  readonly onInitialPathShown?: (() => void) | undefined;
 }
 
 const CHUNK_ROWS = 200;
 const ROW_PX = 20;
 const MORE_LINES = 20;
+/** The lines one whole-file read asks for; the reply's `ended` says whether more follow. */
+export const FILE_WINDOW = 500;
 const SIGN = { added: '+', removed: '-', context: ' ' } as const;
 const STATUS_MARK: Readonly<Record<DiffFileStatus, readonly [string, string]>> = {
   added: ['A', 'text-status-success'],
@@ -70,6 +82,16 @@ const STATUS_MARK: Readonly<Record<DiffFileStatus, readonly [string, string]>> =
   deleted: ['D', 'text-status-error'],
   renamed: ['R', 'text-status-running'],
 };
+
+type FileView = 'changes' | 'file';
+
+/** What the whole-file view read of one file: its lines so far, whether it ended, and its refusal. */
+interface WholeFile {
+  readonly lines: readonly SpecDiffLine[];
+  readonly ended: boolean;
+  readonly loading: boolean;
+  readonly error: string | null;
+}
 
 interface SplitRow { readonly left: SpecDiffLine | null; readonly right: SpecDiffLine | null }
 interface ShownHunk { readonly hunk: DiffHunk; readonly lines: readonly SpecDiffLine[]; readonly above: number; readonly aboveStart: number }
@@ -85,13 +107,13 @@ const isGutterTarget = (target: EventTarget | null): boolean =>
 
 function partitionFileComments(
   fileComments: readonly ReviewComment[],
-  merged: readonly ShownHunk[] | null,
+  shown: readonly (readonly SpecDiffLine[])[] | null,
 ): FileCommentBuckets {
   const renderedNew = new Set<number>();
   const renderedOld = new Set<number>();
-  if (merged !== null) {
-    for (const m of merged) {
-      for (const line of m.lines) {
+  if (shown !== null) {
+    for (const lines of shown) {
+      for (const line of lines) {
         if (line.new_line != null) renderedNew.add(line.new_line);
         if (line.old_line != null) renderedOld.add(line.old_line);
       }
@@ -211,12 +233,36 @@ function readMode(key: string | undefined): ViewMode {
   }
 }
 
+/** Long lines wrap when the person last chose so here; they scroll sideways by default. */
+function readWrap(key: string | undefined): boolean {
+  try {
+    return key !== undefined && localStorage.getItem(`${key}.wrap`) === 'on';
+  } catch {
+    return false;
+  }
+}
+
+function remember(key: string | undefined, value: string): void {
+  try {
+    if (key !== undefined) localStorage.setItem(key, value);
+  } catch {
+    // Storage refused: the choice lasts until the viewer closes.
+  }
+}
+
+/** The side and path whose whole file a listed file shows: a deleted file as it was, any other as it is now. */
+const wholeFileOf = (file: CardDiffFile): { readonly side: DiffSide; readonly path: string } =>
+  file.status === 'deleted' ? { side: 'base', path: file.old_path ?? file.path } : { side: 'head', path: file.path };
+
 interface FileState {
   readonly extra: Readonly<Record<string, ReadonlyMap<number, string>>>;
   readonly ended: ReadonlySet<string>;
   readonly loaded: Readonly<Record<string, CardDiffFile>>;
   readonly open: Readonly<Record<string, boolean>>;
   readonly errors: Readonly<Record<string, string>>;
+  /** By file key: the files shown whole rather than as their changes. */
+  readonly views: Readonly<Record<string, FileView>>;
+  readonly whole: Readonly<Record<string, WholeFile>>;
 }
 
 function withError(errors: Readonly<Record<string, string>>, key: string, message: string | null): Readonly<Record<string, string>> {
@@ -226,40 +272,57 @@ function withError(errors: Readonly<Record<string, string>>, key: string, messag
   return next;
 }
 
-const EMPTY_STATE: FileState = { extra: {}, ended: new Set(), loaded: {}, open: {}, errors: {} };
+const EMPTY_STATE: FileState = { extra: {}, ended: new Set(), loaded: {}, open: {}, errors: {}, views: {}, whole: {} };
 
 interface ChunkProps {
   readonly chunkKey: string;
+  /** What its drawn height depends on (rows, commits, layout, width when wrapped): a height kept under another stamp is not used. */
+  readonly stamp: string;
   readonly register: (key: string, el: Element | null) => void;
   readonly children: ReactNode;
 }
 
 /** A run of rows watched for nearing the viewport; its ref is stable, so a render does not observe it again. */
-function Chunk({ chunkKey, register, children }: ChunkProps): ReactElement {
+function Chunk({ chunkKey, stamp, register, children }: ChunkProps): ReactElement {
   const ref = useCallback((el: HTMLDivElement | null): void => { register(chunkKey, el); }, [chunkKey, register]);
-  return <div data-chunk={chunkKey} ref={ref}>{children}</div>;
+  return <div data-chunk={chunkKey} data-stamp={stamp} ref={ref}>{children}</div>;
 }
 
 /** The card review screen's diff: a file tree, unified or split hunks, viewed marks, more lines. */
 export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
-  const { diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey, comments, onCreateComment, onUpdateComment, onDeleteComment, media, singleKeysEnabled, onOpenFile } = props;
+  const {
+    diff, onLoadLines, onLoadFileDiff, rawUrl, onViewedChange, storageKey, comments, onCreateComment, onUpdateComment, onDeleteComment, media,
+    singleKeysEnabled, onOpenFile, onLoadFileLines, initialPath, onInitialPathShown,
+  } = props;
   const files = useMemo(
     () => [...diff.files].sort((a, b) => dirOf(a.path).localeCompare(dirOf(b.path)) || a.path.localeCompare(b.path)),
     [diff.files],
   );
   const { t } = useI18n();
   const [mode, setMode] = useState<ViewMode>(() => readMode(storageKey));
+  const [wrap, setWrap] = useState<boolean>(() => readWrap(storageKey));
   const [filter, setFilter] = useState('');
-  const [state, setState] = useState<FileState>(EMPTY_STATE);
+  /** The file asked for first: open and marked from the first render, scrolled to once it is on screen. */
+  const [firstPath] = useState<string | null>(() => (initialPath === undefined ? null : files.find((f) => f.path === initialPath || f.old_path === initialPath)?.path ?? null));
+  const [state, setState] = useState<FileState>(() => (firstPath === null ? EMPTY_STATE : { ...EMPTY_STATE, open: { [firstPath]: true } }));
   const [near, setNear] = useState<ReadonlySet<string>>(() => new Set());
-  const [current, setCurrent] = useState<string | null>(null);
+  /** The height each run of rows had when it left the screen: its placeholder keeps it, so wrapped rows do not jump. */
+  const [heights, setHeights] = useState<ReadonlyMap<string, { readonly stamp: string; readonly height: number }>>(() => new Map());
+  /** The width of the code pane, which wrapped rows' heights depend on. */
+  const [width, setWidth] = useState(0);
+  const [current, setCurrent] = useState<string | null>(firstPath);
   const [composer, setComposer] = useState<LineSelection | null>(null);
   const [dragRange, setDragRange] = useState<LineSelection | null>(null);
-  const currentRef = useRef<string | null>(null);
+  const currentRef = useRef<string | null>(firstPath);
+  const onInitialPathShownRef = useRef(onInitialPathShown);
   const anchorRef = useRef<{ readonly headSha: string; readonly path: string; readonly line: number } | null>(null);
   const dragRef = useRef<{ readonly path: string; readonly anchor: number; startLine: number; endLine: number; moved: boolean } | null>(null);
   const suppressClickRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
+  /** Until then a scroll is the jump to a chosen file: the list keeps that file marked. */
+  const jumpUntilRef = useRef(0);
+  const spyFrameRef = useRef<number | null>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const chunks = useRef(new Map<string, Element>());
   const noObserver = typeof IntersectionObserver === 'undefined';
@@ -286,6 +349,17 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   useEffect(() => {
     if (noObserver) return undefined;
     const observer = new IntersectionObserver((entries) => {
+      const left = entries.filter((e) => !e.isIntersecting && e.target.querySelector(':scope > [data-placeholder]') === null && e.boundingClientRect.height > 0);
+      if (left.length > 0) {
+        setHeights((prev) => {
+          const next = new Map(prev);
+          for (const e of left) {
+            const key = e.target.getAttribute('data-chunk');
+            if (key !== null) next.set(key, { stamp: e.target.getAttribute('data-stamp') ?? '', height: e.boundingClientRect.height });
+          }
+          return next;
+        });
+      }
       setNear((prev) => {
         const next = new Set(prev);
         for (const entry of entries) {
@@ -302,6 +376,17 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     return (): void => { observer.disconnect(); observerRef.current = null; };
   }, [noObserver]);
 
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (box === null || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const next = Math.round(entries[0]?.contentRect.width ?? 0);
+      setWidth((was) => (was === next ? was : next));
+    });
+    observer.observe(box);
+    return (): void => { observer.disconnect(); };
+  }, []);
+
   const registerChunk = useCallback((key: string, el: Element | null): void => {
     const previous = chunks.current.get(key);
     if (previous !== undefined) observerRef.current?.unobserve(previous);
@@ -310,14 +395,65 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     observerRef.current?.observe(el);
   }, []);
 
-  const goTo = useCallback((index: number): void => {
+  /**
+   * Marks the file and scrolls its header to the top; a file clicked in the list (`open`) also
+   * unfolds when it was folded (a viewed file), while the arrow keys, J and K only move past it.
+   */
+  const goTo = useCallback((index: number, open: boolean): void => {
     const file = files[index];
     if (file === undefined) return;
     currentRef.current = file.path;
     setCurrent(file.path);
+    if (open) setState((s) => (s.open[file.path] === true || (s.open[file.path] === undefined && !file.viewed) ? s : { ...s, open: { ...s.open, [file.path]: true } }));
+    jumpUntilRef.current = Date.now() + 400;
     const sectionEls = scrollRef.current?.querySelectorAll('section[data-path]') ?? [];
-    [...sectionEls].find((el) => el.getAttribute('data-path') === file.path)?.scrollIntoView({ block: 'start' });
+    [...sectionEls].find((el) => el.getAttribute('data-path') === file.path)?.scrollIntoView?.({ block: 'start' });
   }, [files]);
+
+  // The file asked for first is scrolled to once, when its section is on screen.
+  useEffect(() => {
+    if (firstPath === null) return;
+    jumpUntilRef.current = Date.now() + 400;
+    const sectionEls = scrollRef.current?.querySelectorAll('section[data-path]') ?? [];
+    [...sectionEls].find((el) => el.getAttribute('data-path') === firstPath)?.scrollIntoView?.({ block: 'start' });
+    onInitialPathShownRef.current?.();
+  }, [firstPath]);
+
+  // While the person scrolls, the list marks the file whose header is at the top.
+  const onScroll = (): void => {
+    if (spyFrameRef.current !== null || Date.now() < jumpUntilRef.current) return;
+    spyFrameRef.current = requestAnimationFrame(() => {
+      spyFrameRef.current = null;
+      const box = scrollRef.current;
+      if (box === null) return;
+      const top = box.getBoundingClientRect().top + 24;
+      let seen: string | null = null;
+      for (const el of box.querySelectorAll('section[data-path]')) {
+        if (el.getBoundingClientRect().top > top) break;
+        seen = el.getAttribute('data-path');
+      }
+      if (seen !== null && seen !== currentRef.current) {
+        currentRef.current = seen;
+        setCurrent(seen);
+      }
+    });
+  };
+  useEffect(() => (): void => { if (spyFrameRef.current !== null) cancelAnimationFrame(spyFrameRef.current); }, []);
+
+  /** Up and Down walk the file list: the focus moves with the file shown. */
+  const onListKey = (event: ReactKeyboardEvent<HTMLUListElement>): void => {
+    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const rows = [...(listRef.current?.querySelectorAll<HTMLLIElement>('li[data-file-path]') ?? [])];
+    if (rows.length === 0) return;
+    event.preventDefault();
+    const source = event.target instanceof Node ? event.target : document.activeElement;
+    const from = rows.findIndex((row) => row.contains(source));
+    const next = rows[Math.min(Math.max(from + (event.key === 'ArrowDown' ? 1 : -1), 0), rows.length - 1)];
+    if (next === undefined) return;
+    next.querySelector('button')?.focus();
+    const at = files.findIndex((f) => f.path === next.getAttribute('data-file-path'));
+    if (at >= 0) goTo(at, false);
+  };
 
   useEffect(() => {
     const onMouseUp = (): void => {
@@ -354,7 +490,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
       if (step === 0) return;
       event.preventDefault();
       const at = Math.max(files.findIndex((f) => f.path === currentRef.current), 0);
-      goTo(Math.min(Math.max(at + step, 0), files.length - 1));
+      goTo(Math.min(Math.max(at + step, 0), files.length - 1), false);
     };
     window.addEventListener('keydown', onKey);
     return (): void => { window.removeEventListener('keydown', onKey); };
@@ -363,11 +499,11 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   const changeMode = (next: string): void => {
     const value: ViewMode = next === 'split' ? 'split' : 'unified';
     setMode(value);
-    try {
-      if (storageKey !== undefined) localStorage.setItem(storageKey, value);
-    } catch {
-      // Storage refused: the choice lasts until the viewer closes.
-    }
+    remember(storageKey, value);
+  };
+  const changeWrap = (next: boolean): void => {
+    setWrap(next);
+    if (storageKey !== undefined) remember(`${storageKey}.wrap`, next ? 'on' : 'off');
   };
 
   /** What was loaded for a file belongs to this patch between these two commits; a late reply lands on a key nobody reads. */
@@ -384,10 +520,48 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
       setState((s) => {
         const extra = new Map(s.extra[key]);
         for (const line of res.lines) if (line.new_line != null) extra.set(line.new_line, line.text);
-        const ended = below && res.lines.length < count ? new Set([...s.ended, key]) : s.ended;
+        const ended = below && (res.ended ?? res.lines.length < count) ? new Set([...s.ended, key]) : s.ended;
         return { ...s, extra: { ...s.extra, [key]: extra }, ended, errors: withError(s.errors, key, null) };
       });
+      // Lines above a hunk end where it starts: a reply the daemon cut short (by bytes) is read on, so no hole is left.
+      const lastRead = res.lines.at(-1)?.new_line;
+      const top = start + count;
+      if (!below && res.ended !== true && res.lines.length < count && lastRead != null && lastRead >= start && lastRead + 1 < top) {
+        loadLines(file, lastRead + 1, top - lastRead - 1, false);
+      }
     }).catch(() => { setError(key, t('cardDiff.linesFailed')); });
+  };
+
+  /** Reads the next window of the file's whole text; the first read when it has none yet. */
+  const loadWhole = (file: CardDiffFile): void => {
+    if (onLoadFileLines === undefined) return;
+    const key = keyOf(file);
+    const had = state.whole[key];
+    if (had?.loading === true || had?.ended === true) return;
+    const start = (had?.lines.length ?? 0) + 1;
+    const { side, path } = wholeFileOf(file);
+    const put = (next: (was: WholeFile) => WholeFile): void => {
+      setState((s) => ({ ...s, whole: { ...s.whole, [key]: next(s.whole[key] ?? { lines: [], ended: false, loading: false, error: null }) } }));
+    };
+    put((was) => ({ ...was, loading: true, error: null }));
+    onLoadFileLines(path, side, start, FILE_WINDOW).then((res) => {
+      put((was) => ({
+        lines: [...was.lines, ...res.lines.map((line, i): SpecDiffLine => ({ kind: 'context', text: line.text, old_line: null, new_line: line.new_line ?? start + i }))],
+        ended: res.ended ?? res.lines.length < FILE_WINDOW,
+        loading: false,
+        error: null,
+      }));
+    }).catch((err: unknown) => {
+      put((was) => ({ ...was, loading: false, error: err instanceof Error && err.message.trim().length > 0 ? err.message : t('cardDiff.fileFailed') }));
+    });
+  };
+
+  const showAs = (file: CardDiffFile, view: FileView): void => {
+    const key = keyOf(file);
+    setState((s) => ({ ...s, open: { ...s.open, [file.path]: true }, views: { ...s.views, [key]: view } }));
+    const had = state.whole[key];
+    // A first read that failed is read again when the file is shown again.
+    if (view === 'file' && (had === undefined || (had.error !== null && had.lines.length === 0))) loadWhole(file);
   };
 
   const loadFile = (file: CardDiffFile): void => {
@@ -401,6 +575,13 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   const needle = filter.trim().toLowerCase();
   const shown = files.filter((f) => needle === '' || `${f.old_path ?? ''} ${f.path}`.toLowerCase().includes(needle));
   const viewedCount = files.filter((f) => f.viewed).length;
+
+  const stampOf = (rows: number): string => `${String(rows)}|${diff.base_sha}:${diff.head_sha}|${mode}|${wrap ? String(width) : 'nowrap'}`;
+  /** A placeholder keeps the height its rows were drawn at under the same stamp, else the rows' plain height. */
+  const heightOf = (key: string, rows: number): number => {
+    const kept = heights.get(key);
+    return kept !== undefined && kept.stamp === stampOf(rows) ? kept.height : rows * ROW_PX;
+  };
 
   const renderText = (line: SpecDiffLine, language: HighlightLanguage | null): ReactNode => {
     if (line.text.length === 0) return ' ';
@@ -462,6 +643,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     numbers: readonly (number | null | undefined)[],
     side: 'unified' | 'old' | 'new',
     language: HighlightLanguage | null,
+    fill = false,
   ): ReactElement => {
     const newLine = side !== 'old' && line.new_line != null ? line.new_line : null;
     const oldLine = side !== 'new' && line.old_line != null ? line.old_line : null;
@@ -472,21 +654,23 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
       : newComments.length > 0 ? newComments : oldComments;
     const showComposer = newLine !== null && activeComposer !== null && activeComposer.path === file.path && activeComposer.endLine === newLine;
     const canComment = newLine !== null && onCreateComment !== undefined;
+    // Split and wrapped, a row fills its half of the pair's grid row, so both sides' tints meet.
+    const rowFill = !fill ? '' : canComment || (rowComments.length === 0 && !showComposer) ? ' h-full' : ' flex-1';
     const selected = newLine !== null && highlight !== null && highlight.path === file.path && newLine >= highlight.startLine && newLine <= highlight.endLine;
     const row = (
-      <DiffLineRow kind={line.kind} className={`${DIFF_LINE_CLASS[line.kind]}${selected ? ' bg-accent/50' : ''}`} numbers={numbers} sign={SIGN[line.kind]}>
+      <DiffLineRow kind={line.kind} className={`${DIFF_LINE_CLASS[line.kind]}${selected ? ' bg-accent/50' : ''}${rowFill}`} numbers={numbers} sign={SIGN[line.kind]} wrap={wrap}>
         {renderText(line, language)}
       </DiffLineRow>
     );
     if (!canComment && rowComments.length === 0 && !showComposer) return row;
     return (
-      <div>
+      <div className={fill ? 'flex h-full flex-col' : undefined}>
         {canComment ? (
           <div
             tabIndex={0}
             data-diff-path={file.path}
             data-diff-new-line={String(newLine)}
-            className="[&_[data-diff-gutter]]:cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            className={`[&_[data-diff-gutter]]:cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring${fill ? ' flex-1' : ''}`}
             onMouseDown={(e): void => { onLineMouseDown(e, file.path, newLine); }}
             onMouseEnter={(): void => { onLineMouseEnter(file.path, newLine, merged); }}
             onClick={(e): void => { onLineClick(e, file.path, newLine, merged); }}
@@ -526,10 +710,10 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     );
   };
 
-  const splitSide = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, line: SpecDiffLine | null, side: 'old' | 'new', language: HighlightLanguage | null): ReactElement =>
+  const splitSide = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, line: SpecDiffLine | null, side: 'old' | 'new', language: HighlightLanguage | null, fill = false): ReactElement =>
     line === null
-      ? <DiffLineRow className="bg-muted/50" numbers={[null]}>{' '}</DiffLineRow>
-      : renderLineSlot(file, extra, merged, buckets, line, [side === 'old' ? line.old_line : line.new_line], side, language);
+      ? <DiffLineRow className={fill ? 'h-full bg-muted/50' : 'bg-muted/50'} numbers={[null]} wrap={wrap}>{' '}</DiffLineRow>
+      : renderLineSlot(file, extra, merged, buckets, line, [side === 'old' ? line.old_line : line.new_line], side, language, fill);
 
   const renderHunk = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, shownHunk: ShownHunk, index: number): ReactElement => {
     const language = highlightLanguageOfPath(file.path);
@@ -550,29 +734,114 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
         {groups.map((group, g) => {
           const key = `${file.path}:${String(index)}:${String(g)}`;
           return (
-            <Chunk key={key} chunkKey={key} register={registerChunk}>
+            <Chunk key={key} chunkKey={key} stamp={stampOf(group.length)} register={registerChunk}>
               {noObserver || near.has(key)
                 ? mode === 'unified'
                   ? group.map((row, r) => ('kind' in row ? (
                     <Fragment key={r}>{renderLineSlot(file, extra, merged, buckets, row, [row.old_line, row.new_line], 'unified', language)}</Fragment>
                   ) : null))
-                  : (
-                    <div className="grid grid-cols-2">
-                      {(['old', 'new'] as const).map((side) => (
-                        <div key={side} data-side={side} className="min-w-0 overflow-x-auto">
-                          <div className="w-max min-w-full">
-                            {group.map((row, r) => ('kind' in row ? null : (
-                              <Fragment key={r}>{splitSide(file, extra, merged, buckets, side === 'old' ? row.left : row.right, side, language)}</Fragment>
-                            )))}
+                  : wrap
+                    ? (
+                      // Wrapped, each pair is one row of the grid: a long line on one side pushes both down together.
+                      <div>
+                        {group.map((row, r) => ('kind' in row ? null : (
+                          <div key={r} className="grid grid-cols-2">
+                            {(['old', 'new'] as const).map((side) => (
+                              <div key={side} data-side={side} className="min-w-0">
+                                {splitSide(file, extra, merged, buckets, side === 'old' ? row.left : row.right, side, language, true)}
+                              </div>
+                            ))}
                           </div>
-                        </div>
-                      ))}
-                    </div>
-                  )
-                : <div data-placeholder="" aria-hidden="true" style={{ height: group.length * ROW_PX }} />}
+                        )))}
+                      </div>
+                    )
+                    : (
+                      <div className="grid grid-cols-2">
+                        {(['old', 'new'] as const).map((side) => (
+                          <div key={side} data-side={side} className="min-w-0 overflow-x-auto">
+                            <div className="w-max min-w-full">
+                              {group.map((row, r) => ('kind' in row ? null : (
+                                <Fragment key={r}>{splitSide(file, extra, merged, buckets, side === 'old' ? row.left : row.right, side, language)}</Fragment>
+                              )))}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )
+                : <div data-placeholder="" aria-hidden="true" style={{ height: heightOf(key, group.length) }} />}
             </Chunk>
           );
         })}
+      </div>
+    );
+  };
+
+  const codeClass = `${wrap ? 'whitespace-pre-wrap' : 'overflow-x-auto whitespace-pre'} rounded-md bg-muted font-mono text-xs leading-5`;
+
+  /** The file as it is at the head (a deleted one as it was), read a window at a time; its changed lines tinted. */
+  const renderWhole = (file: CardDiffFile, key: string, buckets: FileCommentBuckets | null): ReactNode => {
+    const whole = state.whole[key];
+    const language = highlightLanguageOfPath(file.path);
+    const added = new Set<number>();
+    if (file.status !== 'deleted') {
+      for (const h of file.hunks ?? []) for (const line of h.lines) if (line.kind === 'added' && line.new_line != null) added.add(line.new_line);
+    }
+    const lines = whole?.lines ?? [];
+    const groups: (readonly SpecDiffLine[])[] = [];
+    for (let i = 0; i < lines.length; i += CHUNK_ROWS) groups.push(lines.slice(i, i + CHUNK_ROWS));
+    const last = lines[lines.length - 1]?.new_line ?? 0;
+    return (
+      <div data-testid={`card-diff-whole-${file.path}`}>
+        {file.status === 'deleted' ? <p className="pb-1.5 text-xs text-muted-foreground">{t('cardDiff.fileDeleted')}</p> : null}
+        {lines.length > 0 ? (
+          <div {...part('code')} className={codeClass}>
+            <div className={wrap ? undefined : 'w-max min-w-full'}>
+              {groups.map((group, g) => {
+                const chunkKey = `${file.path}:file:${String(g)}`;
+                return (
+                  <Chunk key={chunkKey} chunkKey={chunkKey} stamp={stampOf(group.length)} register={registerChunk}>
+                    {noObserver || near.has(chunkKey)
+                      ? group.map((line) => {
+                        const n = line.new_line ?? 0;
+                        const kind = added.has(n) ? 'added' : 'context';
+                        // A deleted file is shown as it was: its comments sit on the old lines.
+                        const threads = (file.status === 'deleted' ? buckets?.inlineOld : buckets?.inlineNew)?.get(n) ?? [];
+                        return (
+                          <Fragment key={n}>
+                            <DiffLineRow kind={kind} className={DIFF_LINE_CLASS[kind]} numbers={[line.new_line]} sign={SIGN[kind]} wrap={wrap}>
+                              {renderText(line, language)}
+                            </DiffLineRow>
+                            {threads.length > 0 ? (
+                              <div className="px-2 py-0.5 font-sans">
+                                {threads.map((c) => <InlineCommentThread key={c.id} comment={c} onUpdate={onUpdateComment} onDelete={onDeleteComment} />)}
+                              </div>
+                            ) : null}
+                          </Fragment>
+                        );
+                      })
+                      : <div data-placeholder="" aria-hidden="true" style={{ height: heightOf(chunkKey, group.length) }} />}
+                  </Chunk>
+                );
+              })}
+            </div>
+          </div>
+        ) : null}
+        <div className="flex items-center gap-3 pt-1.5 text-xs text-muted-foreground">
+          {whole === undefined || (whole.loading && lines.length === 0) ? <span>{t('cardDiff.fileLoading')}</span> : null}
+          {lines.length > 0 ? <span className="tabular-nums">{t(whole?.ended === true ? 'cardDiff.fileAll' : 'cardDiff.fileLines', { end: last })}</span> : null}
+          {whole !== undefined && whole.ended && lines.length === 0 && whole.error === null ? <span>{t('cardDiff.fileEmpty')}</span> : null}
+          {whole !== undefined && !whole.ended && lines.length > 0 && whole.error === null ? (
+            <Button variant="ghost" size="xs" disabled={whole.loading} ariaLabel={t('cardDiff.fileMorePath', { path: file.path })} onClick={(): void => { loadWhole(file); }}>
+              {t('cardDiff.fileMore')}
+            </Button>
+          ) : null}
+          {whole?.error != null ? (
+            <>
+              <span role="alert" className="text-status-error">{whole.error}</span>
+              <Button variant="ghost" size="xs" disabled={whole.loading} onClick={(): void => { loadWhole(file); }}>{t('ui.error.tryAgain')}</Button>
+            </>
+          ) : null}
+        </div>
       </div>
     );
   };
@@ -589,6 +858,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     fileComments: readonly ReviewComment[],
   ): ReactNode => {
     const error = state.errors[key];
+    if (state.views[key] === 'file' && !isMedia && !file.is_binary) return renderWhole(file, key, buckets);
     if (isMedia && rawUrl !== undefined) {
       return (
         <CardMediaDiffBlock
@@ -605,7 +875,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
       );
     }
     if (file.is_binary || file.is_image) {
-      return <p className="p-3 text-xs text-muted-foreground">{t(rawUrl === undefined ? 'cardDiff.binaryHidden' : 'cardDiff.binary')}</p>;
+      return <p data-testid={`card-diff-binary-${file.path}`} className="p-3 text-xs text-muted-foreground">{t(rawUrl === undefined ? 'cardDiff.binaryHidden' : 'cardDiff.binary')}</p>;
     }
     const hunks = file.hunks;
     if (hunks === undefined || hunks === null) {
@@ -621,8 +891,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     const canBelow = onLoadLines !== undefined && last !== undefined && file.status !== 'added' && file.status !== 'deleted' && !state.ended.has(key);
     const bottom = last === undefined ? 0 : Math.max(lastNew(last), ...[...extra.keys()].filter((n) => n > lastNew(last)));
     return (
-      <div {...part('code')} className="overflow-x-auto whitespace-pre rounded-md bg-muted font-mono text-2xs leading-5">
-        <div className={mode === 'unified' ? 'w-max min-w-full' : undefined}>
+      <div {...part('code')} className={codeClass}>
+        <div className={mode === 'unified' && !wrap ? 'w-max min-w-full' : undefined}>
           {merged.map((m, i) => renderHunk(file, extra, merged, buckets, m, i))}
         </div>
         {canBelow ? (
@@ -644,11 +914,11 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
 
   return (
     <div className="flex h-full min-h-0 text-xs">
-      <aside className="flex w-64 shrink-0 flex-col gap-2 overflow-y-auto p-3">
+      <aside className="flex w-72 shrink-0 flex-col gap-2 overflow-y-auto p-3">
         <Input type="search" ariaLabel={t('cardDiff.filter')} placeholder={t('cardDiff.filter')} value={filter} onChange={(e): void => { setFilter(e.currentTarget.value); }} />
         {onViewedChange !== undefined ? <p className="tabular-nums text-muted-foreground">{`${String(viewedCount)} of ${String(files.length)} viewed`}</p> : null}
         {shown.length === 0 ? <p className="text-muted-foreground">{t(files.length === 0 ? 'cardDiff.noFiles' : 'cardDiff.noMatch')}</p> : null}
-        <ul aria-label={t('cardDiff.changedFiles')}>
+        <ul ref={listRef} aria-label={t('cardDiff.changedFiles')} onKeyDown={onListKey}>
           {shown.map((file, i) => {
             const slash = file.path.lastIndexOf('/');
             const dir = dirOf(file.path);
@@ -657,8 +927,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             const [mark, tone] = STATUS_MARK[file.status];
             return [
               heading !== null ? <li key={`dir:${dir}`} className="truncate pt-2 font-mono text-2xs text-muted-foreground"><bdi>{dir}</bdi>/</li> : null,
-              <li key={file.path}>
-                <Button variant="ghost" size="xs" className={current === file.path ? 'w-full bg-accent text-accent-foreground' : 'w-full'} title={file.path} onClick={(): void => { goTo(files.indexOf(file)); }}>
+              <li key={file.path} data-file-path={file.path} aria-current={current === file.path ? 'true' : undefined}>
+                <Button variant="ghost" size="xs" className={current === file.path ? 'w-full bg-accent text-accent-foreground' : 'w-full'} title={file.path} onClick={(): void => { goTo(files.indexOf(file), true); }}>
                   <span className="flex w-full min-w-0 items-center gap-2">
                     <span className={`font-mono ${tone}`} title={file.status}>{mark}</span>
                     <span className={`truncate text-left ${file.viewed ? 'text-muted-foreground' : ''}`}><bdi>{file.path.slice(slash + 1)}</bdi></span>
@@ -669,6 +939,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             ];
           })}
         </ul>
+        {files.length > 1 && singleKeysEnabled?.() !== false ? <p className="mt-auto pt-2 text-2xs text-muted-foreground">{t('cardDiff.keys')}</p> : null}
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="flex flex-wrap items-center gap-3 px-3 py-2">
@@ -678,6 +949,10 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             <ToggleGroupItem value="unified">{t('cardDiff.unified')}</ToggleGroupItem>
             <ToggleGroupItem value="split">{t('cardDiff.split')}</ToggleGroupItem>
           </ToggleGroup>
+          <label className="flex cursor-pointer items-center gap-2">
+            <input {...part('checkbox')} type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={wrap} onChange={(e): void => { changeWrap(e.currentTarget.checked); }} />
+            {t('cardDiff.wrap')}
+          </label>
           {props.hasEarlierReview === true && props.onSinceLastReviewChange !== undefined ? (
             <label className="flex cursor-pointer items-center gap-2">
               <input {...part('checkbox')} type="checkbox" className="h-3.5 w-3.5 accent-primary" checked={props.sinceLastReview ?? false} onChange={(e): void => { props.onSinceLastReviewChange?.(e.currentTarget.checked); }} />
@@ -686,7 +961,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
           ) : null}
           <div className="ml-auto flex items-center gap-2">{props.actions}</div>
         </div>
-        <div ref={scrollRef} className="min-h-0 flex-1 space-y-4 overflow-auto px-3 pb-6">
+        <div ref={scrollRef} onScroll={onScroll} className="min-h-0 flex-1 space-y-4 overflow-auto px-3 pb-6">
           {unmatchedComments.length > 0 ? (
             <div data-testid="unmatched-file-comments" className="space-y-1.5">
               {unmatchedComments.map((c) => (
@@ -707,7 +982,12 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
             const merged = open && !isMedia && !loadedFile.is_binary && loadedFile.hunks != null && loadedFile.hunks.length > 0
               ? mergeHunks(loadedFile.hunks, extra)
               : null;
-            const buckets = open && !isMedia ? partitionFileComments(fileComments, merged) : null;
+            // In the whole-file view the comments sit on the lines read so far (a deleted file's on its old lines).
+            const wholeLines = state.views[key] === 'file' && !isMedia && !loadedFile.is_binary ? state.whole[key]?.lines ?? [] : null;
+            const shownLines = wholeLines === null
+              ? merged?.map((m) => m.lines) ?? null
+              : [loadedFile.status === 'deleted' ? wholeLines.map((l): SpecDiffLine => ({ ...l, old_line: l.new_line ?? null, new_line: null })) : wholeLines];
+            const buckets = open && !isMedia ? partitionFileComments(fileComments, shownLines) : null;
             return (
               <section key={listed.path} aria-label={listed.path} data-path={listed.path}>
                 <header className="sticky top-0 z-10 flex items-center gap-2 bg-background py-1.5">
@@ -727,6 +1007,12 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                     </Button>
                   ) : null}
                   <span className="text-2xs">{counts(listed.insertions, listed.deletions)}</span>
+                  {onLoadFileLines !== undefined && !isMedia && !loadedFile.is_binary && !loadedFile.is_image ? (
+                    <ToggleGroup size="xs" value={state.views[key] ?? 'changes'} onValueChange={(next): void => { showAs(listed, next === 'file' ? 'file' : 'changes'); }} ariaLabel={t('cardDiff.fileView', { path: listed.path })} testId={`card-diff-view-${listed.path}`}>
+                      <ToggleGroupItem value="changes">{t('cardDiff.view.changes')}</ToggleGroupItem>
+                      <ToggleGroupItem value="file">{t('cardDiff.view.file')}</ToggleGroupItem>
+                    </ToggleGroup>
+                  ) : null}
                   {!open && fileComments.length > 0 ? (
                     <span data-testid={`collapsed-comment-count-${listed.path}`} className="tabular-nums text-muted-foreground">
                       {t(fileComments.length === 1 ? 'cardDiff.comments.one' : 'cardDiff.comments.other', { count: fileComments.length })}

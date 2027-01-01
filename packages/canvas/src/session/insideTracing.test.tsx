@@ -14,7 +14,7 @@ import type { EventStreamListener, InsideReadState, InvocationInsideRead, WatchW
 import { makeCard, makeExec, makeSession, makeTurn } from '@prometheon/domain/testing';
 import { CardDetailDrawer } from './CardDetailDrawer';
 import { FlowCanvas } from '../FlowCanvas';
-import { WatchWallPage } from '../pages/WatchWallPage';
+import { SessionsPage } from '../pages/SessionsPage';
 import { createDefaultPluginRegistry } from '../registry';
 import { ReplayView } from './ReplayView';
 import { SessionGraphView } from './SessionGraphView';
@@ -471,7 +471,7 @@ describe('sub-agents on the Watch wall (INSIDE-08C, 1440x900)', () => {
     const getWatchActive = vi.fn((): Promise<WatchActiveResponse> => Promise.resolve({ invocations: Array.from({ length: count }, (_, i) => runner(i + 1)) }));
     render(
       <div style={{ width: 1440, height: 900 }}>
-        <WatchWallPage reader={{ getWatchActive }} stream={stream} apiBaseUrl="http://127.0.0.1:0" secondScreen={false} onSecondScreenChange={vi.fn()} />
+        <SessionsPage sessions={[]} reader={{ getWatchActive }} stream={stream} apiBaseUrl="http://127.0.0.1:0" onOpenSession={vi.fn()} />
       </div>,
     );
     await screen.findByTestId('wall-tile-inv_w1');
