@@ -18,7 +18,7 @@ import { NavAgentLibrary, NavFlows, NavShowArchived } from './NavFlows';
 import { NavFooterActions } from './NavFooterActions';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { NavProjects, useOpenProject, useProjectTriggers } from './NavProjects';
-import { OpenSessionHeading, useOpenSession } from './OpenSessionHeading';
+import { TopbarOpenSession } from './OpenSessionHeading';
 import { getNavPageMeta, goToNavPage, useNavSection, useWorkGoesOn } from './navPageMeta';
 import { moveRovingFocus } from './rovingFocus';
 import { usePluginPageDialog } from './usePluginPageDialog';
@@ -112,7 +112,6 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
   const attentionCount = useAttentionStore(selectAttentionCount);
   const projects = useProjectStore((s) => s.projects);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
-  const openSession = useOpenSession();
 
   const planMeterClient = useMemo<PlanMeterClient | null>(
     () => resolveNavPlanMeterClient(props.planMeterClient, spec002Client),
@@ -346,9 +345,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
           ) : null}
         </nav>
 
-        {openSession !== null ? (
-          <OpenSessionHeading session={openSession} testIdPrefix="topbar" className="max-w-64 shrink text-mid font-medium" />
-        ) : null}
+        <TopbarOpenSession className="max-w-64 shrink text-mid font-medium" />
 
         <Popover open={projectPanelOpen} onOpenChange={setProjectPanelOpen} className="shrink-0">
           <PopoverTrigger variant="secondary" testId="topbar-project-trigger" ariaLabel={projectTitle} className="max-w-44 shrink-0">

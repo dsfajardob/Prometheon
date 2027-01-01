@@ -42,6 +42,8 @@ export interface NavigationStoreState {
   readonly activePage: AppPage;
   readonly activeSessionId: string | null;
   readonly activeSessionTab: SessionViewTab;
+  /** The page the open session was opened from: its back button goes there (Home when unknown). */
+  readonly sessionOpenedFrom: AppPage;
   readonly activeHarnessId: HarnessId | null;
   /** The turn picked on the open session's turn line; mirrored in the address as `?turn=`. */
   readonly activeTurnId: string | null;
@@ -70,6 +72,8 @@ export interface NavigationStoreState {
   ) => void;
   readonly openSession: (sessionId: string, tab?: SessionViewTab) => void;
   readonly closeSession: () => void;
+  /** The session page's back button: back to the page it was opened from. */
+  readonly leaveSession: () => void;
   readonly setActiveSessionTab: (tab: SessionViewTab) => void;
   readonly setActiveTurnId: (turnId: string | null) => void;
   readonly openHarness: (harnessId: HarnessId) => void;
@@ -210,6 +214,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     activePage: 'home',
     activeSessionId: null,
     activeSessionTab: 'summary',
+    sessionOpenedFrom: 'home',
     activeHarnessId: null,
     activeTurnId: readTurnQuery(),
     settingsSectionId: null,
@@ -255,16 +260,25 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       const previous = get().activeSessionId;
       const otherSession = previous !== null && previous !== sessionId;
       if (otherSession) writeTurnQuery(null);
+      // A session opened from another session (inside it, its tree) keeps the first one's way back.
+      const from = activePage !== 'home' ? activePage : previous !== null ? get().sessionOpenedFrom : 'home';
       set({
         activePage: 'home',
         activeSessionId: sessionId,
         activeSessionTab: tab ?? 'summary',
+        sessionOpenedFrom: from,
         ...(otherSession ? { activeTurnId: null } : {}),
       });
     },
 
     closeSession(): void {
-      set({ activeSessionId: null });
+      set({ activeSessionId: null, sessionOpenedFrom: 'home' });
+    },
+
+    leaveSession(): void {
+      const from = get().sessionOpenedFrom;
+      set({ activeSessionId: null, sessionOpenedFrom: 'home' });
+      if (from !== 'home') get().setActivePage(from);
     },
 
     setActiveSessionTab(tab: SessionViewTab): void {
@@ -355,6 +369,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
         activePage: 'home',
         activeSessionId: null,
         activeSessionTab: 'summary',
+        sessionOpenedFrom: 'home',
         activeHarnessId: null,
         activeTurnId: null,
         settingsSectionId: null,

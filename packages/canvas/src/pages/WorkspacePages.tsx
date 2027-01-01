@@ -27,6 +27,7 @@ import type {
   SearchHit,
 } from '@prometheon/contracts';
 import {
+  Spec002ApiError,
   buildRunPriceLookup,
   createAssetCatalogApiClient,
   createDiagnosticsApiClient,
@@ -45,6 +46,7 @@ import {
 } from '@prometheon/domain';
 import { loadOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
+import { useAsideSessionStore } from '../shell/nav/OpenSessionHeading';
 import { getSessionStatusTone } from '../session/sessionFormatters';
 import type {
   AppPage,
@@ -246,11 +248,22 @@ function HomePage(props: {
     let live = true;
     spec003Client.getSession(deferredSessionId).then(
       (session) => { if (live) setReadAside(session); },
-      () => undefined,
+      (err: unknown) => {
+        // A session the daemon does not know (deleted, a wrong link) closes: Home shows, and the
+        // navigation says Home. An unreachable daemon keeps the address for when it answers.
+        const gone = err instanceof Spec002ApiError && err.status === 404;
+        if (live && gone && useNavigationStore.getState().activeSessionId === deferredSessionId) useNavigationStore.getState().closeSession();
+      },
     );
     return (): void => { live = false; };
   }, [needsReading, deferredSessionId, spec003Client]);
   const activeSession = listedSession ?? (readAside !== null && readAside.id === deferredSessionId ? readAside : null);
+  // The top bar names a session read on its own too (an archived one the list does not hold).
+  const asideShown = listedSession === null ? activeSession : null;
+  useEffect(() => {
+    useAsideSessionStore.setState({ session: asideShown });
+    return (): void => { useAsideSessionStore.setState({ session: null }); };
+  }, [asideShown]);
 
   if (activeSession !== null && renderSessionWorkspace !== undefined) {
     return (

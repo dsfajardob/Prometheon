@@ -588,6 +588,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const unreachable = useRunTelemetryStore(selectLiveUnreachable(session.id));
   // While the whole app is offline its strip says so: the header does not say it again.
   const appOffline = useConnectionStore(selectOfflineReason) !== null;
+  // The back button names the page the session was opened from and goes there.
+  const backTo = useNavigationStore((state) => state.sessionOpenedFrom);
   const insideRead = useRunTelemetryStore(selectInvocationInside(inspectedInvocationId ?? ''));
   const liveInside = useRunTelemetryStore(selectLiveInside(inspectedInvocationId ?? ''));
   const watchInside = useCallback((id: string): (() => void) => useRunTelemetryStore.getState().watchInvocationInside(session.id, id), [session.id]);
@@ -915,7 +917,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             className="-ml-1"
           >
             <Icon name="arrow-left" />
-            {t('shell.page.home')}
+            {t(`shell.page.${backTo}`)}
           </Button>
 
           {/* Not connected, the status is what was last known: the dot claims no run. */}

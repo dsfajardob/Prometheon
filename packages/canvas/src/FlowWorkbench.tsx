@@ -611,8 +611,9 @@ function ConnectedSessionWorkspace(
     },
     [],
   );
+  // Back to the page the session was opened from (Sessions, a project, Home...).
   const handleBackToHome = useCallback((): void => {
-    useNavigationStore.getState().closeSession();
+    useNavigationStore.getState().leaveSession();
   }, []);
   return (
     <LazySessionWorkspace
@@ -1017,6 +1018,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     () => useAttentionStore.getState().watch(resolvedSpec003Client, resolvedApiClient.eventStreamClient?.() ?? null),
     [resolvedSpec003Client, resolvedApiClient],
   );
+  // Every session's list stays current on the same socket: a session that ends, starts from a
+  // trigger or changes while it is not open shows so on Home and Sessions without a reload. It
+  // follows the store's stream client, set just above.
+  useEffect(() => (resolvedApiClient.eventStreamClient === undefined ? undefined : useSessionStore.getState().watchGlobalSessions()), [resolvedApiClient]);
   // Offline, catch-up and version prompts follow the same global socket's reconnects.
   useEffect(() => {
     const health = healthClient ?? createEnvironmentApiClient(resolvedApiBaseUrl);
