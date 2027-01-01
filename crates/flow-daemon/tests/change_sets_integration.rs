@@ -553,7 +553,6 @@ async fn a_change_set_serves_the_lines_of_its_files_with_path_safety() -> TestRe
                 .collect::<Vec<_>>(),
             ["hello"]
         );
-        let listed: Vec<&str> = row.summary.files.iter().map(|f| f.path.as_str()).collect();
         let mut cases = vec![
             (
                 lines("../ws/README.md", head, 1),
@@ -586,7 +585,7 @@ async fn a_change_set_serves_the_lines_of_its_files_with_path_safety() -> TestRe
                 "binary file",
             ),
         ];
-        if listed.contains(&"out") {
+        if row.summary.files.iter().any(|f| f.path == "out") {
             cases.push((lines("out", head, 1), StatusCode::CONFLICT, "is a link"));
         }
         let uri = format!(
