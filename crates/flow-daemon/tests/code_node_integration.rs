@@ -1245,7 +1245,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             .error
             .as_deref()
             .unwrap_or_default()
-            .contains("invalid stdout")
+            .contains("The program printed no values")
     );
 
     // 4. Timeout enforcement kills sleeping child and sets timed_out = true.

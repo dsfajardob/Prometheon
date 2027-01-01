@@ -1611,6 +1611,8 @@ export type BrowseDirectoryResponse = {
 	git_branch?: string | null,
 	shortcuts: FsShortcut[],
 	entries: FsDirectoryEntry[],
+	/**  The folder's files, asked with `include_files=true` (a file picker); `None` otherwise. */
+	files?: FsFileEntry[] | null,
 };
 
 export type BuilderChat = {
@@ -5338,6 +5340,13 @@ export type FsDirectoryEntry = {
 	path: string,
 	is_writable_on_disk: boolean,
 	git_branch?: string | null,
+	is_hidden: boolean,
+};
+
+/**  One file of a browsed folder (`GET /api/fs/browse?include_files=true`). */
+export type FsFileEntry = {
+	name: string,
+	path: string,
 	is_hidden: boolean,
 };
 

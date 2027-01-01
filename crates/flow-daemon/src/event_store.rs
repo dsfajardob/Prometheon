@@ -884,6 +884,39 @@ impl WorkspaceEventStore {
         rows.iter().map(row_to_stored_event).collect()
     }
 
+    /// The node state changes of the latest `runs` runs of the flows `flow_ids` in this
+    /// workspace, oldest first: what a Code node's usual time is read from. Never their log
+    /// chunks.
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn node_states_of_flows(
+        &self,
+        flow_ids: &[String],
+        runs: u32,
+    ) -> ContractResult<Vec<StoredEvent>> {
+        let mut out = Vec::new();
+        for flow_id in flow_ids {
+            let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+                "SELECT {SELECT_EVENT_COLS} FROM events
+                 WHERE kind = 'run.node_state_changed'
+                 AND run_id IN (SELECT id FROM runs WHERE flow_id = ?1
+                                ORDER BY started_at_ms DESC LIMIT ?2)
+                 ORDER BY seq ASC"
+            )))
+            .bind(flow_id)
+            .bind(i64::from(runs))
+            .fetch_all(&self.pool)
+            .await
+            .map_err(|err| ContractError::Database(err.to_string()))?;
+            for row in &rows {
+                out.push(row_to_stored_event(row)?);
+            }
+        }
+        out.sort_by_key(|e| e.seq);
+        Ok(out)
+    }
+
     /// The session's breakpoint holds and decisions, oldest first.
     ///
     /// # Errors

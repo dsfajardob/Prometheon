@@ -40,7 +40,7 @@ pub fn timeline_router() -> Router<AppState> {
 }
 
 /// Every stored event of the session, oldest first.
-async fn session_events(
+pub(crate) async fn session_events(
     store: &WorkspaceStore,
     sid: &SessionId,
 ) -> Result<Vec<StoredEvent>, DaemonError> {
