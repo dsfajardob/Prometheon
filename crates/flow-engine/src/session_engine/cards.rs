@@ -631,7 +631,7 @@ mod tests {
         assert!(asks_changed(&edited));
         let rewritten = SessionCard {
             brief: "A longer brief".to_owned(),
-            ..read.clone()
+            ..read
         };
         assert!(asks_changed(&rewritten));
         for column in [Backlog, Done] {
