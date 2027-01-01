@@ -1613,7 +1613,9 @@ impl Driver {
                 match moved {
                     Ok(mut moved) => {
                         if let Some(text) = moved.note.take() {
-                            self.push_turn_activity(&key.turn_id, &text).await?;
+                            let level = moved_note_level(&moved);
+                            self.push_turn_activity_at(level, &key.turn_id, &text)
+                                .await?;
                         }
                         let changed =
                             self.record_changes(key, unit_card_id, &branch, &details, moved, last);
@@ -1676,7 +1678,9 @@ impl Driver {
                     }
                 };
                 if let Some(text) = moved.note.take() {
-                    self.push_turn_activity(&key.turn_id, &text).await?;
+                    let level = moved_note_level(&moved);
+                    self.push_turn_activity_at(level, &key.turn_id, &text)
+                        .await?;
                 }
                 let changed =
                     self.record_changes(key, unit_card_id, unit, details, moved, last.clone());
@@ -2083,7 +2087,8 @@ impl Driver {
                 ))
                 .await
                 {
-                    let _ = self.push_turn_activity(turn_id, &note).await;
+                    let level = flow_contracts::ActivityLevel::Warning;
+                    let _ = self.push_turn_activity_at(level, turn_id, &note).await;
                 }
             }
             if is_integration {
@@ -2221,7 +2226,9 @@ impl Driver {
                     match moved {
                         Ok(mut moved) => {
                             if let Some(text) = moved.note.take() {
-                                self.push_turn_activity(&key.turn_id, &text).await?;
+                                let level = moved_note_level(&moved);
+                                self.push_turn_activity_at(level, &key.turn_id, &text)
+                                    .await?;
                             }
                             // What it put on the branch before asking is recorded as well.
                             let (card, last) = (unit_card_id.as_ref(), asked_nodes.last());
@@ -2761,5 +2768,14 @@ pub(super) async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult
         Ok(Some(details)) => Ok(details),
         Ok(None) => Err(format!("Run '{run_id}' is gone")),
         Err(err) => Err(err.to_string()),
+    }
+}
+
+/// How a branch move's note reads: a warning when the worktree does not show the run's work.
+fn moved_note_level(moved: &Moved) -> flow_contracts::ActivityLevel {
+    if moved.note_warns {
+        flow_contracts::ActivityLevel::Warning
+    } else {
+        flow_contracts::ActivityLevel::Info
     }
 }

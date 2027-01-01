@@ -35,7 +35,7 @@ use flow_engine::session_engine::{
 use flow_git_cas::{GitDeliveryDriver, delivery::CardBranchDeletion};
 
 use crate::{
-    db::WorkspaceDb, error::DaemonError, sessions_db::make_turn_activity_item,
+    db::WorkspaceDb, error::DaemonError, sessions_db::make_activity_item_at,
     sessions_routes::load_probed_project_folders, subflow_driver::DELIVERED_BY_ITS_STEP,
     workspace_stores::WorkspaceStore,
 };
@@ -53,8 +53,11 @@ impl Driver {
     /// (DELIVERY-02 rules). A failure is noted on the session and never stops the driver.
     pub(super) async fn deliver_when_due(&mut self, triggers: &[DeliveryTrigger]) {
         if let Err(err) = Box::pin(self.try_deliver_when_due(triggers)).await {
-            self.note(format!("The delivery could not be carried out: {err}"))
-                .await;
+            self.note(
+                flow_contracts::ActivityLevel::Error,
+                format!("The delivery could not be carried out: {err}"),
+            )
+            .await;
         }
     }
 
@@ -77,7 +80,8 @@ impl Driver {
                 if let (None, DeliveryOutcome::Refused { reason, .. }) =
                     (&result.delivery_id, &result.outcome)
                 {
-                    self.note(reason).await;
+                    self.note(flow_contracts::ActivityLevel::HeldUp, reason)
+                        .await;
                 }
             }
         }
@@ -353,7 +357,7 @@ impl Driver {
                 if let Err(err) = kept.await {
                     recorded = false;
                     let target = &folder.target;
-                    self.note(format!("Delivery {delivery_id} reached {target}, but its record was not kept: {err}")).await;
+                    self.note(flow_contracts::ActivityLevel::Warning, format!("Delivery {delivery_id} reached {target}, but its record was not kept: {err}")).await;
                 }
             }
             let project = self.store.db().get_workspace_project().await;
@@ -362,12 +366,19 @@ impl Driver {
             if tidy && recorded {
                 let db = self.store.db();
                 if let Err(err) = tidy_folder(db, &delivery, &session, &folder, false).await {
-                    self.note(format!("Tidy-up left the branches: {err}")).await;
+                    self.note(
+                        flow_contracts::ActivityLevel::Warning,
+                        format!("Tidy-up left the branches: {err}"),
+                    )
+                    .await;
                 }
             }
             if let Err(err) = self.unblock_fixed(&folder.id).await {
-                self.note(format!("The session stays blocked on its fix card: {err}"))
-                    .await;
+                self.note(
+                    flow_contracts::ActivityLevel::HeldUp,
+                    format!("The session stays blocked on its fix card: {err}"),
+                )
+                .await;
             }
         }
         Ok(FolderDeliveryResult {
@@ -441,8 +452,11 @@ impl Driver {
         if let Some(at) = first
             && let Err(err) = self.first_version(delivery_id, at).await
         {
-            self.note(format!("The first version was not recorded: {err}"))
-                .await;
+            self.note(
+                flow_contracts::ActivityLevel::Warning,
+                format!("The first version was not recorded: {err}"),
+            )
+            .await;
         }
         Ok(())
     }
@@ -468,9 +482,10 @@ impl Driver {
     /// brought. A failure is noted and never stops the driver.
     pub(super) async fn recover_deliveries(&self) {
         if let Err(err) = self.try_recover_deliveries().await {
-            self.note(format!(
-                "A lost delivery record could not be kept again: {err}"
-            ))
+            self.note(
+                flow_contracts::ActivityLevel::Warning,
+                format!("A lost delivery record could not be kept again: {err}"),
+            )
             .await;
         }
     }
@@ -644,7 +659,8 @@ impl Driver {
         };
         if let Some(reason) = &left {
             let text = format!("Delivery {delivery_id} was taken back, but {reason}");
-            self.note(text).await;
+            self.note(flow_contracts::ActivityLevel::Warning, text)
+                .await;
         }
         // A session branch a tidy-up deleted gets no revert: the target was taken back alone.
         // Git has written the revert: a failed read here never keeps the record from being kept.
@@ -653,10 +669,13 @@ impl Driver {
         let gone = matches!(delivery.branch_head(repo, branch).await, Ok(None));
         if gone && req.record.taken_back.is_none() {
             let target = &req.record.target_branch;
-            self.note(format!(
-                "Delivery {delivery_id} was taken back on {target} only: the session branch \
+            self.note(
+                flow_contracts::ActivityLevel::Warning,
+                format!(
+                    "Delivery {delivery_id} was taken back on {target} only: the session branch \
                  {branch} was tidied away"
-            ))
+                ),
+            )
             .await;
         }
         if let Some(mark) = &req.record.taken_back {
@@ -689,8 +708,11 @@ impl Driver {
     /// target without the revert is left alone. A failure is noted and never stops the driver.
     pub(super) async fn recover_take_backs(&self) {
         if let Err(err) = self.try_recover_take_backs().await {
-            self.note(format!("A take-back could not be reconciled: {err}"))
-                .await;
+            self.note(
+                flow_contracts::ActivityLevel::Warning,
+                format!("A take-back could not be reconciled: {err}"),
+            )
+            .await;
         }
     }
 
@@ -717,8 +739,11 @@ impl Driver {
                     delivery.take_back(&req).await?
                 {
                     let id = &req.record.delivery_id;
-                    self.note(format!("Delivery {id} was taken back, but {reason}"))
-                        .await;
+                    self.note(
+                        flow_contracts::ActivityLevel::Warning,
+                        format!("Delivery {id} was taken back, but {reason}"),
+                    )
+                    .await;
                 }
                 let mut record = req.record;
                 record.taken_back = Some(TakenBackMark {
@@ -1129,10 +1154,13 @@ impl Driver {
                     Some(cli) => format!("{cli} cannot merge branches"),
                     None => "No step of this flow takes cards".to_owned(),
                 };
-                self.note(format!(
-                    "{target} conflicts with {branch} in {files}. {why}, so no card was added. \
+                self.note(
+                    flow_contracts::ActivityLevel::HeldUp,
+                    format!(
+                        "{target} conflicts with {branch} in {files}. {why}, so no card was added. \
                      Settle it in Git on {branch}, then deliver again."
-                ))
+                    ),
+                )
                 .await;
             }
             BringTargetStep::FixConflicts { reopen: None, .. } => {}
@@ -1180,8 +1208,11 @@ impl Driver {
             let now = now_utc_ms();
             let turn = s.turns.iter_mut().find(|t| t.id == reopen.turn_id);
             if let Some(t) = turn {
-                t.activity
-                    .push(make_turn_activity_item(reason.clone(), now));
+                t.activity.push(make_activity_item_at(
+                    flow_contracts::ActivityLevel::Info,
+                    reason.clone(),
+                    now,
+                ));
             }
         })
         .await?;

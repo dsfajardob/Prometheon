@@ -437,12 +437,20 @@ fn fold_timeline_events<'a>(
                 }),
                 SessionEvent::LimitHit {
                     harness_id, detail, ..
-                } => marks.push(TimelineMark {
-                    kind: TimelineMarkKind::Limit,
-                    at_utc_ms: at,
-                    label: detail.clone().unwrap_or_else(|| harness_id.to_string()),
-                    succeeded: None,
-                }),
+                } => {
+                    // The word a screen puts in words (`quota`, `outage`, `login_gone`), else the CLI.
+                    let word = crate::timeline_replay::limit_word(detail.as_deref());
+                    marks.push(TimelineMark {
+                        kind: TimelineMarkKind::Limit,
+                        at_utc_ms: at,
+                        label: if word.is_empty() {
+                            harness_id.to_string()
+                        } else {
+                            word
+                        },
+                        succeeded: None,
+                    });
+                }
                 SessionEvent::LimitReached { detail, .. } => marks.push(TimelineMark {
                     kind: TimelineMarkKind::Limit,
                     at_utc_ms: at,
@@ -1021,6 +1029,41 @@ mod tests {
         let line =
             crate::timeline_replay::project_card_timeline(&card, &events, &[], &BTreeMap::new());
         assert!(line.iterations.is_empty(), "{line:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_limit_mark_carries_the_word_a_screen_knows_or_else_the_cli() -> TestResult {
+        let limit = |seq: u64, detail: Option<&str>| {
+            session(
+                seq,
+                i64::try_from(seq)? * 100,
+                SessionEvent::LimitHit {
+                    harness_id: "claude".into(),
+                    reset_at_utc_ms: None,
+                    detail: detail.map(str::to_owned),
+                },
+            )
+            .map_err(Box::<dyn std::error::Error>::from)
+        };
+        let events = vec![
+            limit(1, Some("logingone"))?,
+            limit(2, Some("quota"))?,
+            limit(3, None)?,
+        ];
+        let src = TimelineSources {
+            events: &events,
+            invocations: &[],
+            stored_spans: &[],
+            node_names: &BTreeMap::new(),
+            agent_names: &BTreeMap::new(),
+            code_nodes: &BTreeSet::new(),
+            now_utc_ms: 1_000,
+        };
+        let labels: Vec<_> = (project_session_timeline(&src).marks.iter())
+            .map(|m| m.label.clone())
+            .collect();
+        assert_eq!(labels, ["login_gone", "quota", "claude"]);
         Ok(())
     }
 

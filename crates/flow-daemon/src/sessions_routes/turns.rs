@@ -29,7 +29,7 @@ use crate::{
     sessions_db::{
         RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, build_session_turn,
         check_answer_gate, compute_session_status, find_next_active_turn_id, gate_closed_by,
-        keeps_ended_status, make_turn_activity_item,
+        keeps_ended_status, make_activity_item_at,
     },
     workspace_stores::{WorkspaceSearch, WorkspaceStore},
 };
@@ -213,8 +213,7 @@ async fn update_session_turn_once(
             if !trimmed.is_empty() {
                 // The screens write plain notes here ("Started …", "Completed …"): they say so.
                 let level = flow_contracts::ActivityLevel::Info;
-                let said =
-                    crate::sessions_db::make_activity_item_at(level, trimmed.to_owned(), now);
+                let said = make_activity_item_at(level, trimmed.to_owned(), now);
                 turn.activity.push(said);
             }
         }
@@ -326,12 +325,11 @@ async fn retry_session_turn_once(
         ));
     }
     apply_turn_status_transition(turn, TurnStatus::Pending, now);
-    turn.activity
-        .push(crate::sessions_db::make_activity_item_at(
-            flow_contracts::ActivityLevel::Info,
-            "Retry asked for".to_owned(),
-            now,
-        ));
+    turn.activity.push(make_activity_item_at(
+        flow_contracts::ActivityLevel::Info,
+        "Retry asked for".to_owned(),
+        now,
+    ));
     session.status = compute_session_status(&session.turns, &session.cards);
     session.updated_at_utc_ms = now;
     let written = write_session(store, &session, read).await?;
@@ -537,7 +535,11 @@ async fn answer_check_with(
                 TurnStatus::Pending
             };
             apply_turn_status_transition(t, to, now);
-            t.activity.push(make_turn_activity_item(text.clone(), now));
+            t.activity.push(make_activity_item_at(
+                flow_contracts::ActivityLevel::Info,
+                text.clone(),
+                now,
+            ));
         }
         Ok(true)
     });
@@ -599,11 +601,7 @@ fn unlock_for_step(s: &mut Session, turn_id: &TurnId) {
             paths.join(", ")
         );
         let level = flow_contracts::ActivityLevel::Info;
-        (t.activity).push(crate::sessions_db::make_activity_item_at(
-            level,
-            text,
-            now_utc_ms(),
-        ));
+        (t.activity).push(make_activity_item_at(level, text, now_utc_ms()));
     }
 }
 

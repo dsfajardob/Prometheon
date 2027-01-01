@@ -374,19 +374,8 @@ pub fn find_next_active_turn_id(turns: &[SessionTurn], after_idx: usize) -> Opti
         .map(|turn| turn.id.clone())
 }
 
-/// Creates a new [`TurnActivityItem`] stamped with `timestamp_utc_ms`, saying no level: a
-/// screen reads one from its words.
-#[must_use]
-pub fn make_turn_activity_item(text: String, timestamp_utc_ms: i64) -> TurnActivityItem {
-    TurnActivityItem {
-        id: generate_prefixed_ulid("act"),
-        text,
-        timestamp_utc_ms,
-        level: None,
-    }
-}
-
-/// Creates a new [`TurnActivityItem`] that says how it reads (`level`), for a writer that knows.
+/// Creates a new [`TurnActivityItem`] stamped with `timestamp_utc_ms` that says how it reads
+/// (`level`): every writer chooses, so no screen guesses it from the words.
 #[must_use]
 pub fn make_activity_item_at(
     level: ActivityLevel,
@@ -394,8 +383,10 @@ pub fn make_activity_item_at(
     timestamp_utc_ms: i64,
 ) -> TurnActivityItem {
     TurnActivityItem {
+        id: generate_prefixed_ulid("act"),
+        text,
+        timestamp_utc_ms,
         level: Some(level),
-        ..make_turn_activity_item(text, timestamp_utc_ms)
     }
 }
 

@@ -297,9 +297,9 @@ pub fn project_card_timeline(
     }
 }
 
-/// The word a card's limit line shows: what the runner said held the CLI back (its `Debug` name,
-/// lower-cased), or nothing when it is not one of the words a screen knows.
-fn limit_word(detail: Option<&str>) -> String {
+/// The word a limit line or mark shows: what the runner said held the CLI back (its `Debug`
+/// name, lower-cased), or nothing when it is not one of the words a screen knows.
+pub(crate) fn limit_word(detail: Option<&str>) -> String {
     match detail.unwrap_or_default() {
         "quota" => "quota",
         "outage" => "outage",
