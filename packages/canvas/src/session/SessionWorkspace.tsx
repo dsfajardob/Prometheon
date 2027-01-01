@@ -100,6 +100,7 @@ import { createShellPluginRegistry } from '../shellRegistry';
 import { ScopedPluginSlot, defaultPluginsClient, usePluginScopes } from '../plugins/AgentPluginsSection';
 import { PersonalizedTurnDialog } from './PersonalizedTurnDialog';
 import { OfflineGuard } from '../ConnectionStatusStrip';
+import { SessionDuration } from '../components/SessionDuration';
 import { SessionControlConfirm, SessionPauseBanner } from './SessionPauseBanner';
 import { SessionFailureBanner, failureProblem, invocationFailure } from './SessionFailureBanner';
 import type { ConfirmedSessionControl, CostLimitControls } from './SessionPauseBanner';
@@ -994,6 +995,9 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
             {/* An ended session says how in one word, and no time is left. */}
             {sessionEnded ? <><span data-testid="session-ended" className="font-medium text-foreground">{t(session.status === 'Completed' ? 'session.ended.finished' : session.status === 'Failed' ? 'session.ended.failed' : 'session.ended.stopped')}</span><span aria-hidden="true">·</span></> : null}
             <span className="tabular-nums">{progressSummaryText}</span>
+            {/* How long it has gone on, moving each second until it ends; then the time it took. */}
+            <span aria-hidden="true">·</span>
+            <SessionDuration session={session} testId="session-duration" />
             {/* Nothing left to estimate (no cards to do, or none with an estimate) shows nothing. */}
             {!sessionEnded && session.current_estimate != null && session.current_estimate.duration_secs.max > 0 ? (
               <>

@@ -307,7 +307,6 @@ export const en = {
   'home.running.line.many': '{n} agents · {agent}: {activity}',
   'home.running.line.one': '{agent} · {activity}',
   'home.running.percent': '{percent}% of turns done',
-  'home.running.since': 'Since the running turn started',
   'home.running.turns': 'Turns of {title}',
   'home.strip.cost': 'Reported cost',
   'home.strip.costHint': 'As the CLIs reported it',
@@ -2704,6 +2703,9 @@ export const en = {
   'watch.working': 'Working',
   'watch.workingCalling': 'Working, calling {tool}',
   'watch.workingThinking': 'Working, thinking',
+  // Each session's live duration
+  'sessions.duration.going': 'Going for {duration}',
+  'sessions.duration.took': 'Took {duration}',
   // LANGUAGE-07B: asset labels, handover, estimate sizes, view tooltips
   'assets.changedSince': 'Changed in the folder since',
   'assets.files.one': '{n} file',

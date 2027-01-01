@@ -11,11 +11,12 @@ import { SessionsTable } from './SessionsTable';
 import { SessionTiles } from './SessionTiles';
 import { runningLine } from './runningLine';
 import type { RunningLine } from './runningLine';
-import { AgentAvatarStack, RunningLineText, formatElapsed, turnSegmentState } from './runningNowPrimitives';
+import { SessionDuration } from '../components/SessionDuration';
+import { AgentAvatarStack, RunningLineText, turnSegmentState } from './runningNowPrimitives';
 import { useWithProjectAgents } from './useProjectAgents';
 import type { ProjectAgentsClient } from './useProjectAgents';
 
-export { AgentAvatarStack, formatElapsed, turnSegmentState } from './runningNowPrimitives';
+export { AgentAvatarStack, turnSegmentState } from './runningNowPrimitives';
 export type { AgentAvatarStackProps } from './runningNowPrimitives';
 
 function turnShape(status: TurnStatus): StatusShape {
@@ -169,9 +170,7 @@ export function RunningNowSection(props: RunningNowSectionProps): ReactElement |
                 trackClassName="bg-muted"
                 fillClassName="bg-status-running"
               />
-              <span data-testid={`home-running-elapsed-${session.id}`} title={t('home.running.since')} className="w-14 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-                {strip.elapsedMs === null ? null : formatElapsed(strip.elapsedMs)}
-              </span>
+              <SessionDuration session={session} testId={`home-running-elapsed-${session.id}`} className="min-w-14 text-right text-xs text-muted-foreground" />
             </li>
           );
         })}
