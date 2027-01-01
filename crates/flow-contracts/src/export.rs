@@ -359,6 +359,7 @@ pub fn collect_types() -> Types {
         .register::<crate::attention::AttentionSnapshot>()
         .register::<crate::attention::AttentionChangedFrame>()
         .register::<CreateSessionTurnInput>()
+        .register::<crate::NewTargetBranch>()
         .register::<CreateSessionRequest>()
         .register::<UpdateSessionRequest>()
         .register::<UpdateSessionTurnRequest>()

@@ -1,0 +1,343 @@
+//! Makes a branch of the person's that a session targets, when the session starts.
+//!
+//! Nothing here switches a checkout or reads user text as a Git option: every ref is passed in
+//! full (`refs/heads/<name>`), the name passes [`branch_name_problem`] first, and the branch is
+//! made with `git update-ref` at a commit resolved beforehand, with an empty old value so Git
+//! refuses when the branch appeared meanwhile.
+
+use std::path::Path;
+
+use flow_contracts::{BranchNameProblem, ContractResult, branch_name_problem, clashing_branch};
+
+use crate::git_cmd::{git_raw, is_full_hex};
+
+/// A new branch checked against the repository, ready to be made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlannedBranch {
+    /// The short name (`feature/login`).
+    pub name: String,
+    /// The local branch it starts from.
+    pub start_from: String,
+    /// The commit `start_from` pointed to when the branch was checked.
+    pub start_commit: String,
+}
+
+/// Why a new branch cannot be made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NewBranchRefusal {
+    Name(BranchNameProblem),
+    /// `start_from` is not a local branch with a commit (a repository with no commit yet has
+    /// none).
+    StartNotFound,
+    /// A branch of that name exists already (in any letter case): the one found.
+    Exists(String),
+    /// An existing branch is a folder of the name, or the other way round: the one found.
+    Clashes(String),
+    /// The branch was made by someone else between the check and the start.
+    AppearedMeanwhile,
+    Git(String),
+}
+
+impl NewBranchRefusal {
+    /// The field error code a refusal carries.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Name(problem) => problem.code(),
+            Self::StartNotFound => "start_branch_not_found",
+            Self::Exists(_) | Self::AppearedMeanwhile => "branch_exists",
+            Self::Clashes(_) => "branch_name_clash",
+            Self::Git(_) => "branch_not_created",
+        }
+    }
+
+    /// What went wrong and what to do, for the folder labelled `folder` and the names asked.
+    #[must_use]
+    pub fn message(&self, folder: &str, name: &str, start_from: &str) -> String {
+        match self {
+            Self::Name(problem) => problem.message(),
+            Self::StartNotFound => format!(
+                "'{start_from}' is not a branch of '{folder}' with a commit, so the new branch has \
+                 nothing to start from. Choose another branch to start from."
+            ),
+            Self::Exists(existing) => format!(
+                "'{folder}' already has a branch named '{existing}'. Choose it from the list, or \
+                 type another name."
+            ),
+            Self::Clashes(existing) => format!(
+                "'{name}' cannot sit beside the branch '{existing}' in '{folder}'. Type another \
+                 name."
+            ),
+            Self::AppearedMeanwhile => format!(
+                "A branch named '{name}' appeared in '{folder}' while the session was starting. \
+                 Choose it from the list, or type another name."
+            ),
+            Self::Git(detail) => {
+                format!("Git could not make the branch '{name}' in '{folder}': {detail}")
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for NewBranchRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Git(detail) => write!(f, "{}: {detail}", self.code()),
+            Self::Name(_)
+            | Self::StartNotFound
+            | Self::Exists(_)
+            | Self::Clashes(_)
+            | Self::AppearedMeanwhile => f.write_str(self.code()),
+        }
+    }
+}
+
+impl std::error::Error for NewBranchRefusal {}
+
+fn heads_ref(name: &str) -> String {
+    format!("refs/heads/{}", name.trim())
+}
+
+/// Every local branch of `repo`, the app's own included, by short name.
+async fn local_branches(repo: &Path) -> Result<Vec<String>, NewBranchRefusal> {
+    let out = git_raw(repo, ["for-each-ref", "--format=%(refname)", "refs/heads/"])
+        .await
+        .map_err(|err| NewBranchRefusal::Git(err.to_string()))?;
+    if out.code != Some(0) {
+        return Err(NewBranchRefusal::Git(out.stderr));
+    }
+    Ok(out
+        .stdout
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("refs/heads/"))
+        .map(str::to_owned)
+        .collect())
+}
+
+/// The commit a local branch points to, or `None` when it is not one.
+async fn branch_commit(repo: &Path, branch: &str) -> ContractResult<Option<String>> {
+    let spec = format!("{}^{{commit}}", heads_ref(branch));
+    let out = git_raw(repo, ["rev-parse", "--verify", "--quiet", spec.as_str()]).await?;
+    Ok((out.code == Some(0) && is_full_hex(&out.stdout)).then_some(out.stdout))
+}
+
+/// Checks that `name` can be made in `repo` from the local branch `start_from`, and finds the
+/// commit it would start at. Writes nothing.
+///
+/// # Errors
+/// The [`NewBranchRefusal`] that keeps it from being made.
+pub async fn plan_new_branch(
+    repo: &Path,
+    name: &str,
+    start_from: &str,
+) -> Result<PlannedBranch, NewBranchRefusal> {
+    let (name, start_from) = (name.trim(), start_from.trim());
+    if let Some(problem) = branch_name_problem(name) {
+        return Err(NewBranchRefusal::Name(problem));
+    }
+    // An app branch is never a start; a name Git would refuse cannot be one either.
+    if branch_name_problem(start_from).is_some() {
+        return Err(NewBranchRefusal::StartNotFound);
+    }
+    let existing = local_branches(repo).await?;
+    if let Some((found, same)) = clashing_branch(name, &existing) {
+        return Err(if same {
+            NewBranchRefusal::Exists(found.to_owned())
+        } else {
+            NewBranchRefusal::Clashes(found.to_owned())
+        });
+    }
+    let start_commit = branch_commit(repo, start_from)
+        .await
+        .map_err(|err| NewBranchRefusal::Git(err.to_string()))?
+        .ok_or(NewBranchRefusal::StartNotFound)?;
+    Ok(PlannedBranch {
+        name: name.to_owned(),
+        start_from: start_from.to_owned(),
+        start_commit,
+    })
+}
+
+/// Makes the planned branch at its start commit; no checkout changes. Refuses when the branch
+/// exists by now.
+///
+/// # Errors
+/// [`NewBranchRefusal::AppearedMeanwhile`] when it exists by now, else the Git failure.
+pub async fn create_planned_branch(
+    repo: &Path,
+    plan: &PlannedBranch,
+) -> Result<(), NewBranchRefusal> {
+    if branch_name_problem(&plan.name).is_some() || !is_full_hex(&plan.start_commit) {
+        return Err(NewBranchRefusal::Git(
+            "the branch was not checked".to_owned(),
+        ));
+    }
+    let full = heads_ref(&plan.name);
+    let reason = format!("branch: Created from {}", plan.start_from);
+    let args = [
+        "update-ref",
+        "--no-deref",
+        "-m",
+        reason.as_str(),
+        full.as_str(),
+        plan.start_commit.as_str(),
+        "",
+    ];
+    let out = git_raw(repo, args)
+        .await
+        .map_err(|err| NewBranchRefusal::Git(err.to_string()))?;
+    if out.code == Some(0) {
+        return Ok(());
+    }
+    let now = local_branches(repo).await.unwrap_or_default();
+    if clashing_branch(&plan.name, &now).is_some() {
+        return Err(NewBranchRefusal::AppearedMeanwhile);
+    }
+    Err(NewBranchRefusal::Git(out.stderr))
+}
+
+/// Takes back a branch [`create_planned_branch`] made, only while it is still at its start
+/// commit (a branch that moved since is left alone).
+///
+/// # Errors
+/// When Git cannot be run.
+pub async fn remove_created_branch(repo: &Path, plan: &PlannedBranch) -> ContractResult<bool> {
+    if branch_name_problem(&plan.name).is_some() || !is_full_hex(&plan.start_commit) {
+        return Ok(false);
+    }
+    let full = heads_ref(&plan.name);
+    let args = [
+        "update-ref",
+        "--no-deref",
+        "-d",
+        full.as_str(),
+        plan.start_commit.as_str(),
+    ];
+    Ok(git_raw(repo, args).await?.code == Some(0))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::process::Stdio;
+
+    use super::*;
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    fn git(dir: &Path, args: &[&str]) -> TestResult<String> {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args([
+                "-c",
+                "user.name=T",
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(Stdio::null())
+            .output()?;
+        if !out.status.success() {
+            return Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr)).into());
+        }
+        Ok(String::from_utf8(out.stdout)?.trim().to_owned())
+    }
+
+    fn repo() -> TestResult<tempfile::TempDir> {
+        let tmp = tempfile::TempDir::new()?;
+        git(tmp.path(), &["init", "-b", "main"])?;
+        std::fs::write(tmp.path().join("a.txt"), "a\n")?;
+        git(tmp.path(), &["add", "-A"])?;
+        git(tmp.path(), &["commit", "-m", "one"])?;
+        git(tmp.path(), &["branch", "develop"])?;
+        std::fs::write(tmp.path().join("a.txt"), "b\n")?;
+        git(tmp.path(), &["commit", "-am", "two"])?;
+        git(tmp.path(), &["branch", "prometheon/session-0000aaaa"])?;
+        Ok(tmp)
+    }
+
+    #[tokio::test]
+    async fn a_new_branch_starts_at_its_start_branch_and_the_checkout_stays() -> TestResult {
+        let tmp = repo()?;
+        let dir = tmp.path();
+        let head_before = git(dir, &["symbolic-ref", "HEAD"])?;
+        let status_before = git(dir, &["status", "--porcelain"])?;
+        let plan = plan_new_branch(dir, " feature/login ", "develop").await?;
+        assert_eq!(plan.name, "feature/login");
+        assert_eq!(plan.start_commit, git(dir, &["rev-parse", "develop"])?);
+        // Checking writes nothing.
+        assert!(git(dir, &["branch", "--list", "feature/login"])?.is_empty());
+
+        create_planned_branch(dir, &plan).await?;
+        assert_eq!(
+            git(dir, &["rev-parse", "refs/heads/feature/login"])?,
+            plan.start_commit
+        );
+        assert_eq!(git(dir, &["symbolic-ref", "HEAD"])?, head_before);
+        assert_eq!(git(dir, &["status", "--porcelain"])?, status_before);
+
+        // Taken back only while it is still where it was made.
+        assert!(remove_created_branch(dir, &plan).await?);
+        assert!(git(dir, &["branch", "--list", "feature/login"])?.is_empty());
+        create_planned_branch(dir, &plan).await?;
+        git(dir, &["branch", "-f", "feature/login", "main"])?;
+        assert!(!remove_created_branch(dir, &plan).await?);
+        assert!(!git(dir, &["branch", "--list", "feature/login"])?.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn bad_option_looking_existing_and_clashing_names_are_refused() -> TestResult {
+        let tmp = repo()?;
+        let dir = tmp.path();
+        let refs_before = git(dir, &["for-each-ref"])?;
+        for (name, start, code) in [
+            ("--force", "main", "invalid_branch_name"),
+            ("-d", "main", "invalid_branch_name"),
+            ("my branch", "main", "invalid_branch_name"),
+            ("a..b", "main", "invalid_branch_name"),
+            ("HEAD", "main", "invalid_branch_name"),
+            ("prometheon/mine", "main", "app_branch_name"),
+            ("Main", "main", "branch_exists"),
+            ("develop", "main", "branch_exists"),
+            ("main/next", "main", "branch_name_clash"),
+            ("prometheon-ok", "--upload-pack=x", "start_branch_not_found"),
+            ("prometheon-ok", "nope", "start_branch_not_found"),
+            (
+                "prometheon-ok",
+                "prometheon/session-0000aaaa",
+                "start_branch_not_found",
+            ),
+        ] {
+            let refusal = plan_new_branch(dir, name, start).await.err();
+            assert_eq!(refusal.map(|r| r.code()), Some(code), "{name} from {start}");
+        }
+        assert_eq!(git(dir, &["for-each-ref"])?, refs_before);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_appears_after_the_check_is_never_overwritten() -> TestResult {
+        let tmp = repo()?;
+        let dir = tmp.path();
+        let plan = plan_new_branch(dir, "race", "develop").await?;
+        git(dir, &["branch", "race", "main"])?;
+        let theirs = git(dir, &["rev-parse", "race"])?;
+        let refused = create_planned_branch(dir, &plan).await.err();
+        assert_eq!(refused, Some(NewBranchRefusal::AppearedMeanwhile));
+        assert_eq!(git(dir, &["rev-parse", "race"])?, theirs);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_repository_without_a_commit_has_nothing_to_start_from() -> TestResult {
+        let tmp = tempfile::TempDir::new()?;
+        git(tmp.path(), &["init", "-b", "main"])?;
+        let refused = plan_new_branch(tmp.path(), "feature", "main").await.err();
+        assert_eq!(refused, Some(NewBranchRefusal::StartNotFound));
+        Ok(())
+    }
+}
