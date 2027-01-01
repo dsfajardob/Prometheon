@@ -28,7 +28,7 @@ import { DrawerShell, clearActiveThemePack, clearStoredEffectsProbe, setEffectsL
 import { BuilderPage } from '../../builder/BuilderPage';
 import { NewFlowModal } from '../../flows/NewFlowModal';
 import { LazyInspectorHost } from '../../LazyInspectorHost';
-import { WatchWallPage } from '../../pages/WatchWallPage';
+import { SessionsPage } from '../../pages/SessionsPage';
 import { createDefaultPluginRegistry } from '../../registry';
 import { startApplyingSettings } from '../../settings/applySettings';
 import { SettingsPage } from '../../settings/SettingsPage';
@@ -211,7 +211,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  Reflect.deleteProperty(navigator, 'wakeLock');
   vi.useRealTimers();
   vi.restoreAllMocks();
 });
@@ -254,17 +253,9 @@ describe('Phase 3 characterization — repeated mount/unmount resource & listene
     }
   });
 
-  it('WatchWallPage releases document listeners, wakeLock, clock intervals, and stream subscriptions across 5 cycles', async () => {
+  it('SessionsPage releases document listeners, clock intervals, and stream subscriptions across 5 cycles', async () => {
     const tracker = createListenerTracker();
     try {
-      const releaseSpy = vi.fn(() => Promise.resolve());
-      const requestWakeLock = vi.fn(() => Promise.resolve({ release: releaseSpy }));
-      Object.defineProperty(navigator, 'wakeLock', {
-        value: { request: requestWakeLock },
-        configurable: true,
-      });
-      document.documentElement.requestFullscreen = vi.fn(() => Promise.resolve());
-
       let activeGlobalSubs = 0;
       let activeInvocationSubs = 0;
       const stream: WatchWallStream = {
@@ -283,12 +274,12 @@ describe('Phase 3 characterization — repeated mount/unmount resource & listene
       let postWarmupCount: number | null = null;
       for (let cycle = 0; cycle < 5; cycle += 1) {
         const view = render(
-          <WatchWallPage
+          <SessionsPage
+            sessions={[]}
             reader={reader}
             stream={stream}
             apiBaseUrl="http://127.0.0.1:4321"
-            secondScreen
-            onSecondScreenChange={(): void => {}}
+            onOpenSession={(): void => {}}
           />,
         );
         await screen.findByTestId('wall-grid');
@@ -296,20 +287,18 @@ describe('Phase 3 characterization — repeated mount/unmount resource & listene
 
         expect(activeGlobalSubs).toBe(1);
         expect(activeInvocationSubs).toBe(2);
-        expect(tracker.activeTypes()).toContain('document:fullscreenchange');
-        expect(tracker.activeTypes()).toContain('document:keydown');
+        // The shared clock rests while the tab is hidden: it listens while a tile shows.
         expect(tracker.activeTypes()).toContain('document:visibilitychange');
 
         view.unmount();
         expect(activeGlobalSubs).toBe(0);
         expect(activeInvocationSubs).toBe(0);
-        // Ignore React 19's one-time document-level `selectionchange` singleton; all WatchWall listeners must be gone.
+        // Ignore React 19's one-time document-level `selectionchange` singleton; all the page's listeners must be gone.
         const appListeners = tracker.activeTypes().filter((t) => t !== 'document:selectionchange');
         expect(appListeners).toEqual([]);
         if (postWarmupCount === null) postWarmupCount = tracker.activeCount();
         else expect(tracker.activeCount()).toBe(postWarmupCount);
       }
-      expect(releaseSpy).toHaveBeenCalledTimes(5);
     } finally {
       tracker.restore();
     }

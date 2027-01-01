@@ -30,8 +30,8 @@ use axum::{
 };
 use flow_contracts::{
     CardDiffResponse, ChangeSetId, ChangeSetRecord, ChangeSetsResponse, CliProviderDetector,
-    DeliveryRecord, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState,
-    Session, SessionId, SessionStatus, WorkspacePaths,
+    DeliveryRecord, DiffLinesResponse, FlowConfigFile, FlowEngineBackend, HarnessDetection,
+    HarnessId, LoginState, Session, SessionId, SessionStatus, WorkspacePaths,
 };
 use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use flow_engine::{SECRET_REMOVED_MARK, TurnRoundFlowEngine};
@@ -500,4 +500,113 @@ async fn reads_then_delete(
     let branch = git(ws, &["rev-parse", &format!("refs/heads/{}", second.branch)])?;
     assert_eq!(branch, second.head_sha);
     Ok(())
+}
+
+/// The reviewer's whole-file view: a window of a change set's file at one of its two commits,
+/// masked; a path outside the folder, a commit of no diff of it, a file it did not change, a
+/// binary file and a link are each refused with one sentence, and the person's repository is
+/// as it was.
+#[tokio::test]
+async fn a_change_set_serves_the_lines_of_its_files_with_path_safety() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, key) = (workspace(&root, true)?, key_value()?);
+    let body = format!(
+        "printf 'one\\ntwo {key}\\nthree\\n' > notes.txt\nprintf 'a\\000b\\n' > blob.bin\nln -s ../../../etc/hosts out\nprintf 'hello\\nagain\\n' > README.md\necho done"
+    );
+    let before = person_view(&ws)?;
+    let (d, s, rows) = start_session(&root, &ws, &body).await?;
+    let outcome = async {
+        let [row] = &rows[..] else {
+            return Err(format!("one change set: {rows:?}").into());
+        };
+        let lines = |path: &str, commit: &str, start: u32| {
+            let query = format!("path={path}&commit={commit}&start={start}&count=50");
+            format!(
+                "/api/sessions/{}/change-sets/{}/diff/lines?{query}",
+                s.id, row.id
+            )
+        };
+        let (head, base) = (row.head_sha.as_str(), row.review_base_sha.as_str());
+        let read: DiffLinesResponse = serde_json::from_value(
+            send(&d, Method::POST, &lines("notes.txt", head, 1), Value::Null).await?,
+        )?;
+        let got: Vec<(&str, Option<u32>)> = (read.lines.iter())
+            .map(|l| (l.text.as_str(), l.new_line))
+            .collect();
+        let masked = format!("two {SECRET_REMOVED_MARK}");
+        assert_eq!(
+            got,
+            [
+                ("one", Some(1)),
+                (masked.as_str(), Some(2)),
+                ("three", Some(3))
+            ]
+        );
+        let old: DiffLinesResponse = serde_json::from_value(
+            send(&d, Method::POST, &lines("README.md", base, 1), Value::Null).await?,
+        )?;
+        assert_eq!(
+            old.lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>(),
+            ["hello"]
+        );
+        let mut cases = vec![
+            (
+                lines("../ws/README.md", head, 1),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "not a path inside",
+            ),
+            (
+                lines("notes.txt", head, 0),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "counted from 1",
+            ),
+            (
+                lines("notes.txt", &"0".repeat(40), 1),
+                StatusCode::CONFLICT,
+                "starts or ends",
+            ),
+            (
+                lines("other.txt", head, 1),
+                StatusCode::NOT_FOUND,
+                "not a file of this change",
+            ),
+            (
+                lines("notes.txt", base, 1),
+                StatusCode::NOT_FOUND,
+                "does not exist at that commit",
+            ),
+            (
+                lines("blob.bin", head, 1),
+                StatusCode::CONFLICT,
+                "binary file",
+            ),
+        ];
+        if row.summary.files.iter().any(|f| f.path == "out") {
+            cases.push((lines("out", head, 1), StatusCode::CONFLICT, "is a link"));
+        }
+        let uri = format!(
+            "/api/sessions/{}/change-sets/..%2Fx/diff/lines?path=a&commit={head}&start=1",
+            s.id
+        );
+        cases.push((uri, StatusCode::NOT_FOUND, "not found"));
+        for (uri, status, needle) in cases {
+            let (got, body) = call(&d, Method::POST, &uri, Value::Null).await?;
+            assert_eq!(got, status, "{uri}: {body}");
+            let text = body.to_string();
+            assert!(text.contains(needle), "{uri}: {text}");
+            assert!(
+                !text.contains(&root.display().to_string()),
+                "{uri} leaked a path: {text}"
+            );
+        }
+        assert_eq!(person_view(&ws)?, before);
+        Ok::<_, Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
 }

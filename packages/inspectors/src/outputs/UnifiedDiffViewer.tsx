@@ -67,21 +67,25 @@ export interface DiffLineRowProps {
   /** Line number gutters (old and new, or one side); none for a raw patch line. */
   readonly numbers?: readonly (number | null | undefined)[] | undefined;
   readonly sign?: string | undefined;
+  /** A long line wraps under its own text, never under the number gutters. */
+  readonly wrap?: boolean | undefined;
   readonly children: ReactNode;
 }
 
 /** One line of a diff: its number gutters, its sign and its text. */
 export function DiffLineRow(props: DiffLineRowProps): ReactElement {
-  const { className, kind, numbers, sign, children } = props;
+  const { className, kind, numbers, sign, wrap = false, children } = props;
+  const gutters = numbers?.map((n, i) => (
+    <span key={i} data-diff-gutter="" className="inline-block w-10 shrink-0 select-none pr-2 text-right tabular-nums text-muted-foreground">
+      {n ?? ''}
+    </span>
+  ));
+  const mark = sign !== undefined ? <span className="shrink-0 select-none pr-1">{sign}</span> : null;
   return (
-    <div {...(kind !== undefined ? part('diff-line', { kind }) : {})} className={className}>
-      {numbers?.map((n, i) => (
-        <span key={i} data-diff-gutter="" className="inline-block w-10 select-none pr-2 text-right tabular-nums text-muted-foreground">
-          {n ?? ''}
-        </span>
-      ))}
-      {sign !== undefined ? <span className="select-none pr-1">{sign}</span> : null}
-      {children}
+    <div {...(kind !== undefined ? part('diff-line', { kind }) : {})} className={wrap ? `flex ${className}` : className}>
+      {gutters}
+      {mark}
+      {wrap ? <span className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{children}</span> : children}
     </div>
   );
 }

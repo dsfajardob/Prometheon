@@ -318,9 +318,13 @@ describe('createEventStreamClient', () => {
     sockets[0]?.emitMessage(makeDurable(3, 'ses_global', { type: 'session_finished', status: 'Completed' }));
     expect(useSessionStore.getState().sessions[0]?.status).toBe('Completed');
 
+    // The list is read again quietly: the pages' loading and error line stay as they are.
+    useSessionStore.setState({ errorMessage: 'kept' });
     vi.advanceTimersByTime(20);
     await Promise.resolve();
     expect(listSessions).toHaveBeenCalledTimes(1);
+    expect([useSessionStore.getState().loading, useSessionStore.getState().errorMessage]).toEqual([false, 'kept']);
+    useSessionStore.setState({ errorMessage: null });
 
     sockets[0]?.emitClose(1006);
     vi.advanceTimersByTime(50);

@@ -52,7 +52,7 @@ import { SessionWorkspace } from '../session/SessionWorkspace';
 import { HomeOverviewPage } from './HomeOverviewPage';
 import { FlowRunFacts } from '../flows/FlowsOverviewPage';
 import { SessionTurnLine } from '../session/SessionTurnLine';
-import { AgentAvatarStack, RunningNowSection, formatElapsed } from './RunningNowSection';
+import { AgentAvatarStack, RunningNowSection } from './RunningNowSection';
 
 function makeProject(overrides: Partial<Project> = {}): Project {
   const rootPath = overrides.root_path ?? '/Users/dev/calculadora';
@@ -920,15 +920,16 @@ describe('Home sections, flow facts and running turn avatars (HOME-03, 1440x900)
     });
     expect(document.querySelector('[data-testid="home-section-needs-you"]')?.textContent).not.toMatch(/setup|checklist/i);
 
-    // Running now: turn dots, the working agent only, the progress meter and elapsed time from the first turn's start.
+    // Running now: turn dots, the working agent only, the progress meter and the session's live duration.
     expect(screen.getByTestId('home-running-dot-ses_run-trn_a').getAttribute('data-shape')).toBe('done');
     expect(screen.getByTestId('home-running-dot-ses_run-trn_b').getAttribute('data-shape')).toBe('running');
     expect(screen.getByTestId('home-running-agents-ses_run-agt_starter_backend')).toBeTruthy();
     expect(screen.queryByTestId('home-running-agents-ses_run-agt_starter_qa')).toBeNull();
     expect(screen.getByTestId('home-running-progress-ses_run').getAttribute('aria-valuenow')).toBe('50');
-    // Since the running turn started (10 min ago), not the session's first turn.
-    expect(screen.getByTestId('home-running-elapsed-ses_run').textContent).toBe('10 min');
-    expect(formatElapsed(72 * 3_600_000 + 5 * 60_000)).toBe('3 d 0 h');
+    // The session's own duration (it started 20 min ago), the same as its page and the top bar show; it moves each second.
+    const elapsed = screen.getByTestId('home-running-elapsed-ses_run');
+    expect(elapsed.textContent).toMatch(/^20:0\d$/);
+    expect(elapsed.getAttribute('data-live')).toBe('true');
 
     // One pulsing dot per row: the session's, never its running turn's too.
     const row = screen.getByTestId('home-running-ses_run');

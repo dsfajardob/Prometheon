@@ -44,7 +44,7 @@ describe('Personal section (1440x900)', () => {
     expect(options('settings-date-format-select')).toHaveLength(3);
     const today = new Date();
     expect(options('settings-date-format-select')).toContain(`${String(today.getFullYear())}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`);
-    expect(options('settings-start-screen-select')).toEqual(['Home', 'Dashboard', 'Watch', 'Agents', 'Library', 'Flows', 'Builder']);
+    expect(options('settings-start-screen-select')).toEqual(['Home', 'Dashboard', 'Sessions', 'Agents', 'Library', 'Flows', 'Builder']);
 
     const name = screen.getByTestId('settings-display-name-input');
     expect(name.getAttribute('maxLength')).toBe('80');

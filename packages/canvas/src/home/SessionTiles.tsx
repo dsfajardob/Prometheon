@@ -5,7 +5,8 @@ import type {
 import type { RunningNowStrip } from '@prometheon/domain';
 import { Segments, StatusIndicator, part, useI18n } from '@prometheon/ui';
 import type { RunningLine } from './runningLine';
-import { AgentAvatarStack, RunningLineText, formatElapsed, turnSegmentState } from './runningNowPrimitives';
+import { SessionDuration } from '../components/SessionDuration';
+import { AgentAvatarStack, RunningLineText, turnSegmentState } from './runningNowPrimitives';
 
 export interface SessionTilesProps {
   readonly strips: readonly RunningNowStrip[];
@@ -83,9 +84,7 @@ export function SessionTiles(props: SessionTilesProps): ReactElement {
                 </button>
                 <RunningLineText id={lineId} line={line} testId={`home-running-line-${session.id}`} className="mt-0.5" />
               </div>
-              <span data-testid={`home-running-elapsed-${session.id}`} title={t('home.running.since')} className="shrink-0 text-xs tabular-nums text-muted-foreground">
-                {strip.elapsedMs === null ? null : formatElapsed(strip.elapsedMs)}
-              </span>
+              <SessionDuration session={session} testId={`home-running-elapsed-${session.id}`} className="text-xs text-muted-foreground" />
             </div>
 
             <div className="flex items-center justify-between gap-2">

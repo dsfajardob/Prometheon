@@ -321,6 +321,10 @@ pub struct DiffLinesResponse {
     /// commit; every entry carries its own `new_line`.
     pub start_line: u32,
     pub lines: Vec<SpecDiffLine>,
+    /// Whether the window reached the file's last line; the next window starts after the last
+    /// entry of `lines`. A window is cut by lines and by bytes, so a short one need not be the end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<bool>,
 }
 
 /// Marks files of a card's diff as viewed or not viewed.

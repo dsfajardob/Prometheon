@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { startNavigationAddressSync } from './navigationAddressSync';
+import { replacingNavigationEntry, startNavigationAddressSync } from './navigationAddressSync';
 import { useNavigationStore } from './navigationStore';
 
 // The sync writes after the store's changes of one go have landed.
@@ -43,6 +43,23 @@ describe('the address follows the place (R7)', () => {
     nav().openSettings('keyboard');
     await settle();
     expect([at(), entries() - before]).toEqual(['#/settings/keyboard', 4]);
+  });
+
+  it('replaces the entry of a session that turned out not to exist, so Back does not return to it', async () => {
+    start();
+    const before = entries();
+    nav().setActivePage('sessions');
+    await settle();
+    nav().openSession('ses_gone');
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/session/ses_gone/summary', 2]);
+    replacingNavigationEntry(() => { nav().leaveSession(); });
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/sessions', 2]);
+    // The next move is a new entry again.
+    nav().setActivePage('flows');
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/flows', 3]);
   });
 
   it('never changes the query or the path', async () => {
@@ -134,12 +151,13 @@ describe('the address follows the place (R7)', () => {
 
   it('follows an edited hash, ignores an in-page link, and stops when told', async () => {
     start();
+    // An old Watch address lands on Sessions, and the address says so.
     window.location.hash = '#/watch';
     await settle();
-    expect(nav().activePage).toBe('watch');
+    expect([nav().activePage, at()]).toEqual(['sessions', '#/sessions']);
     window.location.hash = '#main-content';
     await settle();
-    expect(nav().activePage).toBe('watch');
+    expect(nav().activePage).toBe('sessions');
     stop?.();
     stop = null;
     nav().setActivePage('flows');

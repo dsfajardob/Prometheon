@@ -1,12 +1,12 @@
 import type {
-  CardDiffResponse, ChangeSetCommit, ChangeSetDiffState, ChangeSetEntry, ChangeSetId, ChangeSetRecord, NewReviewComment,
+  CardDiffResponse, ChangeSetCommit, ChangeSetDiffState, ChangeSetEntry, ChangeSetId, ChangeSetRecord, DiffLinesResponse, NewReviewComment,
   ReviewComment, ReviewCommentId, ReviewCommentPatch, SessionId, TurnId,
 } from '@prometheon/contracts';
 import {
   expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
   expectStringArray, fetchJson, fetchVoid, normalizeBaseUrl,
 } from './wireHelpers';
-import { parseCardDiffResponse, parseDiffSummary, parseReviewComment } from './spec003ApiClient';
+import { parseCardDiffResponse, parseDiffLinesResponse, parseDiffSummary, parseReviewComment } from './spec003ApiClient';
 
 /** What a step without a card put on the session branch: read only, the daemon starts no Git for it. */
 export interface ChangeSetsApiClient {
@@ -14,6 +14,14 @@ export interface ChangeSetsApiClient {
   readonly listChangeSets: (sessionId: SessionId, turnId: TurnId, round: number) => Promise<readonly ChangeSetEntry[]>;
   /** `GET /api/sessions/{id}/change-sets/{change_set_id}/diff`: the stored, masked diff; a 404 says it is no longer kept. */
   readonly getChangeSetDiff: (sessionId: SessionId, changeSetId: ChangeSetId) => Promise<CardDiffResponse>;
+  /**
+   * `POST …/change-sets/{change_set_id}/diff/lines?path=&commit=&start=&count=`: a window of one of its files at the
+   * commit its diff starts or ends at, read from Git (so a POST; it writes nothing). A binary file, a link or a file
+   * over the cap answers 409 with one sentence.
+   */
+  readonly getChangeSetDiffLines?: (
+    sessionId: SessionId, changeSetId: ChangeSetId, query: { readonly path: string; readonly commit: string }, start: number, count: number,
+  ) => Promise<DiffLinesResponse>;
   /** `GET /api/sessions/{id}/turns/{turn_id}/comments?round=`: the review comments on the step's change in that round. */
   readonly listStepComments: (sessionId: SessionId, turnId: TurnId, round: number) => Promise<readonly ReviewComment[]>;
   /** `POST …/comments?round=`: a new Draft on a commit one of the step's change sets of that round ends at. */
@@ -92,6 +100,11 @@ export function createChangeSetsApiClient(baseUrl: string): ChangeSetsApiClient 
     getChangeSetDiff(sessionId, changeSetId) {
       const url = `${sessions}/${encodeURIComponent(sessionId)}/change-sets/${encodeURIComponent(changeSetId)}/diff`;
       return fetchJson(url, { method: 'GET' }, (raw) => parseCardDiffResponse(raw));
+    },
+    getChangeSetDiffLines(sessionId, changeSetId, query, start, count) {
+      const qs = new URLSearchParams({ path: query.path, commit: query.commit, start: String(start), count: String(count) });
+      const url = `${sessions}/${encodeURIComponent(sessionId)}/change-sets/${encodeURIComponent(changeSetId)}/diff/lines?${qs.toString()}`;
+      return fetchJson(url, { method: 'POST' }, (raw) => parseDiffLinesResponse(raw, 'DiffLinesResponse'));
     },
     listStepComments(sessionId, turnId, round) {
       return fetchJson(comments(sessionId, turnId, round), { method: 'GET' }, (raw) =>
