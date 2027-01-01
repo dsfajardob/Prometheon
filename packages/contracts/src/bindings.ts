@@ -3099,6 +3099,12 @@ export type CreateSessionRequest = {
 	 *  of its local branches (never an app branch). It wins over `folder_bindings`.
 	 */
 	folder_target_branches?: { [key in string]: string } | null,
+	/**
+	 *  Branches to make when the session starts, by folder id: each one becomes its folder's
+	 *  target, made at its start branch's commit without switching any checkout. A folder named
+	 *  here is not also in `folder_target_branches`.
+	 */
+	folder_new_branches?: { [key in string]: NewTargetBranch } | null,
 	/**  How much work the session is held to; missing means `Auto` (the team sizes it). */
 	appetite?: AppetiteChoice | null,
 	/**  Values for what the flow takes (`FlowInterfaceDef::takes`), by name (`given.<name>`). */
@@ -7347,6 +7353,14 @@ export type NewReviewComment = {
 	media_anchor?: MediaCommentAnchor | null,
 };
 
+/**  A branch to make in one folder when the session starts; the folder's target becomes it. */
+export type NewTargetBranch = {
+	/**  The short name of the branch, which does not exist yet (`feature/login`). */
+	name: string,
+	/**  One of the folder's local branches: the new branch starts at its commit. */
+	start_from: string,
+};
+
 /**  How a cut run's node continues its work ([`CutRunRecord`]). */
 export type NodeContinuationMode = 
 /**  Continue the CLI's own conversation, told what happened meanwhile. */
@@ -11550,6 +11564,12 @@ export type Session = {
 	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
 	pause_reason?: PauseReason | null,
 	paused_at_utc_ms?: number | null,
+	/**
+	 *  When a `Paused` session's work actually stopped: stamped as it becomes `Paused` (after its
+	 *  last running CLI run finished, which `paused_at_utc_ms`, the time the pause was asked, does
+	 *  not wait for); cleared when it resumes. Missing on sessions paused before it existed.
+	 */
+	work_stopped_at_utc_ms?: number | null,
 	/**  CLI runs still finishing while the session is `Pausing`. */
 	finishing_runs_count?: number | null,
 	/**  When the user finished the session; the only sign that they did. */
@@ -13222,6 +13242,12 @@ export type StepGateDef = {
 	prompt?: string | null,
 };
 
+/**  How the handoff `link_id` hands its output over. */
+export type StepHandoffSet = {
+	link_id: string,
+	handoff_mode: HandoffMode,
+};
+
 /**  A step of a flow, as named in the flow definition (`FlowTurnDef::id`). */
 export type StepId = string;
 
@@ -13241,6 +13267,14 @@ export type StepInputDef =
 { mode: "selected_fields"; source: string; fields: string[] } | 
 /**  Nothing of it. The edge still orders the two steps. */
 { mode: "none"; source: string };
+
+/**  A handoff from the node `from_node` to the node `to_node`; one of them is in the step. */
+export type StepLinkAdd = {
+	from_node: NodeId,
+	to_node: NodeId,
+	/**  `None` hands over a brief. */
+	handoff_mode?: HandoffMode | null,
+};
 
 /**  How a flow step runs (`FlowTurnDef::step_mode`). `None` on the step means `Standard`. */
 export type StepMode = 
@@ -13282,6 +13316,13 @@ export type StepState =
 "WaitingForYou" | 
 /**  Going on in a paused session: its time stands at the pause. */
 "Paused";
+
+/**  A talk line between two agents of the step; `None` lets either ask the other. */
+export type StepTalkAdd = {
+	from_node: NodeId,
+	to_node: NodeId,
+	direction?: TalkDirection | null,
+};
 
 /**  One step's time: from its start to its end, or to the figures' time while it goes on. */
 export type StepTime = {
@@ -15160,6 +15201,36 @@ export type UpdateSessionRequest = {
 	 *  `Session::max_parallel_cards`). Refused together with `max_parallel_cards`.
 	 */
 	reset_max_parallel_cards?: boolean | null,
+};
+
+/**
+ *  A change to one step of a session before it runs (`PATCH /api/sessions/{id}/steps/{step_id}`).
+ *  What is set replaces the step's value in the flow as the session launched it, which the
+ *  session's driver reads again; a step that started, finished or was skipped is not changed.
+ */
+export type UpdateSessionStepRequest = {
+	/**  The name later steps read its output by. */
+	output_name?: string | null,
+	output_kind?: OutputKind | null,
+	/**  Whether the step may end without its output. */
+	output_optional?: boolean | null,
+	/**
+	 *  How many talking turns its agents take: `0` for none (one pass each), else
+	 *  [`MIN_CONVERSATION_TURNS`] to [`MAX_CONVERSATION_TURNS`].
+	 */
+	conversation_turns?: number | null,
+	/**  How much it takes of each value in its reach, all of them; empty takes all of each. */
+	inputs?: StepInputDef[] | null,
+	/**  New handoffs into or out of the step. */
+	add_links?: StepLinkAdd[] | null,
+	/**  Handoffs into or out of the step to take away, by connection id. */
+	remove_link_ids?: string[] | null,
+	/**  How a handoff into or out of the step hands its output over, by connection id. */
+	set_handoffs?: StepHandoffSet[] | null,
+	/**  New talk lines between two of the step's agents. */
+	add_talk_lines?: StepTalkAdd[] | null,
+	/**  Talk lines between the step's agents to take away, by id. */
+	remove_talk_line_ids?: string[] | null,
 };
 
 export type UpdateSessionTurnRequest = {

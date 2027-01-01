@@ -54,6 +54,7 @@ import {
   instantiateFlowFromTemplate,
   selectActiveProjectRecord,
   selectAttentionCount,
+  sessionHasEnded,
   turnRoundFlowEngine,
   useAgentRosterStore,
   useAppSettingsStore,
@@ -65,6 +66,7 @@ import {
   useNavigationStore,
   useProjectStore,
   useRunTelemetryStore,
+  useRunningLinesStore,
   useSessionStore,
 } from '@prometheon/domain';
 import type {
@@ -1022,6 +1024,15 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   // trigger or changes while it is not open shows so on Home and Sessions without a reload. It
   // follows the store's stream client, set just above.
   useEffect(() => (resolvedApiClient.eventStreamClient === undefined ? undefined : useSessionStore.getState().watchGlobalSessions()), [resolvedApiClient]);
+  // The agents at work, read app-wide while a session goes on: Home's running lines and the
+  // Sessions live dot (which lights only while an agent really works) read them.
+  const sessionsGoOn = useSessionStore((state) => state.sessions.some((session) => session.deleted_at_utc_ms == null && !sessionHasEnded(session.status)));
+  useEffect(() => {
+    const stream = resolvedApiClient.eventStreamClient?.() ?? null;
+    const getWatchActive = resolvedSpec003Client.getWatchActive;
+    if (!sessionsGoOn || stream === null || getWatchActive === undefined) return undefined;
+    return useRunningLinesStore.getState().start({ getWatchActive }, stream);
+  }, [sessionsGoOn, resolvedSpec003Client, resolvedApiClient]);
   // Offline, catch-up and version prompts follow the same global socket's reconnects.
   useEffect(() => {
     const health = healthClient ?? createEnvironmentApiClient(resolvedApiBaseUrl);

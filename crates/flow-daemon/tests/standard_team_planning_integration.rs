@@ -6,15 +6,18 @@
 )]
 #![cfg(unix)]
 
-//! The shipped Standard product team (`tpl_software_factory` with its five role agents).
+//! The shipped Standard product team (`tpl_software_factory` with its four role agents).
 //!
 //! In a fresh data directory it is seeded once across restarts, and at a higher shipped version
 //! an unedited copy follows it while an edited copy is kept and offered the update (no CLI).
 //! Then real sessions run the shipped flow over one fake CLI (`tests/fixtures/fake-standard-
-//! team.mjs`, standing in for `claude` and `codex`, never a real one): Spec with its check and a
-//! revision nobody asks for, Planning held to the appetite the PM named and repaired, the
-//! selection gate and the round team it leaves, questions along talk lines, and the two ways a
-//! session skips a step (a finished spec, cards the person writes).
+//! team.mjs`, standing in for `claude` and `codex`, never a real one): Spec written once by the
+//! PM alone, Planning held to the appetite the PM named and repaired, the selection gate and the
+//! round team it leaves, the first card's docs landing on the project's branch once approved,
+//! and the two ways a session skips a step (a finished spec, cards the person writes). A checked Spec step (its revision nobody asks for, the documents it locks and
+//! questions along talk lines) runs on the team's earlier shape kept as a test fixture
+//! (`tests/fixtures/flows/standard-team-v8.json`), since the shipped team no longer checks its
+//! spec.
 
 mod support;
 
@@ -52,9 +55,8 @@ use tower::ServiceExt;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const TEAM: &str = "tpl_software_factory";
-const AGENTS: [&str; 5] = [
+const AGENTS: [&str; 4] = [
     "agt_starter_pm",
-    "agt_starter_architect",
     "agt_starter_backend",
     "agt_starter_frontend",
     "agt_starter_qa",
@@ -83,6 +85,26 @@ async fn send(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
+}
+
+/// The Standard product team's earlier shape, kept as a fixture
+/// (`tests/fixtures/flows/standard-team-v8.json`): Spec with an Architect and a checker, a Review
+/// step and a round Integration, for the engine features the shipped team no longer uses.
+const TEAM_V8: &str = "flw_team_v8";
+
+/// Saves [`TEAM_V8`] on `d` as a created flow, compiled from its fixture file.
+async fn post_team_v8(d: &RunningDaemon) -> TestResult {
+    use flow_contracts::{FlowConfigFile, FlowEngineBackend as _};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/flows/standard-team-v8.json");
+    let config: FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+    let body = serde_json::to_value(graph)?;
+    let (status, answer) = send(d, Method::POST, "/api/flows", body).await?;
+    if !status.is_success() {
+        return Err(format!("saving {TEAM_V8}: {status} {answer}").into());
+    }
+    Ok(())
 }
 
 async fn get(d: &RunningDaemon, uri: &str) -> TestResult<Value> {
@@ -171,7 +193,7 @@ async fn the_team_is_seeded_once_and_follows_a_newer_shipped_version_unless_edit
     listed_once(data.path()).await?;
     assert_eq!(std::fs::read_to_string(&template)?, seeded);
 
-    // The PM gets a user file (an edited copy); the other four agents follow the shipped files.
+    // The PM gets a user file (an edited copy); the other three agents follow the shipped files.
     let pm = (load_agent_definition_entries_from(None).into_iter())
         .filter_map(|(_, text)| serde_json::from_str::<Value>(&text).ok())
         .find(|v| v["agent_id"] == AGENTS[0])
@@ -303,7 +325,8 @@ async fn boot(root: &Path) -> TestResult<(RunningDaemon, Value, PathBuf)> {
     Ok((d, project["id"].clone(), ws))
 }
 
-/// Starts a session of the shipped team on `project` from [`BRIEF`], with `extra` fields.
+/// Starts a session of the shipped team on `project` from [`BRIEF`], with `extra` fields (a
+/// `flow_id` among them runs another flow).
 async fn launch(d: &RunningDaemon, project: &Value, extra: Value) -> TestResult<String> {
     let mut req = json!({"project_id": project, "flow_id": TEAM, "title": "Notes", "brief": BRIEF,
         "yolo_enabled": false, "turns": []});
@@ -515,11 +538,8 @@ async fn waves(d: &RunningDaemon, sid: &str) -> TestResult<(Value, Vec<Vec<Strin
 /// `GET .../routes` resolves to the backend developer, and `frontend` to the frontend developer.
 /// When the per-card step starts on the selection, the round team names who works on which card.
 ///
-/// Part c checks talk lines across both peers of the step and cross-step answer-only peers:
-/// the architect's question to the PM (talk line `talk-sf-architect-pm`, both in Spec) and its
-/// question to the backend developer (talk line `talk-sf-architect-backend`, answered as an
-/// answer-only peer outside the Spec graph) are both answered and recorded, while the Spec
-/// run's node list holds no backend developer node.
+/// Spec is one run of the PM, with no check, nothing locked and nobody consulted. K-1, the first
+/// card, carries the docs line that creates README.md's "How to run"; approved, it lands on main.
 #[tokio::test]
 async fn the_team_specs_plans_to_the_named_size_and_starts_the_round_the_person_selects()
 -> TestResult {
@@ -541,33 +561,13 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
     // Nobody was asked anything before the selection: the revision went on without a person.
     assert_eq!(shown, ["select_items"], "{:?}", activity(&s));
 
-    // Spec: the PM and then the architect wrote, the checker rejected, they revised (the PM
-    // first again), it approved. In each of the two runs the PM and the backend developer are
-    // invoked while the architect works: to answer the architect's questions.
+    // Spec: the PM alone wrote it in one run; nothing checked it and nothing is locked.
     let spec = turn(&s, "turn_1_spec")?;
     assert_eq!(spec.status, TurnStatus::Done);
-    let run = [
-        "agent-pm-spec",
-        "agent-architect",
-        "agent-pm-spec",
-        "agent-backend-dev",
-    ];
     let wrote = invoked(d, &step_runs(&log, &spec.id)).await?;
-    assert_eq!(wrote, [run, run].concat());
-    let checks = spec.spec_checks.clone().unwrap_or_default();
-    let verdicts: Vec<(bool, String)> = (checks.iter())
-        .map(|c| (c.passed, c.checker_node_id.to_string()))
-        .collect();
-    let checker = "agent-qa-spec".to_owned();
-    assert_eq!(verdicts, [(false, checker.clone()), (true, checker)]);
-    let findings = checks
-        .first()
-        .map(|c| &c.findings)
-        .ok_or("no first check")?;
-    assert!(
-        findings.iter().any(|f| f.message.contains(FINDING)),
-        "{findings:?}"
-    );
+    assert_eq!(wrote, ["agent-pm-spec"]);
+    assert!(spec.spec_checks.as_ref().is_none_or(Vec::is_empty));
+    assert!(s.protected_documents.iter().flatten().next().is_none());
     let branch = git(
         ws,
         &[
@@ -578,34 +578,7 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
         ],
     )?;
     let product_spec = git(ws, &["show", &format!("{branch}:docs/product-spec.md")])?;
-    let architecture = git(ws, &["show", &format!("{branch}:docs/architecture.md")])?;
     assert!(product_spec.starts_with("Size: Small\n"), "{product_spec}");
-    assert!(product_spec.contains(MARKER) && architecture.contains(MARKER));
-    // Both documents are locked by the passing check, and each check is in the event log.
-    let locked: Vec<(String, String)> = (s.protected_documents.iter().flatten())
-        .map(|p| (p.path.clone(), p.step_id.to_string()))
-        .collect();
-    let in_spec = |path: &str| (path.to_owned(), "turn_1_spec".to_owned());
-    assert_eq!(
-        locked,
-        [
-            in_spec("docs/product-spec.md"),
-            in_spec("docs/architecture.md")
-        ]
-    );
-    let checked: Vec<(bool, usize)> = (log.iter().filter_map(session_event))
-        .filter_map(|e| {
-            if let SessionEvent::SpecChecked {
-                attempt, locked, ..
-            } = e
-            {
-                Some((attempt.passed, locked.as_ref().map_or(0, Vec::len)))
-            } else {
-                None
-            }
-        })
-        .collect();
-    assert_eq!(checked, [(false, 0), (true, 2)]);
     // The session's size is the one the PM's `Size:` line named; the person chose none.
     assert_eq!(
         (s.appetite, s.resolved_appetite),
@@ -705,8 +678,9 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
         ]
     );
     assert_eq!(team.off_round_node_ids, [NodeId::new("agent-frontend-dev")]);
-    let (s, _) = wait_for(d, &sid, "the end of Implementation", |s, _| {
-        turn(s, "turn_3_impl").is_ok_and(|t| t.status == TurnStatus::Done)
+    // K-1 is built and checked, then waits for the person at its own gate in Implementation.
+    let (s, _) = wait_for(d, &sid, "K-1's card gate", |s, _| {
+        turn(s, "turn_3_impl").is_ok_and(|t| t.status == TurnStatus::WaitingForYou)
     })
     .await?;
     let log = events(d, ws, &sid).await?;
@@ -733,7 +707,132 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
     assert_eq!(before, [&json!("select_items")], "{gates:?}");
     assert_eq!(gates.first().map(|(k, _)| k), Some(&json!("select_items")));
 
-    // Part c: both the in-step question and the cross-step answer-only question are answered and
+    // Nobody was consulted: no agent of this run asked another anything.
+    let talks = get(d, &format!("/api/conversations?session_id={sid}")).await?;
+    assert_eq!(talks["conversations"], json!([]));
+
+    // Docs come with the cards: K-1, the first card, creates README.md's "How to run", and the
+    // card the person approves lands on the project's branch with it.
+    let criteria = (s.cards.iter())
+        .find(|c| c.code == "K-1")
+        .and_then(|c| c.acceptance_criteria.clone())
+        .unwrap_or_default();
+    assert!(
+        criteria.contains("Docs: creates README.md with \"How to run\""),
+        "{criteria}"
+    );
+    let items = asks(d, &sid).await?;
+    let gate = (items.iter())
+        .map(|i| &i["gate"])
+        .find(|g| g["kind"] == "approve_card")
+        .ok_or("no card gate")?;
+    let gate_id = gate["gate_id"].as_str().ok_or("no gate id")?;
+    let approve = json!({"expected_version": gate["version"], "decision": {"decision": "approve"}});
+    let uri = format!("/api/sessions/{sid}/gates/{gate_id}/decide");
+    let (status, body) = send(d, Method::POST, &uri, approve).await?;
+    assert!(status.is_success(), "{body}");
+    wait_for(d, &sid, "K-1 on main with its docs", |_, _| {
+        git(ws, &["show", "main:README.md"]).is_ok_and(|r| r.contains("## How to run"))
+    })
+    .await?;
+    Ok(())
+}
+
+/// A checked Spec step, on the team's earlier shape (`tests/fixtures/flows/standard-team-v8.json`)
+/// up to the selection gate: the PM and then the architect write, the checker rejects, they
+/// revise without asking the person, and the passing check locks both documents. Talk lines
+/// across both peers of the step and to a cross-step answer-only peer: the architect's question
+/// to the PM (`talk-sf-architect-pm`, both in Spec) and to the backend developer
+/// (`talk-sf-architect-backend`, answered outside the Spec graph) are both answered and recorded,
+/// while the Spec run's node list holds no backend developer node.
+#[tokio::test]
+async fn a_checked_spec_revises_on_its_own_locks_its_documents_and_asks_across_steps() -> TestResult
+{
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (d, project, ws) = boot(&root).await?;
+    let outcome = checked_spec(&d, &project, &ws).await;
+    d.shutdown().await;
+    outcome
+}
+
+async fn checked_spec(d: &RunningDaemon, project: &Value, ws: &Path) -> TestResult {
+    post_team_v8(d).await?;
+    let sid = launch(d, project, json!({"flow_id": TEAM_V8})).await?;
+    let (s, shown) = wait_for(d, &sid, "the selection gate", |s, items| {
+        planning_waits(s, items)
+    })
+    .await?;
+    // Nobody was asked anything before the selection: the revision went on without a person.
+    assert_eq!(shown, ["select_items"], "{:?}", activity(&s));
+    let log = events(d, ws, &sid).await?;
+    // The PM and then the architect wrote, the checker rejected, they revised (the PM
+    // first again), it approved. In each of the two runs the PM and the backend developer are
+    // invoked while the architect works: to answer the architect's questions.
+    let spec = turn(&s, "turn_1_spec")?;
+    assert_eq!(spec.status, TurnStatus::Done);
+    let run = [
+        "agent-pm-spec",
+        "agent-architect",
+        "agent-pm-spec",
+        "agent-backend-dev",
+    ];
+    let wrote = invoked(d, &step_runs(&log, &spec.id)).await?;
+    assert_eq!(wrote, [run, run].concat());
+    let checks = spec.spec_checks.clone().unwrap_or_default();
+    let verdicts: Vec<(bool, String)> = (checks.iter())
+        .map(|c| (c.passed, c.checker_node_id.to_string()))
+        .collect();
+    let checker = "agent-qa-spec".to_owned();
+    assert_eq!(verdicts, [(false, checker.clone()), (true, checker)]);
+    let findings = checks
+        .first()
+        .map(|c| &c.findings)
+        .ok_or("no first check")?;
+    assert!(
+        findings.iter().any(|f| f.message.contains(FINDING)),
+        "{findings:?}"
+    );
+    let branch = git(
+        ws,
+        &[
+            "branch",
+            "--list",
+            "--format=%(refname:short)",
+            "prometheon/session-*",
+        ],
+    )?;
+    let product_spec = git(ws, &["show", &format!("{branch}:docs/product-spec.md")])?;
+    let architecture = git(ws, &["show", &format!("{branch}:docs/architecture.md")])?;
+    assert!(product_spec.starts_with("Size: Small\n"), "{product_spec}");
+    assert!(product_spec.contains(MARKER) && architecture.contains(MARKER));
+    // Both documents are locked by the passing check, and each check is in the event log.
+    let locked: Vec<(String, String)> = (s.protected_documents.iter().flatten())
+        .map(|p| (p.path.clone(), p.step_id.to_string()))
+        .collect();
+    let in_spec = |path: &str| (path.to_owned(), "turn_1_spec".to_owned());
+    assert_eq!(
+        locked,
+        [
+            in_spec("docs/product-spec.md"),
+            in_spec("docs/architecture.md")
+        ]
+    );
+    let checked: Vec<(bool, usize)> = (log.iter().filter_map(session_event))
+        .filter_map(|e| {
+            if let SessionEvent::SpecChecked {
+                attempt, locked, ..
+            } = e
+            {
+                Some((attempt.passed, locked.as_ref().map_or(0, Vec::len)))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(checked, [(false, 0), (true, 2)]);
+
+    // Both the in-step question and the cross-step answer-only question are answered and
     // recorded (once per architect run: it wrote, then revised), without scheduling the backend
     // developer as a node of the Spec run.
     let talks = get(d, &format!("/api/conversations?session_id={sid}")).await?;
@@ -861,8 +960,8 @@ async fn plan_from_a_finished_spec(d: &RunningDaemon, project: &Value, ws: &Path
 /// Part d, cards the person writes: Spec runs, Planning is skipped, no selection gate opens and
 /// Implementation starts wave one with the person's cards (the rule the engine test
 /// `user_written_cards_skip_the_cards_step_and_start_wave_one` pins). The cards are added right
-/// after the launch, while Spec is still being written: its first check fails, so at least five
-/// CLI runs come before the step that takes the cards.
+/// after the launch, while Spec is still being written (the step that takes the cards holds
+/// until there are some).
 #[tokio::test]
 async fn cards_the_person_writes_skip_planning_and_start_wave_one_with_no_gate() -> TestResult {
     let tmp = TempDir::new()?;
@@ -877,8 +976,8 @@ async fn build_the_persons_cards(d: &RunningDaemon, project: &Value, ws: &Path) 
     let sid = launch(d, project, json!({"cards_by": "user"})).await?;
     let a = add_card(d, &sid, "A", &[]).await?;
     let b = add_card(d, &sid, "B", &["A"]).await?;
-    let (s, shown) = wait_for(d, &sid, "wave one to reach Review", |s, _| {
-        turn(s, "turn_4_assets").is_ok_and(|t| t.status == TurnStatus::WaitingForYou)
+    let (s, shown) = wait_for(d, &sid, "wave one to wait at its card gate", |s, _| {
+        turn(s, "turn_3_impl").is_ok_and(|t| t.status == TurnStatus::WaitingForYou)
     })
     .await?;
     assert_eq!(turn(&s, "turn_1_spec")?.status, TurnStatus::Done);

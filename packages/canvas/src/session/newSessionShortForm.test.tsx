@@ -23,7 +23,7 @@ function project(id: string, folders: readonly LinkedFolder[] = [folder()]): Pro
   };
 }
 
-function flow(id: string, outputKind: 'Cards' | 'Text' = 'Text'): FlowGraph {
+function flow(id: string, outputKind: 'Cards' | 'Text' | 'Code' = 'Text'): FlowGraph {
   return {
     id, name: `Flow ${id}`, description: '', edges: [],
     nodes: [{ id: 'n_dev', label: 'Dev', position: { x: 0, y: 0 }, kind: { Agent: { agent_id: 'agt', output_globs: [] } }, inputs: [], outputs: [], ui_meta: { turn_id: 's0' } }],
@@ -223,5 +223,37 @@ describe('New session: what the form remembers and receives', () => {
   it('picks the only project there is when none is given or remembered', () => {
     openForm({ projects: [project('prj_solo')] });
     expect(value('new-session-project')).toBe('prj_solo');
+  });
+});
+
+describe('New session: where the delivery timing comes from', () => {
+  const summary = (): string => screen.getByTestId('new-session-delivery-summary').textContent ?? '';
+
+  it("starts a flow launch from the project's own timing, before the flow's template, and says so", async () => {
+    const saved: Project = { ...project('prj_a'), settings: { delivery_policy: 'Manual' } };
+    openForm({ projects: [saved], defaultProjectId: 'prj_a', flows: [flow('tpl_software_factory', 'Code')] });
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'tpl_software_factory' } });
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
+    await waitFor(() => expect(screen.getByTestId('new-session-delivery-timing-source').textContent).toBe('from project settings'));
+    expect(summary()).toMatch(/^Manual · /);
+  });
+
+  it("starts the Standard product team's flow launch from its template's timing when the project has none", async () => {
+    openForm({ defaultProjectId: 'prj_a', flows: [flow('tpl_software_factory', 'Code')] });
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'tpl_software_factory' } });
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
+    await waitFor(() => expect(screen.getByTestId('new-session-delivery-timing-source').textContent).toBe('from the template'));
+    expect(summary()).toMatch(/^After each card · /);
+  });
+
+  it('never lends a template picked before the flow its timing', async () => {
+    openForm({ defaultProjectId: 'prj_a', flows: [flow('flw_code', 'Code')] });
+    const templates = screen.getByTestId('new-session-template-select');
+    await waitFor(() => expect(templates.querySelector('option[value="tpl_session_direct_harness"]')).not.toBeNull());
+    fireEvent.change(templates, { target: { value: 'tpl_session_direct_harness' } });
+    fireEvent.change(screen.getByTestId('new-session-flow-select'), { target: { value: 'flw_code' } });
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
+    expect(summary()).toMatch(/^After each card · /);
+    expect(screen.queryByTestId('new-session-delivery-timing-source')).toBeNull();
   });
 });

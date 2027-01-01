@@ -10,7 +10,9 @@ import {
   createEventStreamClient,
 } from './eventStreamClient';
 import type { EventWebSocketLike } from './eventStreamClient';
+import { useNavigationStore } from './navigationStore';
 import { ownerRoutesKey, useSessionStore } from './sessionStore';
+import { Spec002ApiError } from './spec002ApiClient';
 import { createSpec003ApiClient } from './spec003ApiClient';
 import type { SessionEventHandlers, Spec003ApiClient } from './spec003ApiClient';
 import { makeSession, makeTurn } from './testing/sessionFixtures';
@@ -384,5 +386,114 @@ describe('P8-SESSION-CONCURRENCY: watchSession & watchGlobalSessions unwatch fra
     } finally {
       vi.stubGlobal('requestAnimationFrame', originalRaf);
     }
+  });
+});
+
+describe('the session list after a watch ends, a gone session and a failed list load (W7-LIVE2)', () => {
+  const streamOf = (sockets: FakeEventSocket[]): ReturnType<typeof createEventStreamClient> => createEventStreamClient({
+    baseUrl: 'http://127.0.0.1:4321',
+    webSocketFactory: (url): EventWebSocketLike => {
+      const socket = new FakeEventSocket(url);
+      sockets.push(socket);
+      return socket;
+    },
+  });
+  afterEach(() => { useNavigationStore.getState().resetNavigation(); });
+
+  it('lets a session kept only while followed go once its watch ends, and closes a followed session whose read answers 404', async () => {
+    vi.useFakeTimers();
+    const sockets: FakeEventSocket[] = [];
+    const handlers = new Map<SessionId, SessionEventHandlers>();
+    const ses = makeSession({ id: 'ses_w', status: 'Running' });
+    const getSession = vi.fn(() => Promise.reject(new Spec002ApiError(404, 'Session not found')));
+    const listSessions = vi.fn(() => Promise.resolve([]));
+    useSessionStore.getState().setSessions([ses]);
+    useSessionStore.getState().setClient(makeClient({
+      listSessions, getSession, listAttention: vi.fn(() => Promise.resolve({ items: [], notices: [], activity: [] })),
+      connectSessionEvents: (sessionId, h): (() => void) => { handlers.set(sessionId, h); return (): void => { handlers.delete(sessionId); }; },
+    }));
+    useSessionStore.getState().setEventStreamClient(streamOf(sockets));
+    const stopGlobal = useSessionStore.getState().watchGlobalSessions();
+    sockets[0]?.open();
+
+    // Followed, it stays although the list leaves it out; its watch ended, the list is read again and it goes.
+    const unwatch = useSessionStore.getState().watchSession('ses_w');
+    unwatch();
+    await vi.advanceTimersByTimeAsync(50);
+    expect(listSessions).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().sessions).toEqual([]);
+
+    // Open and followed, its own read answers 404: it leaves the list and its page closes.
+    useSessionStore.getState().setSessions([ses]);
+    useNavigationStore.getState().setActivePage('sessions');
+    useNavigationStore.getState().openSession('ses_w');
+    const unwatch2 = useSessionStore.getState().watchSession('ses_w');
+    handlers.get('ses_w')?.onEvent({ seq: 1, stream: 'session', type: 'turn_started' });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(getSession).toHaveBeenCalledTimes(1);
+    expect(useSessionStore.getState().sessions).toEqual([]);
+    expect([useNavigationStore.getState().activeSessionId, useNavigationStore.getState().activePage]).toEqual([null, 'sessions']);
+    unwatch2();
+    stopGlobal();
+  });
+
+  it('reads a followed session the list leaves out again: gone (404) it closes, in a folder that cannot be opened (409) it stays', async () => {
+    vi.useFakeTimers();
+    const sockets: FakeEventSocket[] = [];
+    const handlers = new Map<SessionId, SessionEventHandlers>();
+    const ses = makeSession({ id: 'ses_f', status: 'Running', project_id: 'prj_a' });
+    let answer = new Spec002ApiError(409, 'Workspace folder is missing');
+    const getSession = vi.fn((_id: SessionId, _project?: string | null) => Promise.reject(answer));
+    useSessionStore.getState().setSessions([ses]);
+    useSessionStore.getState().setClient(makeClient({
+      listSessions: vi.fn(() => Promise.resolve([])), getSession, listAttention: vi.fn(() => Promise.resolve({ items: [], notices: [], activity: [] })),
+      connectSessionEvents: (sessionId, h): (() => void) => { handlers.set(sessionId, h); return (): void => { handlers.delete(sessionId); }; },
+    }));
+    useSessionStore.getState().setEventStreamClient(streamOf(sockets));
+    const stopGlobal = useSessionStore.getState().watchGlobalSessions();
+    sockets[0]?.open();
+    useNavigationStore.getState().openSession('ses_f');
+    const unwatch = useSessionStore.getState().watchSession('ses_f');
+    const frame = (seq: number): void => { sockets[0]?.emit({ seq, ts_utc_ms: 100, session_id: 'ses_x', payload: { stream: 'session', event: { type: 'session_paused' } } }); };
+    frame(1);
+    await vi.advanceTimersByTimeAsync(50);
+    // Its own read names its project, so a 404 there means gone; a 409 keeps it.
+    expect(getSession).toHaveBeenLastCalledWith('ses_f', 'prj_a');
+    expect([useSessionStore.getState().sessions.map((s) => s.id), useNavigationStore.getState().activeSessionId]).toEqual([['ses_f'], 'ses_f']);
+    answer = new Spec002ApiError(404, 'Session not found');
+    frame(2);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(getSession).toHaveBeenCalledTimes(2);
+    expect([useSessionStore.getState().sessions, useNavigationStore.getState().activeSessionId]).toEqual([[], null]);
+    unwatch();
+    stopGlobal();
+  });
+
+  it('keeps a failed list load\'s error until the list answers again, then clears only that one', async () => {
+    vi.useFakeTimers();
+    const sockets: FakeEventSocket[] = [];
+    let fail = true;
+    const listSessions = vi.fn(() => (fail ? Promise.reject(new Error('Could not read the sessions')) : Promise.resolve([])));
+    useSessionStore.getState().setClient(makeClient({ listSessions, listAttention: vi.fn(() => Promise.resolve({ items: [], notices: [], activity: [] })) }));
+    useSessionStore.getState().setEventStreamClient(streamOf(sockets));
+    await useSessionStore.getState().loadSessions();
+    expect(useSessionStore.getState().errorMessage).toContain('Could not read the sessions');
+    const stopGlobal = useSessionStore.getState().watchGlobalSessions();
+    sockets[0]?.open();
+    fail = false;
+    sockets[0]?.emit({ seq: 1, ts_utc_ms: 100, session_id: 'ses_x', payload: { stream: 'session', event: { type: 'session_paused' } } });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(listSessions).toHaveBeenCalledTimes(2);
+    expect(useSessionStore.getState().errorMessage).toBeNull();
+    // A list error replaced by another one: the list answering again leaves the other one.
+    fail = true;
+    await useSessionStore.getState().loadSessions();
+    useSessionStore.setState({ errorMessage: 'Could not move the card' });
+    fail = false;
+    sockets[0]?.emit({ seq: 2, ts_utc_ms: 200, session_id: 'ses_x', payload: { stream: 'session', event: { type: 'session_resumed' } } });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(listSessions).toHaveBeenCalledTimes(4);
+    expect(useSessionStore.getState().errorMessage).toBe('Could not move the card');
+    stopGlobal();
   });
 });

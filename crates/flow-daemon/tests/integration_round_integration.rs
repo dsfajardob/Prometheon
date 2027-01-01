@@ -6,8 +6,9 @@
 )]
 #![cfg(unix)]
 
-//! Round integration on the shipped Standard product team (`tpl_software_factory`,
-//! INTEGRATION-04): once the round's cards settle with at least one `Done`, `5 Integration` creates
+//! Round integration (INTEGRATION-04), on the Standard product team's earlier shape with a round
+//! Integration step (`tests/fixtures/flows/standard-team-v8.json`; the shipped team lands each
+//! approved card and has no Integration step): once the round's cards settle with at least one `Done`, `5 Integration` creates
 //! one `CardKind::Integration` card related to them (`CardCreated` then `IntegrationCardAdded`),
 //! runs on its card branch, and on a clean approval moves it `Done` with nothing to merge, opens
 //! no gate on `5 Integration`, completes the step, and delivers the round into `main`.
@@ -80,6 +81,26 @@ async fn send_raw(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
+}
+
+/// The Standard product team's earlier shape, kept as a fixture
+/// (`tests/fixtures/flows/standard-team-v8.json`): Spec with an Architect and a checker, a Review
+/// step and a round Integration, for the engine features the shipped team no longer uses.
+const TEAM_V8: &str = "flw_team_v8";
+
+/// Saves [`TEAM_V8`] on `d` as a created flow, compiled from its fixture file.
+async fn post_team_v8(d: &RunningDaemon) -> TestResult {
+    use flow_contracts::{FlowConfigFile, FlowEngineBackend as _};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/flows/standard-team-v8.json");
+    let config: FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+    let body = serde_json::to_value(graph)?;
+    let (status, answer) = send_raw(d, Method::POST, "/api/flows", body).await?;
+    if !status.is_success() {
+        return Err(format!("saving {TEAM_V8}: {status} {answer}").into());
+    }
+    Ok(())
 }
 
 async fn send(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResult<Value> {
@@ -238,6 +259,7 @@ async fn setup_bench() -> TestResult<Bench> {
         Arc::new(FakeTeam(bin.clone())),
     )
     .await?;
+    post_team_v8(&d).await?;
     let project = send(
         &d,
         Method::POST,
@@ -342,6 +364,7 @@ async fn clean_round_in(mode: &str) -> TestResult {
     let d =
         flow_daemon::start_daemon_with_detector(support::accepted(config), Arc::new(FakeTeam(bin)))
             .await?;
+    post_team_v8(&d).await?;
 
     let outcome = async {
         let project = send(
@@ -361,7 +384,7 @@ async fn clean_round_in(mode: &str) -> TestResult {
             "/api/sessions",
             json!({
                 "project_id": project["id"],
-                "flow_id": "tpl_software_factory",
+                "flow_id": TEAM_V8,
                 "title": "Notes",
                 "brief": "A notes app.",
                 "yolo_enabled": false,
@@ -614,7 +637,7 @@ async fn integration_fixes_review_diff_send_back_restart_conflict_and_round_two(
             "/api/sessions",
             json!({
                 "project_id": b.project_id,
-                "flow_id": "tpl_software_factory",
+                "flow_id": TEAM_V8,
                 "title": "Notes",
                 "brief": "Integration QA asks for a fix once.\nIntegration writes shared.txt with: from-integration",
                 "yolo_enabled": false,
@@ -952,7 +975,7 @@ async fn unfixed_integration_leaves_regression_card_survives_restart_builds_in_r
             "/api/sessions",
             json!({
                 "project_id": b.project_id,
-                "flow_id": "tpl_software_factory",
+                "flow_id": TEAM_V8,
                 "title": "Regression Round",
                 "brief": "Integration QA rejects round 1.",
                 "yolo_enabled": false,
@@ -1081,7 +1104,7 @@ async fn unfixed_integration_leaves_regression_card_survives_restart_builds_in_r
             "/api/sessions",
             json!({
                 "project_id": b.project_id,
-                "flow_id": "tpl_software_factory",
+                "flow_id": TEAM_V8,
                 "title": "Blocked Regression",
                 "brief": "Integration QA rejects round 1.\nIntegration QA leaks a secret finding.",
                 "yolo_enabled": false,
@@ -1197,7 +1220,7 @@ async fn follow_ups_land_in_backlog_once_never_hold_round_and_yolo_approves_fixe
             "/api/sessions",
             json!({
                 "project_id": b.project_id,
-                "flow_id": "tpl_software_factory",
+                "flow_id": TEAM_V8,
                 "title": "YOLO Fixes & Follow-ups",
                 "brief": "Integration QA asks for a fix once.\nINTEGRATION_FOLLOW_UP: Tighten CORS | Lock origins.\nINTEGRATION_FOLLOW_UP: Audit logs | Record edits. | fld_extra",
                 "yolo_enabled": true,
@@ -1291,7 +1314,7 @@ async fn follow_ups_land_in_backlog_once_never_hold_round_and_yolo_approves_fixe
             "/api/sessions",
             json!({
                 "project_id": b.project_id,
-                "flow_id": "tpl_software_factory",
+                "flow_id": TEAM_V8,
                 "title": "Follow-up Dedup & Selection",
                 "brief": "Integration QA asks for a fix once.\nWrite shared.txt with: from-round-1\nINTEGRATION_FOLLOW_UP: Tighten CORS | Lock origins.",
                 "yolo_enabled": false,
@@ -1557,7 +1580,7 @@ async fn text_integration_verdict_adds_follow_ups_once_and_skips_active_duplicat
             Method::POST,
             "/api/sessions",
             json!({
-                "project_id": b.project_id, "flow_id": "tpl_software_factory",
+                "project_id": b.project_id, "flow_id": TEAM_V8,
                 "title": "Real Text Follow-ups", "brief": brief, "yolo_enabled": false,
                 "delivery_policy": DeliveryPolicy::Manual, "max_rounds": 2,
                 "turns": [], "cards_by": "user",
@@ -1703,7 +1726,7 @@ async fn stopped_at_limit_delivers_cleanly_integrated_cards_under_after_each_rou
             "/api/sessions",
             json!({
                 "project_id": b.project_id,
-                "flow_id": "tpl_software_factory",
+                "flow_id": TEAM_V8,
                 "title": "StoppedAtLimit Delivery",
                 "brief": "Build A and return B at round limit.",
                 "yolo_enabled": false,

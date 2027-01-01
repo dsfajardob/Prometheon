@@ -1,4 +1,4 @@
-import { Suspense, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, useContext, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   ChosenBranch,
@@ -29,8 +29,7 @@ import type {
 import {
   Spec002ApiError,
   buildRunPriceLookup,
-  replacingNavigationEntry,
-  selectOfflineReason,
+  leaveGoneSession,
   useConnectionStore,
   createAssetCatalogApiClient,
   createDiagnosticsApiClient,
@@ -178,6 +177,9 @@ function SearchRoute(props: { readonly onOpenHit: (hit: SearchHit) => void }): R
   return <LazySearchPage client={client} projects={projects} onOpenHit={props.onOpenHit} />;
 }
 
+/** While a session's folder cannot be opened, its read is tried again this often. */
+const FOLDER_RETRY_MS = 30_000;
+
 function HomePage(props: {
   readonly spec002Client: Spec002ApiClient;
   readonly spec003Client?: Spec003ApiClient | undefined;
@@ -233,6 +235,7 @@ function HomePage(props: {
   const projectErrorMessage = useProjectStore((state) => state.errorMessage);
   const projectFieldErrors = useProjectStore((state) => state.fieldErrors);
 
+  const { t } = useI18n();
   const agents = useAgentRosterStore((state) => state.agents);
   const sessions = useSessionStore((state) => state.sessions);
   const activeSessionId = useNavigationStore((state) => state.activeSessionId);
@@ -245,30 +248,57 @@ function HomePage(props: {
   // An archived session is not in the everyday list: opened from Show archived, it is read on
   // its own instead of the page falling back to Home.
   const [readAside, setReadAside] = useState<Session | null>(null);
+  // The last copy the list held of a session shown here: it stays on screen while the list leaves
+  // the session out (its folder cannot be opened for a moment), rather than Home.
+  const [lastListed, setLastListed] = useState<Session | null>(null);
+  if (listedSession !== null && listedSession !== lastListed) setLastListed(listedSession);
   const needsReading = deferredSessionId !== null && listedSession === null;
-  // The sessions the list held while open here: one of them that the daemon answers 404 for may
-  // sit in a folder it cannot open for a moment, so it is not closed.
-  const listedOnce = useRef(new Set<string>());
-  useEffect(() => { if (listedSession !== null) listedOnce.current.add(listedSession.id); }, [listedSession]);
-  const daemonReachable = useConnectionStore((state) => selectOfflineReason(state) === null);
+  const reach = useConnectionStore((state) => state.reach);
+  const shownCopy = (copy: Session | null): Session | null => (copy !== null && copy.id === deferredSessionId ? copy : null);
+  // The session's project, when a copy of it is known: the daemon then looks in that folder only.
+  const projectHint = (shownCopy(readAside) ?? shownCopy(lastListed))?.project_id ?? null;
+  // The session whose folder cannot be opened now (its read answers 409).
+  const [folderUnavailable, setFolderUnavailable] = useState<string | null>(null);
   useEffect(() => {
-    if (!needsReading || deferredSessionId === null || spec003Client === undefined || !daemonReachable) return undefined;
+    if (!needsReading || deferredSessionId === null || spec003Client === undefined || reach === 'offline') return undefined;
     let live = true;
-    spec003Client.getSession(deferredSessionId).then(
-      (session) => { if (live) setReadAside(session); },
-      (err: unknown) => {
-        // A session never listed that the daemon does not know (deleted, a wrong link) closes
-        // back to where it was opened from, in place of its history entry so Back does not
-        // return to it. An unreachable daemon keeps it, and it is read again when the daemon answers.
-        const gone = err instanceof Spec002ApiError && err.status === 404 && !listedOnce.current.has(deferredSessionId);
-        if (live && gone && useNavigationStore.getState().activeSessionId === deferredSessionId) {
-          replacingNavigationEntry(() => { useNavigationStore.getState().leaveSession(); });
-        }
-      },
-    );
-    return (): void => { live = false; };
-  }, [needsReading, deferredSessionId, spec003Client, daemonReachable]);
-  const activeSession = listedSession ?? (readAside !== null && readAside.id === deferredSessionId ? readAside : null);
+    let reading = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let stopWatchingList: (() => void) | null = null;
+    const read = (): void => {
+      if (!live || reading) return;
+      reading = true;
+      spec003Client.getSession(deferredSessionId, projectHint).then(
+        (session) => {
+          if (!live) return;
+          setFolderUnavailable(null);
+          setReadAside(session);
+        },
+        (err: unknown) => {
+          if (!live || !(err instanceof Spec002ApiError)) return;
+          // Only a session the daemon does not know (deleted, a wrong link: 404) closes, back to
+          // where it was opened from. An unreachable daemon keeps the page; it is read again once
+          // the daemon answers.
+          if (err.status === 404) { leaveGoneSession(deferredSessionId); return; }
+          if (err.status !== 409) return;
+          // Its folder cannot be opened now: said plainly, read again every 30 s and whenever the list changes.
+          setFolderUnavailable(deferredSessionId);
+          retry ??= setTimeout(() => { retry = null; read(); }, FOLDER_RETRY_MS);
+          stopWatchingList ??= useSessionStore.subscribe((next, prev) => { if (next.sessions !== prev.sessions) read(); });
+        },
+      ).finally(() => { reading = false; });
+    };
+    read();
+    return (): void => {
+      live = false;
+      if (retry !== null) clearTimeout(retry);
+      stopWatchingList?.();
+    };
+  }, [needsReading, deferredSessionId, spec003Client, reach, projectHint]);
+  const activeSession = listedSession ?? shownCopy(readAside) ?? shownCopy(lastListed);
+  const unavailableLine = needsReading && folderUnavailable === deferredSessionId ? (
+    <p data-testid="session-folder-unavailable" role="status" className="px-4 py-2 text-mid text-muted-foreground">{t('session.folderUnavailable')}</p>
+  ) : null;
   // The top bar names a session read on its own too (an archived one the list does not hold).
   const asideShown = listedSession === null ? activeSession : null;
   useEffect(() => {
@@ -282,9 +312,14 @@ function HomePage(props: {
         data-testid="page-home"
         className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
       >
+        {unavailableLine}
         {renderSessionWorkspace(activeSession)}
       </div>
     );
+  }
+  // No copy of it to show: the plain line, not a silent Home.
+  if (unavailableLine !== null) {
+    return <div data-testid="page-home" className="flex min-h-0 flex-1 flex-col text-foreground">{unavailableLine}</div>;
   }
 
   const handleCreateProject = (

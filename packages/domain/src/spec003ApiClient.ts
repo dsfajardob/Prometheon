@@ -152,6 +152,7 @@ import type {
   SpecCheckAttempt,
   SpecDiffLine,
   StartPreviewRequest,
+  StepId,
   SyncTurnCardsRequest,
   TestCaseEntry,
   TestCaseState,
@@ -183,6 +184,7 @@ import type {
   TurnStatus,
   UpdateSessionCardRequest,
   UpdateSessionRequest,
+  UpdateSessionStepRequest,
   UpdateSessionTurnRequest,
   UpdateSessionYoloRequest,
   ViewedFile,
@@ -377,7 +379,12 @@ export interface Spec003ApiClient {
   createSession(req: CreateSessionRequest): Promise<Session>;
   /** Checks a flow launch without starting it; the answer carries the prior session's choices. */
   preflightSession?: (req: CreateSessionRequest) => Promise<SessionPreflightResponse>;
-  getSession(sessionId: SessionId): Promise<Session>;
+  /**
+   * Reads one session. `projectId`, when the caller knows the session's project, makes the daemon
+   * look in that folder only: 404 when the session is not there, 409 workspace_unavailable only
+   * when that folder cannot be opened. Without it any folder that cannot be opened answers 409.
+   */
+  getSession(sessionId: SessionId, projectId?: string | null): Promise<Session>;
   updateSession(
     sessionId: SessionId,
     req: UpdateSessionRequest,
@@ -394,6 +401,12 @@ export interface Spec003ApiClient {
     sessionId: SessionId,
     turnId: TurnId,
     req: UpdateSessionTurnRequest,
+  ): Promise<Session>;
+  /** Changes a step of the session that has not started; 409 when it has, 422 when invalid. */
+  updateSessionStep(
+    sessionId: SessionId,
+    stepId: StepId,
+    req: UpdateSessionStepRequest,
   ): Promise<Session>;
   deleteSessionTurn(sessionId: SessionId, turnId: TurnId): Promise<Session>;
   createSessionCard(
@@ -3034,9 +3047,10 @@ export function createSpec003ApiClient(
       );
     },
 
-    getSession(sessionId: SessionId): Promise<Session> {
+    getSession(sessionId: SessionId, projectId?: string | null): Promise<Session> {
+      const hint = projectId == null ? '' : `?project_id=${encodeURIComponent(projectId)}`;
       return fetchJson(
-        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}`,
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}${hint}`,
         { method: 'GET' },
         (raw) => parseSession(raw, 'Session'),
       );
@@ -3077,6 +3091,22 @@ export function createSpec003ApiClient(
         `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/turns`,
         {
           method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+        },
+        (raw) => parseSession(raw, 'Session'),
+      );
+    },
+
+    updateSessionStep(
+      sessionId: SessionId,
+      stepId: StepId,
+      req: UpdateSessionStepRequest,
+    ): Promise<Session> {
+      return fetchJson(
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}/steps/${encodeURIComponent(stepId)}`,
+        {
+          method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(req),
         },

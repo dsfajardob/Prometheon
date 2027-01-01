@@ -6,8 +6,9 @@
 )]
 #![cfg(unix)]
 
-//! A card waits at its own review gate (REVIEW-02): a copy of the shipped team whose
-//! implementation step declares `gate: approve_card`, over the fake CLI
+//! A card waits at its own review gate (REVIEW-02): a copy of the Standard team's earlier,
+//! larger shape (`tests/fixtures/flows/standard-team-v8.json`, with its separate Review step that
+//! these tests reshape) whose implementation step declares `gate: approve_card`, over the fake CLI
 //! (`tests/fixtures/fake-standard-team.mjs`, behind a wrapper that keeps each prompt) in a temp
 //! Git repository with an invented identity. An approval merges the card, logs the merge and
 //! delivers it; a send back reaches the next prompts with the person's note and counts; a
@@ -164,7 +165,7 @@ async fn bench_with(
     let detector = Arc::new(FakeTeam(bin));
     let d = flow_daemon::start_daemon_with_detector(support::accepted(config), detector).await?;
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../definitions/flows/tpl_software_factory.json");
+        .join("../../tests/fixtures/flows/standard-team-v8.json");
     let mut flow: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     flow["flow_id"] = json!("flw_team_copy");
     flow["is_template"] = json!(false);

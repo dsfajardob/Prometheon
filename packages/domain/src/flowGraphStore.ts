@@ -67,6 +67,7 @@ import {
   LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
 import { extractGraphMetaExtras } from './flowConfigHelpers';
+import { clampConversationTurns, cleanOutputName, pickLinkPorts } from './stepRules';
 import { evaluateNodeReplacements } from './nodeReplacement';
 import { createBlankTurnAwareFlow } from './flowTemplateHelpers';
 import {
@@ -129,6 +130,8 @@ export interface FlowStepPatch {
   readonly description?: string | undefined;
   readonly output_name?: string | null | undefined;
   readonly output_kind?: OutputKind | null | undefined;
+  /** Whether the step may end without its output; only `true` is kept. */
+  readonly optional?: boolean | null | undefined;
   readonly conversation_turns?: number | null | undefined;
   readonly conversations_allowed?: boolean | null | undefined;
   readonly gate?: StepGateDef | null | undefined;
@@ -414,6 +417,8 @@ export interface TalkLinePatch {
   readonly max_messages?: number | null | undefined;
   readonly purpose?: string | null | undefined;
   readonly step_overrides?: readonly TalkLineStepOverride[] | null | undefined;
+  /** The one step the line works in; null for every step. */
+  readonly turn_id?: string | null | undefined;
 }
 
 /** The talk line joining two nodes, in either direction. */
@@ -444,6 +449,7 @@ export function applyTalkLinePatch(line: FlowTalkLineDef, patch: TalkLinePatch):
     ...line,
     ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
     ...(patch.direction !== undefined ? { direction: patch.direction } : {}),
+    ...(patch.turn_id !== undefined ? { turn_id: patch.turn_id } : {}),
     ...(patch.max_messages !== undefined ? { max_messages: normalizeMaxMessages(patch.max_messages) } : {}),
     ...(patch.purpose !== undefined
       ? { purpose: patch.purpose !== null && patch.purpose.trim().length > 0 ? patch.purpose : null }
@@ -499,6 +505,8 @@ export interface FlowGraphStoreState {
   /** Deletes a step with the nodes only it holds, their edges and the other steps' entries for them; undoable. */
   readonly removeFlowTurn: (turnId: string) => void;
   readonly updateTalkLine: (fromNode: NodeId, toNode: NodeId, patch: TalkLinePatch) => void;
+  /** Takes the talk line `lineId` out of the flow. */
+  readonly removeTalkLine: (lineId: string) => void;
   readonly assignNodeToTurn: (nodeId: NodeId, turnId: string | null) => void;
   readonly moveTurnNodes: (turnId: string, dx: number, dy: number) => void;
   readonly autoLayoutGraph: () => void;
@@ -556,6 +564,8 @@ export interface FlowGraphStoreState {
     partnerAgentId?: AgentId | null,
   ) => void;
   readonly clearNodeConsultPartners: (nodeId: NodeId) => void;
+  /** Adds a handoff from `sourceNodeId` to `targetNodeId`; never removes one (a second is refused). */
+  readonly addDataLink: (sourceNodeId: NodeId, targetNodeId: NodeId) => ConnectEdgeResult;
   readonly toggleWirelessDataLink: (
     sourceNodeId: NodeId,
     targetNodeId: NodeId,
@@ -1406,11 +1416,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             : existing.description;
         const nextOutputName =
           patch.output_name !== undefined
-            ? patch.output_name !== null && patch.output_name.trim().length > 0
-              ? patch.output_name
-                  .trim()
-                  .replace(/\s+/g, '_')
-                  .replace(/[^a-zA-Z0-9_.-]/g, '')
+            ? patch.output_name !== null && cleanOutputName(patch.output_name).length > 0
+              ? cleanOutputName(patch.output_name)
               : null
             : (existing.output_name ?? null);
         const nextOutputKind =
@@ -1419,12 +1426,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
             : (existing.output_kind ?? null);
         const nextConversationTurns =
           patch.conversation_turns !== undefined
-            ? patch.conversation_turns !== null &&
-              Number.isFinite(patch.conversation_turns) &&
-              patch.conversation_turns >= 1
-              ? Math.floor(patch.conversation_turns)
-              : null
+            ? clampConversationTurns(patch.conversation_turns)
             : (existing.conversation_turns ?? null);
+        const nextOptional = patch.optional !== undefined ? (patch.optional === true ? true : null) : (existing.optional ?? null);
         const nextWait = patch.wait_for_me !== undefined ? (patch.wait_for_me === true ? true : null) : (existing.wait_for_me ?? null);
         const dropsOldWait = patch.gate === undefined && nextWait === null && existing.gate?.kind === 'pre_turn_wait_for_me' && patch.wait_for_me !== undefined;
         const nextInputs = patch.inputs !== undefined ? (patch.inputs !== null && patch.inputs.length > 0 ? [...patch.inputs] : null) : (existing.inputs ?? null);
@@ -1453,6 +1457,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           nextDescription === existing.description &&
           nextOutputName === (existing.output_name ?? null) &&
           nextOutputKind === (existing.output_kind ?? null) &&
+          nextOptional === (existing.optional ?? null) &&
           nextConversationTurns === (existing.conversation_turns ?? null) &&
           (patch.conversations_allowed === undefined ||
             patch.conversations_allowed === (existing.conversations_allowed ?? null)) &&
@@ -1475,6 +1480,7 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
                   description: nextDescription,
                   output_name: nextOutputName,
                   output_kind: nextOutputKind,
+                  ...(patch.optional !== undefined ? { optional: nextOptional } : {}),
                   conversation_turns: nextConversationTurns,
                   ...(patch.conversations_allowed !== undefined
                     ? { conversations_allowed: patch.conversations_allowed }
@@ -1540,6 +1546,22 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           },
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
+        };
+      });
+    },
+
+    removeTalkLine(lineId: string): void {
+      set((state) => {
+        const lines = state.flowUiMeta?.talk_lines ?? [];
+        if (state.flowUiMeta === null || !lines.some((line) => line.id === lineId)) {
+          return state;
+        }
+        const kept = lines.filter((line) => line.id !== lineId);
+        return {
+          flowUiMeta: { ...state.flowUiMeta, talk_lines: kept.length > 0 ? kept : null },
+          isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), buildFlowGraph(state)],
           redoStack: [],
         };
       });
@@ -2876,7 +2898,8 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
               edge.source_node === sourceNodeId &&
               edge.target_node === targetNodeId &&
               edge.kind === 'Forward' &&
-              edge.interaction !== 'Conversation',
+              edge.interaction !== 'Conversation' &&
+              edge.interaction !== 'NextRound',
           )
           .map((edge) => edge.id),
       );
@@ -2896,6 +2919,25 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         return { ok: true, errors: [] };
       }
 
+      return get().addDataLink(sourceNodeId, targetNodeId);
+    },
+
+    addDataLink(sourceNodeId: NodeId, targetNodeId: NodeId): ConnectEdgeResult {
+      const state = get();
+      if (sourceNodeId === targetNodeId) {
+        return { ok: false, errors: [] };
+      }
+      const twin = state.edges.some(
+        (edge) =>
+          edge.source_node === sourceNodeId &&
+          edge.target_node === targetNodeId &&
+          edge.kind === 'Forward' &&
+          edge.interaction !== 'Conversation' &&
+          edge.interaction !== 'NextRound',
+      );
+      if (twin) {
+        return { ok: false, errors: [] };
+      }
       const sourceNode = state.nodes.find((node) => node.id === sourceNodeId);
       const targetNode = state.nodes.find((node) => node.id === targetNodeId);
       if (
@@ -2908,51 +2950,9 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
         return { ok: false, errors: [] };
       }
 
-      const isWorkspaceSource =
-        'Input' in sourceNode.kind &&
-        ((sourceNode.kind.Input.value !== 'Skip' &&
-          'Workspace' in sourceNode.kind.Input.value) ||
-          sourceNode.ui_meta?.input_media_kind === 'Workspace');
-
-      const candidateTargetPorts = [...targetNode.inputs]
-        .filter((port) => !port.is_loop_feedback)
-        .sort((left, right) => {
-          const rank = (portId: string, dataType: string): number => {
-            if (isWorkspaceSource) {
-              if (portId === 'workspace' || dataType === 'Workspace') {
-                return 0;
-              }
-              return 2;
-            }
-            if (portId === 'prompt' || portId === 'in') {
-              return 0;
-            }
-            if (portId === 'feedback') {
-              return 1;
-            }
-            if (portId === 'workspace') {
-              return 3;
-            }
-            return 2;
-          };
-          return rank(left.id, left.data_type) - rank(right.id, right.data_type);
-        });
-
-      let chosenSourcePort: PortId | null = null;
-      let chosenTargetPort: PortId | null = null;
-
-      for (const outPort of sourceNode.outputs) {
-        for (const inPort of candidateTargetPorts) {
-          if (isPortCompatible(outPort.data_type, inPort.data_type)) {
-            chosenSourcePort = outPort.id;
-            chosenTargetPort = inPort.id;
-            break;
-          }
-        }
-        if (chosenSourcePort !== null) {
-          break;
-        }
-      }
+      const picked = pickLinkPorts(sourceNode, targetNode);
+      const chosenSourcePort = picked?.sourcePort ?? null;
+      const chosenTargetPort = picked?.targetPort ?? null;
 
       if (chosenSourcePort === null || chosenTargetPort === null) {
         set({

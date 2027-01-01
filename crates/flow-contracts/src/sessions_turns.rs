@@ -1402,6 +1402,12 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub paused_at_utc_ms: Option<i64>,
+    /// When a `Paused` session's work actually stopped: stamped as it becomes `Paused` (after its
+    /// last running CLI run finished, which `paused_at_utc_ms`, the time the pause was asked, does
+    /// not wait for); cleared when it resumes. Missing on sessions paused before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub work_stopped_at_utc_ms: Option<i64>,
     /// CLI runs still finishing while the session is `Pausing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finishing_runs_count: Option<u32>,
@@ -1685,6 +1691,11 @@ pub struct CreateSessionRequest {
     /// of its local branches (never an app branch). It wins over `folder_bindings`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_target_branches: Option<BTreeMap<String, String>>,
+    /// Branches to make when the session starts, by folder id: each one becomes its folder's
+    /// target, made at its start branch's commit without switching any checkout. A folder named
+    /// here is not also in `folder_target_branches`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_new_branches: Option<BTreeMap<String, crate::NewTargetBranch>>,
     /// How much work the session is held to; missing means `Auto` (the team sizes it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appetite: Option<AppetiteChoice>,
@@ -1736,6 +1747,74 @@ pub struct UpdateSessionTurnRequest {
     pub add_output: Option<TurnOutputRecord>,
     pub add_conversation: Option<TurnConversationItem>,
     pub add_activity: Option<String>,
+}
+
+/// A change to one step of a session before it runs (`PATCH /api/sessions/{id}/steps/{step_id}`).
+/// What is set replaces the step's value in the flow as the session launched it, which the
+/// session's driver reads again; a step that started, finished or was skipped is not changed.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct UpdateSessionStepRequest {
+    /// The name later steps read its output by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_kind: Option<OutputKind>,
+    /// Whether the step may end without its output.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_optional: Option<bool>,
+    /// How many talking turns its agents take: `0` for none (one pass each), else
+    /// [`MIN_CONVERSATION_TURNS`] to [`MAX_CONVERSATION_TURNS`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_turns: Option<u32>,
+    /// How much it takes of each value in its reach, all of them; empty takes all of each.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Vec<crate::StepInputDef>>,
+    /// New handoffs into or out of the step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_links: Option<Vec<StepLinkAdd>>,
+    /// Handoffs into or out of the step to take away, by connection id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_link_ids: Option<Vec<String>>,
+    /// How a handoff into or out of the step hands its output over, by connection id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_handoffs: Option<Vec<StepHandoffSet>>,
+    /// New talk lines between two of the step's agents.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub add_talk_lines: Option<Vec<StepTalkAdd>>,
+    /// Talk lines between the step's agents to take away, by id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_talk_line_ids: Option<Vec<String>>,
+}
+
+/// The fewest talking turns a conversation step takes.
+pub const MIN_CONVERSATION_TURNS: u32 = 2;
+/// The most talking turns a conversation step takes.
+pub const MAX_CONVERSATION_TURNS: u32 = 20;
+
+/// A handoff from the node `from_node` to the node `to_node`; one of them is in the step.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StepLinkAdd {
+    pub from_node: NodeId,
+    pub to_node: NodeId,
+    /// `None` hands over a brief.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_mode: Option<crate::HandoffMode>,
+}
+
+/// How the handoff `link_id` hands its output over.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StepHandoffSet {
+    pub link_id: String,
+    pub handoff_mode: crate::HandoffMode,
+}
+
+/// A talk line between two agents of the step; `None` lets either ask the other.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StepTalkAdd {
+    pub from_node: NodeId,
+    pub to_node: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<crate::TalkDirection>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -2153,7 +2232,9 @@ mod tests {
             (session.finishing_runs_count, session.guard_limits),
             (None, None)
         );
+        assert_eq!(session.work_stopped_at_utc_ms, None);
         assert!(!serde_json::to_string(&session)?.contains("pause_reason"));
+        assert!(!serde_json::to_string(&session)?.contains("work_stopped_at_utc_ms"));
         // (status, its wire name): the states a pause and a cancel go through.
         for (status, wire) in [
             (SessionStatus::Pausing, "\"Pausing\""),
@@ -2166,6 +2247,7 @@ mod tests {
         session.status = SessionStatus::Pausing;
         session.pause_reason = Some(PauseReason::User);
         session.paused_at_utc_ms = Some(5);
+        session.work_stopped_at_utc_ms = Some(7);
         session.finishing_runs_count = Some(2);
         session.guard_limits = Some(serde_json::from_str(r#"{"max_tokens":9000}"#)?);
         let back: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;

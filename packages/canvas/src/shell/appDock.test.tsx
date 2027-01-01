@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompiledThemePack, FlowSummary, PluginListEntry, ThemeSlotValues } from '@prometheon/contracts';
 import {
   APP_PAGES, useAttentionStore, useConnectionStore, useNavigationStore,
-  usePlanMeterStore, usePluginsStore, useProjectStore, useRunTelemetryStore, useSessionStore,
+  usePlanMeterStore, usePluginsStore, useProjectStore, useRunTelemetryStore, useRunningLinesStore, useSessionStore,
 } from '@prometheon/domain';
 import { makeSession } from '@prometheon/domain/testing';
 import {
@@ -193,7 +193,18 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
     // A session is open inside Home ("Running now"): the dock says Sessions.
     act(() => { useNavigationStore.getState().openSession('ses_run'); });
     expect(current()).toEqual(['sessions']);
+    // The live dot lights only while an agent really works (a step left Running while its cards
+    // wait for a review has none).
+    expect(screen.queryByTestId('nav-sessions-live-dot')).toBeNull();
+    const agent = {
+      session_id: 'ses_run', session_title: 'Run', project_name: 'Site', agent_name: 'Coder', elapsed_ms: 1_000, state: null, last_action: null,
+      running: { invocation_id: 'inv_1', node_id: 'dev', agent_id: 'agt_starter_backend', started_at_utc_ms: 1 },
+    };
+    act(() => { useRunningLinesStore.setState({ bySession: { ses_run: [agent] }, loaded: true, stale: false }); });
     expect(screen.getByTestId('nav-sessions-live-dot')).toBeTruthy();
+    act(() => { useRunningLinesStore.setState({ stale: true }); });
+    expect(screen.queryByTestId('nav-sessions-live-dot')).toBeNull();
+    act(() => { useRunningLinesStore.setState({ bySession: {}, lastSeen: {}, loaded: false, stale: false }); });
     act(() => { useNavigationStore.getState().setActivePage('projects'); });
     expect(current()).toEqual(['projects']);
     act(() => { useNavigationStore.getState().setActivePage('flows'); });

@@ -429,11 +429,11 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     );
     expect(onOpenAddTurnSpy).toHaveBeenCalledTimes(1);
 
-    // Switch turns via graph node and switch agents via inspector agent chips
+    // A step opens the step panel, not its top agent; the chips open an agent's panel.
     fireEvent.click(screen.getByTestId('graph-node-trn_calc_r2'));
-    expect(screen.getByTestId('graph-agent-detail-panel').textContent).toContain(
-      'Backend Dev',
-    );
+    expect(screen.getByTestId('graph-step-panel')).toBeDefined();
+    expect(screen.queryByTestId('graph-agent-detail-panel')).toBeNull();
+    expect(screen.getByTestId('graph-inspector-step-chip').getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(
       screen.getByTestId('graph-inspector-agent-chip-agt_starter_frontend'),
     );
@@ -445,15 +445,19 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     );
   });
 
-  it('offers agent chips only to choose between a step\'s agents: a lone agent is named, never a chip that does nothing', () => {
+  it('opens a step on its step panel, with one chip for the step and one for each agent, even a lone one', () => {
     const lone = makeSession({
       id: 'ses_lone', turns: [makeTurn({ id: 'trn_doc', session_id: 'ses_lone', title: 'Docs', status: 'Done', agents: [makeExec({ agent_id: 'agt_doc', agent_name: 'Doc Writer', status: 'Done' })] })],
     });
     render(<GraphHarness session={lone} />);
     const strip = screen.getByTestId('graph-inspector-strip');
-    expect(within(strip).queryByTestId('graph-inspector-agent-chip-agt_doc')).toBeNull();
-    expect(within(strip).queryAllByRole('button', { name: 'Doc Writer' })).toHaveLength(0);
+    expect(within(strip).getByTestId('graph-inspector-step-chip').getAttribute('aria-pressed')).toBe('true');
+    expect(within(strip).getByTestId('graph-step-panel')).toBeDefined();
+    expect(within(strip).queryByTestId('graph-agent-detail-panel')).toBeNull();
+    fireEvent.click(within(strip).getByTestId('graph-inspector-agent-chip-agt_doc'));
     expect(screen.getByTestId('graph-agent-detail-panel').textContent).toContain('Doc Writer');
+    fireEvent.click(within(strip).getByTestId('graph-inspector-step-chip'));
+    expect(screen.queryByTestId('graph-agent-detail-panel')).toBeNull();
     cleanup();
 
     const pair = makeSession({
@@ -464,7 +468,7 @@ describe('SessionGraphView layout & interactivity (1440x900)', () => {
     });
     render(<GraphHarness session={pair} />);
     expect(screen.getByRole('group', { name: 'Agents' })).toBeDefined();
-    expect(screen.getByTestId('graph-inspector-agent-chip-agt_doc').getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('graph-inspector-agent-chip-agt_doc').getAttribute('aria-pressed')).toBe('false');
     fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_dev'));
     expect(screen.getByTestId('graph-inspector-agent-chip-agt_dev').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByTestId('graph-agent-detail-panel').textContent).toContain('model-dev');
@@ -1958,6 +1962,7 @@ describe('the strip under the Graph shows no figure before there is one (SWEEP6,
 
   it('leaves out the time, "0 in / 0 out" and "0 recorded outputs" while the agent runs with none, and shows them once it has ended', () => {
     const view = render(strip(one('Running', false)));
+    fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_c'));
     const panel = screen.getByTestId('graph-agent-detail-panel');
     expect(within(panel).queryByTestId('graph-agent-detail-time')).toBeNull();
     expect(within(panel).queryByTestId('graph-agent-detail-tokens')).toBeNull();
@@ -1969,6 +1974,7 @@ describe('the strip under the Graph shows no figure before there is one (SWEEP6,
     const canvas = screen.getByTestId('session-graph-canvas');
     expect(canvas.className).toContain('overflow-clip');
     expect(canvas.className).not.toContain('overflow-hidden');
+    fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_c'));
     const done = screen.getByTestId('graph-agent-detail-panel');
     expect(within(done).getByTestId('graph-agent-detail-time').textContent).toBe('4 s');
     expect(within(done).getByTestId('graph-agent-detail-tokens').textContent).toContain('1,200');

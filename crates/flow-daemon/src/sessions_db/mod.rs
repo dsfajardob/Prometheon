@@ -358,6 +358,54 @@ impl WorkspaceDb {
         Ok(())
     }
 
+    /// [`Self::update_session`] that also replaces the session's launch snapshot with the one it
+    /// carries, in the same statement: a step changed before it ran (the step edit route). The
+    /// column is otherwise written once, at launch.
+    pub async fn update_session_and_snapshot(
+        &self,
+        session: &Session,
+        read_version: i64,
+    ) -> Result<Option<Session>, DaemonError> {
+        let Some(snapshot) = session.launch_snapshot.as_ref() else {
+            return self.update_session(session, read_version).await;
+        };
+        let mut session = session.clone();
+        session.updated_at_utc_ms = (session.updated_at_utc_ms).max(read_version.saturating_add(1));
+        let session_json = stored_session_json(&session)?;
+        let raw = serde_json::to_string(snapshot)?;
+        let result = sqlx::query(
+            "UPDATE sessions SET status = ?1, session_json = ?2, updated_at_utc_ms = ?3,
+             launch_snapshot_json = ?4
+             WHERE id = ?5 AND updated_at_utc_ms = ?6 AND launch_snapshot_json IS NOT NULL",
+        )
+        .bind(session_status_to_str(session.status))
+        .bind(&session_json)
+        .bind(session.updated_at_utc_ms)
+        .bind(mask_json_text(&raw).as_ref())
+        .bind(session.id.as_str())
+        .bind(read_version)
+        .execute(self.pool())
+        .await?;
+        if result.rows_affected() > 0 {
+            return Ok(Some(session));
+        }
+        let current: Option<i64> =
+            sqlx::query_scalar("SELECT updated_at_utc_ms FROM sessions WHERE id = ?1")
+                .bind(session.id.as_str())
+                .fetch_optional(self.pool())
+                .await?;
+        match current {
+            None => Ok(None),
+            Some(current_version) => Err(DaemonError::Conflict {
+                message: format!(
+                    "Session '{}' changed since it was read (current version {current_version})",
+                    session.id
+                ),
+                current_version,
+            }),
+        }
+    }
+
     /// Records `at` as the session's first version unless one is recorded already, and says
     /// whether this call recorded it: set once, never changed after.
     pub async fn set_first_version(
@@ -512,6 +560,17 @@ impl WorkspaceDb {
         .fetch_all(self.pool())
         .await?;
         rows.iter().map(crate::db::row_to_run_summary).collect()
+    }
+
+    /// Whether a session of this store (a deleted one too) targets a branch named `branch` in
+    /// one of its folders.
+    pub async fn any_session_targets(&self, branch: &str) -> Result<bool, DaemonError> {
+        let found: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM session_folders WHERE target_branch = ?1 LIMIT 1")
+                .bind(branch)
+                .fetch_optional(self.pool())
+                .await?;
+        Ok(found.is_some())
     }
 
     /// The sessions that have not ended, ordered as [`Self::list_sessions`]: a failed one is
@@ -1102,6 +1161,9 @@ impl WorkspaceDb {
             let settle = session.status == SessionStatus::Pausing && !live_sessions.contains(&sid);
             if settle {
                 (session.status, session.finishing_runs_count) = (SessionStatus::Paused, None);
+                // Its runs were cut by a stop of the daemon: its work stopped at its last change
+                // before this one, not now.
+                session.work_stopped_at_utc_ms = Some(read);
             } else if !keeps_ended_status(&session) {
                 session.status = compute_session_status(&session.turns, &session.cards);
             }
@@ -2395,6 +2457,7 @@ mod tests {
             settings_snapshot: None,
             pause_reason: None,
             paused_at_utc_ms: None,
+            work_stopped_at_utc_ms: None,
             finishing_runs_count: None,
             finished_by_user_at_utc_ms: None,
             guard_limits: None,

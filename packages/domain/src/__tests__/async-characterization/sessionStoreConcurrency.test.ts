@@ -468,7 +468,7 @@ describe('Phase 3 characterization — sessionStore streaming isolation, coalesc
 
     await vi.advanceTimersByTimeAsync(20);
     expect(getSession).toHaveBeenCalledTimes(1);
-    expect(getSession).toHaveBeenCalledWith('ses_A');
+    expect(getSession).toHaveBeenCalledWith('ses_A', null);
     expect(useSessionStore.getState().queuedNodes['ses_A']).toEqual([{ runId: 'r1', nodeId: 'n1', position: 1 }]);
     expect(useSessionStore.getState().queuedNodes['ses_B']).toBeUndefined();
     expect(useSessionStore.getState().treeEvents['ses_A']).toBe(1);

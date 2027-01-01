@@ -103,7 +103,7 @@ function edgeObjectsOf(graph: FlowGraph): unknown {
 const EDGE_FINGERPRINTS: Readonly<Record<string, string>> = {
   flw_single_agent: '1db5dc9da3334d',
   tpl_bounded_loop: '0392e9b55befdf',
-  tpl_build_then_release_notes: '0ac96e8b7459ae',
+  tpl_build_then_release_notes: '1503ea69d58259',
   tpl_code_qa_loop: '197b8c794cc656',
   tpl_direct_cli_harness: '05c4b0521fbe84',
   tpl_game_dev: '0c7c9b9bd2d6b7',
@@ -114,10 +114,10 @@ const EDGE_FINGERPRINTS: Readonly<Record<string, string>> = {
   tpl_nano_banana_studio: '1b851368540307',
   tpl_parallel_fanout: '104d16ea964aac',
   tpl_research_report: '06d3ea36777da9',
-  tpl_research_then_build: '1441148e6feacf',
+  tpl_research_then_build: '1c620feadb7399',
   tpl_review_my_code: '15c12290bd0c1b',
   tpl_small_fix: '1363cedd4ca1dd',
-  tpl_software_factory: '0bc3d3d0a3ad8e',
+  tpl_software_factory: '0e8ef907732133',
   tpl_tool_assets: '0455e345de5cdf',
 };
 

@@ -30,7 +30,11 @@ export interface RunningLinesState {
   readonly loaded: boolean;
   /** The last read failed or the global stream is down: what is held may be old. */
   readonly stale: boolean;
-  /** Reads the list and keeps it current; returns the stop. A second start stops the first. */
+  /**
+   * Reads the list and keeps it current; returns the release. Shared: a start while it runs
+   * joins the running read (its reader and stream are not used), and the read stops when the
+   * last one releases.
+   */
   readonly start: (reader: RunningLinesReader, stream: RunningLinesStream) => () => void;
 }
 
@@ -84,6 +88,7 @@ export function createRunningLinesStore(): UseBoundStore<StoreApi<RunningLinesSt
   return create<RunningLinesState>((set, get) => {
     let generation = 0;
     let stopRun: () => void = (): void => {};
+    let holders = 0;
 
     const stopAll = (): void => {
       generation += 1;
@@ -118,6 +123,15 @@ export function createRunningLinesStore(): UseBoundStore<StoreApi<RunningLinesSt
     return {
       ...EMPTY,
       start: (reader, stream) => {
+        let released = false;
+        const release = (): void => {
+          if (released) return;
+          released = true;
+          holders -= 1;
+          if (holders === 0) stopAll();
+        };
+        holders += 1;
+        if (holders > 1) return release;
         stopAll();
         const mine = generation;
         const current = (): boolean => mine === generation;
@@ -192,11 +206,11 @@ export function createRunningLinesStore(): UseBoundStore<StoreApi<RunningLinesSt
           if (gapTimer !== null) { clearTimeout(gapTimer); gapTimer = null; }
         };
         ask();
-        return (): void => { if (current()) stopAll(); };
+        return release;
       },
     };
   });
 }
 
-/** Home's one reader of the running lines. */
+/** The app's one reader of the running lines: started app-wide, read by Home's lines and the Sessions live dot. */
 export const useRunningLinesStore: UseBoundStore<StoreApi<RunningLinesState>> = createRunningLinesStore();
