@@ -13123,6 +13123,12 @@ export type StepGateDef = {
 	prompt?: string | null,
 };
 
+/**  How the handoff `link_id` hands its output over. */
+export type StepHandoffSet = {
+	link_id: string,
+	handoff_mode: HandoffMode,
+};
+
 /**  A step of a flow, as named in the flow definition (`FlowTurnDef::id`). */
 export type StepId = string;
 
@@ -13142,6 +13148,14 @@ export type StepInputDef =
 { mode: "selected_fields"; source: string; fields: string[] } | 
 /**  Nothing of it. The edge still orders the two steps. */
 { mode: "none"; source: string };
+
+/**  A handoff from the node `from_node` to the node `to_node`; one of them is in the step. */
+export type StepLinkAdd = {
+	from_node: NodeId,
+	to_node: NodeId,
+	/**  `None` hands over a brief. */
+	handoff_mode?: HandoffMode | null,
+};
 
 /**  How a flow step runs (`FlowTurnDef::step_mode`). `None` on the step means `Standard`. */
 export type StepMode = 
@@ -13174,6 +13188,13 @@ export type StepSkipCondition =
 "input_is_spec" | 
 /**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
 "user_authored_cards";
+
+/**  A talk line between two agents of the step; `None` lets either ask the other. */
+export type StepTalkAdd = {
+	from_node: NodeId,
+	to_node: NodeId,
+	direction?: TalkDirection | null,
+};
 
 /**  Who or what stopped a session. */
 export type StopCause = 
@@ -14988,6 +15009,36 @@ export type UpdateSessionRequest = {
 	active_turn_id?: TurnId | null,
 	/**  What a restart does to this session, over the app's `after_restart` setting. */
 	after_restart?: AfterRestartPolicy | null,
+};
+
+/**
+ *  A change to one step of a session before it runs (`PATCH /api/sessions/{id}/steps/{step_id}`).
+ *  What is set replaces the step's value in the flow as the session launched it, which the
+ *  session's driver reads again; a step that started, finished or was skipped is not changed.
+ */
+export type UpdateSessionStepRequest = {
+	/**  The name later steps read its output by. */
+	output_name?: string | null,
+	output_kind?: OutputKind | null,
+	/**  Whether the step may end without its output. */
+	output_optional?: boolean | null,
+	/**
+	 *  How many talking turns its agents take: `0` for none (one pass each), else
+	 *  [`MIN_CONVERSATION_TURNS`] to [`MAX_CONVERSATION_TURNS`].
+	 */
+	conversation_turns?: number | null,
+	/**  How much it takes of each value in its reach, all of them; empty takes all of each. */
+	inputs?: StepInputDef[] | null,
+	/**  New handoffs into or out of the step. */
+	add_links?: StepLinkAdd[] | null,
+	/**  Handoffs into or out of the step to take away, by connection id. */
+	remove_link_ids?: string[] | null,
+	/**  How a handoff into or out of the step hands its output over, by connection id. */
+	set_handoffs?: StepHandoffSet[] | null,
+	/**  New talk lines between two of the step's agents. */
+	add_talk_lines?: StepTalkAdd[] | null,
+	/**  Talk lines between the step's agents to take away, by id. */
+	remove_talk_line_ids?: string[] | null,
 };
 
 export type UpdateSessionTurnRequest = {

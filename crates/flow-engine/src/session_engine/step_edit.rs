@@ -1,0 +1,710 @@
+//! Changing one step of a session before it runs: which steps may still change, and the change
+//! laid over the flow as the session launched it, checked the way a launch checks a flow (it must
+//! compile: no cycle, no port that does not fit). Pure: the route writes what this returns and
+//! rebuilds the session's driver, which reads the flow again.
+
+use std::collections::BTreeSet;
+
+use flow_contracts::{
+    EdgeInteraction, EdgeKind, FLOW_INPUT_SOURCE, FieldValidationError, FlowConnectionDef,
+    FlowEngineBackend, FlowGraph, FlowNode, FlowTalkLineDef, FlowTurnDef, HandoffMode,
+    MAX_CONVERSATION_TURNS, MIN_CONVERSATION_TURNS, NodeId, NodeKind, PortDataType, PortId,
+    Session, SessionStatus, SessionTurn, StepId, StepInputDef, StepLinkAdd, StepTalkAdd,
+    TalkDirection, TurnId, TurnOutputRequirement, TurnStatus, UpdateSessionStepRequest,
+};
+
+use super::run_graph::session_run_graph;
+use crate::TurnRoundFlowEngine;
+
+/// The longest name a step's output may have, in characters.
+pub const OUTPUT_NAME_MAX_CHARS: usize = 40;
+
+/// Why a step of a session may not change now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StepLock {
+    /// The session ended: nothing in it runs again.
+    SessionEnded,
+    Skipped,
+    Running,
+    WaitsForYou,
+    /// It ran to its end, done or failed.
+    Finished,
+    /// It ran before (an earlier round, or a retry waits for it).
+    Started,
+}
+
+impl StepLock {
+    /// What the person reads about it.
+    #[must_use]
+    pub const fn reason(self) -> &'static str {
+        match self {
+            Self::SessionEnded => "The session has ended; its steps no longer change.",
+            Self::Skipped => "This step is skipped in this session.",
+            Self::Running => "This step is running; only steps that have not started can change.",
+            Self::WaitsForYou => {
+                "This step waits for you; only steps that have not started can change."
+            }
+            Self::Finished => {
+                "This step has finished; only steps that have not started can change."
+            }
+            Self::Started => {
+                "This step has already run in this session; only steps that have not started can change."
+            }
+        }
+    }
+}
+
+/// Why the step `turn` runs may not change in `session` now; `None`: it has not started and may.
+#[must_use]
+pub fn step_lock(session: &Session, turn: &SessionTurn) -> Option<StepLock> {
+    if matches!(
+        session.status,
+        SessionStatus::Completed
+            | SessionStatus::Stopped
+            | SessionStatus::StoppedAtLimit
+            | SessionStatus::Cancelled
+    ) {
+        return Some(StepLock::SessionEnded);
+    }
+    match turn.status {
+        TurnStatus::Skipped => Some(StepLock::Skipped),
+        TurnStatus::Running => Some(StepLock::Running),
+        TurnStatus::WaitingForYou => Some(StepLock::WaitsForYou),
+        TurnStatus::Done | TurnStatus::Failed => Some(StepLock::Finished),
+        TurnStatus::Pending => turn.started_at_utc_ms.map(|_| StepLock::Started),
+    }
+}
+
+/// Why a change to a step was refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StepEditError {
+    /// No such step or turn, or the session runs no flow.
+    NotFound(String),
+    Locked(StepLock),
+    Invalid(Vec<FieldValidationError>),
+}
+
+/// A change made: the session with its flow and turn changed, the turn, and what changed in words.
+#[derive(Clone, Debug)]
+pub struct StepEdit {
+    pub session: Session,
+    pub turn_id: TurnId,
+    pub changed: Vec<&'static str>,
+}
+
+fn field(name: &str, code: &str, message: impl Into<String>) -> FieldValidationError {
+    FieldValidationError {
+        field: name.to_owned(),
+        code: code.to_owned(),
+        message: message.into(),
+    }
+}
+
+/// The steps a node works in: its own and those of its other tasks.
+fn node_steps(node: &FlowNode) -> Vec<&StepId> {
+    let meta = node.ui_meta.as_ref();
+    let own = meta.and_then(|m| m.turn_id.as_ref());
+    let tasks = meta.and_then(|m| m.turn_tasks.as_ref());
+    own.into_iter()
+        .chain(tasks.into_iter().flatten().map(|t| &t.turn_id))
+        .collect()
+}
+
+fn is_worker(node: &FlowNode) -> bool {
+    match &node.kind {
+        NodeKind::Agent { .. }
+        | NodeKind::Harness { .. }
+        | NodeKind::Code { .. }
+        | NodeKind::SubFlow { .. } => true,
+        NodeKind::Start {}
+        | NodeKind::End {}
+        | NodeKind::Input { .. }
+        | NodeKind::LoopController { .. }
+        | NodeKind::Router { .. } => false,
+    }
+}
+
+fn is_data_link(c: &FlowConnectionDef) -> bool {
+    c.kind == EdgeKind::Forward && c.interaction != EdgeInteraction::Conversation
+}
+
+/// The ports a new handoff from `from` to `to` joins: the target's prompt first, then feedback,
+/// then any other, its workspace last (a workspace input goes to the workspace first); of the
+/// source's outputs its text first. `None` when no output fits an input.
+#[must_use]
+pub fn link_ports(from: &FlowNode, to: &FlowNode) -> Option<(PortId, PortId)> {
+    let workspace_source = from
+        .outputs
+        .iter()
+        .all(|p| p.data_type == PortDataType::Workspace)
+        && !from.outputs.is_empty();
+    let target_rank = |id: &str, data: PortDataType| -> u8 {
+        if workspace_source {
+            return if data == PortDataType::Workspace {
+                0
+            } else {
+                2
+            };
+        }
+        match id {
+            "prompt" | "in" => 0,
+            "feedback" => 1,
+            "workspace" => 3,
+            _ => 2,
+        }
+    };
+    let source_rank = |data: PortDataType| -> u8 {
+        match data {
+            PortDataType::Text => 0,
+            PortDataType::Json => 1,
+            PortDataType::Any => 2,
+            PortDataType::Asset => 3,
+            PortDataType::Workspace => 4,
+        }
+    };
+    let mut best: Option<((u8, u8), (PortId, PortId))> = None;
+    for input in to.inputs.iter().filter(|p| !p.is_loop_feedback) {
+        for output in &from.outputs {
+            if !output.data_type.is_compatible_with(input.data_type) {
+                continue;
+            }
+            let rank = (
+                target_rank(input.id.as_str(), input.data_type),
+                source_rank(output.data_type),
+            );
+            if best.as_ref().is_none_or(|(r, _)| rank < *r) {
+                best = Some((rank, (output.id.clone(), input.id.clone())));
+            }
+        }
+    }
+    best.map(|(_, ports)| ports)
+}
+
+/// An id `base` not already in `taken`, with a number after it when it is.
+fn fresh_id(base: &str, taken: &BTreeSet<String>) -> String {
+    if !taken.contains(base) {
+        return base.to_owned();
+    }
+    // `taken` has fewer ids than this range has numbers, so one of them is free.
+    (2..=taken.len() + 2)
+        .map(|n| format!("{base}-{n}"))
+        .find(|id| !taken.contains(id))
+        .unwrap_or_else(|| base.to_owned())
+}
+
+/// Whether `name` may name a step's output: letters, digits and `_`, not starting with a digit.
+#[must_use]
+pub fn is_output_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    first_ok
+        && name.chars().count() <= OUTPUT_NAME_MAX_CHARS
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// What the flow knows about the steps and nodes while one step is changed.
+struct Reach<'a> {
+    graph: &'a FlowGraph,
+    session: &'a Session,
+    steps: &'a [FlowTurnDef],
+    step: &'a FlowTurnDef,
+    members: BTreeSet<NodeId>,
+}
+
+impl Reach<'_> {
+    fn node(&self, id: &NodeId) -> Option<&FlowNode> {
+        self.graph.nodes.iter().find(|n| &n.id == id)
+    }
+
+    /// The order of the step a node works in first; `None` for a node of no step.
+    fn order_of(&self, node: &FlowNode) -> Option<u32> {
+        node_steps(node)
+            .into_iter()
+            .filter_map(|id| self.steps.iter().find(|s| &s.id == id))
+            .map(|s| s.order_index)
+            .min()
+    }
+
+    /// Whether every step `node` works in, other than this one, may still change.
+    fn steps_unstarted(&self, node: &FlowNode) -> bool {
+        node_steps(node)
+            .into_iter()
+            .filter(|id| *id != &self.step.id)
+            .all(|id| {
+                (self.session.turns.iter())
+                    .find(|t| t.step_id.as_ref() == Some(id))
+                    .is_none_or(|t| step_lock(self.session, t).is_none())
+            })
+    }
+}
+
+/// Lays `req` over the step `step_id` of `session`'s flow as launched, and the turn that runs it.
+///
+/// # Errors
+/// No such step ([`StepEditError::NotFound`]), the step may not change now
+/// ([`StepEditError::Locked`]), or the change is not valid or would leave a flow that does not
+/// compile ([`StepEditError::Invalid`], each reason with its field).
+pub fn edit_session_step(
+    session: &Session,
+    step_id: &StepId,
+    req: &UpdateSessionStepRequest,
+) -> Result<StepEdit, StepEditError> {
+    let Some(snap) = session.launch_snapshot.as_ref() else {
+        return Err(StepEditError::NotFound(
+            "This session runs no flow".to_owned(),
+        ));
+    };
+    let Some(step) = snap.flow.turns.iter().find(|s| &s.id == step_id) else {
+        return Err(StepEditError::NotFound(format!(
+            "Step '{step_id}' is not in this session's flow"
+        )));
+    };
+    let Some(turn) = (session.turns.iter()).find(|t| t.step_id.as_ref() == Some(step_id)) else {
+        return Err(StepEditError::NotFound(format!(
+            "No turn of this session runs step '{step_id}'"
+        )));
+    };
+    if let Some(lock) = step_lock(session, turn) {
+        return Err(StepEditError::Locked(lock));
+    }
+    let graph = TurnRoundFlowEngine
+        .compile_config_to_graph(&snap.flow)
+        .map_err(|e| StepEditError::Invalid(vec![field("step", "flow_invalid", e.to_string())]))?;
+    let members: BTreeSet<NodeId> = (graph.nodes.iter())
+        .filter(|n| node_steps(n).contains(&step_id))
+        .map(|n| n.id.clone())
+        .collect();
+    let reach = Reach {
+        graph: &graph,
+        session,
+        steps: &snap.flow.turns,
+        step,
+        members,
+    };
+
+    let mut flow = snap.flow.clone();
+    let mut errors = Vec::new();
+    let mut changed = Vec::new();
+    let mut next = step.clone();
+    edit_output(&reach, req, &mut next, &mut errors, &mut changed);
+    if let Some(turns) = req.conversation_turns {
+        next.conversation_turns = match turns {
+            0 => None,
+            n if (MIN_CONVERSATION_TURNS..=MAX_CONVERSATION_TURNS).contains(&n) => Some(n),
+            _ => {
+                errors.push(field(
+                    "conversation_turns",
+                    "out_of_range",
+                    format!(
+                        "Talking turns are none or {MIN_CONVERSATION_TURNS} to {MAX_CONVERSATION_TURNS}"
+                    ),
+                ));
+                next.conversation_turns
+            }
+        };
+        changed.push("talking turns");
+    }
+    edit_links(&reach, req, &mut flow, &mut errors, &mut changed);
+    edit_talk_lines(&reach, req, &mut flow, &mut errors, &mut changed);
+    if let Some(inputs) = &req.inputs {
+        check_inputs(&reach, &flow, inputs, &mut errors);
+        next.inputs = (!inputs.is_empty()).then(|| inputs.clone());
+        changed.push("inputs");
+    }
+    if !errors.is_empty() {
+        return Err(StepEditError::Invalid(errors));
+    }
+    // A removed handoff takes the step's narrowing of it along.
+    if let Some(inputs) = next.inputs.as_mut() {
+        let fed: BTreeSet<&str> = (flow.connections.iter())
+            .filter(|c| is_data_link(c) && reach.members.contains(&c.to_node))
+            .map(|c| c.from_node.as_str())
+            .collect();
+        inputs.retain(|i| i.source() == FLOW_INPUT_SOURCE || fed.contains(i.source()));
+        if inputs.is_empty() {
+            next.inputs = None;
+        }
+    }
+    if let Some(slot) = flow.turns.iter_mut().find(|s| &s.id == step_id) {
+        *slot = next.clone();
+    }
+
+    let mut out = session.clone();
+    if let Some(snapshot) = out.launch_snapshot.as_mut() {
+        snapshot.flow = flow;
+        session_run_graph(snapshot).map_err(|e| {
+            StepEditError::Invalid(vec![field(
+                "step",
+                "flow_invalid",
+                format!("The flow would not run this way: {e}"),
+            )])
+        })?;
+    }
+    if let Some(t) = out.turns.iter_mut().find(|t| t.id == turn.id) {
+        t.output_spec.requirement = match (next.optional, next.output_kind) {
+            (Some(true), _) | (_, None) => TurnOutputRequirement::Optional,
+            (Some(false) | None, Some(_)) => TurnOutputRequirement::Required,
+        };
+        t.output_spec.expected_kind = next.output_kind;
+    }
+    Ok(StepEdit {
+        session: out,
+        turn_id: turn.id.clone(),
+        changed,
+    })
+}
+
+fn edit_output(
+    reach: &Reach<'_>,
+    req: &UpdateSessionStepRequest,
+    next: &mut FlowTurnDef,
+    errors: &mut Vec<FieldValidationError>,
+    changed: &mut Vec<&'static str>,
+) {
+    if let Some(raw) = &req.output_name {
+        let name = raw.trim();
+        let old = reach.step.output_name.as_deref();
+        if !is_output_name(name) {
+            errors.push(field(
+                "output_name",
+                "invalid_output_name",
+                format!(
+                    "An output name is letters, digits and _, at most {OUTPUT_NAME_MAX_CHARS} characters"
+                ),
+            ));
+        } else if old != Some(name) {
+            let others = reach.steps.iter().filter(|s| s.id != reach.step.id);
+            if let Some(twin) = others
+                .clone()
+                .find(|s| s.output_name.as_deref() == Some(name))
+            {
+                errors.push(field(
+                    "output_name",
+                    "duplicate_output_name",
+                    format!("Step '{}' already names its output '{name}'", twin.title),
+                ));
+            }
+            let waits = |s: &&FlowTurnDef| {
+                old.is_some_and(|old| {
+                    (s.prerequisite_outputs.iter().flatten()).any(|p| p.as_str() == old)
+                })
+            };
+            if let Some(waiter) = others.clone().find(waits) {
+                errors.push(field(
+                    "output_name",
+                    "output_waited_for",
+                    format!(
+                        "Step '{}' waits for this output by its name; it keeps its name",
+                        waiter.title
+                    ),
+                ));
+            }
+            next.output_name = Some(name.to_owned());
+        }
+        changed.push("output");
+    }
+    if let Some(kind) = req.output_kind {
+        next.output_kind = Some(kind);
+        changed.push("output");
+    }
+    if let Some(optional) = req.output_optional {
+        next.optional = optional.then_some(true);
+        changed.push("output");
+    }
+    changed.dedup();
+}
+
+fn edit_links(
+    reach: &Reach<'_>,
+    req: &UpdateSessionStepRequest,
+    flow: &mut flow_contracts::FlowConfigFile,
+    errors: &mut Vec<FieldValidationError>,
+    changed: &mut Vec<&'static str>,
+) {
+    let touches = |c: &FlowConnectionDef| {
+        reach.members.contains(&c.from_node) || reach.members.contains(&c.to_node)
+    };
+    // A handoff out of the step changes the step it feeds: that one must not have started.
+    let target_free = |c: &FlowConnectionDef| {
+        reach.members.contains(&c.to_node)
+            || reach
+                .node(&c.to_node)
+                .is_none_or(|n| reach.steps_unstarted(n))
+    };
+    for id in req.remove_link_ids.iter().flatten() {
+        let found = flow.connections.iter().position(|c| &c.id == id);
+        match found.map(|i| (i, &flow.connections[i])) {
+            Some((i, c)) if is_data_link(c) && touches(c) && target_free(c) => {
+                flow.connections.remove(i);
+            }
+            Some((_, c)) if is_data_link(c) && touches(c) => errors.push(field(
+                "remove_link_ids",
+                "target_started",
+                "The step it feeds has started; that handoff stays",
+            )),
+            Some(_) | None => errors.push(field(
+                "remove_link_ids",
+                "not_a_handoff",
+                format!("'{id}' is not a handoff of this step"),
+            )),
+        }
+        changed.push("handoffs");
+    }
+    for set in req.set_handoffs.iter().flatten() {
+        let c = flow.connections.iter_mut().find(|c| c.id == set.link_id);
+        match c {
+            Some(c) if is_data_link(c) && touches(c) && target_free(c) => {
+                c.handoff_mode =
+                    (set.handoff_mode != HandoffMode::Brief).then_some(set.handoff_mode);
+            }
+            Some(_) | None => errors.push(field(
+                "set_handoffs",
+                "not_a_handoff",
+                format!(
+                    "'{}' is not a handoff of this step that may change",
+                    set.link_id
+                ),
+            )),
+        }
+        changed.push("handoffs");
+    }
+    for add in req.add_links.iter().flatten() {
+        match new_link(reach, flow, add) {
+            Ok(link) => flow.connections.push(link),
+            Err(e) => errors.push(e),
+        }
+        changed.push("handoffs");
+    }
+    changed.dedup();
+}
+
+/// The connection `add` asks for, or why it may not be.
+fn new_link(
+    reach: &Reach<'_>,
+    flow: &flow_contracts::FlowConfigFile,
+    add: &StepLinkAdd,
+) -> Result<FlowConnectionDef, FieldValidationError> {
+    let refuse = |code: &str, message: &str| field("add_links", code, message);
+    let (Some(from), Some(to)) = (reach.node(&add.from_node), reach.node(&add.to_node)) else {
+        return Err(refuse(
+            "missing_node",
+            "A node of that handoff is not in this flow",
+        ));
+    };
+    let (from_in, to_in) = (
+        reach.members.contains(&from.id),
+        reach.members.contains(&to.id),
+    );
+    if from_in == to_in {
+        return Err(refuse(
+            "not_across",
+            "A handoff joins this step with another step",
+        ));
+    }
+    if matches!(from.kind, NodeKind::End {})
+        || matches!(
+            to.kind,
+            NodeKind::Start {} | NodeKind::End {} | NodeKind::Input { .. }
+        )
+    {
+        return Err(refuse("bad_end", "That node cannot take part in a handoff"));
+    }
+    let own = reach.step.order_index;
+    if to_in {
+        // Into the step: from what the session was given or from an earlier step.
+        let from_input = matches!(from.kind, NodeKind::Start {} | NodeKind::Input { .. });
+        if !from_input && reach.order_of(from).is_none_or(|o| o >= own) {
+            return Err(refuse(
+                "not_earlier",
+                "A step only takes from a step before it",
+            ));
+        }
+    } else {
+        if reach.order_of(to).is_none_or(|o| o <= own) {
+            return Err(refuse("not_later", "A step only feeds a step after it"));
+        }
+        if !reach.steps_unstarted(to) {
+            return Err(refuse(
+                "target_started",
+                "The step it would feed has started",
+            ));
+        }
+    }
+    if !is_worker(to)
+        && !matches!(
+            to.kind,
+            NodeKind::LoopController { .. } | NodeKind::Router { .. }
+        )
+    {
+        return Err(refuse("bad_end", "That node cannot take a handoff"));
+    }
+    let twin = (flow.connections.iter())
+        .any(|c| is_data_link(c) && c.from_node == from.id && c.to_node == to.id);
+    if twin {
+        return Err(refuse("duplicate", "That handoff is already there"));
+    }
+    let Some((from_port, to_port)) = link_ports(from, to) else {
+        return Err(refuse(
+            "no_ports",
+            "No output of the one fits an input of the other",
+        ));
+    };
+    let taken: BTreeSet<String> = flow.connections.iter().map(|c| c.id.clone()).collect();
+    Ok(FlowConnectionDef {
+        id: fresh_id(&format!("link-{}-{}", from.id, to.id), &taken),
+        from_node: from.id.clone(),
+        from_port,
+        to_node: to.id.clone(),
+        to_port,
+        kind: EdgeKind::Forward,
+        interaction: EdgeInteraction::OutputHandoff,
+        when: None,
+        is_default: None,
+        fan_out: None,
+        handoff_mode: add.handoff_mode.filter(|m| *m != HandoffMode::Brief),
+    })
+}
+
+fn edit_talk_lines(
+    reach: &Reach<'_>,
+    req: &UpdateSessionStepRequest,
+    flow: &mut flow_contracts::FlowConfigFile,
+    errors: &mut Vec<FieldValidationError>,
+    changed: &mut Vec<&'static str>,
+) {
+    let inside = |a: &NodeId, b: &NodeId| reach.members.contains(a) && reach.members.contains(b);
+    for id in req.remove_talk_line_ids.iter().flatten() {
+        let lines = flow.talk_lines.get_or_insert_with(Vec::new);
+        let line = lines.iter().position(|l| &l.id == id);
+        let edge = flow
+            .connections
+            .iter()
+            .position(|c| &c.id == id && c.interaction == EdgeInteraction::Conversation);
+        match (line, edge) {
+            (Some(i), _)
+                if lines
+                    .get(i)
+                    .is_some_and(|l| inside(&l.from_node, &l.to_node)) =>
+            {
+                lines.remove(i);
+            }
+            (None, Some(i))
+                if flow
+                    .connections
+                    .get(i)
+                    .is_some_and(|c| inside(&c.from_node, &c.to_node)) =>
+            {
+                flow.connections.remove(i);
+            }
+            (Some(_) | None, Some(_) | None) => errors.push(field(
+                "remove_talk_line_ids",
+                "not_a_talk_line",
+                format!("'{id}' is not a talk line between this step's agents"),
+            )),
+        }
+        if flow.talk_lines.as_ref().is_some_and(Vec::is_empty) {
+            flow.talk_lines = None;
+        }
+        changed.push("talk lines");
+    }
+    for add in req.add_talk_lines.iter().flatten() {
+        match new_talk_line(reach, flow, add) {
+            Ok(line) => flow.talk_lines.get_or_insert_with(Vec::new).push(line),
+            Err(e) => errors.push(e),
+        }
+        changed.push("talk lines");
+    }
+    changed.dedup();
+}
+
+fn new_talk_line(
+    reach: &Reach<'_>,
+    flow: &flow_contracts::FlowConfigFile,
+    add: &StepTalkAdd,
+) -> Result<FlowTalkLineDef, FieldValidationError> {
+    let refuse = |code: &str, message: &str| field("add_talk_lines", code, message);
+    let agent = |id: &NodeId| {
+        reach.members.contains(id)
+            && reach
+                .node(id)
+                .is_some_and(|n| matches!(n.kind, NodeKind::Agent { .. }))
+    };
+    if add.from_node == add.to_node || !agent(&add.from_node) || !agent(&add.to_node) {
+        return Err(refuse(
+            "not_two_agents",
+            "A talk line joins two different agents of this step",
+        ));
+    }
+    let same = |a: &NodeId, b: &NodeId| {
+        (a == &add.from_node && b == &add.to_node) || (a == &add.to_node && b == &add.from_node)
+    };
+    let scoped = |turn: Option<&StepId>| turn.is_none_or(|t| t == &reach.step.id);
+    let lined = (flow.talk_lines.iter().flatten())
+        .any(|l| same(&l.from_node, &l.to_node) && scoped(l.turn_id.as_ref()));
+    let edged = (flow.connections.iter())
+        .any(|c| c.interaction == EdgeInteraction::Conversation && same(&c.from_node, &c.to_node));
+    if lined || edged {
+        return Err(refuse("duplicate", "Those two agents can already talk"));
+    }
+    let taken: BTreeSet<String> = (flow.talk_lines.iter().flatten())
+        .map(|l| l.id.clone())
+        .chain(flow.connections.iter().map(|c| c.id.clone()))
+        .collect();
+    Ok(FlowTalkLineDef {
+        id: fresh_id(&format!("talk_{}_{}", add.from_node, add.to_node), &taken),
+        from_node: add.from_node.clone(),
+        to_node: add.to_node.clone(),
+        direction: Some(add.direction.unwrap_or(TalkDirection::TwoWay)),
+        turn_id: Some(reach.step.id.clone()),
+        enabled: None,
+        max_messages: None,
+        purpose: None,
+        step_overrides: None,
+    })
+}
+
+/// Each entry narrows what the session was asked or the output of a node that hands over to the
+/// step, once.
+fn check_inputs(
+    reach: &Reach<'_>,
+    flow: &flow_contracts::FlowConfigFile,
+    inputs: &[StepInputDef],
+    errors: &mut Vec<FieldValidationError>,
+) {
+    let fed: BTreeSet<&str> = (flow.connections.iter())
+        .filter(|c| is_data_link(c) && reach.members.contains(&c.to_node))
+        .map(|c| c.from_node.as_str())
+        .collect();
+    let mut seen = BTreeSet::new();
+    for input in inputs {
+        let source = input.source();
+        if !seen.insert(source) {
+            errors.push(field(
+                "inputs",
+                "duplicate_source",
+                format!("'{source}' is narrowed twice"),
+            ));
+        } else if source != FLOW_INPUT_SOURCE && !fed.contains(source) {
+            errors.push(field(
+                "inputs",
+                "not_in_reach",
+                format!("Nothing from '{source}' reaches this step"),
+            ));
+        }
+        if let StepInputDef::SelectedFields { fields, .. } = input
+            && fields.iter().all(|f| f.trim().is_empty())
+        {
+            errors.push(field(
+                "inputs",
+                "no_fields",
+                format!("Name at least one field of '{source}'"),
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "step_edit_tests.rs"]
+mod tests;
