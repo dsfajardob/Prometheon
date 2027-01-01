@@ -29,9 +29,9 @@ use flow_contracts::{
     EventFilter, EventPayload, EventStore, FlowConfigFile, FlowEdge, FlowEngineBackend, FlowGraph,
     FlowId, FlowNode, FolderLinkStatus, GitIdentityReading, GitIdentitySource, HarnessDetection,
     HarnessId, IdentityOverview, InvocationBudgets, LoginState, NodeId, NodeKind, NodePosition,
-    OutputContract, PortId, Project, RunDetailsResponse, RunStatus, Session, SessionCard,
-    SessionCheckpoint, SessionEvent, SessionStatus, ToolPermissions, TurnStatus, card_branch_name,
-    default_ports_for_kind, ports, session_branch_name,
+    OutputContract, PortId, Project, RetestNotRun, RetestOutcome, RunDetailsResponse, RunStatus,
+    Session, SessionCard, SessionCheckpoint, SessionEvent, SessionStatus, ToolPermissions,
+    TurnStatus, card_branch_name, default_ports_for_kind, ports, session_branch_name,
 };
 use flow_daemon::{
     DaemonConfig, RunningDaemon, WorkspaceLookup, WorkspaceStore, run_manager::RunLaunch,
@@ -361,7 +361,8 @@ fn checkout_state(ws: &Path) -> TestResult<Vec<String>> {
 /// cards to work on), `target` (the branch the workspace folder's
 /// binding names), `settings` (the project's, set first), `folders` (more writable folders) and
 /// `no_global_identity` (the daemon's sandbox global config holds no identity; else it holds
-/// [`support::TEST_GIT_CONFIG`]'s).
+/// [`support::TEST_GIT_CONFIG`]'s), `check_command` (the workspace folder's) and `code_step`
+/// (the per-card step writes code: its checks hold a card).
 /// The session delivers only when asked (`Manual`) unless `extra` names a `delivery_policy`
 /// or `default_timing` (the request names none). With `k2_after_k1`, K-2 depends on K-1.
 async fn cards_session(
@@ -436,13 +437,18 @@ async fn cards_session(
     if extra.get("select_gate").is_some() {
         plan["gate"] = json!({"kind": "select_items"});
     }
+    let build_kind = if extra.get("code_step").is_some() {
+        "Code"
+    } else {
+        "Any"
+    };
     let flow: FlowConfigFile = serde_json::from_value(json!({
         "schema_version": 1, "flow_id": "flw_cards", "name": "cards", "description": "", "is_template": false,
         "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
         "turns": [plan,
-            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": "Any", "step_mode": "per_card_loop"}],
+            {"id": "build", "order_index": 2, "title": "build", "description": "", "output_kind": build_kind, "step_mode": "per_card_loop"}],
         "inputs": [], "loops": [], "agents": agents, "connections": links,
     }))?;
     let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
@@ -476,7 +482,14 @@ async fn cards_session(
                 }
                 write_cli(&format!(r#","folder_id":"{folder}""#))?;
             }
-            "no_global_identity" | "k2_after_k1" | "select_gate" | "chain3" => {}
+            "check_command" => {
+                let linked = project.linked_folders.first().ok_or("no folder")?;
+                let body = json!({"id": folder, "path": linked.path, "label": linked.label, "is_primary_output": true, "access": "ReadWrite", "description": "", "check_command": value});
+                let uri = format!("/api/projects/{}/folders/{folder}", project.id);
+                let (status, body) = send(&d, Method::PUT, &uri, Some(body)).await?;
+                assert_eq!(status, StatusCode::OK, "{body}");
+            }
+            "no_global_identity" | "k2_after_k1" | "select_gate" | "chain3" | "code_step" => {}
             "default_timing" => {
                 req.as_object_mut().map(|r| r.remove("delivery_policy"));
             }
@@ -1361,6 +1374,23 @@ async fn a_conflict_found_once_the_identity_is_set_sends_the_card_back(
     );
     assert_eq!(moved_out(winner), [finished]);
     assert_eq!(moved_out(loser), [sent_back]);
+    // A conflict is the builder's as today, never a re-test, and its brief names what landed.
+    let retest_failed = |e: &SessionEvent| {
+        matches!(
+            e,
+            SessionEvent::CardRetestFinished {
+                outcome: RetestOutcome::Failed { .. },
+                ..
+            }
+        )
+    };
+    assert!(!log.iter().any(retest_failed), "{log:?}");
+    let landed = format!("with work that landed meanwhile: {}", winner.code);
+    let briefed = log.iter().any(|e| {
+        matches!(e, SessionEvent::CardMoved { card_id, reason: Some(CardMoveReason::SentBackToFix), comment: Some(brief), .. }
+            if card_id == &loser.id && brief.contains(&landed))
+    });
+    assert!(briefed, "{log:?}");
     let session_branch = session_branch_name(&s.id);
     for (code, merged) in [(winner.code.as_str(), true), (loser.code.as_str(), false)] {
         let name = card_branch_name(&s.id, code).ok_or("no name")?;
@@ -1720,6 +1750,11 @@ async fn each_card_lands_in(mode: &str) -> TestResult {
             .ok_or(format!("no {code}"))
     };
     let (k1, k2, k3) = (id_of("K-1")?, id_of("K-2")?, id_of("K-3")?);
+    // Each card went Done with the head its unit's end merged recorded.
+    for card in &session.cards {
+        let merged = (card.folder_commits.iter().flatten()).any(|c| c.merged_head_sha.is_some());
+        assert!(merged, "{}: {:?}", card.code, card.folder_commits);
+    }
     let base = git(&ws, &["rev-list", "--max-parents=0", "main"])?;
     let range = format!("{base}..main");
     let subjects = git(&ws, &["log", "--format=%s", &range])?;
@@ -1832,6 +1867,432 @@ async fn each_card_lands_in(mode: &str) -> TestResult {
         json!(heads[0]),
         "{status}"
     );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// K-1 adds one.txt, K-2 (which takes a while, so K-1 lands meanwhile) two.txt; each commits
+/// its own work.
+fn one_then_two_arms() -> String {
+    let arms = r#"*"Card K-1:"*) echo one > one.txt; c one ;; *"Card K-2:"*) sleep 3; echo two > two.txt; c two ;;"#;
+    arms.replace(
+        " c ",
+        " git add -A && git -c user.name=F -c user.email=f@x.invalid commit -q -m ",
+    )
+}
+
+/// The re-test events of card `code` in `log`: how many started, and whether each finished one
+/// passed.
+fn retests_in(log: &[SessionEvent], session: &Session, code: &str) -> (usize, Vec<bool>) {
+    let id = (session.cards.iter())
+        .find(|c| c.code == code)
+        .map(|c| c.id.clone());
+    let started = (log.iter())
+        .filter(|e| matches!(e, SessionEvent::CardRetestStarted { card_id, .. } if Some(card_id) == id.as_ref()))
+        .count();
+    let finished = (log.iter())
+        .filter_map(|e| {
+            let SessionEvent::CardRetestFinished {
+                card_id, outcome, ..
+            } = e
+            else {
+                return None;
+            };
+            (Some(card_id) == id.as_ref()).then_some(matches!(outcome, RetestOutcome::Passed))
+        })
+        .collect();
+    (started, finished)
+}
+
+/// W7-RETEST on a line that writes no code: K-2's re-test with K-1 fails, but, as the unit's own
+/// check there, it holds nothing. K-2 lands as it is, is never sent back, and its Board keeps no
+/// re-test line.
+#[tokio::test]
+async fn a_failed_retest_on_a_line_that_writes_no_code_holds_nothing() -> TestResult {
+    if !isolated_git("a_failed_retest_on_a_line_that_writes_no_code_holds_nothing")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let extra = json!({ "commit_author_mode": "KeepAgentName",
+        "check_command": "test ! -f one.txt -o ! -f two.txt" });
+    let arms = one_then_two_arms();
+    let (d, s, _project, store) = cards_session(&root, &ws, &arms, &["build"], extra).await?;
+    let outcome = async {
+        let session = completed(&d, &s).await?;
+        let log = session_log(&store, &s).await?;
+        let columns: Vec<_> = session.cards.iter().map(|c| (c.code.as_str(), c.column)).collect();
+        assert_eq!(columns, [("K-1", BoardColumn::Done), ("K-2", BoardColumn::Done)]);
+        assert_eq!(retests_in(&log, &session, "K-2"), (1, vec![false]), "{log:?}");
+        let k2 = (session.cards.iter()).find(|c| c.code == "K-2").ok_or("no K-2")?;
+        assert_eq!(k2.retest, None, "a failure that holds nothing leaves no Board line");
+        let sent_back = (log.iter()).any(|e| {
+            matches!(e, SessionEvent::CardMoved { card_id, reason: Some(CardMoveReason::SentBackToFix), .. } if card_id == &k2.id)
+        });
+        assert!(!sent_back, "{log:?}");
+        let branch = session_branch_name(&s.id);
+        assert_eq!(git(&ws, &["show", &format!("{branch}:two.txt")])?, "two");
+        Ok::<_, Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// W7-RETEST across a restart at the end of K-2's build: the daemon stops while K-2's re-test
+/// runs its check on the combined code. Started again, K-2's builder runs again on its branch,
+/// which already holds K-1, and its own check runs there: the card is not landed untested, the
+/// Board's "running" line does not stay, and the session ends with both cards in. (A re-test
+/// owed at a card's merge: `card_review_integration`.)
+#[tokio::test]
+async fn a_retest_cut_by_a_restart_runs_again_before_the_card_lands() -> TestResult {
+    if !isolated_git("a_retest_cut_by_a_restart_runs_again_before_the_card_lands")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let (slept, runs) = (root.join("slept"), root.join("runs.log"));
+    // On the combined code the check notes each run; the first one hangs until the stop.
+    let check = format!(
+        "if test -f one.txt -a -f two.txt; then echo ran >> '{}'; if test ! -f '{}'; then touch '{}'; sleep 30; fi; fi; true",
+        runs.display(),
+        slept.display(),
+        slept.display()
+    );
+    let extra = json!({ "commit_author_mode": "KeepAgentName", "code_step": true,
+        "check_command": check });
+    // Each run of K-2 commits something of its own, a run the restart starts again included.
+    let arms = one_then_two_arms().replace(
+        "echo two > two.txt;",
+        "echo two > two.txt; echo $$ > run.txt;",
+    );
+    let (d, s, _project, _store) = cards_session(&root, &ws, &arms, &["build"], extra).await?;
+    let mut cut = false;
+    for _ in 0..600 {
+        if slept.exists() {
+            cut = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    d.shutdown().await;
+    assert!(cut, "the check never ran on the combined code");
+    std::fs::write(
+        root.join("data").join("settings.json"),
+        r#"{"after_restart":"auto_resume"}"#,
+    )?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(FakeHermes(root.join("hermes")));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+    let outcome = async {
+        let session = completed(&d, &s).await?;
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+            return Err("workspace not open".into());
+        };
+        let log = session_log(&store, &s).await?;
+        let columns: Vec<_> = session
+            .cards
+            .iter()
+            .map(|c| (c.code.as_str(), c.column))
+            .collect();
+        assert_eq!(
+            columns,
+            [("K-1", BoardColumn::Done), ("K-2", BoardColumn::Done)]
+        );
+        let ran = std::fs::read_to_string(&runs)?.lines().count();
+        assert_eq!(
+            ran, 2,
+            "the check on the combined code, cut then again: {log:?}"
+        );
+        assert!(
+            session.cards.iter().all(|c| c.retest.is_none()),
+            "{:?}",
+            session.cards
+        );
+        // The cut re-test is owed no longer once K-2's builder runs again after the restart (a
+        // run of the card starts): its own check then runs on its branch, which holds K-1.
+        assert_eq!(retests_in(&log, &session, "K-2"), (1, vec![]), "{log:?}");
+        assert_eq!(retests_in(&log, &session, "K-1"), (0, vec![]), "{log:?}");
+        Ok::<_, Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// W7-RETEST's offer as cards land, re-tested or not: K-1 writes the README's test command and
+/// lands with nothing to re-test, and the folder, which has no check command, is offered that
+/// command at once (never run). K-2, built on top of K-1, rewrites the README without one: as
+/// it lands the offer is taken back.
+#[tokio::test]
+async fn a_landed_readme_offers_its_test_command_and_a_later_one_takes_it_back() -> TestResult {
+    if !isolated_git("a_landed_readme_offers_its_test_command_and_a_later_one_takes_it_back")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let (ran, go) = (root.join("ran"), root.join("go"));
+    let offered = format!("touch {}", ran.display());
+    let arms = r#"*"Card K-1:"*) echo one > one.txt; printf '%s\n' '# App' '' '## How to run' '' 'Test:' '' '```sh' 'OFFERED' '```' > README.md; c one ;; *"Card K-2:"*) i=0; while [ ! -f 'GO' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; printf '%s\n' '# App' '' 'Nothing to run yet.' > README.md; c two ;;"#;
+    let arms = (arms.replace("OFFERED", &offered))
+        .replace("GO", &go.display().to_string())
+        .replace(
+            " c ",
+            " git add -A && git -c user.name=F -c user.email=f@x.invalid commit -q -m ",
+        );
+    let extra = json!({ "k2_after_k1": true });
+    let (d, s, _project, _store) = cards_session(&root, &ws, &arms, &["build"], extra).await?;
+    let outcome = async {
+        let status_uri = format!("/api/sessions/{}/delivery-status", s.id);
+        let mut seen = Value::Null;
+        for _ in 0..600 {
+            let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+            if status[0]["check_offer"] == json!(offered) {
+                seen = status;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(seen[0]["check_offer"], json!(offered), "never offered");
+        let uri = format!("/api/sessions/{}", s.id);
+        let now: Session = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+        let k2 = (now.cards.iter())
+            .find(|c| c.code == "K-2")
+            .ok_or("no K-2")?;
+        assert_ne!(k2.column, BoardColumn::Done, "offered before K-2 landed");
+        std::fs::write(&go, "")?;
+        let session = completed(&d, &s).await?;
+        let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+        assert_eq!(status[0].get("check_offer"), None, "{status}");
+        assert!(session.check_offers.as_deref().is_none_or(Vec::is_empty));
+        assert!(
+            !ran.exists(),
+            "an offered command never runs before it is taken"
+        );
+        Ok::<_, Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// W7-RETEST: K-1 and K-2 are built at once, each adding its own file; K-1 lands first. The
+/// folder's check fails when both files are there without `ok.txt`, so K-2 passes its own
+/// check but not on the combined code: K-1's work is merged into K-2's branch, the check runs
+/// there, fails, and K-2 goes back to its builder told which card landed and that it must keep
+/// the merge. Its fix (`ok.txt`) passes on the combined code, and K-2 lands with the tree it
+/// tested. K-1 is never re-tested. In both attribution modes. Without a check command K-2
+/// lands on top of K-1 as today, with one warning that it was not re-tested.
+#[tokio::test]
+async fn a_card_is_retested_with_the_work_that_landed_while_it_was_built() -> TestResult {
+    if !isolated_git("a_card_is_retested_with_the_work_that_landed_while_it_was_built")? {
+        return Ok(());
+    }
+    for mode in ["KeepAgentName", "UseGitConfig"] {
+        retested_in(mode, true)
+            .await
+            .map_err(|e| format!("{mode}: {e}"))?;
+    }
+    retested_in("KeepAgentName", false)
+        .await
+        .map_err(|e| format!("no check command: {e}"))?;
+    Ok(())
+}
+
+async fn retested_in(mode: &str, with_check: bool) -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    // K-2 takes a while, so K-1 lands while it is built; the re-test's brief gets the fix.
+    // A step that writes code commits its own work.
+    // K-1 writes the README's "How to run", naming a test command that leaves `ran` if it runs.
+    let arms = r#"*"landed while"*) echo ok > ok.txt; c fix ;; *"Card K-1:"*) echo one > one.txt; printf '%s\n' '# App' '' '## How to run' '' 'Test:' '' '```sh' 'touch RAN' '```' > README.md; c one ;; *"Card K-2:"*) sleep 3; echo two > two.txt; c two ;;"#;
+    let ran = root.join("ran");
+    let offered = format!("touch {}", ran.display());
+    let arms = (arms.replace("touch RAN", &offered)).replace(
+        " c ",
+        " git add -A && git -c user.name=F -c user.email=f@x.invalid commit -q -m ",
+    );
+    let arms = arms.as_str();
+    let check = "test ! -f one.txt -o ! -f two.txt -o -f ok.txt";
+    let mut extra = json!({ "commit_author_mode": mode, "code_step": true });
+    if with_check {
+        extra["check_command"] = json!(check);
+    }
+    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let Ok(session) = completed(&d, &s).await else {
+        let uri = format!("/api/sessions/{}", s.id);
+        let session: Session = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+        let cards: Vec<_> = (session.cards.iter())
+            .map(|c| (&c.code, c.column, &c.retest))
+            .collect();
+        let activity: Vec<_> = (session.turns.iter())
+            .flat_map(|t| &t.activity)
+            .map(|a| &a.text)
+            .collect();
+        let log = session_log(&store, &s).await?;
+        return Err(format!(
+            "not completed: {:?} {cards:?} {activity:#?} {log:?}",
+            session.status
+        )
+        .into());
+    };
+    let card = |code: &str| {
+        (session.cards.iter())
+            .find(|c| c.code == code)
+            .ok_or(format!("no {code}"))
+    };
+    let (k1, k2) = (card("K-1")?, card("K-2")?);
+    assert_eq!(
+        (k1.column, k2.column),
+        (BoardColumn::Done, BoardColumn::Done)
+    );
+    assert_eq!(k2.retest, None, "its Board line went as it ran again");
+    let log = session_log(&store, &s).await?;
+    let started: Vec<(&flow_contracts::CardId, &Vec<String>)> = (log.iter())
+        .filter_map(|e| {
+            let SessionEvent::CardRetestStarted {
+                card_id,
+                with_cards,
+                ..
+            } = e
+            else {
+                return None;
+            };
+            Some((card_id, with_cards))
+        })
+        .collect();
+    let finished: Vec<(&flow_contracts::CardId, &RetestOutcome)> = (log.iter())
+        .filter_map(|e| {
+            let SessionEvent::CardRetestFinished {
+                card_id,
+                outcome,
+                with_cards,
+                ..
+            } = e
+            else {
+                return None;
+            };
+            assert_eq!(with_cards, &vec!["K-1".to_owned()]);
+            Some((card_id, outcome))
+        })
+        .collect();
+    let activity: Vec<&str> = (session.turns.iter())
+        .flat_map(|t| t.activity.iter())
+        .map(|a| a.text.as_str())
+        .collect();
+    let session_branch = session_branch_name(&s.id);
+    let k2_branch = card_branch_name(&s.id, "K-2").ok_or("no branch name")?;
+    if !with_check {
+        assert!(started.is_empty(), "{started:?}");
+        let said = [(
+            &k2.id,
+            &RetestOutcome::NotRun {
+                reason: RetestNotRun::NoCheckCommand,
+            },
+        )];
+        assert_eq!(finished, said, "said once");
+        let note = "K-2 lands on top of K-1 without a re-test: ";
+        let noted =
+            (activity.iter()).any(|a| a.starts_with(note) && a.ends_with("has no check command"));
+        assert!(noted, "{activity:?}");
+        assert!(git(&ws, &["show", &format!("{session_branch}:ok.txt")]).is_err());
+        // Nothing was brought into K-2's branch: no merge commit there.
+        let merges = git(&ws, &["rev-list", "--merges", &k2_branch])?;
+        assert_eq!(merges, "", "no merge on K-2's branch");
+        // The README's test command is offered for the folder, and never ran.
+        let status_uri = format!("/api/sessions/{}/delivery-status", s.id);
+        let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+        assert_eq!(status[0]["check_offer"], json!(offered), "{status}");
+        assert!(
+            !ran.exists(),
+            "an offered command never runs before it is taken"
+        );
+        // Taking it sets the folder's check command through the folder's own route: the offer
+        // goes. A command a person could not keep is refused there as it is from a README.
+        let linked = project.linked_folders.first().ok_or("no folder")?;
+        let uri = format!("/api/projects/{}/folders/{}", project.id, linked.id);
+        let body = |command: &str| json!({"id": linked.id, "path": linked.path, "label": linked.label, "is_primary_output": true, "access": "ReadWrite", "description": "", "check_command": command});
+        let (refused, _) = send(&d, Method::PUT, &uri, Some(body("npm test\u{7}"))).await?;
+        assert_eq!(refused, StatusCode::UNPROCESSABLE_ENTITY);
+        let (taken, folder) = send(&d, Method::PUT, &uri, Some(body(&offered))).await?;
+        assert_eq!(taken, StatusCode::OK, "{folder}");
+        assert_eq!(folder["check_command"], json!(offered));
+        let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+        assert_eq!(status[0].get("check_offer"), None, "{status}");
+        assert!(!ran.exists());
+        d.shutdown().await;
+        return Ok(());
+    }
+    // A folder with its own check command is offered none.
+    let status_uri = format!("/api/sessions/{}/delivery-status", s.id);
+    let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+    assert_eq!(status[0].get("check_offer"), None, "{status}");
+    assert_eq!(
+        started,
+        vec![(&k2.id, &vec!["K-1".to_owned()])],
+        "K-1 is never re-tested"
+    );
+    let [(card_id, RetestOutcome::Failed { evidence, commit })] = finished.as_slice() else {
+        return Err(format!("one failed re-test: {finished:?}").into());
+    };
+    assert_eq!(*card_id, &k2.id);
+    assert_eq!(
+        (evidence.command.as_str(), evidence.exit_code),
+        (check, Some(1))
+    );
+    // It tested K-2's branch with K-1 merged in: a merge of K-2's head and the session's.
+    let tested = commit.as_deref().ok_or("no commit tested")?;
+    let parents = git(&ws, &["show", "-s", "--format=%P", tested])?;
+    assert_eq!(parents.split(' ').count(), 2, "{parents}");
+    assert_eq!(git(&ws, &["show", &format!("{tested}:one.txt")])?, "one");
+    let line = format!("K-2: Re-test failed: `{check}` exited with 1");
+    assert!(activity.contains(&line.as_str()), "{activity:?}");
+    // K-2 ran again told why (only that prompt writes ok.txt) and landed with the tree its
+    // fix tested: every file, the fix among them.
+    for (path, text) in [("one.txt", "one"), ("two.txt", "two"), ("ok.txt", "ok")] {
+        let file = format!("{session_branch}:{path}");
+        assert_eq!(git(&ws, &["show", &file])?, text, "{path}");
+    }
+    let tree = |rev: &str| git(&ws, &["rev-parse", &format!("{rev}^{{tree}}")]);
+    assert_eq!(tree(&session_branch)?, tree(&k2_branch)?);
+    // The bring-in merge is on K-2's branch under its fix: its own head, then the session's.
+    let (own, landed) = parents.split_once(' ').ok_or("two parents")?;
+    git(&ws, &["merge-base", "--is-ancestor", tested, &k2_branch])?;
+    git(
+        &ws,
+        &["merge-base", "--is-ancestor", landed, &session_branch],
+    )?;
+    // Merged with its commits kept, the card's own head is in the session's history too.
+    let kept = git(&ws, &["merge-base", "--is-ancestor", own, &session_branch]).is_ok();
+    assert_eq!(kept, mode == "KeepAgentName");
+    let k2_head = git(&ws, &["rev-parse", &k2_branch])?;
+    let tip = if mode == "KeepAgentName" {
+        let parents = git(&ws, &["show", "-s", "--format=%P", &session_branch])?;
+        parents.split(' ').nth(1).map(str::to_owned)
+    } else {
+        let format = "--format=%(trailers:key=Prometheon-Card-Head,valueonly)";
+        Some(
+            git(&ws, &["log", "-1", format, &session_branch])?
+                .trim()
+                .to_owned(),
+        )
+    };
+    assert_eq!(
+        tip.as_deref(),
+        Some(k2_head.as_str()),
+        "K-2 landed as tested"
+    );
+    let merged = (k2.folder_commits.iter().flatten()).any(|c| c.merged_head_sha.is_some());
+    assert!(merged, "{:?}", k2.folder_commits);
     d.shutdown().await;
     Ok(())
 }

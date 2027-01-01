@@ -33,7 +33,10 @@
 //   NO_VERDICT the developer does the same and QA answers with no verdict word at all.
 // - A developer whose prompt holds `Write shared.txt with: <line>` also writes `<line>` to
 //   shared.txt; when asked to bring a session branch into its branch, it merges that branch and
-//   resolves shared.txt unless its prompt holds KEEP_CONFLICT.
+//   resolves shared.txt unless its prompt holds KEEP_CONFLICT. One told that its check fails
+//   together with the work that landed while it was built (RETEST_FAILED) also writes ok.txt.
+//   One whose prompt holds `Also write <name>.txt.` writes that file too, and one whose prompt
+//   holds `Build once <path> exists.` waits (up to a minute) for that file before it builds.
 // - A planner asked for docs ends K-1's acceptance criteria with DOCS_CRITERION and the other
 //   cards' with FEATURE_DOCS; a developer whose card holds DOCS_CRITERION writes the section
 //   "How to run" into README.md (creating it when missing) unless README.md already has one.
@@ -65,6 +68,7 @@ const CANNOT_BUILD = 'The developer cannot build this card.';
 const ALREADY_DONE = 'An earlier card already did this work.';
 const NO_VERDICT = 'QA answers this card with no verdict.';
 const KEEP_CONFLICT = 'Never resolve a merge conflict.';
+const RETEST_FAILED = 'not together with the work that landed while it was built';
 const ASK_ARCHITECT = 'Ask the architect before building.';
 const ASK_PM = 'Ask the PM before building.';
 const ADVISER_VERDICT = 'ADVISER_VERDICT:';
@@ -190,6 +194,12 @@ function commitWork(prompt) {
     const shared = intShared || prompt.match(/Write shared\.txt with: ([^\n]+)/);
     if (shared) {
       write('shared.txt', `${shared[1].trim()}\n`);
+    }
+    if (prompt.includes(RETEST_FAILED)) {
+      write('ok.txt', 'ok\n');
+    }
+    for (const also of prompt.matchAll(/Also write ([a-z]+\.txt)\./g)) {
+      write(also[1], `${also[1]}\n`);
     }
     const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
     write(`work/${name}.md`, 'The card is implemented.\n');
@@ -397,6 +407,12 @@ async function play(prompt) {
   }
   if (prompt.includes(ALREADY_DONE) || prompt.includes(NO_VERDICT)) {
     return "Nothing to change: an earlier card already did this card's work, so I committed nothing.";
+  }
+  const waitFor = prompt.match(/Build once (\S+) exists\./)?.[1];
+  if (waitFor !== undefined) {
+    for (let waited = 0; !fs.existsSync(waitFor) && waited < 600; waited += 1) {
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
   }
   commitWork(prompt);
   const reply = ['Done: the card is implemented and the project checks pass.'];

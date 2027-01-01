@@ -4062,6 +4062,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            retest: None,
             asks_read_hash: None,
             asks_changed: None,
         }],
@@ -4073,6 +4074,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         spec_unchecked: None,
         active_nodes: None,
         card_failures: None,
+        check_offers: None,
         archived_at_utc_ms: None,
         deleted_at_utc_ms: None,
     };

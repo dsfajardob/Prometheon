@@ -11,16 +11,16 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    AgentInvocation, AgentToolName, AssetHandle, AssetKind, Blake3Hash, CardWorktree,
-    ContextFileType, DeliverRequest, DeliveryOutcome, DiffSummary, EffortId, EmergencyStopCounts,
-    EnvChanges, EventFilter, FlowConfigFile, FlowGraph, FlowNode, FlowValue, GitIdentityReading,
-    GitSnapshot, HarnessCapabilities, HarnessCommandLine, HarnessCommandOutput, HarnessCommandSpec,
-    HarnessDescriptor, HarnessDetection, HarnessId, HarnessReportSection, HarnessStreamEvent,
-    LoginState, MergeCardRequest, MergeOutcome, NewEvent, NodeId, NodeKind, OutputCheckContext,
-    OutputCheckResult, OutputKind, PortId, QuotaStatus, RawLogChunk, RunEvent, RunId, RunTicket,
-    SessionBranch, SessionId, StoredEvent, StreamSource, TakeBackOutcome, TakeBackPreview,
-    TakeBackRequest, TokenUsage, ToolEndpoint, ToolWiring, TrackedProcessRecord, UndeliveredBranch,
-    WorkspacePaths,
+    AgentInvocation, AgentToolName, AssetHandle, AssetKind, Blake3Hash, BringInOutcome,
+    BringSessionInRequest, CardWorktree, ContextFileType, DeliverRequest, DeliveryOutcome,
+    DiffSummary, EffortId, EmergencyStopCounts, EnvChanges, EventFilter, FlowConfigFile, FlowGraph,
+    FlowNode, FlowValue, GitIdentityReading, GitSnapshot, HarnessCapabilities, HarnessCommandLine,
+    HarnessCommandOutput, HarnessCommandSpec, HarnessDescriptor, HarnessDetection, HarnessId,
+    HarnessReportSection, HarnessStreamEvent, LoginState, MergeCardRequest, MergeOutcome, NewEvent,
+    NodeId, NodeKind, OutputCheckContext, OutputCheckResult, OutputKind, PortId, QuotaStatus,
+    RawLogChunk, RunEvent, RunId, RunTicket, SessionBranch, SessionId, StoredEvent, StreamSource,
+    TakeBackOutcome, TakeBackPreview, TakeBackRequest, TokenUsage, ToolEndpoint, ToolWiring,
+    TrackedProcessRecord, UndeliveredBranch, WorkspacePaths,
     session_runtime::{ExecutionLane, PermitBypassReason},
 };
 
@@ -635,6 +635,22 @@ pub trait DeliveryDriver: Send + Sync {
     async fn diff(&self, repo: &Path, base: &str, head: &str) -> ContractResult<DiffSummary>;
 
     async fn merge_card(&self, req: &MergeCardRequest) -> ContractResult<MergeOutcome>;
+
+    /// Merges the session branch's head into the card's branch in memory (card head first,
+    /// session head second as parents, as the repository's identity in either author mode)
+    /// and moves the card's branch there: with `git merge --ff-only` in the checkout that has
+    /// it open, which keeps untracked and ignored files and refuses what is in the way, else
+    /// with a compare-and-swap. Under the repository's lock; a conflict or changes in the way
+    /// change nothing.
+    async fn bring_session_in(
+        &self,
+        req: &BringSessionInRequest,
+    ) -> ContractResult<BringInOutcome> {
+        let _ = req;
+        Err(ContractError::Other(
+            "this delivery driver does not bring the session branch into a card".to_owned(),
+        ))
+    }
 
     /// Never leaves the target branch half changed: a conflict or a refusal changes nothing.
     /// How it writes the branch is on [`DeliverRequest`].

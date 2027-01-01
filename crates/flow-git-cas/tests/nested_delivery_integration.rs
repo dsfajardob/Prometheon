@@ -135,6 +135,7 @@ impl Repo {
             author_mode: CommitAuthorMode::KeepAgentName,
             agent_name: None,
             expected_session_head: None,
+            expected_card_head: None,
         };
         Ok(self.driver.merge_card(&req).await?)
     }

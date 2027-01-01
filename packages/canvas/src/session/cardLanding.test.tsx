@@ -4,7 +4,7 @@ import type { DeliveryWaitInfo, FolderDeliveryStatus, Session, SessionViewProps 
 import { useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { BoardView } from './BoardView';
-import { cardLanding, cardStatusWords, deliveredToWords } from './cardLanding';
+import { cardLanding, cardRetestLine, cardStatusWords, deliveredToWords } from './cardLanding';
 
 const SID = 'ses_land';
 const done = makeCard({ id: 'crd_a', session_id: SID, code: 'A-1', column: 'Done', folder_id: 'fld_app' });
@@ -107,5 +107,43 @@ describe('the Board shows where Done work lands', () => {
     serve([delivered]);
     rerender(<BoardView {...props} />);
     expect(screen.getByTestId('board-card-landing-A-1').textContent).toBe('delivered to main · 8c22819');
+  });
+});
+
+describe('the Board says when a card is re-tested with what landed', () => {
+  const retesting = makeCard({
+    id: 'crd_r', session_id: SID, code: 'A-4', column: 'InProgress', folder_id: 'fld_app',
+    retest: { state: 'Running', with_cards: ['A-1', 'A-3'], folder_id: 'fld_app', at_utc_ms: 1 },
+  });
+  const failed = makeCard({
+    id: 'crd_f', session_id: SID, code: 'A-5', column: 'HumanReview', folder_id: 'fld_app',
+    retest: { state: 'Failed', with_cards: ['A-1'], folder_id: 'fld_app', summary: '`npm test` exited with 1', at_utc_ms: 2 },
+  });
+  const quiet = makeCard({ id: 'crd_q', session_id: SID, code: 'A-6', column: 'InProgress', folder_id: 'fld_app' });
+  const board = makeSession({ ...session, cards: [retesting, failed, quiet] });
+  const props: SessionViewProps = {
+    session: board, agents: [], flows: [], selectedTurnId: null,
+    onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['board'], onAddTurn: () => {},
+  };
+  beforeEach(() => { useSessionStore.setState({ sessions: [board], gates: [] }); });
+  afterEach(() => { cleanup(); useSessionStore.getState().reset(); });
+
+  it('names the cards while it runs, says why it failed as a warning, and says nothing otherwise', () => {
+    render(<BoardView {...props} />);
+    const running = screen.getByTestId('board-card-retest-A-4');
+    expect(running.textContent).toBe('Re-testing with A-1, A-3…');
+    expect(running.dataset['retest']).toBe('running');
+    expect(running.className).toContain('text-muted-foreground');
+    const warned = screen.getByTestId('board-card-retest-A-5');
+    expect(warned.textContent).toBe('Re-test failed: `npm test` exited with 1');
+    expect(warned.className).toContain('text-status-warning');
+    expect(warned.getAttribute('title')).toBe('Re-test failed: `npm test` exited with 1');
+    expect(screen.queryByTestId('board-card-retest-A-6')).toBeNull();
+  });
+
+  it('says "the latest changes" when no card is named', () => {
+    const other = makeCard({ ...retesting, retest: { state: 'Running', with_cards: [], folder_id: 'fld_app', at_utc_ms: 3 } });
+    expect(cardRetestLine(other)?.text).toBe('Re-testing with the latest changes…');
+    expect(cardRetestLine(quiet)).toBeNull();
   });
 });

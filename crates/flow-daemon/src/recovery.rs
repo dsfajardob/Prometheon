@@ -392,8 +392,8 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
         })
         .collect();
     let mut runs = Vec::new();
-    // Sessions with a unit still running that is not only waiting at a review gate: a card or
-    // turn working beside the one that waits for the person.
+    // Sessions with a unit still running that is not only waiting at a review gate (a card or
+    // turn working beside the one that waits for the person), or a card's re-test.
     let mut working = BTreeSet::new();
     let gates = db.list_gates(None).await?;
     let at_gate = |run_id: &RunId| {
@@ -402,6 +402,13 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
         })
     };
     for session in &sessions {
+        // A card's re-test on the combined code runs inside the driver's pass, with no run of
+        // its own: one still shown running is work this stop cut (an approval being landed, say),
+        // so the session is paused and resumed as a running one is, and the re-test runs again.
+        let running = flow_contracts::CardRetestState::Running;
+        if (session.cards.iter()).any(|c| c.retest.as_ref().is_some_and(|r| r.state == running)) {
+            working.insert(session.id.clone());
+        }
         let cut_runs = db.list_cut_runs(&session.id).await?;
         for cp in db.list_checkpoints(&session.id).await? {
             let Some(run_id) = cp
@@ -471,6 +478,15 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
         session.work_stopped_at_utc_ms =
             (next.status == SessionStatus::Paused).then_some(stopped_at);
         (session.paused_at_utc_ms, session.finishing_runs_count) = (Some(now), None);
+        // A re-test runs inside the driver's pass: a Board line that says it runs was cut by
+        // this stop, also for a session that waits paused. The log still owes it, so it runs
+        // again before the card lands.
+        for card in &mut session.cards {
+            let running = flow_contracts::CardRetestState::Running;
+            if card.retest.as_ref().is_some_and(|r| r.state == running) {
+                card.retest = None;
+            }
+        }
         session.updated_at_utc_ms = now;
         db.update_session(&session, read).await?;
         let paused = SessionEvent::SessionPaused {

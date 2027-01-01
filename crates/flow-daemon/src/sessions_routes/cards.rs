@@ -369,6 +369,7 @@ async fn create_session_card_once(
         chosen_for_round: None,
         chat_draft: req.chat_draft.filter(|&b| b),
         pending_chat_return: None,
+        retest: None,
         asks_read_hash: None,
         asks_changed: None,
     };
@@ -1667,6 +1668,7 @@ pub(crate) fn apply_card_drafts(
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            retest: None,
             asks_read_hash: None,
             asks_changed: None,
         });

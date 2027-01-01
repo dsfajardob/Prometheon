@@ -1139,7 +1139,7 @@ describe('validateFlowDiagnostics code programs (twin of flow_validation)', () =
         Code: {
           language: 'Python', script: '', output_kind: 'Data', timeout_secs: 3601, env_names: ['prometheon_in_n'],
           data_fields: [{ name: 'step', field_type: 'number' }],
-          program: { file: '../loop.py', inputs: [{ name: 'n' }, { name: 'N' }] },
+          program: { file: '../loop.py', inputs: [{ name: 'n' }, { name: 'n' }] },
         },
       }),
       ui_meta: { turn_id: 't1', parent_loop_id: 'loop1' },
@@ -1157,7 +1157,7 @@ describe('validateFlowDiagnostics code programs (twin of flow_validation)', () =
       ['invalid_code_timeout', 'fetch', 't1', 'Code node timeout_secs must be at most 3600'],
       ['invalid_code_env_name', 'fetch', 't1', "env_names entry 'prometheon_in_n' is kept for the program's inputs"],
       ['code_program_path_invalid', 'fetch', 't1', "Code node 'Fetch one': the program file '../loop.py' must be a relative path inside the project folder"],
-      ['code_input_invalid', 'fetch', 't1', "Code node 'Fetch one' names the input 'N' twice"],
+      ['code_input_invalid', 'fetch', 't1', "Code node 'Fetch one' names the input 'n' twice"],
     ]);
     expect(pick(res.warnings, ['loop_field_unknown'])).toEqual([
       ['loop_field_unknown', 'loop1', 't1', "Loop 'Fetch' stops on the field 'stepp', which 'Fetch one' does not declare"],

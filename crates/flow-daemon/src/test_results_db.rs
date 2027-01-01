@@ -30,7 +30,8 @@ use crate::{
 
 type ApiResult<T> = Result<T, Spec002ApiError>;
 
-const CHECK_CMD_TIMEOUT: Duration = Duration::from_secs(120);
+const CHECK_CMD_TIMEOUT: Duration =
+    Duration::from_secs(flow_engine::session_engine::retest::CHECK_TIMEOUT_SECS);
 const MAX_CAPTURE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_JUNIT_XML_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_PREVIEW_BYTES: usize = 64 * 1024;
@@ -221,6 +222,53 @@ pub(crate) async fn run_unit_folder_checks(
         }
     }
     Ok(chosen)
+}
+
+/// Where a card's re-test on the combined code files its check run: the card's run (`None`:
+/// it has none, and the run is not kept), turn and node, as a unit's own check does.
+pub(crate) struct RetestCheck<'a> {
+    pub store: &'a WorkspaceStore,
+    pub session_id: &'a SessionId,
+    pub run_id: Option<&'a RunId>,
+    pub card_id: &'a CardId,
+    pub turn_id: &'a TurnId,
+    pub node_id: &'a NodeId,
+}
+
+/// Runs `folder`'s check `command` in the card's worktree `workdir` for its re-test, with the
+/// environment the project's rules for checks pass, and keeps it as the card's next check run
+/// in that folder (its iteration, and the fixed and broken tests against the one before). Only
+/// the card's own worktree: never the person's checkout, which is not the combined code.
+pub(crate) async fn run_retest_check(
+    check: &RetestCheck<'_>,
+    folder: &LinkedFolder,
+    workdir: &Path,
+    command: &str,
+    data_dir: Option<&Path>,
+) -> Result<CheckCommandEvidence, DaemonError> {
+    let root = &check.store.paths().workspace_root;
+    let env = crate::env_policy::workspace_hook_env(data_dir, root)
+        .await
+        .map_err(DaemonError::Unprocessable)?;
+    let Some(run_id) = check.run_id else {
+        let captured = run_check_command_captured(
+            workdir,
+            command,
+            &env,
+            CHECK_CMD_TIMEOUT,
+            MAX_CAPTURE_BYTES,
+        );
+        return Ok(captured.await.0);
+    };
+    let ctx = CheckCtx {
+        store: check.store,
+        session_id: check.session_id,
+        run_id,
+        card_id: Some(check.card_id),
+        turn_id: check.turn_id,
+        node_id: check.node_id,
+    };
+    execute_and_persist(&ctx, folder, workdir, command, &env).await
 }
 
 async fn execute_and_persist(

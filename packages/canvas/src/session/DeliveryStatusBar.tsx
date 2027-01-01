@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeliveryWaitInfo, FolderDeliveryStatus, LinkedFolder, Session } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
-import type { Spec003ApiClient } from '@prometheon/domain';
+import { createSpec002ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
+import type { Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { Button, Icon, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
+import { resolveApiBaseUrl } from '../origin';
+import { linkedFolderToInput } from '../workspace/shared';
 import { folderHasGit } from '../workspace/TargetBranchPicker';
 import { formatDeliveryNotice } from './sessionFormatters';
 
@@ -37,6 +39,8 @@ export interface DeliveryStatusBarProps {
   /** The project's linked folders, for their labels. */
   readonly folders: readonly LinkedFolder[];
   readonly client?: Spec003ApiClient | undefined;
+  /** Saves a folder's check command when the person takes the one its README offers. */
+  readonly folderClient?: Spec002ApiClient | undefined;
 }
 
 /**
@@ -46,10 +50,13 @@ export interface DeliveryStatusBarProps {
  * never polled.
  */
 export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement | null {
-  const { session, folders, client } = props;
+  const { session, folders, client, folderClient } = props;
   useI18n();
   const delivery = useSessionStore((s) => s.deliveries[session.id]);
   const [openFolder, setOpenFolder] = useState<string | null>(null);
+  // The folder whose offered check command is being saved, and why the last save failed.
+  const [saving, setSaving] = useState<string | null>(null);
+  const [offerError, setOfferError] = useState<string | null>(null);
   // Only a project with a writable Git folder has anything to deliver: no read for the others.
   const deliverable = folders.some((f) => f.access === 'ReadWrite' && folderHasGit(f));
 
@@ -58,12 +65,25 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
     void useSessionStore.getState().loadDeliveryStatus(session.id, client);
     return useSessionStore.getState().watchSession(session.id);
   }, [session.id, client, deliverable]);
+  // A folder's check command set or cleared elsewhere (its settings, say) changes what is offered:
+  // read the bar again then, not only on the session's delivery events.
+  const checks = folders.map((f) => `${f.id}=${f.check_command ?? ''}`).join('\n');
+  const readChecks = useRef(checks);
+  useEffect(() => {
+    if (checks === readChecks.current) return;
+    readChecks.current = checks;
+    if (deliverable) void useSessionStore.getState().loadDeliveryStatus(session.id, client);
+  }, [checks, deliverable, session.id, client]);
 
   const statuses = delivery?.folders ?? [];
   // Drawn only while work waits or is held, a read or an action failed, or an action has news: what
   // was delivered stays in the header's Delivery menu.
   const waits = statuses.some((s) => s.undelivered.length + (s.undelivered_change_sets?.length ?? 0) > 0 || (s.unverified_by_integration && session.delivery_policy === 'AfterEachCard'));
-  if (delivery === undefined || (!waits && delivery.error === null && delivery.notice === null)) return null;
+  // A folder with no check command whose README names its tests: offered, never run before it is
+  // taken, and gone as soon as the folder has a check command of its own.
+  const hasCheck = (id: string): boolean => (folders.find((f) => f.id === id)?.check_command ?? '').trim().length > 0;
+  const offers = statuses.filter((s) => (s.check_offer ?? null) !== null && !hasCheck(s.folder_id));
+  if (delivery === undefined || (!waits && offers.length === 0 && delivery.error === null && delivery.notice === null)) return null;
   const busy = delivery.busy;
   const labelOf = (id: string): string => folders.find((f) => f.id === id)?.label ?? id;
   const codesOf = (ids: readonly string[]): string =>
@@ -136,9 +156,49 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
     );
   };
 
+  // The person's click is the approval: the command becomes the folder's check through the folder's
+  // own route, and the next re-tests use it (cards already landed are not re-tested).
+  const takeOffer = async (folder: LinkedFolder, command: string): Promise<void> => {
+    const projectId = session.project_id;
+    if (projectId == null) return;
+    setSaving(folder.id);
+    setOfferError(null);
+    const saver = folderClient ?? createSpec002ApiClient(resolveApiBaseUrl());
+    const saved = await useProjectStore.getState().updateLinkedFolder(saver, projectId, folder.id, { ...linkedFolderToInput(folder), check_command: command });
+    setSaving(null);
+    if (saved === null) {
+      setOfferError(tr('deliveryBar.checkOfferFailed', { why: useProjectStore.getState().errorMessage ?? '' }));
+      return;
+    }
+    void useSessionStore.getState().loadDeliveryStatus(session.id, client);
+  };
+  const offerLine = (status: FolderDeliveryStatus): ReactElement | null => {
+    const command = status.check_offer ?? null;
+    if (command === null) return null;
+    const id = status.folder_id;
+    const folder = folders.find((f) => f.id === id);
+    // The command is shown whole, on its own and wrapped, never cut: what the person reads is all
+    // that the click makes the folder's check.
+    return (
+      <div key={`offer-${id}`} data-testid={`delivery-check-offer-${id}`} className="flex min-w-0 flex-col gap-1 px-1 text-muted-foreground">
+        <p className="flex min-w-0 items-center gap-2">
+          <Icon name="flask-conical" className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{tr('deliveryBar.checkOffer')}</span>
+          <Button type="button" variant="secondary" size="xs" testId={`delivery-check-offer-use-${id}`} disabled={folder === undefined || saving !== null} onClick={() => { if (folder !== undefined) void takeOffer(folder, command); }}>
+            {tr('deliveryBar.checkOfferUse')}
+          </Button>
+        </p>
+        <code {...part('code')} data-testid={`delivery-check-offer-command-${id}`} className="ml-5.5 block whitespace-pre-wrap break-all rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">{command}</code>
+      </div>
+    );
+  };
+
   return (
     <section data-testid="delivery-status-bar" aria-label={tr('deliveryBar.label')} className="flex shrink-0 flex-col gap-0.5 px-4 pb-1 text-xs">
-      {statuses.map(line)}
+      {/* Drawn for an offer alone, the bar holds only its line. */}
+      {waits || delivery.error !== null || delivery.notice !== null ? statuses.map(line) : null}
+      {offers.map(offerLine)}
+      {offerError !== null ? <p role="alert" data-testid="delivery-check-offer-error" className="px-1 text-status-error">{offerError}</p> : null}
       {delivery.error !== null ? (
         <p data-testid="delivery-status-error" className="flex items-center gap-2 px-1 text-status-error">
           <span className="min-w-0 truncate">{delivery.error}</span>
