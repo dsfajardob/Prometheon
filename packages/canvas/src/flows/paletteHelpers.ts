@@ -187,7 +187,9 @@ function isFlowPaletteNodeKind(value: unknown): value is FlowPaletteNodeKind {
     value === 'End' ||
     value === 'Input' ||
     value === 'Agent' ||
+    value === 'Code' ||
     value === 'LoopController' ||
+    value === 'Router' ||
     value === 'SubFlow' ||
     value === 'AutoGate'
   );

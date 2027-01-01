@@ -8,6 +8,7 @@ import {
 } from '@testing-library/react';
 import type {
   BrowseDirectoryResponse,
+  BrowseWithFilesResponse,
   CheckDirectoryResponse,
 } from '@prometheon/contracts';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -541,3 +542,47 @@ describe('FolderPickerModal (1440x900 desktop baseline)', () => {
     await screen.findByTestId('folder-picker-enter-GitApp');
   });
 });
+
+describe('FolderPickerModal file mode', () => {
+  const root: BrowseWithFilesResponse = {
+    current_path: '/work/calc', parent_path: '/work', is_writable_on_disk: true, git_branch: null, shortcuts: [],
+    entries: [{ name: 'tests', path: '/work/calc/tests', is_writable_on_disk: true, git_branch: null, is_hidden: false }],
+    files: [{ name: 'calc.py', path: '/work/calc/calc.py', is_hidden: false }],
+  };
+  const tests: BrowseWithFilesResponse = {
+    current_path: '/work/calc/tests', parent_path: '/work/calc', is_writable_on_disk: true, git_branch: null, shortcuts: [], entries: [],
+    files: [{ name: 'run_tests.py', path: '/work/calc/tests/run_tests.py', is_hidden: false }],
+  };
+
+  it('opens a folder on a double-click only, and picks a file a click chose, never one a stray click lands on', async () => {
+    const onBrowse = vi.fn<(path?: string) => Promise<BrowseWithFilesResponse>>().mockImplementation((path) => Promise.resolve(path === '/work/calc/tests' ? tests : root));
+    const onSelect = vi.fn<(path: string, name: string) => void>();
+    render(<FolderPickerModal isOpen pickFile initialPath="/work/calc" onBrowse={onBrowse} onSelect={onSelect} onClose={vi.fn()} />);
+    const folder = await screen.findByText('tests');
+    expect(screen.getByTestId<HTMLInputElement>('folder-picker-filter').placeholder).toBe('Filter files...');
+
+    // A click highlights the folder; it does not open it.
+    fireEvent.click(folder, { detail: 1 });
+    expect(onBrowse).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId<HTMLButtonElement>('folder-picker-confirm').disabled).toBe(true);
+
+    // A double-click opens it; a later click of the same gesture on the new listing picks nothing.
+    fireEvent.click(folder, { detail: 2 });
+    fireEvent.doubleClick(folder);
+    const runTests = await screen.findByTestId('folder-picker-file-run_tests.py');
+    expect(onBrowse).toHaveBeenLastCalledWith('/work/calc/tests', false);
+    fireEvent.click(runTests, { detail: 2 });
+    fireEvent.doubleClick(runTests);
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(runTests.getAttribute('aria-pressed')).toBe('false');
+
+    // A chosen file is picked by a double-click, or by the button.
+    fireEvent.click(runTests, { detail: 1 });
+    fireEvent.click(runTests, { detail: 2 });
+    fireEvent.doubleClick(runTests);
+    expect(onSelect).toHaveBeenCalledWith('/work/calc/tests/run_tests.py', 'run_tests.py');
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    expect(onSelect).toHaveBeenCalledTimes(2);
+  });
+});
+

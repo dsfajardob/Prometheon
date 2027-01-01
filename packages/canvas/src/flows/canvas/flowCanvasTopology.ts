@@ -146,6 +146,8 @@ interface ProjectedStandardInstanceItem {
   readonly isBoundaryAnchor: boolean;
   readonly parentGroup: LoopExecutionGroup | undefined;
   readonly basePosition: NodePosition;
+  /** The round cap of the loop the node sits in; null outside a loop. */
+  readonly loopMaxRounds: number | null;
 }
 
 interface ProjectedVisualRouterItem {
@@ -219,6 +221,13 @@ interface EntryInputsFrameBounds {
   readonly width: number;
   readonly height: number;
   readonly nodeIds: readonly NodeId[];
+}
+
+/** The round cap of `group`'s loop (its controller's `max_iterations`); null without a loop. */
+function loopCapOf(group: LoopExecutionGroup | undefined, nodeById: ReadonlyMap<NodeId, FlowNode>): number | null {
+  if (group === undefined) return null;
+  const controller = nodeById.get(group.loopNodeId);
+  return controller !== undefined && 'LoopController' in controller.kind ? controller.kind.LoopController.policy.max_iterations : null;
 }
 
 function computeEntryInputsFrameBounds(
@@ -853,6 +862,7 @@ export function buildFlowCanvasStructuralTopology(
         isBoundaryAnchor,
         parentGroup,
         basePosition,
+        loopMaxRounds: loopCapOf(loopParentMap.get(flowNode.id), nodeById),
       });
     }
   }
@@ -1246,6 +1256,7 @@ export function applyFlowCanvasVisualState(
       isBoundaryAnchor,
       parentGroup,
       basePosition,
+      loopMaxRounds,
     } = item;
 
     const isSameAgentHighlighted =
@@ -1308,6 +1319,7 @@ export function applyFlowCanvasVisualState(
       onCardPopoverOpenChange,
       onFocusDataNode,
       onFocusConsultPartner,
+      loopMaxRounds,
     };
     const isSelectedInst =
       isNodeSelected(flowNode) || selectedNodeIds?.has(instanceId) === true;

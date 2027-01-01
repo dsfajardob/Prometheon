@@ -33,7 +33,7 @@ use flow_contracts::{
 };
 use flow_daemon::{CodeExecutor, DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator,
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, RunExecutionReport,
     executors::{LeaseTrackingWorktreeDriver, NodeKindKey},
 };
 use flow_git_cas::{FsAssetStore, GitWorktreeDriver};
@@ -634,16 +634,23 @@ async fn immediate_failure_without_retry_on_exit_invalid_stdout_and_timeout() ->
 }
 
 #[tokio::test]
-async fn worktree_write_control_discard_vs_attributed_commit_and_nongit_restore() -> TestResult {
+async fn worktree_write_control_discard_vs_attributed_commit_and_nongit_in_place() -> TestResult {
     let tmp = TempDir::new()?;
 
-    // A. Non-git workspace with writes_code = false restores workspace and preserves .prometheon/.
+    // A. Without Git, a read-only node runs in the folder itself, as an agent does there: what it
+    //    writes stays, nothing is copied aside or put back, a link in the folder survives.
     let nongit_ws = tmp.path().join("nongit-ws");
     let nongit_paths = WorkspacePaths::of(&nongit_ws);
     tokio::fs::create_dir_all(&nongit_paths.runs).await?;
     tokio::fs::write(nongit_ws.join("keep.txt"), "original-nongit").await?;
     let sentinel_meta = nongit_paths.root.join("sentinel.txt");
     tokio::fs::write(&sentinel_meta, "must-survive").await?;
+    #[cfg(unix)]
+    {
+        tokio::fs::create_dir_all(nongit_ws.join(".venv/lib")).await?;
+        tokio::fs::symlink("lib", nongit_ws.join(".venv/bin")).await?;
+        tokio::fs::symlink("keep.txt", nongit_ws.join("keep-link")).await?;
+    }
 
     let nongit_assets: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&nongit_paths.assets));
     let nongit_driver =
@@ -680,11 +687,18 @@ async fn worktree_write_control_discard_vs_attributed_commit_and_nongit_restore(
         ))
         .await?;
     assert!(ng_res.failure.is_none());
-    assert_eq!(
-        tokio::fs::read_to_string(nongit_ws.join("keep.txt")).await?,
-        "original-nongit"
-    );
-    assert!(!tokio::fs::try_exists(nongit_ws.join("extra.txt")).await?);
+    let keep = tokio::fs::read_to_string(nongit_ws.join("keep.txt")).await?;
+    assert_eq!(keep.trim_end(), "mutated");
+    assert!(tokio::fs::try_exists(nongit_ws.join("extra.txt")).await?);
+    #[cfg(unix)]
+    for (link, to) in [(".venv/bin", "lib"), ("keep-link", "keep.txt")] {
+        let meta = tokio::fs::symlink_metadata(nongit_ws.join(link)).await?;
+        assert!(meta.file_type().is_symlink(), "{link}");
+        assert_eq!(
+            tokio::fs::read_link(nongit_ws.join(link)).await?,
+            PathBuf::from(to)
+        );
+    }
     assert_eq!(
         tokio::fs::read_to_string(&sentinel_meta).await?,
         "must-survive"
@@ -839,6 +853,159 @@ async fn worktree_write_control_discard_vs_attributed_commit_and_nongit_restore(
     )
     .await?;
     assert!(commit_meta.contains("Code Generator Bot"));
+    Ok(())
+}
+
+/// A run of two code nodes writing `files` (the first's, the second's), both handed to a code
+/// node that writes nothing, which hands its workspace to a third that lists the files; over a
+/// new Git repository in `tmp`. The report and the repository.
+#[cfg(unix)]
+async fn fan_in_run(
+    tmp: &Path,
+    files: [&str; 2],
+) -> TestResult<(Result<RunExecutionReport, EngineError>, PathBuf)> {
+    let git_ws = tmp.join("git-ws");
+    let head_sha = init_git_repo(&git_ws).await?;
+    let git_paths = WorkspacePaths::of(&git_ws);
+    let git_assets: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&git_paths.assets));
+    let driver: Arc<dyn WorktreeDriver> = {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(
+                SqliteConnectOptions::new()
+                    .filename(tmp.join("fan-in.db"))
+                    .create_if_missing(true)
+                    .journal_mode(SqliteJournalMode::Wal),
+            )
+            .await?;
+        let d = Arc::new(GitWorktreeDriver::new(pool, Arc::clone(&git_assets)));
+        d.init_schema().await?;
+        d
+    };
+    let sink = Arc::new(RecordingEventSink::default());
+    let coordinator = FlowCoordinator::with_custom_executors(
+        CoordinatorConfig {
+            max_concurrency: 1,
+            workspace_is_git: true,
+            workspace_git_head: Some(head_sha.clone()),
+            node_output_subdirs: BTreeMap::new(),
+            folders: Vec::new(),
+        },
+        CoordinatorServices {
+            worktree_driver: Arc::clone(&driver),
+            asset_store: Arc::clone(&git_assets),
+            harness_adapter: Arc::new(UnusedHarnessAdapter),
+            event_sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+        },
+        |registry, tracker| {
+            registry.register(
+                NodeKindKey::Code,
+                Arc::new(CodeExecutor::new(
+                    tracker,
+                    Arc::clone(&git_assets),
+                    Arc::clone(&sink) as Arc<dyn RunEventSink>,
+                    true,
+                    Some(head_sha.clone()),
+                )),
+            );
+        },
+    );
+    let writer = |id: &str, file: &str, script: String| {
+        let script = format!("{script}printf '{{\"file\":\"{file}\"}}\\n'\n");
+        make_code_node(
+            id,
+            id,
+            CodeLanguage::Shell,
+            &script,
+            OutputKind::Code,
+            true,
+            15,
+            vec![],
+            true,
+        )
+    };
+    let reader = make_code_node(
+        "reader",
+        "Reader",
+        CodeLanguage::Shell,
+        "printf '{\"ok\":true}\\n'\n",
+        OutputKind::Data,
+        false,
+        15,
+        vec![],
+        true,
+    );
+    let [first, second] = files;
+    let (ws_out, ws_in) = (ports::HARNESS_OUT_WORKSPACE, ports::HARNESS_IN_WORKSPACE);
+    let graph = FlowGraph {
+        id: FlowId::from("fan-in"),
+        name: "Fan in".to_owned(),
+        description: String::new(),
+        nodes: vec![
+            make_start_node("start"),
+            writer("one", first, format!("printf 'one\\n' > {first}\n")),
+            writer("two", second, format!("printf 'two\\n' > {second}\n")),
+            reader,
+            writer("after", "after.txt", "ls > after.txt\n".to_owned()),
+        ],
+        edges: vec![
+            make_edge(
+                "e1",
+                "start",
+                ports::START_OUT,
+                "one",
+                ports::HARNESS_IN_PROMPT,
+            ),
+            make_edge(
+                "e2",
+                "start",
+                ports::START_OUT,
+                "two",
+                ports::HARNESS_IN_PROMPT,
+            ),
+            make_edge("e3", "one", ws_out, "reader", ws_in),
+            make_edge("e4", "two", ws_out, "reader", ws_in),
+            make_edge("e5", "reader", ws_out, "after", ws_in),
+        ],
+        ui_meta: None,
+    };
+    let report = coordinator
+        .execute_flow(
+            RunId::from("run-fan-in"),
+            git_paths,
+            graph,
+            CancellationToken::new(),
+        )
+        .await;
+    Ok((report, git_ws))
+}
+
+/// A code node that writes nothing but is handed the work of two nodes merges it and hands the
+/// merge on: the node after it starts from both, and it alone is the run's result. Work that
+/// conflicts fails it with the sentence an agent's merge gives.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reader_handed_two_workspaces_hands_on_their_merge() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (report, git_ws) = fan_in_run(tmp.path(), ["one.txt", "two.txt"]).await?;
+    let report = report?;
+    assert_eq!(report.status, RunStatus::Succeeded);
+    let published: Vec<_> = (report.result_branches.iter())
+        .map(|b| b.node_id.as_str())
+        .collect();
+    assert_eq!(published, ["after"]);
+    let branch = &report.result_branches[0].branch;
+    let seen = run_git_checked(&git_ws, &["show", &format!("{branch}:after.txt")]).await?;
+    for file in ["one.txt", "two.txt"] {
+        assert!(seen.lines().any(|l| l == file), "{file} in {seen}");
+    }
+
+    let tmp = TempDir::new()?;
+    let (report, _) = fan_in_run(tmp.path(), ["same.txt", "same.txt"]).await?;
+    let Err(EngineError::Execution(why)) = report else {
+        return Err(format!("the run did not fail on the conflict: {report:?}").into());
+    };
+    assert_eq!(why, "the work of one and two conflicts");
     Ok(())
 }
 
@@ -1245,7 +1412,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             .error
             .as_deref()
             .unwrap_or_default()
-            .contains("invalid stdout")
+            .contains("The program printed no values")
     );
 
     // 4. Timeout enforcement kills sleeping child and sets timed_out = true.

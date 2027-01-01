@@ -1321,6 +1321,11 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
             StatusCode::OK,
         ),
         (
+            "/api/sessions/{id}/code-nodes",
+            format!("/api/sessions/{}/code-nodes", session.id),
+            StatusCode::OK,
+        ),
+        (
             "/api/sessions/{id}/usage",
             format!("/api/sessions/{}/usage", session.id),
             StatusCode::OK,

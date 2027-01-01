@@ -832,6 +832,7 @@ pub fn build_router(
         .merge(flow_configs_router())
         .merge(crate::flow_tree_routes::flow_tree_router())
         .merge(code_routes_router())
+        .merge(crate::code_node_views::code_node_views_router())
         .merge(fs_browse_router())
         .merge(sessions_router())
         .merge(crate::attention_routes::attention_router())

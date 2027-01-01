@@ -1,4 +1,4 @@
-import type { ReactElement } from 'react';
+import type { ComponentType, ReactElement } from 'react';
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
@@ -10,12 +10,13 @@ import type {
   HarnessOverview,
   FlowNode,
   FlowTurnDef,
+  NodeConfigEditorProps,
   NodeRuntimeState,
   OutputContract,
 } from '@prometheon/contracts';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { ReactFlowProvider, useStoreApi } from '@xyflow/react';
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useState } from 'react';
 import { GitFork } from 'lucide-react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -766,7 +767,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       expect(turnedOn.kind.LoopController.policy.exit_when).toBe('approved == true');
     }
 
-    // Custom exit_when displays read-only in monospace and can be turned off.
+    // Its own exit_when shows in its field and can be turned off.
     const customNode: FlowNode = {
       ...node,
       kind: {
@@ -779,9 +780,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       },
     };
     rerender(<ConfigEditor node={customNode} onChange={onChange} />);
-    expect(screen.getByTestId('loop-exit-when-custom').textContent).toBe(
-      "Ends when: verdict == 'pass'",
-    );
+    expect(screen.getByTestId<HTMLInputElement>('loop-exit-when-input').value).toBe("verdict == 'pass'");
     expect(screen.queryByTestId('loop-no-end-condition')).toBeNull();
     // The switch never says the checker decides while another expression does.
     expect(screen.getByLabelText('Ends on its own condition')).toBe(screen.getByTestId('loop-exit-when-toggle'));
@@ -791,6 +790,59 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     if (clearedCustom !== undefined && 'LoopController' in clearedCustom.kind) {
       expect(clearedCustom.kind.LoopController.policy.exit_when).toBeNull();
     }
+  });
+
+  it('writes a loop\'s own stop condition once it is chosen, with one chip per field of the Code node feeding it back', () => {
+    const Editor = loopControllerNodePlugin.ConfigEditorComponent;
+    if (Editor === undefined) throw new Error('missing LoopController ConfigEditor');
+    const ConfigEditor: ComponentType<NodeConfigEditorProps> = Editor;
+    const base = loopControllerNodePlugin.createDefaultNode('loop_code', { x: 0, y: 0 });
+    if (!('LoopController' in base.kind)) throw new Error('not a loop');
+    let current: FlowNode = { ...base, kind: { LoopController: { policy: { ...base.kind.LoopController.policy, exit_when: null } } } };
+    const exitOf = (node: FlowNode): string | null | undefined => ('LoopController' in node.kind ? node.kind.LoopController.policy.exit_when : undefined);
+    function Harness(): ReactElement {
+      const [node, setNode] = useState<FlowNode>(current);
+      return <ConfigEditor node={node} loopFields={['step', 'wanted']} loopCheckedFields={['step', 'wanted']} onChange={(next): void => { current = next; setNode(next); }} />;
+    }
+    render(<Harness />);
+
+    // No field until its own condition is chosen.
+    expect(screen.queryByTestId('loop-exit-when-input')).toBeNull();
+    fireEvent.click(screen.getByTestId('loop-exit-when-toggle'));
+    expect(exitOf(current)).toBe('approved == true');
+    expect(screen.queryByTestId('loop-exit-when-input')).toBeNull();
+    fireEvent.click(screen.getByTestId('loop-exit-when-write-own'));
+    expect(exitOf(current)).toBeNull();
+    const field = screen.getByTestId<HTMLInputElement>('loop-exit-when-input');
+    expect(field.getAttribute('placeholder')).toBe('output.step > 5');
+    fireEvent.change(field, { target: { value: 'output.step > 5' } });
+    expect(exitOf(current)).toBe('output.step > 5');
+    expect(screen.getByLabelText('Ends on its own condition')).toBe(screen.getByTestId('loop-exit-when-toggle'));
+
+    // A chip writes the `output.` for the person, at the end when nothing is picked.
+    fireEvent.change(field, { target: { value: 'output.step >=' } });
+    field.setSelectionRange(field.value.length, field.value.length);
+    fireEvent.click(screen.getByTestId('loop-exit-when-field-wanted'));
+    expect(exitOf(current)).toBe('output.step >= output.wanted');
+    expect(screen.queryByTestId('loop-exit-when-unknown')).toBeNull();
+
+    // A field the Code node does not declare is named; the loop would only run to its cap.
+    fireEvent.change(field, { target: { value: 'output.stpe > 5' } });
+    expect(screen.getByTestId('loop-exit-when-unknown').textContent).toContain('stpe');
+
+    // A condition that can't be read is named once the person leaves the field, not while typing.
+    fireEvent.change(field, { target: { value: "output.step >= (5 and verdict == 'ok" } });
+    expect(screen.queryByTestId('loop-exit-when-broken')).toBeNull();
+    fireEvent.blur(field);
+    expect(screen.getByTestId('loop-exit-when-broken').textContent).toContain("can't be read");
+    fireEvent.change(field, { target: { value: "not (output.step >= 5) or verdict == 'ok'" } });
+    fireEvent.blur(field);
+    expect(screen.queryByTestId('loop-exit-when-broken')).toBeNull();
+
+    // Emptied, it has no condition of its own, and the field stays for the next try.
+    fireEvent.change(field, { target: { value: '   ' } });
+    expect(exitOf(current)).toBeNull();
+    expect(screen.getByTestId('loop-exit-when-input')).toBeTruthy();
   });
 
   it('renders LoopPackageContainer execution grid, empty-grid hint, packaged step count, iteration progress bar, canonical/custom handles, and + Add Step callback', () => {
@@ -1865,7 +1917,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
   });
 
-  it('registers codeNodePlugin, renders </>, language, output pill, unreviewed badge, handoff ports, and zero talk-line UI', () => {
+  it('registers codeNodePlugin, renders </>, runner, output pill, unreviewed badge, handoff ports and the In chip it is given', () => {
     const registry = createPluginRegistry(STARTER_NODE_PLUGINS, []);
     expect(registry.nodes.Code).toBe(codeNodePlugin);
     const CodeCard = codeNodePlugin.CardComponent;
@@ -1882,17 +1934,21 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
         node={pyNode}
         selected={false}
         runtime={undefined}
-        footerSlot={<span>Can talk</span>}
+        footerSlot={<span>⇥ In</span>}
       />,
     );
 
     const card = screen.getByTestId('node-card-code_py');
     expect(card.textContent).toContain('</>');
-    expect(screen.getByTestId('code-node-language-badge-code_py').textContent).toBe('Python');
+    // A new node is Python text started with python3, not uv.
+    if ('Code' in pyNode.kind) expect(pyNode.kind.Code.program?.runner).toBe('Python');
+    expect(screen.getByTestId('code-node-runner-badge-code_py').textContent).toBe('Python');
+    expect(screen.getByTestId('code-node-program-code_py').textContent).toBe('Written here');
+    expect(screen.getByTestId('code-node-latency-code_py').textContent).toBe('Stops after 5 min');
     expect(screen.getByTestId('code-node-output-pill-code_py').textContent).toBe('verdict');
     expect(screen.getByTestId('code-node-unreviewed-badge-code_py').textContent).toContain('Unreviewed');
     expect(screen.getByTestId('node-card-disabled-badge-code_py').textContent).toBe('Disabled');
-    expect(card.textContent).not.toContain('Can talk');
+    expect(card.textContent).toContain('⇥ In');
     expect(container.querySelector('[data-handleid="workspace"]')).not.toBeNull();
     expect(container.querySelector('[data-handleid="result"]')).not.toBeNull();
 
@@ -1903,9 +1959,41 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
       kind: { Code: { language: 'Shell', script: 'echo ok', output_kind: 'Cards', reviewed: true } },
     };
     renderInReactFlow(<CodeCard node={shellNode} selected runtime={undefined} />);
-    expect(screen.getByTestId('code-node-language-badge-code_sh').textContent).toBe('Shell');
+    // No runner: started by its language, as before.
+    expect(screen.getByTestId('code-node-runner-badge-code_sh').textContent).toBe('Shell');
     expect(screen.getByTestId('code-node-output-pill-code_sh').textContent).toBe('cards');
     expect(screen.queryByTestId('code-node-unreviewed-badge-code_sh')).toBeNull();
+  });
+
+  it('shows the program file, its runner and the time line while a round runs, with a fixed clock', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2027-01-01T10:00:00Z'));
+    try {
+      const now = Date.now();
+      const base = codeNodePlugin.createDefaultNode('code_file', { x: 0, y: 0 });
+      const node: FlowNode = {
+        ...base,
+        kind: { Code: { language: 'Python', script: '', output_kind: 'Data', reviewed: true, timeout_secs: 60, program: { file: 'scripts/loop.mjs', runner: 'Node' } } },
+      };
+      const CodeCard = codeNodePlugin.CardComponent;
+      const runtime: NodeRuntimeState = {
+        nodeId: 'code_file', status: 'Running', iteration: 3, tokenUsage: { input_tokens: 0, output_tokens: 0 }, quotaStatus: 'Healthy',
+        breakReason: null, outputs: {}, logAsset: null, error: null, startedAtMs: now - 2_000,
+      };
+      const { rerender } = renderInReactFlow(<CodeCard node={node} selected={false} runtime={runtime} codeTiming={{ maxRounds: 7 }} />);
+      expect(screen.getByTestId('code-node-program-code_file').textContent).toBe('scripts/loop.mjs');
+      expect(screen.getByTestId('code-node-runner-badge-code_file').textContent).toBe('Node');
+      const line = screen.getByTestId('code-node-latency-code_file');
+      expect(line.className).toContain('tabular-nums');
+      // The editor has no history of the project: the live clock and when the round is stopped.
+      expect(line.textContent).toBe('0:02 · stops after 60 s');
+
+      // Ended: how long the round took.
+      rerender(<ReactFlowProvider><CodeCard node={node} selected={false} runtime={{ ...runtime, status: 'Succeeded', lastMs: 3_200 }} /></ReactFlowProvider>);
+      expect(screen.getByTestId('code-node-latency-code_file').textContent).toBe('Took 3.2s');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows the Stops YOLO switch only on a review adviser, defaults on when absent, and calls onStopsYoloChange', () => {

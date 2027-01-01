@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    EdgeKind, FlowGraph, FlowValue, GitSnapshot, NodeExecutionSnapshot, NodeId, NodeKind,
+    EdgeKind, FlowEdge, FlowGraph, FlowValue, GitSnapshot, NodeExecutionSnapshot, NodeId, NodeKind,
     NodeRunStatus, PortId, RunId, RunResultBranch, ports,
 };
 
@@ -11,7 +11,7 @@ use crate::{executors::RunFolder, validator::hands_on_within_round};
 /// snapshot of every agent/harness node, code node that writes into its folder (whatever it
 /// outputs: its checkpoint holds the work it was handed, so the work of an asset worker before
 /// it travels on) and flow step (the head of its child session's branch) whose `workspace`
-/// output no other executed node consumes,
+/// output no other executed node consumes (a code node that writes nothing passes it through),
 /// naming the branch `prometheon/run-<first8>` when there is one such node and
 /// `prometheon/run-<first8>/<node_id>` when there are several.
 #[must_use]
@@ -81,7 +81,10 @@ fn name_result_branches(
 }
 
 /// The last snapshot of every agent/harness node, code node that writes code and flow step
-/// whose `workspace` output no other executed node consumes.
+/// whose `workspace` output no other executed node consumes. A code node that writes nothing
+/// is never a result and passes its input through: an edge into it consumes its source only
+/// when what it hands on is consumed in turn, so the writer before a reader (an agent whose
+/// tests it runs) stays the result.
 fn unconsumed_workspaces<'a>(
     graph: &FlowGraph,
     nodes: &'a BTreeMap<NodeId, NodeExecutionSnapshot>,
@@ -103,45 +106,11 @@ fn unconsumed_workspaces<'a>(
         })
         .map(|n| &n.id)
         .collect();
-    let is_active_target = |target: &NodeId| -> bool {
-        nodes
-            .get(target)
-            .is_some_and(|snap| snap.status != NodeRunStatus::Skipped)
-    };
-
-    // Pre-index active `LOOP_EXIT` targets and consumed workspace sources in `O(E)`.
-    let mut active_loop_exit_targets: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::new();
-    for edge in &graph.edges {
-        if edge.kind == EdgeKind::Forward
-            && edge.source_port.as_str() == ports::LOOP_EXIT
-            && is_active_target(&edge.target_node)
-        {
-            active_loop_exit_targets
-                .entry(&edge.source_node)
-                .or_default()
-                .push(&edge.target_node);
-        }
-    }
-
-    let mut consumed_sources: BTreeSet<&NodeId> = BTreeSet::new();
-    for edge in &graph.edges {
-        if edge.source_port.as_str() != ports::HARNESS_OUT_WORKSPACE {
-            continue;
-        }
-        if hands_on_within_round(edge)
-            && edge.target_node != edge.source_node
-            && is_active_target(&edge.target_node)
-        {
-            consumed_sources.insert(&edge.source_node);
-        }
-        if edge.kind == EdgeKind::LoopBack
-            && active_loop_exit_targets
-                .get(&edge.target_node)
-                .is_some_and(|targets| targets.iter().any(|&target| target != &edge.source_node))
-        {
-            consumed_sources.insert(&edge.source_node);
-        }
-    }
+    let work = WorkEdges::of(graph, nodes);
+    let consumed_sources: BTreeSet<&NodeId> = (work.out.iter())
+        .filter(|edge| work.consumes(edge, &mut BTreeSet::new()))
+        .map(|edge| &edge.source_node)
+        .collect();
 
     let workspace_port = PortId::from(ports::HARNESS_OUT_WORKSPACE);
     let mut unconsumed = Vec::new();
@@ -160,6 +129,89 @@ fn unconsumed_workspaces<'a>(
         }
     }
     unconsumed
+}
+
+/// Where the work of a run goes: its `workspace` edges, the nodes that ran and the code nodes
+/// that only read it.
+struct WorkEdges<'g> {
+    /// Every edge out of a `workspace` port.
+    out: Vec<&'g FlowEdge>,
+    /// The nodes that ran (not skipped).
+    ran: BTreeSet<&'g NodeId>,
+    /// Code nodes that write nothing: they hand on what they were handed.
+    readers: BTreeSet<&'g NodeId>,
+    /// Each loop's exit targets that ran.
+    exits: BTreeMap<&'g NodeId, Vec<&'g NodeId>>,
+}
+
+impl<'g> WorkEdges<'g> {
+    fn of(graph: &'g FlowGraph, nodes: &'g BTreeMap<NodeId, NodeExecutionSnapshot>) -> Self {
+        let ran: BTreeSet<&NodeId> = (nodes.iter())
+            .filter(|(_, snap)| snap.status != NodeRunStatus::Skipped)
+            .map(|(id, _)| id)
+            .collect();
+        let readers = (graph.nodes.iter())
+            .filter(|n| {
+                matches!(
+                    n.kind,
+                    NodeKind::Code {
+                        writes_code: false,
+                        ..
+                    }
+                )
+            })
+            .map(|n| &n.id)
+            .collect();
+        let mut exits: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::new();
+        for edge in &graph.edges {
+            if edge.kind == EdgeKind::Forward
+                && edge.source_port.as_str() == ports::LOOP_EXIT
+                && ran.contains(&edge.target_node)
+            {
+                exits
+                    .entry(&edge.source_node)
+                    .or_default()
+                    .push(&edge.target_node);
+            }
+        }
+        let out = (graph.edges.iter())
+            .filter(|e| e.source_port.as_str() == ports::HARNESS_OUT_WORKSPACE)
+            .collect();
+        Self {
+            out,
+            ran,
+            readers,
+            exits,
+        }
+    }
+
+    /// Whether the work `edge` hands on is taken in: by a node that ran at its end (within the
+    /// round), or by a node that ran after the loop it goes back to.
+    fn consumes(&self, edge: &FlowEdge, seen: &mut BTreeSet<&'g NodeId>) -> bool {
+        let within = hands_on_within_round(edge)
+            && edge.target_node != edge.source_node
+            && self.takes(&edge.target_node, seen);
+        within
+            || (edge.kind == EdgeKind::LoopBack
+                && self.exits.get(&edge.target_node).is_some_and(|targets| {
+                    (targets.iter()).any(|&t| *t != edge.source_node && self.takes(t, seen))
+                }))
+    }
+
+    /// Whether `node` takes in the work handed to it: it ran and is no reader, or it is a
+    /// reader whose own `workspace` output is taken in.
+    fn takes(&self, node: &NodeId, seen: &mut BTreeSet<&'g NodeId>) -> bool {
+        let Some(&node) = self.ran.get(node) else {
+            return false;
+        };
+        if !self.readers.contains(node) {
+            return true;
+        }
+        seen.insert(node)
+            && (self.out.iter())
+                .filter(|e| e.source_node == *node)
+                .any(|e| self.consumes(e, seen))
+    }
 }
 
 #[cfg(test)]
@@ -185,13 +237,42 @@ mod tests {
         }
     }
 
-    /// An asset worker's checkpoint that a code node writing into the folder takes in (with a
-    /// text output, as the SVG-to-PNG step) travels on in the code node's: it is never lost.
-    #[test]
-    fn a_writing_code_node_of_any_output_carries_the_work_it_was_handed() {
-        let maker = test_node(
-            "maker",
-            NodeKind::Harness {
+    /// A node of [`results`]: its id and what it is.
+    type Node<'a> = (&'a str, &'a str);
+    /// An edge of [`results`]: from, its port, to, whether it goes back to a loop.
+    type Edge<'a> = (&'a str, &'a str, &'a str, bool);
+    /// A case of the table below: its name, its nodes and edges, the nodes that publish.
+    type Case<'a> = (&'a str, &'a [Node<'a>], &'a [Edge<'a>], &'a [&'a str]);
+
+    /// Which nodes publish a result in a small run: `nodes` by id and kind (`agent`, `writer` for
+    /// a code node that writes, `reader` for one that writes nothing, `loop`), each leaving the
+    /// commit `<id>_1`, joined by `edges` (`from`, its port, `to`, whether it goes back to a
+    /// loop). The published node ids.
+    fn results(nodes: &[Node<'_>], edges: &[Edge<'_>]) -> Vec<String> {
+        let kind = |what: &str| match what {
+            "loop" => NodeKind::LoopController {
+                policy: flow_contracts::LoopPolicy {
+                    max_iterations: std::num::NonZeroU32::MIN,
+                    max_duration_ms: None,
+                    max_loop_tokens: None,
+                    max_run_tokens: None,
+                    break_on_quota_warning: false,
+                    until_data: Vec::new(),
+                    exit_when: None,
+                },
+            },
+            "writer" | "reader" => NodeKind::Code {
+                language: flow_contracts::CodeLanguage::Shell,
+                script: "true".to_owned(),
+                output_kind: flow_contracts::OutputKind::Text,
+                writes_code: what == "writer",
+                timeout_secs: 60,
+                env_names: Vec::new(),
+                reviewed: true,
+                data_fields: None,
+                program: None,
+            },
+            _ => NodeKind::Harness {
                 cli_bin: "mock-cli".to_owned(),
                 args_template: vec!["--run".to_owned()],
                 prompt_template: "work".to_owned(),
@@ -203,48 +284,40 @@ mod tests {
                 stdin: None,
                 static_vars: None,
             },
-        );
-        let render = test_node(
-            "render",
-            NodeKind::Code {
-                language: flow_contracts::CodeLanguage::Shell,
-                script: "true".to_owned(),
-                output_kind: flow_contracts::OutputKind::Text,
-                writes_code: true,
-                timeout_secs: 60,
-                env_names: Vec::new(),
-                reviewed: true,
-                data_fields: None,
-                program: None,
+        };
+        let edge = |(n, &(from, port, to, back)): (usize, &Edge<'_>)| FlowEdge {
+            id: format!("e{n}"),
+            source_node: NodeId::from(from),
+            source_port: PortId::from(port),
+            target_node: NodeId::from(to),
+            target_port: PortId::from(ports::HARNESS_IN_WORKSPACE),
+            kind: if back {
+                EdgeKind::LoopBack
+            } else {
+                EdgeKind::Forward
             },
-        );
-        let ws = ports::HARNESS_OUT_WORKSPACE;
+            interaction: None,
+            when: None,
+            is_default: None,
+            fan_out: None,
+            handoff_mode: None,
+        };
         let graph = FlowGraph {
-            id: FlowId::from("assets"),
-            name: "Assets".to_owned(),
+            id: FlowId::from("work"),
+            name: "Work".to_owned(),
             description: String::new(),
-            nodes: vec![maker, render],
-            edges: vec![FlowEdge {
-                id: "e_ws".to_owned(),
-                source_node: NodeId::from("maker"),
-                source_port: PortId::from(ws),
-                target_node: NodeId::from("render"),
-                target_port: PortId::from(ports::HARNESS_IN_WORKSPACE),
-                kind: EdgeKind::Forward,
-                interaction: None,
-                when: None,
-                is_default: None,
-                fan_out: None,
-                handoff_mode: None,
-            }],
+            nodes: (nodes.iter())
+                .map(|&(id, what)| test_node(id, kind(what)))
+                .collect(),
+            edges: edges.iter().enumerate().map(edge).collect(),
             ui_meta: None,
         };
-        let snap = |id: &str, commit: &str| {
+        let snap = |&(id, _): &Node<'_>| {
             let outputs = BTreeMap::from([(
-                PortId::from(ws),
+                PortId::from(ports::HARNESS_OUT_WORKSPACE),
                 FlowValue::Workspace(GitSnapshot {
                     repo_root: PathBuf::from("/ws"),
-                    commit_sha: commit.to_owned(),
+                    commit_sha: format!("{id}_1"),
                     hidden_ref: format!("refs/flows/run/{id}/iter_1"),
                     diff_asset: None,
                     folder_heads: None,
@@ -264,14 +337,102 @@ mod tests {
             };
             (NodeId::from(id), snapshot)
         };
-        let nodes = BTreeMap::from([snap("maker", "maker_1"), snap("render", "render_1")]);
-        let got = compute_result_branches(&RunId::from("run-assets-01"), &graph, &nodes);
-        let want = RunResultBranch {
-            node_id: NodeId::from("render"),
-            branch: "prometheon/run-run-asse".to_owned(),
-            commit: "render_1".to_owned(),
-            folder_id: None,
-        };
-        assert_eq!(got, [want]);
+        let snaps = nodes.iter().map(snap).collect();
+        let got = compute_result_branches(&RunId::from("run-work-01"), &graph, &snaps);
+        for b in &got {
+            assert_eq!(b.commit, format!("{}_1", b.node_id), "{b:?}");
+        }
+        got.into_iter().map(|b| b.node_id.to_string()).collect()
+    }
+
+    /// A code node that writes into the folder is the result of what it was handed (the asset
+    /// worker's checkpoint before it travels on in the code node's). One that writes nothing
+    /// passes the work through: the writer before it stays the result, unless a node after it
+    /// takes the work on.
+    #[test]
+    fn a_code_node_that_writes_nothing_passes_the_work_through() {
+        let ws = ports::HARNESS_OUT_WORKSPACE;
+        let exit = ports::LOOP_EXIT;
+        let cases: &[Case<'_>] = &[
+            (
+                "a writer after an agent",
+                &[("a", "agent"), ("w", "writer")],
+                &[("a", ws, "w", false)],
+                &["w"],
+            ),
+            (
+                "a reader after an agent",
+                &[("a", "agent"), ("r", "reader")],
+                &[("a", ws, "r", false)],
+                &["a"],
+            ),
+            (
+                "an agent handing on to a reader and an agent",
+                &[("a", "agent"), ("r", "reader"), ("b", "agent")],
+                &[("a", ws, "r", false), ("a", ws, "b", false)],
+                &["b"],
+            ),
+            (
+                "an agent after a reader",
+                &[("a", "agent"), ("r", "reader"), ("b", "agent")],
+                &[("a", ws, "r", false), ("r", ws, "b", false)],
+                &["b"],
+            ),
+            (
+                "a reader after a loop",
+                &[("l", "loop"), ("a", "agent"), ("r", "reader")],
+                &[("a", ws, "l", true), ("l", exit, "r", false)],
+                &["a"],
+            ),
+            (
+                "an agent after a loop",
+                &[("l", "loop"), ("a", "agent"), ("b", "agent")],
+                &[("a", ws, "l", true), ("l", exit, "b", false)],
+                &["b"],
+            ),
+            (
+                "a reader after a reader",
+                &[("a", "agent"), ("r", "reader"), ("s", "reader")],
+                &[("a", ws, "r", false), ("r", ws, "s", false)],
+                &["a"],
+            ),
+            (
+                "an agent after two readers",
+                &[
+                    ("a", "agent"),
+                    ("r", "reader"),
+                    ("s", "reader"),
+                    ("b", "agent"),
+                ],
+                &[
+                    ("a", ws, "r", false),
+                    ("r", ws, "s", false),
+                    ("s", ws, "b", false),
+                ],
+                &["b"],
+            ),
+            (
+                // The calculator example: tests, a first run, then a loop of the implementer
+                // and the run that hands its text back.
+                "the calculator",
+                &[
+                    ("tests", "agent"),
+                    ("first", "reader"),
+                    ("l", "loop"),
+                    ("impl", "agent"),
+                    ("run", "reader"),
+                ],
+                &[
+                    ("tests", ws, "first", false),
+                    ("first", ws, "impl", false),
+                    ("impl", ws, "run", false),
+                    ("run", ports::HARNESS_OUT_TEXT, "l", true),
+                ],
+                &["impl"],
+            ),
+        ];
+        for &(case, nodes, edges, want) in cases {
+            assert_eq!(results(nodes, edges), want, "{case}");
+        }
     }
 }
