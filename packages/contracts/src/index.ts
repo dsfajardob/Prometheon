@@ -19,6 +19,7 @@ export * from './nodeReplacementMessages';
 export * from './mixedFlowRules';
 export * from './secretMark';
 export * from './subflowRules';
+export * from './codeProgramRules';
 export * from './planWindows';
 export * from './failureCatalog';
 export * from './themeContract.generated';

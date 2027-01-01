@@ -24,6 +24,8 @@ pub mod cas_pictures;
 pub mod catalog_rules;
 pub mod clean_code;
 pub mod code_output;
+pub mod code_program;
+pub mod code_timing;
 pub mod concurrency_queue;
 pub mod conditions;
 pub mod consultations;
@@ -145,7 +147,10 @@ pub use clean_code::{
     PathChange, effective_clean_code_patterns, evaluate_added_paths, parse_clean_code_defaults,
     propose_gitignore,
 };
-pub use code_output::{ParsedCodeOutput, parse_code_output};
+pub use code_output::{
+    NO_VALUES_PRINTED, ParsedCodeOutput, mask_code_stdout, parse_code_output, parse_code_stdout,
+    read_code_line, read_code_stdout,
+};
 pub use concurrency_queue::{
     Admitted, ConcurrencyQueueState, EnqueueOutcome, QueuePosition, QueueTicket,
 };

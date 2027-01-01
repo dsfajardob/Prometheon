@@ -362,6 +362,7 @@ impl NodeExecutor for CodeExecutor {
             ref env_names,
             reviewed,
             ref data_fields,
+            program: _,
         } = req.node.kind
         else {
             return Err(ContractError::InvalidInput(format!(
@@ -495,6 +496,7 @@ impl NodeExecutor for CodeExecutor {
                     .map(|t| (t.folder.slug.clone(), at(t)))
                     .collect()
             }),
+            named: None,
         })
         .map_err(|e| ContractError::InvalidInput(format!("stdin JSON: {e}")))?;
         stdin.push(b'\n');

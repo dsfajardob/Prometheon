@@ -1130,3 +1130,37 @@ describe('modelSupportsVision and reviewer_model_lacks_vision warning', () => {
     expect(suppressed.warnings.filter((w) => w.code === REVIEWER_MODEL_LACKS_VISION_CODE)).toEqual([]);
   });
 });
+
+// A Code node's program and the loop that stops on its fields, as `flow_engine::flow_validation` says them.
+describe('validateFlowDiagnostics code programs (twin of flow_validation)', () => {
+  it('refuses a bad program, a long timeout and a kept variable name, and warns on a loop field the code does not declare', () => {
+    const fetch: FlowNode = {
+      ...makeNode('fetch', 'Fetch one', {
+        Code: {
+          language: 'Python', script: '', output_kind: 'Data', timeout_secs: 3601, env_names: ['prometheon_in_n'],
+          data_fields: [{ name: 'step', field_type: 'number' }],
+          program: { file: '../loop.py', inputs: [{ name: 'n' }, { name: 'N' }] },
+        },
+      }),
+      ui_meta: { turn_id: 't1', parent_loop_id: 'loop1' },
+    };
+    const policy = { max_iterations: 7, max_duration_ms: null, max_loop_tokens: null, max_run_tokens: null, break_on_quota_warning: false, until_data: [], exit_when: 'output.stepp > 5 or output.step > 9' };
+    const loop: FlowNode = { ...makeNode('loop1', 'Fetch', { LoopController: { policy } }), ui_meta: { turn_id: 't1' } };
+    const res = validateFlowDiagnostics({
+      id: 'f', name: 'F', description: '', edges: [],
+      nodes: [makeNode('start', 'Start', { Start: {} }), loop, fetch],
+      ui_meta: { is_template: false, turns: [makeTurn('t1', 1, { title: 'Fetch' })] },
+    });
+    const pick = (list: readonly ValidationDiagnostic[], codes: readonly string[]): string[][] =>
+      list.filter((d) => codes.includes(d.code)).map((d) => [d.code, d.node_id ?? '', d.turn_id ?? '', d.message]);
+    expect(pick(res.errors, ['invalid_code_timeout', 'invalid_code_env_name', 'code_program_path_invalid', 'code_input_invalid'])).toEqual([
+      ['invalid_code_timeout', 'fetch', 't1', 'Code node timeout_secs must be at most 3600'],
+      ['invalid_code_env_name', 'fetch', 't1', "env_names entry 'prometheon_in_n' is kept for the program's inputs"],
+      ['code_program_path_invalid', 'fetch', 't1', "Code node 'Fetch one': the program file '../loop.py' must be a relative path inside the project folder"],
+      ['code_input_invalid', 'fetch', 't1', "Code node 'Fetch one' names the input 'N' twice"],
+    ]);
+    expect(pick(res.warnings, ['loop_field_unknown'])).toEqual([
+      ['loop_field_unknown', 'loop1', 't1', "Loop 'Fetch' stops on the field 'stepp', which 'Fetch one' does not declare"],
+    ]);
+  });
+});

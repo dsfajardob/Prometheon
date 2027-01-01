@@ -527,6 +527,7 @@ mod tests {
             env_names: Vec::new(),
             reviewed: true,
             data_fields: None,
+            program: None,
         };
         FlowNode {
             kind,

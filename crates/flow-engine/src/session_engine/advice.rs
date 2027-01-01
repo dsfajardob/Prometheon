@@ -249,6 +249,7 @@ mod tests {
             env_names: Vec::new(),
             reviewed: true,
             data_fields: None,
+            program: None,
         };
         let (ci, co) = default_ports_for_kind(&code_kind);
         let graph = FlowGraph {
@@ -361,6 +362,7 @@ mod tests {
                 env_names: Vec::new(),
                 reviewed: true,
                 data_fields: None,
+                program: None,
             };
             n
         };

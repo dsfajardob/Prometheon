@@ -733,6 +733,7 @@ async fn delete_flow_returns_409_when_referenced_by_session_and_succeeds_after_s
         env_names: Vec::new(),
         reviewed: true,
         data_fields: None,
+        program: None,
     };
     let step = launchable.ui_meta.as_ref().and_then(|m| m.turns.first());
     let step_id = step.ok_or("the new flow has no step")?.id.clone();

@@ -986,6 +986,7 @@ mod tests {
                 env_names: Vec::new(),
                 reviewed: true,
                 data_fields: None,
+                program: None,
             },
         );
         code_node.ui_meta = Some(FlowNodeUiMeta {

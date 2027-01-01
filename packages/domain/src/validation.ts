@@ -3,9 +3,10 @@ import {
   dataFieldFindings, dataFieldFindingText, flowHasCardSteps, flowInterfaceFindings, getNodeKindTag, getOutputContractKind, isPortCompatible, mixedStepFindings,
   mixedStepProblems, nodeInStep, quotedName, repeatProblems, repeatProblemText, stepIdProblem, stepNameError,
   stepNameProblem, stepNameTakenError, subflowNodeFindings, subflowNodeFindingText, TALK_LINE_INTO_SUBFLOW, trimStepText, validateFlowInterface,
+  CODE_TIMEOUT_MAX_SECS, codeProgramProblems, exitWhenOutputFields, isCodeInputEnvName,
 } from '@prometheon/contracts';
 import type {
-  AgentId, AgentProfile, BreakRuleFinding, CatalogModelEntry, DataFieldFinding, FlowEdge, FlowInterfaceFinding, MixedStepFinding, StepNameProblem, SubflowNodeFinding, FlowGraph, FlowNode, FlowTurnDef,
+  AgentId, AgentProfile, BreakRuleFinding, CodeProgramWordsKey, CatalogModelEntry, DataFieldFinding, FlowEdge, FlowInterfaceFinding, MixedStepFinding, StepNameProblem, SubflowNodeFinding, FlowGraph, FlowNode, FlowTurnDef,
   HarnessDescriptor, HarnessId, HarnessModelDef, NodeId, OutputContract, OutputKind, RepeatProblem, StepId,
   ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity,
 } from '@prometheon/contracts';
@@ -21,7 +22,8 @@ export type ValidationWordsKey =
   | 'missing_start' | 'start_target' | 'missing_node_turn' | 'unknown_turn_node' | 'unknown_turn_talk' | 'unknown_required' | 'requires_later'
   | 'requires_cycle' | 'incompatible_output' | 'fan_out' | 'verdict_edge' | 'branches' | 'router_verdict' | 'router_default' | 'parent_loop'
   | 'loop_iters' | 'loop_into_step' | 'loop_crosses' | 'loop_spans' | 'agent_not_chosen' | 'unknown_agent' | 'harness_not_installed'
-  | 'step_name_taken' | 'lacks_vision' | 'custom_disabled' | 'duplicate_agent' | 'self_talk' | 'talk_endpoint' | 'talk_into_subflow' | 'isolated';
+  | 'step_name_taken' | 'lacks_vision' | 'custom_disabled' | 'duplicate_agent' | 'self_talk' | 'talk_endpoint' | 'talk_into_subflow' | 'isolated'
+  | CodeProgramWordsKey | 'code_timeout_zero' | 'code_timeout_high' | 'code_env_invalid' | 'code_env_reserved' | 'loop_field_unknown';
 
 /** What a validation problem says, as data: names, ids and kinds stay as written; the canvas puts the rest into words. */
 export type ValidationWords =
@@ -969,6 +971,19 @@ export function validateFlowAll(
   const baseErrors: readonly ValidationError[] = precomputedBaseErrors ?? validateFlowGraph(graph);
   for (const baseErr of baseErrors) errors.push({ diagnostic: mapBaseError(baseErr, nodeMap), words: { kind: 'base', error: baseErr } });
   for (const e of graph.edges) if (((t) => t !== undefined && 'Start' in t.kind)(nodeMap.get(e.target_node))) push('error', 'invalid_start_connection', `Edge "${e.id}" cannot target Start.`, { edge_id: e.id, node_id: e.target_node }, say('start_target', { edge: e.id }));
+  // Code nodes, enabled or not, as the engine's base check reads them.
+  for (const n of graph.nodes) {
+    if (!('Code' in n.kind)) continue;
+    const code = n.kind.Code;
+    const at = { node_id: n.id, turn_id: n.ui_meta?.turn_id ?? null };
+    if (code.timeout_secs === 0) push('error', 'invalid_code_timeout', 'Code node timeout_secs must be > 0', at, say('code_timeout_zero'));
+    else if (code.timeout_secs !== undefined && code.timeout_secs > CODE_TIMEOUT_MAX_SECS) push('error', 'invalid_code_timeout', `Code node timeout_secs must be at most ${String(CODE_TIMEOUT_MAX_SECS)}`, at, say('code_timeout_high', { max: CODE_TIMEOUT_MAX_SECS }));
+    for (const name of code.env_names ?? []) {
+      if (name.length > 128 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) push('error', 'invalid_code_env_name', `Invalid env_names entry '${name}'`, at, say('code_env_invalid', { name }));
+      else if (isCodeInputEnvName(name)) push('error', 'invalid_code_env_name', `env_names entry '${name}' is kept for the program's inputs`, at, say('code_env_reserved', { name }));
+    }
+    for (const p of code.program != null ? codeProgramProblems(code.program, code.script, n.label.trim() || n.id) : []) push('error', p.code, p.message, at, say(p.key, p.params));
+  }
 
   for (const n of graph.nodes) {
     if (!('Agent' in n.kind || 'Router' in n.kind || 'LoopController' in n.kind)) continue;
@@ -1159,6 +1174,15 @@ export function validateFlowAll(
       else if (t !== null && (m.ui_meta?.turn_tasks?.length ?? 0) > 0 && !m.ui_meta?.turn_tasks?.some((x) => x.turn_id === t)) push('error', 'loop_crosses_turns', `Loop "${n.label || n.id}" crosses steps.`, { loop_id: n.id, node_id: mid }, say('loop_crosses', { label: n.label || n.id }));
     }
     if (t === null && mTurns.size > 1) push('error', 'loop_crosses_turns', `Loop "${n.label || n.id}" spans multiple steps.`, { loop_id: n.id, node_id: n.id }, say('loop_spans', { label: n.label || n.id }));
+    // A loop whose only member is a Code node declaring fields, stopping on a field it does not declare.
+    const members = idx.getLoopMembers(n);
+    const only = members.length === 1 && members[0] !== undefined ? nodeMap.get(members[0]) : undefined;
+    const declared = only !== undefined && 'Code' in only.kind ? only.kind.Code.data_fields ?? [] : [];
+    for (const field of only !== undefined && declared.length > 0 ? exitWhenOutputFields(n.kind.LoopController.policy.exit_when ?? '') : []) {
+      if (declared.some((d) => d.name === field)) continue;
+      const words = { loop: quotedName(n.label.trim() || n.id), field: quotedName(field), node: quotedName(only?.label.trim() || only?.id || '') };
+      push('warning', 'loop_field_unknown', `Loop '${words.loop}' stops on the field '${words.field}', which '${words.node}' does not declare`, { node_id: n.id, loop_id: n.id, turn_id: t }, say('loop_field_unknown', words));
+    }
   }
 
   const harnessMap = new Map<HarnessId, HarnessDescriptor>();

@@ -1,5 +1,8 @@
 import { ALL_DATA_FIELD_TYPES } from '@prometheon/contracts';
 import type {
+  CodeInputDef,
+  CodeProgramDef,
+  CodeRunner,
   DataFieldDef,
   DataFieldType,
   DeliveryPolicy,
@@ -197,6 +200,34 @@ export function parseDataFieldDef(value: unknown, field: string): DataFieldDef {
             `${field}.description`,
           ),
         }
+      : {}),
+  };
+}
+
+const CODE_RUNNERS: readonly CodeRunner[] = ['Python', 'Uv', 'Node', 'Shell', 'Direct'];
+
+function parseCodeInputDef(value: unknown, field: string): CodeInputDef {
+  const rec = expectRecord(value, field);
+  const required = rec['required'];
+  return {
+    name: expectString(rec['name'], `${field}.name`),
+    ...(rec['value'] !== undefined ? { value: parseJsonValue(rec['value'], `${field}.value`) } : {}),
+    ...(required !== undefined ? { required: required === null ? null : expectBoolean(required, `${field}.required`) } : {}),
+  };
+}
+
+/** The program of a Code node (`CodeProgramDef`), on the node and on its flow file binding. */
+export function parseCodeProgramDef(value: unknown, field: string): CodeProgramDef {
+  const rec = expectRecord(value, field);
+  const runner = rec['runner'];
+  const known = CODE_RUNNERS.find((r) => r === runner);
+  if (runner !== undefined && runner !== null && known === undefined) throw new Error(`Invalid CodeRunner for ${field}.runner`);
+  return {
+    ...(rec['file'] !== undefined ? { file: expectNullableString(rec['file'], `${field}.file`) } : {}),
+    ...(runner !== undefined ? { runner: known ?? null } : {}),
+    ...(rec['args'] !== undefined && rec['args'] !== null ? { args: expectStringArray(rec['args'], `${field}.args`) } : {}),
+    ...(rec['inputs'] !== undefined && rec['inputs'] !== null
+      ? { inputs: expectArray(rec['inputs'], `${field}.inputs`).map((item, idx) => parseCodeInputDef(item, `${field}.inputs[${String(idx)}]`)) }
       : {}),
   };
 }

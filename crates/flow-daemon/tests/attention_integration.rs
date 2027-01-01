@@ -910,6 +910,7 @@ async fn a_created_flow_with_unreviewed_scripts_lists_its_count() -> TestResult 
             env_names: Vec::new(),
             reviewed,
             data_fields: None,
+            program: None,
         };
         let (inputs, outputs) = default_ports_for_kind(&kind);
         FlowNode {

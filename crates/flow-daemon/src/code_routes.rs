@@ -299,6 +299,7 @@ async fn test_run_code_node(
                 env_names,
                 reviewed: _,
                 data_fields,
+                program: _,
             } => Some(StoredCodeDefaults {
                 language: *language,
                 script: script.clone(),
@@ -419,6 +420,7 @@ async fn test_run_code_node(
         inputs: resolved.inputs,
         prompt,
         folders: None,
+        named: None,
     })?;
     stdin_bytes.push(b'\n');
 
@@ -703,6 +705,7 @@ mod tests {
                         required: true,
                         description: Some(format!("sk-{}", "a1".repeat(12))),
                     }]),
+                    program: None,
                 },
                 inputs: Vec::new(),
                 outputs: Vec::new(),

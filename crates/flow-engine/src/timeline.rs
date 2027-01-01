@@ -7,12 +7,14 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use flow_contracts::OutputKind;
+
+use crate::code_timing::code_node_spans;
 use flow_contracts::session_runtime::{GateId, InvocationKind};
 use flow_contracts::{
-    AgentId, CardId, DeliveryOutcome, EventPayload, InvocationRecord, NodeId, NodeRunStatus,
-    RunEvent, RunId, SessionEvent, SessionTimelineResponse, SessionTimelineSpan, SessionTurn,
-    StoredEvent, TimelineArrow, TimelineLane, TimelineLaneSpan, TimelineMark, TimelineMarkKind,
-    TimelineSpanKind, TurnId, TurnLineEntry, TurnLineResponse, TurnProgressFigure, TurnStatus,
+    AgentId, CardId, DeliveryOutcome, EventPayload, InvocationRecord, NodeId, RunId, SessionEvent,
+    SessionTimelineResponse, SessionTimelineSpan, SessionTurn, StoredEvent, TimelineArrow,
+    TimelineLane, TimelineLaneSpan, TimelineMark, TimelineMarkKind, TimelineSpanKind, TurnId,
+    TurnLineEntry, TurnLineResponse, TurnProgressFigure, TurnStatus,
 };
 
 /// The lane of the person: gates and waits for an answer.
@@ -295,7 +297,6 @@ type OpenGateInfo<'a> = (i64, Option<&'a TurnId>, Option<&'a CardId>, &'a str);
 
 struct OpenTimelineState<'a> {
     gates: BTreeMap<&'a GateId, OpenGateInfo<'a>>,
-    code_runs: BTreeMap<(&'a RunId, &'a NodeId), (i64, Option<&'a str>)>,
     finished: BTreeMap<&'a str, i64>,
     started: Vec<(&'a StoredEvent, &'a SessionEvent)>,
 }
@@ -348,42 +349,12 @@ fn fold_timeline_events<'a>(
 ) -> OpenTimelineState<'a> {
     let mut state = OpenTimelineState {
         gates: BTreeMap::new(),
-        code_runs: BTreeMap::new(),
         finished: BTreeMap::new(),
         started: Vec::new(),
     };
     for event in src.events {
         let at = event.ts_utc_ms;
         match &event.payload {
-            EventPayload::Run(RunEvent::NodeStateChanged {
-                run_id,
-                node_id,
-                status,
-                invocation_id,
-                ..
-            }) if src.code_nodes.contains(node_id) => {
-                let key = (run_id, node_id);
-                if *status == NodeRunStatus::Running {
-                    state.code_runs.insert(key, (at, invocation_id.as_deref()));
-                } else if let Some((start, invocation)) = state.code_runs.remove(&key) {
-                    lanes
-                        .entry(src.lane_of(node_id, None))
-                        .or_default()
-                        .push(TimelineLaneSpan {
-                            kind: TimelineSpanKind::CodeNode,
-                            label: String::new(),
-                            start_utc_ms: start,
-                            end_utc_ms: at,
-                            open: false,
-                            turn_id: event.turn_id.clone(),
-                            card_id: event.card_id.clone(),
-                            card_code: None,
-                            invocation_id: invocation.map(str::to_owned),
-                            succeeded: None,
-                            error_class: None,
-                        });
-                }
-            }
             EventPayload::Run(_) => {}
             EventPayload::Session(session) => match session {
                 SessionEvent::InvocationStarted { .. } => state.started.push((event, session)),
@@ -618,20 +589,25 @@ fn close_open_spans(
             .or_default()
             .push(gate_span(gate, src.now_utc_ms, true));
     }
-    for ((_, node), (start, invocation)) in open.code_runs {
+}
+
+/// The Code node spans, paired as the estimate pairs them ([`code_node_spans`]); one still
+/// running ends at `now`.
+fn push_code_spans(src: &TimelineSources<'_>, lanes: &mut BTreeMap<String, Vec<TimelineLaneSpan>>) {
+    for span in code_node_spans(src.events, src.code_nodes) {
         lanes
-            .entry(src.lane_of(node, None))
+            .entry(src.lane_of(&span.node_id, None))
             .or_default()
             .push(TimelineLaneSpan {
                 kind: TimelineSpanKind::CodeNode,
                 label: String::new(),
-                start_utc_ms: start,
-                end_utc_ms: src.now_utc_ms,
-                open: true,
-                turn_id: None,
-                card_id: None,
+                start_utc_ms: span.start_utc_ms,
+                end_utc_ms: span.end_utc_ms.unwrap_or(src.now_utc_ms),
+                open: span.end_utc_ms.is_none(),
+                turn_id: span.turn_id,
+                card_id: span.card_id,
                 card_code: None,
-                invocation_id: invocation.map(str::to_owned),
+                invocation_id: span.invocation_id,
                 succeeded: None,
                 error_class: None,
             });
@@ -647,6 +623,7 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
     let mut marks: Vec<TimelineMark> = Vec::new();
     let open = fold_timeline_events(src, &mut lanes, &mut arrows, &mut marks);
     close_open_spans(src, open, &ended, &mut lanes);
+    push_code_spans(src, &mut lanes);
 
     for span in src.stored_spans {
         lanes
@@ -740,6 +717,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 #[cfg(test)]
 mod tests {
     use flow_contracts::session_runtime::{Actor, DeliveryId, GateDecision, GateId, GateKind};
+    use flow_contracts::{NodeRunStatus, RunEvent};
     use serde_json::{Value, json};
 
     use super::*;

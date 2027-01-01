@@ -1,0 +1,29 @@
+{
+  "about": "Code node programs: the cases of flow_engine::code_output (read_code_stdout) and flow_engine::code_program (validate_code_program), which the editor's twin (packages/contracts codeProgramRules.ts) reads too. A 'stdout_cases' entry reads 'stdout' with the field names 'declared': 'values' is the value read, or 'error' the sentence when none is. 'contract_cases' go on through the shaping for 'kind' and the check of 'fields' (flow_engine::code_output::parse_code_stdout, the engine only). A 'program_cases' entry checks 'program' of the node 'label' whose own text is 'script': 'problems' is every code and sentence found, in order.",
+  "stdout_cases": [
+    { "name": "one document reads as before", "stdout": "{\n  \"step\": 3,\n  \"brief\": \"ok\"\n}\n", "declared": [], "values": { "step": 3, "brief": "ok" } },
+    { "name": "one scalar document reads as before", "stdout": " 42 ", "declared": [], "values": 42 },
+    { "name": "JSON lines merge and a later key wins", "stdout": "{\"step\": 1}\n{\"step\": 2, \"names\": [\"a\"]}\n{\"names\": [\"b\"]}\n", "declared": [], "values": { "step": 2, "names": ["b"] } },
+    { "name": "a Python dict line", "stdout": "starting\n{'step': 5, 'done': True, 'left': None, 'it': \"it's\", 'tags': ['a', 'b',], 'pair': (1, 2),}\n", "declared": [], "values": { "step": 5, "done": true, "left": null, "it": "it's", "tags": ["a", "b"], "pair": [1, 2] } },
+    { "name": "a JavaScript object line with bare word keys", "stdout": "{ step: 1.5, name: 'pik\\u00e9', nested: { ok: false, n: -2 } }", "declared": [], "values": { "step": 1.5, "name": "piké", "nested": { "ok": false, "n": -2 } } },
+    { "name": "key: value only for a declared key", "stdout": "INFO: starting\nstep: 6\ntimes_asked = 2\nname: pikachu\nnote: \"quoted\"\n", "declared": ["step", "times_asked", "name"], "values": { "step": 6, "times_asked": 2, "name": "pikachu" } },
+    { "name": "a JSON value after the key is read as JSON", "stdout": "pokemons: [{\"name\": \"eevee\"}]\nwanted: 7\n", "declared": ["pokemons", "wanted"], "values": { "pokemons": [{ "name": "eevee" }], "wanted": 7 } },
+    { "name": "chatter alone gives no values", "stdout": "hello\nworld: 1\n{not an object\n{}\n", "declared": ["step"], "error": "The program printed no values" },
+    { "name": "nothing printed gives no values", "stdout": "", "declared": ["step"], "error": "The program printed no values" },
+    { "name": "two documents on one line are chatter", "stdout": "{\"a\": 1} {\"b\": 2}\nstep: 1\n", "declared": ["step"], "values": { "step": 1 } }
+  ],
+  "contract_cases": [
+    { "name": "a missing required field names it", "stdout": "{'other': 1}", "kind": "Data", "fields": [{ "name": "step", "field_type": "number" }], "error": "Required field 'step' is missing." },
+    { "name": "a wrong type names the field", "stdout": "step: six\n", "kind": "Data", "fields": [{ "name": "step", "field_type": "number" }], "error": "Field 'step' must be a number." },
+    { "name": "fields beyond the list are kept", "stdout": "step: 6\n{'extra': 'kept'}\n", "kind": "Data", "fields": [{ "name": "step", "field_type": "number" }], "values": { "step": 6, "extra": "kept" } }
+  ],
+  "program_cases": [
+    { "label": "Fetch one", "script": "", "program": { "file": "scripts/fetch.py", "runner": "Python", "args": ["--rounds", "7"], "inputs": [{ "name": "names" }, { "name": "times_asked", "value": 0 }] }, "problems": [] },
+    { "label": "Fetch one", "script": "print(1)", "program": { "runner": "Python" }, "problems": [] },
+    { "label": "Fetch one", "script": "", "program": { "file": "../outside.py" }, "problems": [{ "code": "code_program_path_invalid", "message": "Code node 'Fetch one': the program file '../outside.py' must be a relative path inside the project folder" }] },
+    { "label": "Fetch one", "script": "", "program": { "file": "/abs/loop.py" }, "problems": [{ "code": "code_program_path_invalid", "message": "Code node 'Fetch one': the program file '/abs/loop.py' must be a relative path inside the project folder" }] },
+    { "label": "Fetch one", "script": " ", "program": { "runner": "Direct" }, "problems": [{ "code": "code_program_empty", "message": "Code node 'Fetch one' has no program: pick a file or write its text" }, { "code": "code_runner_needs_file", "message": "Code node 'Fetch one' starts its program by itself, so it needs a file" }] },
+    { "label": "Fetch one", "script": "x", "program": { "inputs": [{ "name": "n" }, { "name": "N" }, { "name": "2nd" }] }, "problems": [{ "code": "code_input_invalid", "message": "Code node 'Fetch one' names the input 'N' twice" }, { "code": "code_input_invalid", "message": "Code node 'Fetch one': the input name '2nd' must start with a letter or '_' and hold only letters, digits and '_', at most 64" }] },
+    { "label": "Fetch one", "script": "x", "program": { "args": ["ok", "two\nlines"] }, "problems": [{ "code": "code_args_invalid", "message": "Code node 'Fetch one': fixed word 2 holds a line break" }] }
+  ]
+}

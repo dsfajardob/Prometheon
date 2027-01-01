@@ -457,6 +457,7 @@ fn make_code_node(id: &str, script: &str, output_kind: OutputKind) -> FlowNode {
         env_names: Vec::new(),
         reviewed: true,
         data_fields: None,
+        program: None,
     };
     let (inputs, outputs) = default_ports_for_kind(&kind);
     FlowNode {

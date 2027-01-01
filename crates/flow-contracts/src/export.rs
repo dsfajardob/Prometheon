@@ -18,20 +18,20 @@ use crate::{
     BuilderProposedPermission, BuilderSaveConflict, BuilderSavePreview, BuilderSaveRequest,
     BuilderSaveResponse, BuilderStepId, BuilderToolCallSummary, CancelRunResponse, CardDiffFile,
     CardDiffResponse, CardId, CardSize, CardWorktree, CheckCommandEvidence, CheckDirectoryRequest,
-    CheckDirectoryResponse, CodeLanguage, CodeNodeStdinPayload, CodeNodeTestRunRequest,
-    CodeNodeTestRunResponse, CommitAuthorMode, ComposedPromptBundle, ComposedPromptPart,
-    ComposedSystemPrompt, ConcurrencyConflictPayload, ContextFileId, ContextFileListResponse,
-    ContextFileRecord, ContextFileSource, ContextFileType, ContextMode, ConversationMode,
-    CopySessionDocsRequest, CopySessionDocsResponse, CopySpecToProjectRequest,
-    CopySpecToProjectResponse, CreateAgentProfileRequest, CreateDirectoryRequest,
-    CreateProjectRequest, CreateProjectSpecRequest, CreateSessionCardRequest, CreateSessionRequest,
-    CreateSessionTurnInput, CutRunReason, DashboardPinSource, DashboardPointRecord,
-    DashboardValueKind, DataPredicate, DeliverRequest, DeliverResponse, DeliveryId,
-    DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat, DiffFileStatus, DiffHunk,
-    DiffLinesResponse, DiffSummary, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
-    EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail, EntityVersionSummary, EnvChanges,
-    EphemeralEvent, EphemeralPayload, EventFilter, EventPayload, ExecutionContext,
-    ExportSecretWarning, FieldProvenance, FieldValidationError, FindingSeverity,
+    CheckDirectoryResponse, CodeInputDef, CodeLanguage, CodeLogLine, CodeNodeStdinPayload,
+    CodeNodeTestRunRequest, CodeNodeTestRunResponse, CodeProgramDef, CodeRunner, CommitAuthorMode,
+    ComposedPromptBundle, ComposedPromptPart, ComposedSystemPrompt, ConcurrencyConflictPayload,
+    ContextFileId, ContextFileListResponse, ContextFileRecord, ContextFileSource, ContextFileType,
+    ContextMode, ConversationMode, CopySessionDocsRequest, CopySessionDocsResponse,
+    CopySpecToProjectRequest, CopySpecToProjectResponse, CreateAgentProfileRequest,
+    CreateDirectoryRequest, CreateProjectRequest, CreateProjectSpecRequest,
+    CreateSessionCardRequest, CreateSessionRequest, CreateSessionTurnInput, CutRunReason,
+    DashboardPinSource, DashboardPointRecord, DashboardValueKind, DataPredicate, DeliverRequest,
+    DeliverResponse, DeliveryId, DeliveryOutcome, DeliveryPolicy, DeliveryRecord, DiffFileStat,
+    DiffFileStatus, DiffHunk, DiffLinesResponse, DiffSummary, DisabledImpactSeverity,
+    DisabledNodeEffect, DisabledNodeRef, EdgeInteraction, EdgeKind, EffortId, EntityVersionDetail,
+    EntityVersionSummary, EnvChanges, EphemeralEvent, EphemeralPayload, EventFilter, EventPayload,
+    ExecutionContext, ExportSecretWarning, FieldProvenance, FieldValidationError, FindingSeverity,
     FlowAgentBindingDef, FlowCodeBindingDef, FlowConfigFile, FlowConfigFileDocument,
     FlowConnectionDef, FlowDefaultPinDef, FlowEdge, FlowEndpointNodeDef, FlowGateRole, FlowGraph,
     FlowGraphUiMeta, FlowId, FlowInputBindingDef, FlowInputMediaKind, FlowLoopBindingDef, FlowNode,
@@ -65,25 +65,25 @@ use crate::{
     ReviseSessionSpecResponse, RouterBranchRule, RunDetailsResponse, RunEvent,
     RunHarnessCommandRequest, RunId, RunProjectFlowRequest, RunResultBranch, RunStatus, RunSummary,
     SampledMetric, ScratchFile, Session, SessionAssetRecord, SessionBranch, SessionCard,
-    SessionCommand, SessionDashboardPin, SessionDashboardResponse, SessionEvent,
-    SessionFolderBinding, SessionId, SessionPreflightReport, SessionStatus,
-    SessionTemplateConfigFile, SessionTemplateDocument, SessionTemplateTurnDef,
-    SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness, SpecCardColumnCounts,
-    SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument, SpecDocumentDiff, SpecId,
-    SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff, StartPreviewRequest,
-    StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef, StepId, StoredEvent,
-    StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome, TalkDirection,
-    TalkLineStepOverride, TestCaseEntry, TestCaseState, TestIterationDelta, TestResultsResponse,
-    TestRunReport, TestRunnerFormat, TightestPlanHealth, TimelineSpanKind, TokenUsage, ToolCaller,
-    ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView, TurnActivityItem,
-    TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord, TurnOutputRequirement,
-    TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest, UpdateContextFileRequest,
-    UpdateFlowBindingRequest, UpdateFlowRequest, UpdateProjectRequest, UpdateProjectSpecRequest,
-    UpdateSessionCardRequest, UpdateSessionRequest, UpdateSessionTurnRequest,
-    UpdateSessionYoloRequest, UpdateViewedFilesRequest, UpsertProjectAgentOverridesRequest,
-    UsageScope, ValidateFlowRequest, ValidateFlowResponse, ValidationDiagnostic, ValidationError,
-    ValidationSeverity, VersionDiffEntry, VersionDiffResponse, VersionedEntityKind, ViewedFile,
-    WorkspacePaths, WsClientCommand,
+    SessionCodeNodeView, SessionCodeNodesResponse, SessionCommand, SessionDashboardPin,
+    SessionDashboardResponse, SessionEvent, SessionFolderBinding, SessionId,
+    SessionPreflightReport, SessionStatus, SessionTemplateConfigFile, SessionTemplateDocument,
+    SessionTemplateTurnDef, SessionTimelineSpan, SessionTurn, SettingOrigins, SlotReadiness,
+    SpecCardColumnCounts, SpecCheckAttempt, SpecDiffLine, SpecDiffLineKind, SpecDocument,
+    SpecDocumentDiff, SpecId, SpecLinkedSessionSummary, SpecProgressReport, SpecVersionDiff,
+    StartPreviewRequest, StartRunRequest, StartRunResponse, StartTrialRunRequest, StepGateDef,
+    StepId, StoredEvent, StreamSource, StructuredCardDraft, SyncTurnCardsRequest, TakeBackOutcome,
+    TalkDirection, TalkLineStepOverride, TestCaseEntry, TestCaseState, TestIterationDelta,
+    TestResultsResponse, TestRunReport, TestRunnerFormat, TightestPlanHealth, TimelineSpanKind,
+    TokenUsage, ToolCaller, ToolEndpoint, ToolPermissions, TrialRunSummary, TrialRunView,
+    TurnActivityItem, TurnAgentExecution, TurnConversationItem, TurnId, TurnOutputRecord,
+    TurnOutputRequirement, TurnOutputSpec, TurnStatus, UpdateAgentProfileRequest,
+    UpdateContextFileRequest, UpdateFlowBindingRequest, UpdateFlowRequest, UpdateProjectRequest,
+    UpdateProjectSpecRequest, UpdateSessionCardRequest, UpdateSessionRequest,
+    UpdateSessionTurnRequest, UpdateSessionYoloRequest, UpdateViewedFilesRequest,
+    UpsertProjectAgentOverridesRequest, UsageScope, ValidateFlowRequest, ValidateFlowResponse,
+    ValidationDiagnostic, ValidationError, ValidationSeverity, VersionDiffEntry,
+    VersionDiffResponse, VersionedEntityKind, ViewedFile, WorkspacePaths, WsClientCommand,
 };
 
 use crate::AppSettings;
@@ -608,6 +608,12 @@ pub fn collect_types() -> Types {
         .register::<FlowInputBindingDef>()
         .register::<FlowAgentBindingDef>()
         .register::<CodeLanguage>()
+        .register::<CodeRunner>()
+        .register::<CodeInputDef>()
+        .register::<CodeProgramDef>()
+        .register::<CodeLogLine>()
+        .register::<SessionCodeNodeView>()
+        .register::<SessionCodeNodesResponse>()
         .register::<FlowCodeBindingDef>()
         .register::<CodeNodeStdinPayload>()
         .register::<CodeNodeTestRunRequest>()

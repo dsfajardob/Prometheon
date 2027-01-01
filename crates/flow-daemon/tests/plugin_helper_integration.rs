@@ -213,6 +213,7 @@ async fn plugin_tools_reach_a_cli_without_mcp_and_a_code_node_only_where_the_plu
         env_names: Vec::new(),
         reviewed: true,
         data_fields: None,
+        program: None,
     };
     let work = NodeKind::Agent {
         agent_id: serde_json::from_value(agent["id"].clone())?,

@@ -939,6 +939,65 @@ fn validate_and_compile_imported_flow(
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_key_in_a_code_programs_fixed_words_or_values_is_refused_where_the_flow_is_written() {
+        let key = format!("sk-{}", "a1".repeat(12));
+        let graph_of = |args: Vec<String>, value: &str| FlowGraph {
+            id: FlowId::from("flw_program"),
+            name: "Program".to_owned(),
+            description: String::new(),
+            nodes: vec![flow_contracts::FlowNode {
+                id: NodeId::from("code-1"),
+                label: "Fetch".to_owned(),
+                position: flow_contracts::NodePosition { x: 0.0, y: 0.0 },
+                kind: NodeKind::Code {
+                    language: flow_contracts::CodeLanguage::Python,
+                    script: String::new(),
+                    output_kind: OutputKind::Data,
+                    writes_code: false,
+                    timeout_secs: 60,
+                    env_names: Vec::new(),
+                    reviewed: true,
+                    data_fields: None,
+                    program: Some(flow_contracts::CodeProgramDef {
+                        file: Some("scripts/fetch.py".to_owned()),
+                        runner: Some(flow_contracts::CodeRunner::Python),
+                        args: Some(args),
+                        inputs: Some(vec![flow_contracts::CodeInputDef {
+                            name: "auth".to_owned(),
+                            value: Some(serde_json::Value::String(value.to_owned())),
+                            required: None,
+                        }]),
+                    }),
+                },
+                inputs: Vec::new(),
+                outputs: Vec::new(),
+                ui_meta: None,
+            }],
+            edges: Vec::new(),
+            ui_meta: None,
+        };
+        let refused_field = |graph: &FlowGraph| match validate_flow_for_write(graph) {
+            Err(DaemonError::FieldValidation(refused)) => {
+                refused.first().map(|e| (e.code.clone(), e.field.clone()))
+            }
+            Ok(()) | Err(_) => None,
+        };
+        let secret = |field: &str| Some(("forbidden_secret".to_owned(), field.to_owned()));
+        assert_eq!(
+            refused_field(&graph_of(vec!["--key".to_owned(), key.clone()], "plain")),
+            secret("nodes[0].kind.Code.program.args[1]")
+        );
+        assert_eq!(
+            refused_field(&graph_of(vec!["--key".to_owned()], &key)),
+            secret("nodes[0].kind.Code.program.inputs[0].value")
+        );
+        assert_eq!(
+            refused_field(&graph_of(vec!["--rounds".to_owned()], "7")),
+            None
+        );
+    }
+
     /// A small flow of its own for the step check and router cases: one step whose nodes are
     /// a writer declaring `docs/architecture.md` (Text), a planner (Cards) capturing
     /// `docs/product-spec.md` by an exact path and `notes/*.md` by a pattern, and a checker.
