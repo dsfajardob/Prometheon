@@ -106,7 +106,8 @@ describe('Timeline and Replay (1440x900)', () => {
     const table = screen.getByTestId('timeline-table');
     expect(table.querySelector('caption')).toBeTruthy();
     expect(within(table).getAllByRole('columnheader')).toHaveLength(6);
-    expect(within(table).getAllByRole('rowheader').map((th) => th.textContent)).toEqual(['Developer', 'Tester', 'You']);
+    // Newest first, as every timeline list reads.
+    expect(within(table).getAllByRole('rowheader').map((th) => th.textContent)).toEqual(['You', 'Tester', 'Developer']);
     expect(FORBIDDEN_TOKEN_RE.test(container.innerHTML)).toBe(false);
   });
 
@@ -248,7 +249,8 @@ describe('Timeline and Replay (1440x900)', () => {
     await screen.findByTestId('timeline-span-Worker Agent:0');
     const rows = within(screen.getByTestId('timeline-table')).getAllByRole('rowheader').map((th) => th.textContent);
     // The orchestrator's runs carry an engine id; its lane is named in words.
-    expect(rows).toEqual(['Worker Agent', 'Orchestrator']);
+    // Newest first: the orchestrator answered after the worker started.
+    expect(rows).toEqual(['Orchestrator', 'Worker Agent']);
     expect(screen.queryByText('Claude Code')).toBeNull();
     expect(screen.getByTestId('timeline-arrow-th_o').getAttribute('aria-label')).toBe('Worker Agent asked Orchestrator: Which colour?');
     expect(screen.getByTestId('session-view-timeline').textContent).not.toContain(COORDINATOR_NODE_ID);

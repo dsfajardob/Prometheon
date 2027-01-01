@@ -56,6 +56,7 @@ import { ChangeSetReviewPanel } from './ChangeSetReviewPanel';
 import { AnswerGatePanel, invocationAsked } from './AnswerGatePanel';
 import { SpecChecksPanel } from './SpecChecksPanel';
 import { TalkTranscript } from './talk/TalkTranscript';
+import { newestFirst, timelineTone, tonePresentation } from './timelineTone';
 import { PreviewControlsPanel } from './PreviewControlsPanel';
 import { SessionInvocationContext, useRunInvocations } from './sessionInvocationContext';
 import { invocationFailure } from './SessionFailureBanner';
@@ -1060,6 +1061,37 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         <SpecChecksPanel turn={turn} />
         {flowSteps.length > 0 ? <FlowStepChildren session={session} steps={flowSteps} /> : null}
 
+      </div>
+
+      {/* Talk on top, newest first: what the step's agents and the person said, the box to add to it first. */}
+      <section data-testid="turn-talk" className="space-y-2">
+        <SectionHeading title={t('talk.title')} />
+        <form onSubmit={handleSendMessage} className="flex gap-2">
+          <input
+            type="text"
+            {...part('field')}
+            aria-label={t('turn.message')}
+            value={messageText}
+            onChange={(e) => {
+              setMessageText(e.target.value);
+            }}
+            placeholder={t('turn.messagePlaceholder')}
+            className={`${FIELD_CLASS} flex-1`}
+          />
+          <Button
+            type="submit"
+            variant="secondary"
+            disabled={messageText.trim().length === 0}
+            title={messageText.trim().length === 0 ? t('turn.messageEmpty') : undefined}
+          >
+            <Icon name="send" />
+            {t('turn.send')}
+          </Button>
+        </form>
+        <TalkTranscript session={session} turn={turn} questions={turnQuestions} agents={agents} running={running} invocations={invocations} />
+      </section>
+
+      <div className="space-y-4">
         {/* Metadata */}
         {reviseNotice !== null ? (
           <div role="status" data-testid="turn-revise-spec-notice" className="flex items-center gap-2 rounded-md border border-status-success/30 bg-status-success/10 px-3 py-1.5 text-xs text-status-success">
@@ -1370,34 +1402,6 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
         </section>
       ) : null}
 
-      {/* Talk: what the step's agents and the person said, one list in time order */}
-      <section data-testid="turn-talk" className="space-y-2">
-        <SectionHeading title={t('talk.title')} />
-        <TalkTranscript session={session} turn={turn} questions={turnQuestions} agents={agents} running={running} invocations={invocations} />
-        <form onSubmit={handleSendMessage} className="flex gap-2">
-          <input
-            type="text"
-            {...part('field')}
-            aria-label={t('turn.message')}
-            value={messageText}
-            onChange={(e) => {
-              setMessageText(e.target.value);
-            }}
-            placeholder={t('turn.messagePlaceholder')}
-            className={`${FIELD_CLASS} flex-1`}
-          />
-          <Button
-            type="submit"
-            variant="secondary"
-            disabled={messageText.trim().length === 0}
-            title={messageText.trim().length === 0 ? t('turn.messageEmpty') : undefined}
-          >
-            <Icon name="send" />
-            {t('turn.send')}
-          </Button>
-        </form>
-      </section>
-
       {/* Activity */}
       <section className="space-y-2">
         <SectionHeading title={t('turn.activity')} />
@@ -1406,22 +1410,26 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             {t('turn.noActivity')}
           </p>
         ) : (
-          <div className="space-y-1.5 text-xs">
-            {turn.activity.map((entry) => (
-              <div key={entry.id} className="flex items-baseline gap-4">
-                <span className="w-20 shrink-0 text-2xs tabular-nums text-muted-foreground">
-                  {formatRelativeTime(
-                    entry.timestamp_utc_ms,
-                    Math.max(renderClockMs, session.updated_at_utc_ms),
-                  )}
-                </span>
-                {isAppetiteNote(session, entry) ? (
-                  <span data-testid="turn-activity-appetite" className="text-status-warning">{entry.text}</span>
-                ) : (
-                  <span className="text-secondary-foreground">{entry.text}</span>
-                )}
-              </div>
-            ))}
+          <div data-testid="turn-activity" className="space-y-1.5 text-xs">
+            {newestFirst(turn.activity, (entry) => entry.timestamp_utc_ms).map((entry) => {
+              const appetite = isAppetiteNote(session, entry);
+              const tone = appetite ? 'warning' : timelineTone({ kind: 'activity', text: entry.text });
+              const look = tonePresentation(tone);
+              return (
+                <div key={entry.id} data-testid={`turn-activity-${entry.id}`} data-tone={tone} className="flex items-baseline gap-4">
+                  <span className="w-20 shrink-0 text-2xs tabular-nums text-muted-foreground">
+                    {formatRelativeTime(
+                      entry.timestamp_utc_ms,
+                      Math.max(renderClockMs, session.updated_at_utc_ms),
+                    )}
+                  </span>
+                  <span className="flex min-w-0 items-baseline gap-1.5">
+                    {look.icon !== null && look.label !== null ? <Icon name={look.icon} aria-label={t(look.label)} className={`size-3 shrink-0 self-center ${look.glyph ?? ''}`} /> : null}
+                    <span {...(appetite ? { 'data-testid': 'turn-activity-appetite' } : {})} className={look.text ?? 'text-secondary-foreground'}>{entry.text}</span>
+                  </span>
+                </div>
+              );
+            })}
           </div>
         )}
       </section>
