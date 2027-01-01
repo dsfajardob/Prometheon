@@ -30,11 +30,21 @@ function targetOf(session: Session, folderId: string): string | null {
   return binding?.target_branch?.trim() ?? null;
 }
 
-/** The delivery status of the card's folder: the one that counts it, else the one it names, else the only one. */
+/**
+ * The delivery status of the card's folder: one where it still waits or is held (a card merged in
+ * two folders shows what is not landed yet), else one that delivered it, else the one it names,
+ * else the only one.
+ */
 function folderOf(card: SessionCard, folders: readonly FolderDeliveryStatus[]): FolderDeliveryStatus | undefined {
-  return folders.find((f) => f.delivered.includes(card.id) || f.undelivered.includes(card.id))
+  return folders.find((f) => f.undelivered.includes(card.id))
+    ?? folders.find((f) => f.delivered.includes(card.id))
     ?? folders.find((f) => f.folder_id === card.folder_id)
     ?? (folders.length === 1 ? folders[0] : undefined);
+}
+
+/** Whether a merge of the card recorded a head in some folder: it has work of its own to land. */
+function mergedSomewhere(card: SessionCard): boolean {
+  return (card.folder_commits ?? []).some((c) => c.merged_head_sha != null);
 }
 
 /**
@@ -54,8 +64,11 @@ export function cardLanding(session: Session, card: SessionCard, folders: readon
     return { state: 'on', text: head === null ? tr('landing.on', { branch }) : tr('landing.delivered', { branch, sha: shortSha(head) }) };
   }
   const branch = targetOf(session, status.folder_id) ?? tr('landing.target');
-  // Done with no change of its own (its work was already there): nothing lands for it.
-  if (!status.undelivered.includes(card.id)) return { state: 'nothing', text: tr('landing.nothing') };
+  if (!status.undelivered.includes(card.id)) {
+    // Done with no change of its own (no merge recorded a head): nothing lands for it. One that
+    // has work the status does not list yet (read before the card merged) says nothing until it does.
+    return mergedSomewhere(card) ? null : { state: 'nothing', text: tr('landing.nothing') };
+  }
   const wait = status.waiting ?? null;
   const held = wait !== null && (wait.wait === 'conflict' || wait.wait === 'refused');
   // An ended session lands nothing on its own any more: only a delivery asked for does.

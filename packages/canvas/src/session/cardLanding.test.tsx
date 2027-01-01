@@ -62,6 +62,19 @@ describe('where a Done card lands', () => {
     expect(cardLanding(session, anyFolder, [none, other])?.state).toBe('on');
   });
 
+  it('a Done card with work of its own the status does not list yet says nothing until it does', () => {
+    const none: FolderDeliveryStatus = { folder_id: 'fld_app', delivered: [], undelivered: [], unverified_by_integration: false };
+    const merged = { ...done, folder_commits: [{ folder_id: 'fld_app', merged_base_sha: 'b', merged_head_sha: SHA }] };
+    expect(cardLanding(session, merged, [none])).toBeNull();
+    expect(cardLanding(session, merged, [waiting({ wait: 'due' })])?.text).toBe('ready to land on main');
+  });
+
+  it('a card merged in two folders shows the one where it has not landed yet', () => {
+    const api: FolderDeliveryStatus = { ...waiting({ wait: 'conflict', files: ['a.txt'] }), folder_id: 'fld_api' };
+    expect(cardLanding(session, done, [delivered, api])?.state).toBe('held');
+    expect(cardLanding(session, done, [api, delivered])?.state).toBe('held');
+  });
+
   it('says nothing more for a card not Done, taken back, or before the status is read', () => {
     expect(cardStatusWords(session, doing, [delivered])).toBe('In progress');
     expect(cardLanding(session, { ...done, taken_back_delivery_id: 'dlv_1' }, [delivered])).toBeNull();
