@@ -2292,6 +2292,30 @@ async fn line_windows_and_raw_files_are_read_from_git_objects_under_caps() -> Te
     Ok(())
 }
 
+/// A window of lines never follows a link out of the repository and never reads a binary file
+/// as text: both are refused with one sentence; the raw bytes of a link stay its own text.
+#[tokio::test]
+async fn line_windows_refuse_links_and_binary_files() -> TestResult {
+    let dir = TempDir::new()?;
+    let repo = dir.path();
+    run_git_test(repo, &["init", "-q", "-b", "main"]).await?;
+    tokio::fs::write(repo.join("text.txt"), b"one\ntwo\n").await?;
+    tokio::fs::write(repo.join("blob.bin"), b"head\0tail\n").await?;
+    tokio::fs::symlink("../../../etc/hosts", repo.join("out")).await?;
+    let head = commit_files(repo, &[], "files").await?;
+    let text = file_lines(repo, &head, "text.txt", (1, 10), &flow_engine::mask_secrets).await?;
+    assert_eq!(text.lines.len(), 2);
+    for (path, needle) in [("out", "is a link"), ("blob.bin", "is a binary file")] {
+        let refused = file_lines(repo, &head, path, (1, 10), &flow_engine::mask_secrets).await;
+        let Err(ContractError::InvalidInput(msg)) = refused else {
+            return Err(format!("{path}: expected a refusal, got {refused:?}").into());
+        };
+        assert!(msg.contains(needle), "{path}: {msg}");
+    }
+    assert_eq!(file_raw(repo, &head, "out").await?, b"../../../etc/hosts");
+    Ok(())
+}
+
 #[tokio::test]
 async fn card_diff_never_refuses_whole_and_enforces_line_budget() -> TestResult {
     use flow_git_cas::diff::{DiffLimits, card_diff_within, one_file};

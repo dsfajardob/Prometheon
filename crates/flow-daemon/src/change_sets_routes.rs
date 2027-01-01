@@ -4,27 +4,38 @@
 //! read-only and that one file: no process, no lock, no write. A diff file that is gone, too large,
 //! reached through a link or not valid JSON is never served: the answer names where the commits
 //! are. Deleting a session removes its stored diffs with [`remove_session_changes`].
+//! `POST …/diff/lines` reads a window of one of its files at one of its two commits from Git's
+//! objects for the reviewer's whole-file view: it writes nothing, and is a POST because it runs Git.
 
 use std::{collections::BTreeMap, path::Path};
 
 use axum::{
     Json, Router,
-    extract::{Path as AxumPath, Query, State},
-    routing::get,
+    extract::{Path as AxumPath, Query, State, rejection::QueryRejection},
+    routing::{get, post},
 };
 use flow_contracts::{
     CHANGE_SET_FILE_MAX_BYTES, CardDiffResponse, ChangeSetDiffState, ChangeSetEntry, ChangeSetId,
-    ChangeSetRecord, ChangeSetsResponse, DeliveryRecord, SessionId, WorkspacePaths,
+    ChangeSetRecord, ChangeSetsResponse, DeliveryRecord, DiffLinesResponse, LinkedFolder,
+    SessionId, WorkspacePaths,
 };
-use flow_engine::session_engine::change_sets::delivered_change_sets;
+use flow_engine::{
+    mask_secrets,
+    session_engine::change_sets::{delivered_change_sets, mask_lines},
+};
+use flow_git_cas::{MAX_WINDOW_LINES, file_lines};
 use serde::Deserialize;
 use tokio::io::AsyncReadExt as _;
 
 use crate::{
     WorkspaceDb,
+    delivery_routes::refused,
+    diff_routes::{bad, git_err, read_query, safe_path},
     error::{DaemonError, Spec002ApiError},
+    folder_probe::detect_git_repo_readonly,
     round_compaction::remove_inside,
     routes::AppState,
+    session_driver::session_folders,
 };
 
 /// The most change sets one page lists.
@@ -36,6 +47,10 @@ pub fn change_sets_router() -> Router<AppState> {
         .route(
             "/sessions/{id}/change-sets/{change_set_id}/diff",
             get(get_change_set_diff),
+        )
+        .route(
+            "/sessions/{id}/change-sets/{change_set_id}/diff/lines",
+            post(post_change_set_lines),
         )
 }
 
@@ -81,11 +96,7 @@ async fn get_change_set_diff(
 ) -> Result<Json<CardDiffResponse>, Spec002ApiError> {
     let sid = SessionId::new(id);
     let missing = || Spec002ApiError::not_found(format!("Change set '{change_set_id}' not found"));
-    // An id that could name another file opens none.
-    if change_set_id.contains("..") || change_set_id.contains(['/', '\\']) {
-        return Err(missing());
-    }
-    let csid = ChangeSetId::new(change_set_id.clone());
+    let csid = change_set_id_of(change_set_id.clone()).ok_or_else(missing)?;
     let found = (state.workspaces)
         .search(&state.db, false, |_, store| {
             let (sid, csid) = (&sid, &csid);
@@ -114,6 +125,113 @@ async fn get_change_set_diff(
             "The diff of this change is no longer kept. Its commits are on {branch}: {from}..{head}."
         ))
     })
+}
+
+/// `?path=&commit=&start=&count=`: a window of a file's lines at one of a change set's commits.
+#[derive(Debug, Deserialize)]
+struct LinesQuery {
+    path: String,
+    commit: String,
+    start: Option<u32>,
+    count: Option<u32>,
+}
+
+/// A change set id that could name another file names none.
+fn change_set_id_of(raw: String) -> Option<ChangeSetId> {
+    (!raw.contains("..") && !raw.contains(['/', '\\'])).then(|| ChangeSetId::new(raw))
+}
+
+/// `POST …/change-sets/{id}/diff/lines`: a window of the lines of `path` at `commit`, which must
+/// be where the change set's diff starts or ends (else 409), for a file of that change set (else
+/// 404), in its folder while that folder is a Git repository of the session. The lines are read
+/// from Git's objects, never the working tree: a path outside the folder is refused before Git is
+/// asked, a link is never followed, a binary file is never read as text and a file over the cap is
+/// refused, each with one sentence; the lines are masked as a stored diff's are.
+async fn post_change_set_lines(
+    State(state): State<AppState>,
+    AxumPath((id, change_set_id)): AxumPath<(String, String)>,
+    query: Result<Query<LinesQuery>, QueryRejection>,
+) -> Result<Json<DiffLinesResponse>, Spec002ApiError> {
+    let query = read_query(query)?;
+    let Some(start) = query.start.filter(|s| *s > 0) else {
+        return Err(bad("start", "bad_start", "Lines are counted from 1."));
+    };
+    let path = safe_path(&query.path)?;
+    let sid = SessionId::new(id);
+    let missing = || Spec002ApiError::not_found(format!("Change set '{change_set_id}' not found"));
+    let csid = change_set_id_of(change_set_id.clone()).ok_or_else(missing)?;
+    let found = (state.workspaces)
+        .search(&state.db, false, |_, store| {
+            let (sid, csid) = (&sid, &csid);
+            async move {
+                let db = store.db();
+                let Some(session) = db.get_session(sid, None).await? else {
+                    return Ok(None);
+                };
+                let record = one_change_set(db, sid, csid).await?;
+                let folders = session_folders(&store, &session).await?;
+                Ok(Some((store.paths().clone(), record, folders)))
+            }
+        })
+        .await?;
+    let (paths, record, folders) = found.into_write_result(format!("Session '{sid}' not found"))?;
+    let record = record.ok_or_else(missing)?;
+    if query.commit != record.review_base_sha && query.commit != record.head_sha {
+        let why = "That commit is not where this change starts or ends; load its diff again.";
+        return Err(refused("commit", "diff_changed", why.to_owned()));
+    }
+    if !change_lists(&paths, &record, path).await {
+        return Err(Spec002ApiError::not_found(format!(
+            "'{path}' is not a file of this change."
+        )));
+    }
+    let repo = change_folder(folders, &record)?;
+    let count = query.count.unwrap_or(MAX_WINDOW_LINES);
+    let lines = file_lines(
+        &repo.path,
+        &query.commit,
+        path,
+        (start, count),
+        &mask_secrets,
+    );
+    let mut lines = lines.await.map_err(git_err)?;
+    mask_lines(&mut lines.lines, &mask_secrets);
+    Ok(Json(lines))
+}
+
+/// Whether `path` is a file of the change set: listed in its summary, or in its stored diff by
+/// its path or the path it had before a rename.
+async fn change_lists(paths: &WorkspacePaths, record: &ChangeSetRecord, path: &str) -> bool {
+    if record.summary.files.iter().any(|f| f.path == path) {
+        return true;
+    }
+    let file = paths.session_change_file(&record.session_id, &record.id);
+    let kept = match (&record.diff, file) {
+        (ChangeSetDiffState::Stored | ChangeSetDiffState::Cut, Some(file)) => {
+            read_kept(paths, &file).await
+        }
+        (ChangeSetDiffState::Unavailable, _) | (_, None) => None,
+    };
+    kept.is_some_and(|diff| {
+        (diff.files.iter()).any(|f| f.path == path || f.old_path.as_deref() == Some(path))
+    })
+}
+
+/// The linked folder the change set was recorded in, while it is a Git repository of the session.
+fn change_folder(
+    folders: Vec<LinkedFolder>,
+    record: &ChangeSetRecord,
+) -> Result<LinkedFolder, Spec002ApiError> {
+    let Some(folder) = folders.into_iter().find(|f| f.id == record.folder_id) else {
+        return Err(Spec002ApiError::not_found(
+            "The folder of this change is no longer a folder of this session.",
+        ));
+    };
+    if !detect_git_repo_readonly(&folder.path) {
+        let why = format!("The folder '{}' is not a Git repository.", folder.label);
+        return Err(refused("folder", "not_a_git_repository", why));
+    }
+    Ok(folder)
 }
 
 /// Whether this workspace holds the session.

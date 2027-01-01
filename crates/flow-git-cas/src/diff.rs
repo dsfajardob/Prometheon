@@ -355,8 +355,12 @@ async fn stream_patch(
 /// The whole file passes through `mask` before the window is cut, so a window that starts
 /// inside a key block shows none of it; a mask that changes the number of lines marks them all.
 ///
+/// A link is never followed and a binary file is never read as text: both are refused with one
+/// sentence, as a file over [`MAX_RAW_FILE_BYTES`] is.
+///
 /// # Errors
-/// A bad commit or path, a line 0, a file over [`MAX_RAW_FILE_BYTES`], or Git failing.
+/// A bad commit or path, a line 0, a link, a binary file, a file over [`MAX_RAW_FILE_BYTES`], or
+/// Git failing.
 pub async fn file_lines(
     repo: &Path,
     commit: &str,
@@ -369,7 +373,17 @@ pub async fn file_lines(
             "lines are counted from 1".to_owned(),
         ));
     }
-    let bytes = file_raw(repo, commit, path).await?;
+    let (mode, bytes) = blob_entry(repo, commit, path, MAX_RAW_FILE_BYTES).await?;
+    if mode == LINK_MODE {
+        return Err(ContractError::InvalidInput(format!(
+            "'{path}' is a link; what it points to is not shown here."
+        )));
+    }
+    if looks_binary(&bytes) {
+        return Err(ContractError::InvalidInput(format!(
+            "'{path}' is a binary file; it is not shown as text."
+        )));
+    }
     let skip = usize::try_from(start_line - 1).unwrap_or(usize::MAX);
     let take = usize::try_from(count.min(MAX_WINDOW_LINES)).unwrap_or(0);
     let text = String::from_utf8_lossy(&bytes);
@@ -412,7 +426,27 @@ pub async fn file_raw(repo: &Path, commit: &str, path: &str) -> ContractResult<V
     blob_within(repo, commit, path, MAX_RAW_FILE_BYTES).await
 }
 
+/// The tree mode Git records for a symbolic link.
+const LINK_MODE: &str = "120000";
+/// How far into a file Git looks for a NUL byte to call it binary.
+const BINARY_PROBE_BYTES: usize = 8000;
+
+/// Git's own test: a NUL byte in the first [`BINARY_PROBE_BYTES`] makes a file binary.
+fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(BINARY_PROBE_BYTES).any(|&b| b == 0)
+}
+
 async fn blob_within(repo: &Path, commit: &str, path: &str, max: u64) -> ContractResult<Vec<u8>> {
+    Ok(blob_entry(repo, commit, path, max).await?.1)
+}
+
+/// The tree mode and the bytes of the blob `path` at `commit`, when it is at most `max` bytes.
+async fn blob_entry(
+    repo: &Path,
+    commit: &str,
+    path: &str,
+    max: u64,
+) -> ContractResult<(String, Vec<u8>)> {
     let path = check_path(path)?;
     let commit = commit_id(repo, commit).await?;
     let listed = run(
@@ -448,7 +482,7 @@ async fn blob_within(repo: &Path, commit: &str, path: &str, max: u64) -> Contrac
     }
     let meta = String::from_utf8_lossy(meta);
     let fields: Vec<&str> = meta.split_whitespace().collect();
-    let [_mode, kind, oid, size] = fields[..] else {
+    let [mode, kind, oid, size] = fields[..] else {
         return Err(ContractError::Git(
             "unreadable `git ls-tree` output".to_owned(),
         ));
@@ -464,7 +498,10 @@ async fn blob_within(repo: &Path, commit: &str, path: &str, max: u64) -> Contrac
                 )));
             }
             let cap = usize::try_from(max).unwrap_or(usize::MAX);
-            run(repo, &["cat-file", "blob", oid], cap).await
+            Ok((
+                mode.to_owned(),
+                run(repo, &["cat-file", "blob", oid], cap).await?,
+            ))
         }
         "commit" => Err(ContractError::InvalidInput(format!(
             "'{path}' is a submodule; its contents cannot be shown here."

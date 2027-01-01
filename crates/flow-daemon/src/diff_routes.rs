@@ -118,7 +118,7 @@ pub(crate) fn bad(field: &str, code: &str, why: &str) -> Spec002ApiError {
 }
 
 /// A query value that is missing or cannot be read answers 422 like any other bad query.
-fn read_query<T>(query: Result<Query<T>, QueryRejection>) -> ApiResult<T> {
+pub(crate) fn read_query<T>(query: Result<Query<T>, QueryRejection>) -> ApiResult<T> {
     query
         .map(|Query(q)| q)
         .map_err(|r| bad("query", "bad_query", &r.body_text()))
@@ -132,7 +132,7 @@ fn diff_changed() -> Spec002ApiError {
 /// A path missing at the asked commit is 404; any other refusal Git returned cleanly (no shared
 /// history, submodule, file over its cap) is 409 with that one sentence; unexpected Git failures
 /// are logged and answered with one plain sentence, never Git's stderr or an absolute path.
-fn git_err(err: ContractError) -> Spec002ApiError {
+pub(crate) fn git_err(err: ContractError) -> Spec002ApiError {
     match err {
         ContractError::InvalidInput(why) if why.ends_with(MISSING_AT_COMMIT_SUFFIX) => {
             Spec002ApiError::not_found(why)
