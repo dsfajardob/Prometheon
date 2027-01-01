@@ -617,6 +617,19 @@ pub struct FolderDeliveryStatus {
     pub waiting: Option<DeliveryWaitInfo>,
     /// Some delivered work has not been through a clean Integration pass yet.
     pub unverified_by_integration: bool,
+    /// The folder's latest delivery that was not taken back; absent before the first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_delivery: Option<FolderLastDelivery>,
+}
+
+/// Where a folder's latest delivery that was not taken back went: its target branch and the
+/// commit it left there (the squash commit it made).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct FolderLastDelivery {
+    pub target_branch: String,
+    pub delivered_head: String,
+    #[specta(type = specta_typescript::Number)]
+    pub delivered_at_utc_ms: i64,
 }
 
 /// Which way a session's documents of record were copied.

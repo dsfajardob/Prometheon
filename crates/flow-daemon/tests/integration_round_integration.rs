@@ -558,6 +558,21 @@ async fn clean_integration_round_creates_one_card_opens_no_gate_and_delivers() -
         assert_eq!(status[0]["delivered"], json!([a_id, b_id]));
         assert_eq!(status[0]["undelivered"], json!([]));
         assert_eq!(status[0]["unverified_by_integration"], json!(false));
+        // Shown as delivered (W7): the status names the target and the squash commit on it, and
+        // the session reads round 1 as delivered.
+        let main_head = git(&ws, &["rev-parse", "main"])?;
+        assert_eq!(
+            status[0]["last_delivery"]["target_branch"],
+            json!("main")
+        );
+        assert_eq!(
+            status[0]["last_delivery"]["delivered_head"],
+            json!(main_head)
+        );
+        let read: Session = serde_json::from_value(
+            send(&d, Method::GET, &format!("/api/sessions/{sid}"), Value::Null).await?,
+        )?;
+        assert_eq!(read.delivered_round, 1);
 
         // Person cannot return an Integration card (`check_move_for` refuses it).
         let (ret_status, _) = send_raw(

@@ -5126,6 +5126,8 @@ export type FolderDeliveryStatus = {
 	waiting?: DeliveryWaitInfo | null,
 	/**  Some delivered work has not been through a clean Integration pass yet. */
 	unverified_by_integration: boolean,
+	/**  The folder's latest delivery that was not taken back; absent before the first. */
+	last_delivery?: FolderLastDelivery | null,
 };
 
 /**
@@ -5146,6 +5148,16 @@ export type FolderIdentity = {
 	 *  there, not that nobody looked.
 	 */
 	read?: boolean,
+};
+
+/**
+ *  Where a folder's latest delivery that was not taken back went: its target branch and the
+ *  commit it left there (the squash commit it made).
+ */
+export type FolderLastDelivery = {
+	target_branch: string,
+	delivered_head: string,
+	delivered_at_utc_ms: number,
 };
 
 export type FolderLinkStatus = "Ready" | "NotFound" | "NotWritable" | "NonGit";
