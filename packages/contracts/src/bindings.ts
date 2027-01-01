@@ -7298,6 +7298,11 @@ export type MergeCardRequest = {
 	 *  nothing moves, when the session branch is anywhere else now.
 	 */
 	expected_session_head?: string | null,
+	/**
+	 *  The card head the card's re-test tested: the merge is refused, and nothing moves, when
+	 *  the card's branch is anywhere else now (it is re-tested again first).
+	 */
+	expected_card_head?: string | null,
 };
 
 export type MergeOutcome = { outcome: "merged"; commit: string } | 

@@ -1572,4 +1572,67 @@ mod driver_commits {
         b.d.shutdown().await;
         outcome
     }
+
+    /// W7-RETEST with two folders: A commits in both and lands; B has no commit in the second
+    /// folder. B's approval says only of the folder B lands work in that it lands without a
+    /// re-test (no check command here); of the second folder it says nothing, and nothing is
+    /// brought into B's branch there.
+    #[tokio::test]
+    async fn a_card_with_nothing_in_a_second_folder_is_not_retested_there() -> TestResult {
+        let b = bench(true, &["A", "B"]).await?;
+        let outcome = async {
+            let both =
+                |s: &Session, g: &[OpenGate]| s.cards.iter().all(|c| gate_of(g, c).is_some());
+            let (s, gates) = b.wait(both).await?;
+            let (a, bc) = (card(&s, "A")?.clone(), card(&s, "B")?.clone());
+            let other = b.other.as_deref().ok_or("no other repo")?;
+            let a_branch = card_branch_name(&s.id, "A").ok_or("no branch")?;
+            let wt2 = worktree_of(other, &a_branch)?;
+            std::fs::write(wt2.join("second.txt"), "from folder 2\n")?;
+            git(&wt2, &["add", "-A"])?;
+            git(&wt2, &["commit", "-q", "-m", "second folder work"])?;
+            b.decide(
+                gate_of(&gates, &a).ok_or("no gate A")?,
+                GateDecision::Approve,
+            )
+            .await?;
+            let a_done = |s: &Session, _: &[OpenGate]| {
+                card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done)
+            };
+            let (_, gates) = b.wait(a_done).await?;
+            b.decide(
+                gate_of(&gates, &bc).ok_or("no gate B")?,
+                GateDecision::Approve,
+            )
+            .await?;
+            let b_done = |s: &Session, _: &[OpenGate]| {
+                card(s, "B").is_ok_and(|c| c.column == BoardColumn::Done)
+            };
+            let (s, _) = b.wait(b_done).await?;
+            let log = b.events().await?;
+            let folders: Vec<&str> = (log.iter())
+                .filter_map(|e| {
+                    if let SessionEvent::CardRetestStarted {
+                        card_id, folder_id, ..
+                    }
+                    | SessionEvent::CardRetestFinished {
+                        card_id, folder_id, ..
+                    } = e
+                        && card_id == &bc.id
+                    {
+                        Some(folder_id.as_str())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            assert_eq!(folders, [b.f1.as_str()], "{log:?}");
+            let b_branch = card_branch_name(&s.id, "B").ok_or("no branch")?;
+            assert_eq!(git(other, &["rev-list", "--merges", &b_branch])?, "");
+            Ok(())
+        }
+        .await;
+        b.d.shutdown().await;
+        outcome
+    }
 }

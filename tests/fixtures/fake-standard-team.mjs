@@ -31,6 +31,8 @@
 //   shared.txt; when asked to bring a session branch into its branch, it merges that branch and
 //   resolves shared.txt unless its prompt holds KEEP_CONFLICT. One told that its check fails
 //   together with the work that landed while it was built (RETEST_FAILED) also writes ok.txt.
+//   One whose prompt holds `Also write <name>.txt.` writes that file too, and one whose prompt
+//   holds `Build once <path> exists.` waits (up to a minute) for that file before it builds.
 // - In `5 Integration`, the fixers leave the repository untouched unless QA reported
 //   INTEGRATION_FINDING or a person sent the Integration card back with feedback; Integration QA
 //   approves at once by default, asks for a fix once when the prompt holds INTEGRATION_ASK_FIX,
@@ -177,6 +179,9 @@ function commitWork(prompt) {
     }
     if (prompt.includes(RETEST_FAILED)) {
       write('ok.txt', 'ok\n');
+    }
+    for (const also of prompt.matchAll(/Also write ([a-z]+\.txt)\./g)) {
+      write(also[1], `${also[1]}\n`);
     }
     const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
     write(`work/${name}.md`, 'The card is implemented.\n');
@@ -376,6 +381,10 @@ async function play(prompt) {
   }
   if (prompt.includes(ALREADY_DONE) || prompt.includes(NO_VERDICT)) {
     return "Nothing to change: an earlier card already did this card's work, so I committed nothing.";
+  }
+  const once = prompt.match(/Build once (\S+) exists\./);
+  for (let waited = 0; once && !fs.existsSync(once[1]) && waited < 600; waited += 1) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
   }
   commitWork(prompt);
   const reply = ['Done: the card is implemented and the project checks pass.'];

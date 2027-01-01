@@ -608,6 +608,7 @@ impl Driver {
             merge_repairs,
             card_notes: BTreeMap::new(),
             merged_pairs: BTreeMap::new(),
+            retest_sendbacks: Vec::new(),
             retest_owed: flow_engine::session_engine::retest::retest_owed(&replayed.log),
             first_bases: BTreeMap::new(),
             asks: Arc::clone(asks),
@@ -646,6 +647,23 @@ impl Driver {
                 &question_runs,
             )
             .await?;
+        // A re-test runs inside one pass: a Board line that still says it runs was cut (the
+        // daemon stopped meanwhile). The log still owes it, so it runs again before the card
+        // lands.
+        let stale = |c: &flow_contracts::SessionCard| {
+            (c.retest.as_ref()).is_some_and(|r| r.state == flow_contracts::CardRetestState::Running)
+        };
+        if session.cards.iter().any(stale) {
+            driver
+                .edit(|s| {
+                    for c in &mut s.cards {
+                        if stale(c) {
+                            c.retest = None;
+                        }
+                    }
+                })
+                .await?;
+        }
         Ok(Some(driver))
     }
 

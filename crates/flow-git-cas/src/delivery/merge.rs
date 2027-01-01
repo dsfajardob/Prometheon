@@ -491,6 +491,14 @@ impl GitDeliveryDriver {
             )));
         }
         let card_head = require_head(repo, &card_ref).await?;
+        if let Some(expected) = &req.expected_card_head
+            && expected != &card_head
+        {
+            return Err(ContractError::InvalidInput(format!(
+                "'{}' moved since it was re-tested; nothing was merged",
+                req.card_branch
+            )));
+        }
         if is_ancestor(repo, &card_head, &session_head).await? {
             return Ok(MergeOutcome::NothingToMerge);
         }

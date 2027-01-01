@@ -137,6 +137,9 @@ struct Driver {
     /// ([`Driver::merge_done_cards`]) this pass, recorded with its move to Done
     /// ([`Driver::finish_card`]); dropped once recorded or when the card runs again.
     merged_pairs: BTreeMap<CardId, Vec<git_merge::MergedPair>>,
+    /// The cards a reviewer approved whose check then failed on the combined code: sent back to
+    /// their builders once the reviewing attempt is recorded ([`Driver::send_retested_back`]).
+    retest_sendbacks: Vec<(CardId, git_merge::MergeRefusal)>,
     /// Where each (card, folder)'s re-test on the combined code stands: folded from the log
     /// when the driver is built (`retest::retest_owed`) and kept live by the re-tests of this
     /// pass.

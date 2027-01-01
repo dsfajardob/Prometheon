@@ -1871,6 +1871,159 @@ async fn each_card_lands_in(mode: &str) -> TestResult {
     Ok(())
 }
 
+/// K-1 adds one.txt, K-2 (which takes a while, so K-1 lands meanwhile) two.txt; each commits
+/// its own work.
+fn one_then_two_arms() -> String {
+    let arms = r#"*"Card K-1:"*) echo one > one.txt; c one ;; *"Card K-2:"*) sleep 3; echo two > two.txt; c two ;;"#;
+    arms.replace(
+        " c ",
+        " git add -A && git -c user.name=F -c user.email=f@x.invalid commit -q -m ",
+    )
+}
+
+/// The re-test events of card `code` in `log`: how many started, and whether each finished one
+/// passed.
+fn retests_in(log: &[SessionEvent], session: &Session, code: &str) -> (usize, Vec<bool>) {
+    let id = (session.cards.iter())
+        .find(|c| c.code == code)
+        .map(|c| c.id.clone());
+    let started = (log.iter())
+        .filter(|e| matches!(e, SessionEvent::CardRetestStarted { card_id, .. } if Some(card_id) == id.as_ref()))
+        .count();
+    let finished = (log.iter())
+        .filter_map(|e| {
+            let SessionEvent::CardRetestFinished {
+                card_id, outcome, ..
+            } = e
+            else {
+                return None;
+            };
+            (Some(card_id) == id.as_ref()).then_some(matches!(outcome, RetestOutcome::Passed))
+        })
+        .collect();
+    (started, finished)
+}
+
+/// W7-RETEST on a line that writes no code: K-2's re-test with K-1 fails, but, as the unit's own
+/// check there, it holds nothing. K-2 lands as it is, is never sent back, and its Board keeps no
+/// re-test line.
+#[tokio::test]
+async fn a_failed_retest_on_a_line_that_writes_no_code_holds_nothing() -> TestResult {
+    if !isolated_git("a_failed_retest_on_a_line_that_writes_no_code_holds_nothing")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let extra = json!({ "commit_author_mode": "KeepAgentName",
+        "check_command": "test ! -f one.txt -o ! -f two.txt" });
+    let arms = one_then_two_arms();
+    let (d, s, _project, store) = cards_session(&root, &ws, &arms, &["build"], extra).await?;
+    let outcome = async {
+        let session = completed(&d, &s).await?;
+        let log = session_log(&store, &s).await?;
+        let columns: Vec<_> = session.cards.iter().map(|c| (c.code.as_str(), c.column)).collect();
+        assert_eq!(columns, [("K-1", BoardColumn::Done), ("K-2", BoardColumn::Done)]);
+        assert_eq!(retests_in(&log, &session, "K-2"), (1, vec![false]), "{log:?}");
+        let k2 = (session.cards.iter()).find(|c| c.code == "K-2").ok_or("no K-2")?;
+        assert_eq!(k2.retest, None, "a failure that holds nothing leaves no Board line");
+        let sent_back = (log.iter()).any(|e| {
+            matches!(e, SessionEvent::CardMoved { card_id, reason: Some(CardMoveReason::SentBackToFix), .. } if card_id == &k2.id)
+        });
+        assert!(!sent_back, "{log:?}");
+        let branch = session_branch_name(&s.id);
+        assert_eq!(git(&ws, &["show", &format!("{branch}:two.txt")])?, "two");
+        Ok::<_, Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// W7-RETEST across a restart: the daemon stops while K-2's re-test runs its check on the
+/// combined code. Started again, the card is not landed untested: the check runs once more on
+/// the combined code first, the Board's "running" line does not stay, and the session ends with
+/// both cards in.
+#[tokio::test]
+async fn a_retest_cut_by_a_restart_runs_again_before_the_card_lands() -> TestResult {
+    if !isolated_git("a_retest_cut_by_a_restart_runs_again_before_the_card_lands")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let (slept, runs) = (root.join("slept"), root.join("runs.log"));
+    // On the combined code the check notes each run; the first one hangs until the stop.
+    let check = format!(
+        "if test -f one.txt -a -f two.txt; then echo ran >> '{}'; if test ! -f '{}'; then touch '{}'; sleep 30; fi; fi; true",
+        runs.display(),
+        slept.display(),
+        slept.display()
+    );
+    let extra = json!({ "commit_author_mode": "KeepAgentName", "code_step": true,
+        "check_command": check });
+    // Each run of K-2 commits something of its own, a run the restart starts again included.
+    let arms = one_then_two_arms().replace(
+        "echo two > two.txt;",
+        "echo two > two.txt; echo $$ > run.txt;",
+    );
+    let (d, s, _project, _store) = cards_session(&root, &ws, &arms, &["build"], extra).await?;
+    let mut cut = false;
+    for _ in 0..600 {
+        if slept.exists() {
+            cut = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    d.shutdown().await;
+    assert!(cut, "the check never ran on the combined code");
+    std::fs::write(
+        root.join("data").join("settings.json"),
+        r#"{"after_restart":"auto_resume"}"#,
+    )?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(FakeHermes(root.join("hermes")));
+    let d = start_daemon_with_detector(support::accepted(config), detector).await?;
+    let outcome = async {
+        let session = completed(&d, &s).await?;
+        let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(&ws).await? else {
+            return Err("workspace not open".into());
+        };
+        let log = session_log(&store, &s).await?;
+        let columns: Vec<_> = session
+            .cards
+            .iter()
+            .map(|c| (c.code.as_str(), c.column))
+            .collect();
+        assert_eq!(
+            columns,
+            [("K-1", BoardColumn::Done), ("K-2", BoardColumn::Done)]
+        );
+        let ran = std::fs::read_to_string(&runs)?.lines().count();
+        assert!(
+            ran >= 2,
+            "the check ran {ran} time(s) on the combined code: {log:?}"
+        );
+        assert!(
+            session.cards.iter().all(|c| c.retest.is_none()),
+            "{:?}",
+            session.cards
+        );
+        let (started, _) = retests_in(&log, &session, "K-2");
+        assert!(started >= 1, "{log:?}");
+        Ok::<_, Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
 /// W7-RETEST: K-1 and K-2 are built at once, each adding its own file; K-1 lands first. The
 /// folder's check fails when both files are there without `ok.txt`, so K-2 passes its own
 /// check but not on the combined code: K-1's work is merged into K-2's branch, the check runs

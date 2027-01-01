@@ -356,6 +356,10 @@ pub struct MergeCardRequest {
     /// nothing moves, when the session branch is anywhere else now.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_session_head: Option<String>,
+    /// The card head the card's re-test tested: the merge is refused, and nothing moves, when
+    /// the card's branch is anywhere else now (it is re-tested again first).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_card_head: Option<String>,
 }
 
 /// Brings the session branch's head into a card's own branch before the card lands, so its

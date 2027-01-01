@@ -1048,6 +1048,7 @@ async fn a_card_merge_brings_back_only_its_declared_documents() -> TestResult {
         author_mode: CommitAuthorMode::KeepAgentName,
         agent_name: None,
         expected_session_head: None,
+        expected_card_head: None,
     };
     let MergeOutcome::Merged { commit } = fx.driver.merge_card(&req).await? else {
         return Err("not merged".into());
@@ -1754,6 +1755,7 @@ async fn the_session_branch_is_brought_into_a_card_for_its_retest() -> TestResul
         author_mode: squash,
         agent_name: None,
         expected_session_head: Some(landed.clone()),
+        expected_card_head: None,
     };
     let MergeOutcome::Merged { commit: squashed } = fx.driver.merge_card(&merge).await? else {
         return Err("not squashed".into());

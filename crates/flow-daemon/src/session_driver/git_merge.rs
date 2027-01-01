@@ -31,7 +31,7 @@ use crate::{
 use super::{
     Driver, Moved, UnitBranch,
     delivery::{one_line, session_folders},
-    retest::BeforeMerge,
+    retest::{BeforeMerge, Retested},
 };
 
 impl Driver {
@@ -50,7 +50,7 @@ impl Driver {
         turn_id: &TurnId,
         after: &[EngineEvent],
         run_id: Option<&RunId>,
-    ) -> Result<Vec<OutputFinding>, DaemonError> {
+    ) -> Result<DoneMerge, DaemonError> {
         let mut next = self.state.clone();
         for event in after {
             let applied = flow_engine::session_engine::state::apply(next, event);
@@ -69,10 +69,10 @@ impl Driver {
             return Ok(retested);
         }
         if done.is_empty() {
-            return Ok(Vec::new());
+            return Ok(DoneMerge::default());
         }
         let Some((merges, patterns, _)) = self.card_merges(&done).await? else {
-            return Ok(Vec::new());
+            return Ok(DoneMerge::default());
         };
         let delivery = self.runs.delivery_driver();
         let merged = merge_all_or_none(&delivery, &merges, &patterns, self).await;
@@ -99,7 +99,10 @@ impl Driver {
         for text in notes {
             self.push_turn_activity(turn_id, &text).await?;
         }
-        Ok(found)
+        Ok(DoneMerge {
+            findings: found,
+            retested: Vec::new(),
+        })
     }
 
     /// Merges an approved card into its session branches right before it goes Done (nothing to
@@ -1045,6 +1048,60 @@ pub(super) fn finding(message: String, path: Option<String>) -> OutputFinding {
 }
 
 /// Why a card could not be merged before going Done.
+/// What [`Driver::merge_done_cards`] found its unit's agent must fix.
+#[derive(Default)]
+pub(super) struct DoneMerge {
+    /// Conflicts, forbidden files and the like.
+    pub(super) findings: Vec<OutputFinding>,
+    /// The cards whose check failed on the combined code (R1), each with the refusal a send
+    /// back takes and its findings (the brief).
+    pub(super) retested: Vec<(CardId, MergeRefusal, Vec<OutputFinding>)>,
+}
+
+impl DoneMerge {
+    pub(super) fn is_empty(&self) -> bool {
+        self.findings.is_empty() && self.retested.is_empty()
+    }
+
+    /// Every finding, a failed re-test's brief among them: what a unit's end repairs.
+    pub(super) fn all_findings(self) -> Vec<OutputFinding> {
+        let briefs = (self.retested.into_iter()).flat_map(|(_, _, found)| found);
+        self.findings.into_iter().chain(briefs).collect()
+    }
+}
+
+/// The refusal a card sent back after its check failed on the combined code takes (R1):
+/// its agent's to fix, with the brief, and the sentence a second failure leaves in Blocked.
+pub(super) fn retest_merge_refusal(m: &CardMerge, refusal: &Refusal) -> Option<MergeRefusal> {
+    let Refusal::Retest {
+        brief,
+        with_cards,
+        evidence,
+    } = refusal
+    else {
+        return None;
+    };
+    let why = format!(
+        "{} cannot land on {} yet: {}",
+        m.code,
+        m.session_branch,
+        refusal.why(&m.session_branch)
+    );
+    let timeout = flow_engine::session_engine::retest::CHECK_TIMEOUT_SECS;
+    Some(MergeRefusal {
+        why,
+        agents: true,
+        conflicts: Vec::new(),
+        landed: with_cards.clone(),
+        brief: Some(brief.clone()),
+        blocked: Some(
+            flow_engine::session_engine::retest::retest_blocked_sentence(
+                with_cards, evidence, timeout,
+            ),
+        ),
+    })
+}
+
 pub(super) struct MergeRefusal {
     pub(super) why: String,
     pub(super) agents: bool,
@@ -1395,6 +1452,8 @@ pub(super) async fn merge_all_or_none<'a>(
             .collect()
     };
     let mut retested: Option<&str> = None;
+    // The card head each (card, folder) was judged on: its merge lands that head or nothing.
+    let mut tested: HashMap<(&str, &Path), String> = HashMap::new();
     for (at, m) in todo.iter().enumerate() {
         // Each card's folders are re-tested before any of its merges, on the head its merges
         // start from (the card merged before it included).
@@ -1402,7 +1461,11 @@ pub(super) async fn merge_all_or_none<'a>(
             retested = Some(m.code.as_str());
             for r in todo[at..].iter().take_while(|r| r.code == m.code) {
                 match retest_before_merge(before, r, &mut heads).await {
-                    Ok(()) => {}
+                    Ok(judged) => {
+                        if let Some(head) = judged {
+                            tested.insert((r.code.as_str(), r.repo.as_path()), head);
+                        }
+                    }
                     Err(refusal) => {
                         return (vec![(*r, refusal)], already(&merged), commits, outcomes);
                     }
@@ -1437,6 +1500,7 @@ pub(super) async fn merge_all_or_none<'a>(
             author_mode: m.mode,
             agent_name: m.agent.clone(),
             expected_session_head: heads.get(&m.repo).cloned(),
+            expected_card_head: tested.get(&(m.code.as_str(), m.repo.as_path())).cloned(),
         };
         let outcome = delivery.merge_card(&req).await;
         if let Ok(outcome) = &outcome {
@@ -1469,35 +1533,43 @@ pub(super) async fn merge_all_or_none<'a>(
     (Vec::new(), notes, commits, outcomes)
 }
 
-/// Runs `before` (the re-test) for `m` on its repository's head in `heads`. When the session
-/// branch moved while it ran (nothing in this pass moves it, something outside may), the head
-/// is read again and the re-test runs once more on it; a branch that moves again is left to
-/// the merge's own compare-and-swap, which refuses it as today. A store error refuses the
-/// merge as the user's to see (the merge is tried again on the next pass).
+/// Runs `before` (the re-test) for `m` on its repository's head in `heads`, with the card head
+/// it judged. When the session branch moved while it ran (nothing in this pass moves it,
+/// something outside may), the head is read again and the re-test runs once more on it; when
+/// the card's branch moved (a commit made meanwhile), it runs once more whatever Git says. A
+/// branch that moves again is left to the merge's own compare-and-swap, which refuses it. A
+/// store error refuses the merge as the user's to see (the merge is tried again on the next
+/// pass).
 async fn retest_before_merge(
     before: &mut dyn BeforeMerge,
     m: &CardMerge,
     heads: &mut HashMap<PathBuf, String>,
-) -> Result<(), Refusal> {
+) -> Result<Option<String>, Refusal> {
     let session_ref = format!("refs/heads/{}^{{commit}}", m.session_branch);
+    let card_ref = format!("refs/heads/{}^{{commit}}", m.card_branch);
+    let mut forced = false;
     for again in [false, true] {
         let Some(head) = heads.get(&m.repo).cloned() else {
-            return Ok(());
+            return Ok(None);
         };
-        match before.before_merge(m, &head).await {
-            Ok(None) => {}
-            Ok(Some(refusal)) => return Err(refusal),
+        let judged = match before.before_merge(m, &head, forced).await {
+            Ok(Retested::Lands(judged)) => judged,
+            Ok(Retested::Refused(refusal)) => return Err(refusal),
             Err(err) => return Err(Refusal::User(err.to_string())),
-        }
+        };
         let now = git_text(&m.repo, &["rev-parse", "--verify", &session_ref]).await;
-        match now {
-            Ok(now) if now != head && !again => {
-                heads.insert(m.repo.clone(), now);
-            }
-            Ok(_) | Err(_) => return Ok(()),
+        let card_now = git_text(&m.repo, &["rev-parse", "--verify", &card_ref]).await;
+        let card_moved = judged.is_some() && card_now.ok() != judged;
+        let session_moved = matches!(&now, Ok(now) if now != &head);
+        if again || !(card_moved || session_moved) {
+            return Ok(judged);
         }
+        if let Ok(now) = now {
+            heads.insert(m.repo.clone(), now);
+        }
+        forced = card_moved;
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Checks, under the repository's lock, that a card can be merged without merging it: the

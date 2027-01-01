@@ -8,7 +8,9 @@
 
 use std::collections::BTreeMap;
 
-use flow_contracts::{CardId, CheckCommandEvidence, RetestNotRun, RetestOutcome, SessionEvent};
+use flow_contracts::{
+    BoardColumn, CardId, CheckCommandEvidence, RetestNotRun, RetestOutcome, SessionEvent,
+};
 
 use crate::mask_secrets;
 
@@ -41,12 +43,20 @@ pub enum RetestEntry {
 }
 
 /// The re-test state of each (card, folder) the log has re-test events of: entered by a
-/// `CardRetestStarted`, settled by its `CardRetestFinished` (a pass forgets it).
+/// `CardRetestStarted`, settled by its `CardRetestFinished` (a pass forgets it), and forgotten
+/// as the card goes back to work (its own check then tests what it lands).
 #[must_use]
 pub fn retest_owed(log: &[SessionEvent]) -> BTreeMap<(CardId, String), RetestEntry> {
     let mut owed = BTreeMap::new();
     for event in log {
-        if let SessionEvent::CardRetestStarted {
+        if let SessionEvent::CardMoved {
+            card_id,
+            to: BoardColumn::InProgress,
+            ..
+        } = event
+        {
+            owed.retain(|(card, _): &(CardId, String), _| card != card_id);
+        } else if let SessionEvent::CardRetestStarted {
             card_id,
             folder_id,
             session_head,
@@ -135,7 +145,8 @@ pub enum RetestPlan {
 }
 
 /// The plan for one (card, folder). A failure on the same heads is answered again; otherwise
-/// a re-test runs when the base moved or one is owed (started and never finished).
+/// a re-test runs when the base moved or one is owed (started and never finished, or failed on
+/// other heads).
 #[must_use]
 pub fn retest_plan(facts: &RetestFacts<'_>) -> RetestPlan {
     let owed = match facts.entry {
@@ -150,9 +161,10 @@ pub fn retest_plan(facts: &RetestFacts<'_>) -> RetestPlan {
             if facts.session_head == session_head && facts.card_head == tested {
                 return RetestPlan::SameFailure;
             }
-            // The card ran again since (its own check then tested a head holding the landed
-            // work) or more work landed: decided afresh.
-            false
+            // More work landed, or the card's branch moved without the card running again (a
+            // commit made by hand on a Blocked card): run again. A card that ran again was
+            // forgotten as it went back to work.
+            true
         }
         Some(RetestEntry::NotRun { .. }) | None => false,
     };
@@ -398,7 +410,8 @@ mod tests {
     }
 
     /// Started and never finished is owed; a pass forgets it; a failure keeps the heads it
-    /// was tested on; a later start takes over from an earlier failure.
+    /// was tested on; a later start takes over from an earlier failure; a card that goes back
+    /// to work is forgotten in every folder.
     #[test]
     fn the_log_says_which_retests_are_owed() {
         let key = |c: &str| (CardId::new(c), "f".to_owned());
@@ -413,8 +426,19 @@ mod tests {
             started("c", "s1", "c1"),
             finished("c", failed.clone()),
             started("d", "s1", "d1"),
-            finished("d", failed),
+            finished("d", failed.clone()),
             started("d", "s2", "d3"),
+            started("g", "s1", "g1"),
+            finished("g", failed),
+            SessionEvent::CardMoved {
+                card_id: CardId::new("g"),
+                from: BoardColumn::HumanReview,
+                to: BoardColumn::InProgress,
+                by: flow_contracts::Actor::System,
+                previous_branch_head: None,
+                reason: Some(flow_contracts::CardMoveReason::SentBackToFix),
+                comment: None,
+            },
             finished(
                 "e",
                 RetestOutcome::NotRun {
@@ -440,6 +464,7 @@ mod tests {
             })
         );
         assert_eq!(owed.get(&key("d")), Some(&pending("s2", "d3")));
+        assert_eq!(owed.get(&key("g")), None, "it went back to work");
         assert!(matches!(
             owed.get(&key("e")),
             Some(RetestEntry::NotRun {
@@ -452,7 +477,7 @@ mod tests {
     /// The plan table: nothing moved and nothing owed skips; moved runs, or is not run
     /// without a check command or a usable checkout, said once per set of cards; owed runs
     /// even when Git says nothing moved; the same failure on the same heads is answered
-    /// without running; a failure on other heads is decided afresh.
+    /// without running; a failure on other heads runs again.
     #[test]
     fn the_plan_follows_the_table() {
         let k1 = vec!["K-1".to_owned()];
@@ -508,10 +533,11 @@ mod tests {
             retest_plan(&facts(false, true, true, Some(&same))),
             RetestPlan::SameFailure
         );
-        let fixed = failed("s2", "c1x");
+        // Its branch moved without the card running again (a commit made by hand): owed.
+        let by_hand = failed("s2", "c1x");
         assert_eq!(
-            retest_plan(&facts(false, true, true, Some(&fixed))),
-            RetestPlan::Skip
+            retest_plan(&facts(false, true, true, Some(&by_hand))),
+            RetestPlan::Run
         );
         let landed_more = failed("s1", "c2");
         assert_eq!(

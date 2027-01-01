@@ -27,18 +27,32 @@ use crate::{
 
 use super::{
     Driver,
-    git_merge::{CardMerge, Refusal, card_checkout, git_out, git_text, merge_trees},
+    git_merge::{
+        CardMerge, DoneMerge, MergeRefusal, Refusal, card_checkout, git_out, git_text, merge_trees,
+        retest_merge_refusal,
+    },
     pass::edit_session_logged,
 };
 
+/// What a re-test decided for one (card, folder).
+pub(super) enum Retested {
+    /// The card may land: its merge lands only this head of its branch (the one tested, or read
+    /// when nothing needed testing); `None` when it has no branch there.
+    Lands(Option<String>),
+    /// It must not land: the landed work conflicts, or the check command failed on it.
+    Refused(Refusal),
+}
+
 /// What runs right before each card's merges, with each folder's session head as the checks
-/// saw it (the re-test): a refusal stops the merges there as a failed merge does.
+/// saw it (the re-test; `forced`: run it whatever Git says): a refusal stops the merges there
+/// as a failed merge does.
 pub(super) trait BeforeMerge: Send {
     fn before_merge<'a>(
         &'a mut self,
         m: &'a CardMerge,
         session_head: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Refusal>, DaemonError>>;
+        forced: bool,
+    ) -> BoxFuture<'a, Result<Retested, DaemonError>>;
 }
 
 /// Nothing before a merge (tests of the merge itself).
@@ -51,8 +65,9 @@ impl BeforeMerge for NoRetest {
         &'a mut self,
         _: &'a CardMerge,
         _: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Refusal>, DaemonError>> {
-        Box::pin(async { Ok(None) })
+        _: bool,
+    ) -> BoxFuture<'a, Result<Retested, DaemonError>> {
+        Box::pin(async { Ok(Retested::Lands(None)) })
     }
 }
 
@@ -61,8 +76,9 @@ impl BeforeMerge for Driver {
         &'a mut self,
         m: &'a CardMerge,
         session_head: &'a str,
-    ) -> BoxFuture<'a, Result<Option<Refusal>, DaemonError>> {
-        Box::pin(self.retest_card_folder(m, Some(session_head), None))
+        forced: bool,
+    ) -> BoxFuture<'a, Result<Retested, DaemonError>> {
+        Box::pin(self.retest_card_folder(m, Some(session_head), None, forced))
     }
 }
 
@@ -103,20 +119,55 @@ async fn is_ancestor(repo: &Path, a: &str, b: &str) -> bool {
         .is_ok()
 }
 
+/// The card head the session branch's last squash of card `m` took (squashed cards only).
+async fn squashed_head(m: &CardMerge, session_head: &str) -> Result<Option<String>, String> {
+    if m.mode != CommitAuthorMode::UseGitConfig {
+        return Ok(None);
+    }
+    let squashed =
+        flow_git_cas::delivery::squashed_card_head(&m.repo, session_head, &m.card_branch);
+    squashed.await.map_err(|e| e.to_string())
+}
+
 /// Where merging the session head into the card merges from, as the card's own merge does: a
 /// squashed card from the head its last squash took (when the card still holds it), else where
 /// the two branches meet.
 async fn retest_base(m: &CardMerge, session_head: &str, card_head: &str) -> Result<String, String> {
-    if m.mode == CommitAuthorMode::UseGitConfig {
-        let squashed =
-            flow_git_cas::delivery::squashed_card_head(&m.repo, session_head, &m.card_branch);
-        if let Some(from) = squashed.await.map_err(|e| e.to_string())?
-            && is_ancestor(&m.repo, &from, card_head).await
-        {
-            return Ok(from);
-        }
+    if let Some(from) = squashed_head(m, session_head).await?
+        && is_ancestor(&m.repo, &from, card_head).await
+    {
+        return Ok(from);
     }
     git_text(&m.repo, &["merge-base", session_head, card_head]).await
+}
+
+/// Whether card `m` has nothing to land in its folder, as its own merge would find
+/// (`NothingToMerge`): its head is in the session branch already, its last squash took this
+/// very head, or merging it changes no file there (a card with no commits in this folder, or
+/// one that landed earlier in this pass). A conflict is left to the merge.
+async fn nothing_to_land(
+    m: &CardMerge,
+    session_head: &str,
+    card_head: &str,
+) -> Result<bool, String> {
+    if is_ancestor(&m.repo, card_head, session_head).await {
+        return Ok(true);
+    }
+    let squashed = squashed_head(m, session_head).await?;
+    if squashed.as_deref() == Some(card_head) {
+        return Ok(true);
+    }
+    let base = match squashed {
+        Some(from) if is_ancestor(&m.repo, &from, card_head).await => from,
+        Some(_) | None => git_text(&m.repo, &["merge-base", session_head, card_head]).await?,
+    };
+    match merge_trees(&m.repo, &base, session_head, card_head, false).await? {
+        Err(_) => Ok(false),
+        Ok(tree) => {
+            let session_tree = format!("{session_head}^{{tree}}");
+            Ok(git_text(&m.repo, &["rev-parse", &session_tree]).await? == tree)
+        }
+    }
 }
 
 /// What Git says of the card against the session head, reading only: the session branch holds
@@ -168,39 +219,47 @@ async fn worktree_takes_it(m: &CardMerge) -> bool {
 impl Driver {
     /// Re-tests card `m`'s work in its folder with what landed on the session branch while it
     /// was built (`session_head`: the head the merge checks saw; `None`: read it now), as
-    /// [`retest_plan`] decides; `run_id` is the unit's run that just ended, else the card's
-    /// latest. `Some(refusal)` when the card must not land: the landed work conflicts (today's
-    /// conflict path) or the check command fails on the combined code. A re-test that could not
-    /// run never holds the card.
+    /// [`retest_plan`] decides (`forced`: as owed, whatever Git says); `run_id` is the unit's
+    /// run that just ended, else the card's latest. Refused when the card must not land: the
+    /// landed work conflicts (today's conflict path) or the check command fails on the combined
+    /// code. A re-test that could not run never holds the card, nor a failure on a line that
+    /// writes no code.
     pub(super) async fn retest_card_folder(
         &mut self,
         m: &CardMerge,
         session_head: Option<&str>,
         run_id: Option<&RunId>,
-    ) -> Result<Option<Refusal>, DaemonError> {
+        forced: bool,
+    ) -> Result<Retested, DaemonError> {
         let Some(card_id) = (self.state.cards.iter())
             .find(|c| c.code == m.code)
             .map(|c| c.id.clone())
         else {
-            return Ok(None);
+            return Ok(Retested::Lands(None));
         };
         let Some((session_head, card_head)) = heads(m, session_head)
             .await
             .map_err(DaemonError::Internal)?
         else {
-            return Ok(None);
+            return Ok(Retested::Lands(None));
         };
+        let lands = Retested::Lands(Some(card_head.clone()));
+        // Nothing of the card lands in this folder: nothing to test with what landed.
+        let nothing = nothing_to_land(m, &session_head, &card_head).await;
+        if nothing.map_err(DaemonError::Internal)? {
+            return Ok(lands);
+        }
         let key = (card_id.clone(), m.folder_id.clone());
         let entry = self.retest_owed.get(&key).cloned();
         let base = retest_base(m, &session_head, &card_head).await;
         let base = base.map_err(DaemonError::Internal)?;
         let gain = session_gain(m, &base, &session_head, &card_head).await;
         let moved = match gain.map_err(DaemonError::Internal)? {
-            Gain::Nothing => false,
+            Gain::Nothing => forced,
             Gain::Moved => true,
             // Today's conflict path: the card's merge finds it, its agent's to fix, never
             // reported as a re-test.
-            Gain::Conflict => return Ok(None),
+            Gain::Conflict => return Ok(lands),
         };
         if !moved
             && !matches!(
@@ -208,7 +267,7 @@ impl Driver {
                 Some(RetestEntry::Pending { .. } | RetestEntry::Failed { .. })
             )
         {
-            return Ok(None);
+            return Ok(lands);
         }
         let session = self.session().await?;
         let with_cards = self.landed_since(m, &session, &base, &session_head).await;
@@ -232,12 +291,15 @@ impl Driver {
             .as_ref()
             .map_or(m.folder_id.as_str(), |f| f.label.as_str());
         match retest_plan(&facts) {
-            RetestPlan::Skip => Ok(None),
+            RetestPlan::Skip => Ok(lands),
             RetestPlan::NotRun(reason) => {
                 self.retest_not_run(&card_id, m, &session, &with_cards, label, reason)
                     .await?;
-                Ok(None)
+                Ok(lands)
             }
+            // Judged as the unit's own check is: it holds the card only when its line writes
+            // code.
+            RetestPlan::SameFailure if !self.line_writes_code() => Ok(lands),
             RetestPlan::SameFailure => Ok(match entry {
                 Some(RetestEntry::Failed {
                     evidence,
@@ -246,13 +308,14 @@ impl Driver {
                     ..
                 }) => {
                     let tested = commit.unwrap_or(card_head);
-                    Some(self.retest_refusal(m, &session, with_cards, evidence, &tested))
+                    let refusal = self.retest_refusal(m, &session, with_cards, evidence, &tested);
+                    Retested::Refused(refusal)
                 }
-                Some(RetestEntry::Pending { .. } | RetestEntry::NotRun { .. }) | None => None,
+                Some(RetestEntry::Pending { .. } | RetestEntry::NotRun { .. }) | None => lands,
             }),
             RetestPlan::Run => {
                 let (Some(folder), Some(command)) = (folder, command) else {
-                    return Ok(None);
+                    return Ok(lands);
                 };
                 let heads = (session_head, card_head);
                 let run = (&card_id, &folder, command.as_str(), run_id);
@@ -263,32 +326,73 @@ impl Driver {
 
     /// R1, the end of a card's build: re-tests each of `cards` in every folder it may be in
     /// (`run_id`: the unit's run that just ended), and answers what its agent must fix (a
-    /// failed re-test, or landed work that conflicts), with a line on `turn_id`.
+    /// failed re-test, each card once with its folders' briefs, or landed work that
+    /// conflicts), with a line on `turn_id`.
     pub(super) async fn retest_passing(
         &mut self,
         turn_id: &TurnId,
         cards: &[CardId],
         run_id: Option<&RunId>,
-    ) -> Result<Vec<flow_contracts::OutputFinding>, DaemonError> {
+    ) -> Result<DoneMerge, DaemonError> {
+        let mut found = DoneMerge::default();
         if cards.is_empty() {
-            return Ok(Vec::new());
+            return Ok(found);
         }
         let Some((merges, _, _)) = self.card_merges(cards).await? else {
-            return Ok(Vec::new());
+            return Ok(found);
         };
-        let mut found = Vec::new();
         for m in &merges {
-            let Some(refusal) = Box::pin(self.retest_card_folder(m, None, run_id)).await? else {
+            let retested = Box::pin(self.retest_card_folder(m, None, run_id, false)).await?;
+            let Retested::Refused(refusal) = retested else {
                 continue;
             };
             let why = refusal.why(&m.session_branch);
-            if let Some(findings) = refusal.into_findings(&m.session_branch) {
-                let text = format!("{} cannot land on {} yet: {why}", m.code, m.session_branch);
-                self.push_turn_activity(turn_id, &text).await?;
-                found.extend(findings);
+            let back = retest_merge_refusal(m, &refusal);
+            let Some(findings) = refusal.into_findings(&m.session_branch) else {
+                continue;
+            };
+            let text = format!("{} cannot land on {} yet: {why}", m.code, m.session_branch);
+            self.push_turn_activity(turn_id, &text).await?;
+            let card_id = (self.state.cards.iter())
+                .find(|c| c.code == m.code)
+                .map(|c| c.id.clone());
+            let (Some(back), Some(card_id)) = (back, card_id) else {
+                found.findings.extend(findings);
+                continue;
+            };
+            match found.retested.iter_mut().find(|(c, _, _)| c == &card_id) {
+                Some((_, kept, briefs)) => {
+                    kept.why = format!("{}; {}", kept.why, back.why);
+                    kept.brief = match (kept.brief.take(), back.brief) {
+                        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+                        (a, b) => a.or(b),
+                    };
+                    briefs.extend(findings);
+                }
+                None => found.retested.push((card_id, back, findings)),
             }
         }
         Ok(found)
+    }
+
+    /// A card a reviewer approved whose check failed on the combined code (R1 at the verdict)
+    /// goes back to its builder with the brief, as a failed merge sends it back
+    /// ([`Self::send_card_back`]): once, no review counted. After that one retry its merge's
+    /// own re-test answers the same failure and holds it in Blocked.
+    pub(super) async fn send_retested_back(
+        &mut self,
+        card_id: &CardId,
+        refusal: &MergeRefusal,
+    ) -> Result<(), DaemonError> {
+        let session = self.session().await?;
+        let card = session.cards.iter().find(|c| &c.id == card_id);
+        if card.is_none_or(|c| c.conflict_retry_used == Some(true)) {
+            return Ok(());
+        }
+        if Box::pin(self.send_card_back(card_id, refusal, &[], &[])).await? {
+            self.replan = true;
+        }
+        Ok(())
     }
 
     /// The cards that landed on the session branch since card `m` last met it, for words.
@@ -312,7 +416,7 @@ impl Driver {
         (card_id, folder, command, run_id): (&CardId, &LinkedFolder, &str, Option<&RunId>),
         (session_head, card_head): (String, String),
         with_cards: Vec<String>,
-    ) -> Result<Option<Refusal>, DaemonError> {
+    ) -> Result<Retested, DaemonError> {
         let key = (card_id.clone(), m.folder_id.clone());
         let turn = self.card_turn(card_id, session);
         let started = SessionEvent::CardRetestStarted {
@@ -357,17 +461,31 @@ impl Driver {
                 self.first_base_after_bring_in(card_id, &m.folder_id, &commit);
                 commit
             }
+            // Today's conflict path, no re-test to report: its Board line goes, and the log's
+            // unfinished start is forgotten as the card goes back to work.
             Ok(BringInOutcome::Conflict { files }) => {
-                let reason = RetestNotRun::WorktreeInUse;
-                self.retest_not_run(card_id, m, session, &with_cards, &folder.label, reason)
-                    .await?;
-                return Ok(Some(Refusal::Conflict(files)));
+                self.retest_owed.remove(&key);
+                self.edit(|s| {
+                    if let Some(card) = s.cards.iter_mut().find(|c| &c.id == card_id) {
+                        card.retest = None;
+                    }
+                })
+                .await?;
+                return Ok(Retested::Refused(Refusal::Conflict(files)));
             }
-            Ok(BringInOutcome::InTheWay { .. }) | Err(_) => {
+            Ok(BringInOutcome::InTheWay { .. }) => {
                 let reason = RetestNotRun::WorktreeInUse;
                 self.retest_not_run(card_id, m, session, &with_cards, &folder.label, reason)
                     .await?;
-                return Ok(None);
+                return Ok(Retested::Lands(Some(card_head)));
+            }
+            Err(err) => {
+                let (sid, code) = (&self.sid, &m.code);
+                tracing::warn!(session = %sid, card = %code, error = %err, "the landed work could not be brought into the card for its re-test");
+                let reason = RetestNotRun::WorktreeInUse;
+                self.retest_not_run(card_id, m, session, &with_cards, &folder.label, reason)
+                    .await?;
+                return Ok(Retested::Lands(Some(card_head)));
             }
         };
 
@@ -405,7 +523,8 @@ impl Driver {
         } else {
             RetestOutcome::Passed
         };
-        let shown = failed.then(|| CardRetest {
+        // A failure that does not hold the card leaves no line on its Board.
+        let shown = holds.then(|| CardRetest {
             state: CardRetestState::Failed,
             with_cards: with_cards.clone(),
             folder_id: m.folder_id.clone(),
@@ -428,7 +547,7 @@ impl Driver {
             .await?;
         if !failed {
             self.retest_owed.remove(&key);
-            return Ok(None);
+            return Ok(Retested::Lands(Some(tested)));
         }
         let entry = RetestEntry::Failed {
             session_head,
@@ -438,7 +557,11 @@ impl Driver {
             with_cards: with_cards.clone(),
         };
         self.retest_owed.insert(key, entry);
-        Ok(holds.then(|| self.retest_refusal(m, session, with_cards, evidence, &tested)))
+        if !holds {
+            return Ok(Retested::Lands(Some(tested)));
+        }
+        let refusal = self.retest_refusal(m, session, with_cards, evidence, &tested);
+        Ok(Retested::Refused(refusal))
     }
 
     /// The re-test did not run (`reason`): logged once with the turn's note, and the card
