@@ -394,6 +394,24 @@ async fn a_program_over_its_time_limit_is_killed_with_its_children() -> TestResu
     Ok(())
 }
 
+/// A program that exits cleanly but leaves a child running in the background, holding its
+/// stdout open, keeps what it printed: the child is stopped before the last read, not waited for.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_clean_exit_keeps_its_values_though_a_child_holds_stdout_open() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (exec, _sink, paths) = executor(tmp.path()).await?;
+    let script = "sleep 30 &\nprintf '{\"step\": 7}\\n'\n";
+    let fields = vec![field("step", DataFieldType::Number)];
+    let node = code_node("leaves_a_child", script, None, Some(fields), 20);
+    let started = std::time::Instant::now();
+    let res = exec.execute(request(&paths, node, BTreeMap::new())).await?;
+    assert_eq!(failure_of(&res), "");
+    assert_eq!(result_of(&res), json!({"step": 7}));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    Ok(())
+}
+
 /// A printed line is streamed as `Stdout` while the program still runs; more than 1 MB on
 /// stdout fails the node instead of cutting its last values.
 #[tokio::test]

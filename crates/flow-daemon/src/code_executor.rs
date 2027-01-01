@@ -481,14 +481,8 @@ impl NodeExecutor for CodeExecutor {
             Err(NodeExecutionFailure::Contract(err)) => return Err(err),
         };
 
-        let ng_snap = (!self.workspace_is_git && !writes_code)
-            .then(|| scratch.join(format!("snap_{}", req.iteration)));
-        if let Some(ref snap) = ng_snap {
-            let (src, dst) = (workdir.clone(), snap.clone());
-            tokio::task::spawn_blocking(move || snapshot_nongit(&src, &dst))
-                .await
-                .map_err(|e| ContractError::Other(e.to_string()))??;
-        }
+        // In a folder without Git the program runs in the folder itself, as an agent does there:
+        // nothing is copied aside or put back, whatever it writes.
 
         if let Some(at) = &inline {
             tokio::fs::write(at, script).await?;
@@ -547,17 +541,8 @@ impl NodeExecutor for CodeExecutor {
         };
         let child_res = run_program(&started_by, cmd, stdin, watch).await;
         drop(ticket);
-        if !writes_code {
-            match (wt_path.as_deref(), ng_snap.as_ref()) {
-                (Some(wt), _) => discard_git(wt).await?,
-                (None, Some(snap)) => {
-                    let (dst, src) = (workdir.clone(), snap.clone());
-                    tokio::task::spawn_blocking(move || restore_nongit(&dst, &src))
-                        .await
-                        .map_err(|e| ContractError::Other(e.to_string()))??;
-                }
-                (None, None) => {}
-            }
+        if let (false, Some(wt)) = (writes_code, wt_path.as_deref()) {
+            discard_git(wt).await?;
         }
 
         let ran = match child_res? {
@@ -719,10 +704,22 @@ impl CodeExecutor {
             return Ok((snap, Some(hidden_ref)));
         }
         base.repo_root = req.workspace.workspace_root.clone();
-        if base.commit_sha.trim().is_empty() {
+        // One that merged the work of several nodes hands on the merge, kept under its own
+        // hidden ref: the first input alone would lose the others' work.
+        let merged = req.workspace_inputs.len() > 1;
+        if merged || base.commit_sha.trim().is_empty() {
             String::from_utf8_lossy(&git(wt, ["rev-parse", "HEAD"]).await?)
                 .trim()
                 .clone_into(&mut base.commit_sha);
+        }
+        if merged {
+            git(
+                wt,
+                ["update-ref", "--no-deref", &hidden_ref, &base.commit_sha],
+            )
+            .await?;
+            base.hidden_ref = hidden_ref;
+            base.diff_asset = None;
         }
         Ok((base, None))
     }
@@ -999,8 +996,9 @@ impl ProgramRun {
 }
 
 /// Starts `cmd` (built from `start`), hands it `stdin_bytes` and waits until it ends, is
-/// stopped or runs out of time; the whole process tree is killed then, and after a clean exit
-/// too. stdout lines and stderr are emitted live, masked, when `watch.live` is set.
+/// stopped or runs out of time; the whole process tree is killed then (after a clean exit too),
+/// before its last output is read. stdout lines and stderr are emitted live, masked, when
+/// `watch.live` is set.
 ///
 /// # Errors
 /// The inner `Err` is the sentence for a program that did not start; the outer one a failure
@@ -1043,14 +1041,10 @@ pub(crate) async fn run_program(
         t.abort();
         let _ = t.await;
     }
-    let stopped = timed_out || cancelled || wait_err.is_some();
-    if stopped {
-        terminate_process_tree(&mut child, &mut guard, watch.grace_period_ms).await;
-    }
+    // The tree goes before the last reads, after a clean exit too: a child left running in the
+    // background would keep stdout open, and what the program printed would be lost.
+    terminate_process_tree(&mut child, &mut guard, watch.grace_period_ms).await;
     let ((out, _), (err_b, _)) = tokio::join!(drain_reader(out_t), drain_reader(err_t));
-    if !stopped {
-        terminate_process_tree(&mut child, &mut guard, watch.grace_period_ms).await;
-    }
     Ok(Ok(ProgramRun {
         code,
         timed_out,
@@ -1394,56 +1388,6 @@ async fn commit_attributed(
         diff_asset,
         folder_heads: None,
     })
-}
-
-fn snapshot_nongit(ws_root: &Path, snap_dir: &Path) -> ContractResult<()> {
-    if snap_dir.exists() {
-        std::fs::remove_dir_all(snap_dir)?;
-    }
-    copy_tree_sync(ws_root, snap_dir, true)
-}
-
-fn restore_nongit(ws_root: &Path, snap_dir: &Path) -> ContractResult<()> {
-    for entry in std::fs::read_dir(ws_root)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == OsStr::new(".prometheon") || name == OsStr::new(".git") {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
-        } else {
-            std::fs::remove_file(entry.path())?;
-        }
-    }
-    copy_tree_sync(snap_dir, ws_root, false)?;
-    let _ = std::fs::remove_dir_all(snap_dir);
-    Ok(())
-}
-
-fn copy_tree_sync(src: &Path, dst: &Path, skip_meta: bool) -> ContractResult<()> {
-    let mut stack = vec![PathBuf::new()];
-    while let Some(rel) = stack.pop() {
-        std::fs::create_dir_all(dst.join(&rel))?;
-        for entry in std::fs::read_dir(src.join(&rel))? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if skip_meta
-                && rel.as_os_str().is_empty()
-                && (name == OsStr::new(".prometheon") || name == OsStr::new(".git"))
-            {
-                continue;
-            }
-            let rel_child = rel.join(&name);
-            let ft = entry.file_type()?;
-            if ft.is_dir() {
-                stack.push(rel_child);
-            } else if ft.is_file() {
-                std::fs::copy(entry.path(), dst.join(&rel_child))?;
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]

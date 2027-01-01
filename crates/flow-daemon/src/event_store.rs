@@ -886,6 +886,71 @@ impl WorkspaceEventStore {
         rows.iter().map(row_to_stored_event).collect()
     }
 
+    /// The state changes and outputs of the nodes `node_ids` in the session `sid`, oldest
+    /// first: what a Code node's view is read from, without the session's other events.
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn session_node_states_and_outputs(
+        &self,
+        sid: &SessionId,
+        node_ids: &[NodeId],
+    ) -> ContractResult<Vec<StoredEvent>> {
+        let ids: Vec<&str> = node_ids.iter().map(NodeId::as_str).collect();
+        let ids = serde_json::to_string(&ids).map_err(|e| ContractError::Other(e.to_string()))?;
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_EVENT_COLS} FROM events
+             WHERE session_id = ?1
+             AND kind IN ('run.node_state_changed', 'run.node_output_produced')
+             AND node_id IN (SELECT value FROM json_each(?2))
+             ORDER BY seq ASC"
+        )))
+        .bind(sid.as_str())
+        .bind(ids)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        rows.iter().map(row_to_stored_event).collect()
+    }
+
+    /// The log chunks of the node `node_id` in the run `run_id`, oldest first.
+    ///
+    /// # Errors
+    /// A database error or a stored payload that does not parse.
+    pub async fn node_log_chunks(
+        &self,
+        run_id: &RunId,
+        node_id: &NodeId,
+    ) -> ContractResult<Vec<StoredEvent>> {
+        let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT {SELECT_EVENT_COLS} FROM events
+             WHERE run_id = ?1 AND node_id = ?2 AND kind = 'run.node_log_chunk'
+             ORDER BY seq ASC"
+        )))
+        .bind(run_id.as_str())
+        .bind(node_id.as_str())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        rows.iter().map(row_to_stored_event).collect()
+    }
+
+    /// The flow id of the session `sid`'s first run, if it has one.
+    ///
+    /// # Errors
+    /// A database error.
+    pub async fn session_run_flow_id(&self, sid: &SessionId) -> ContractResult<Option<String>> {
+        let found: Option<(String,)> = sqlx::query_as(
+            "SELECT flow_id FROM runs WHERE id = (SELECT run_id FROM events
+             WHERE session_id = ?1 AND run_id IS NOT NULL ORDER BY seq ASC LIMIT 1)",
+        )
+        .bind(sid.as_str())
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(|err| ContractError::Database(err.to_string()))?;
+        Ok(found.map(|(flow_id,)| flow_id))
+    }
+
     /// The node state changes of the latest `runs` runs of the flows `flow_ids` in this
     /// workspace, oldest first: what a Code node's usual time is read from. Never their log
     /// chunks.

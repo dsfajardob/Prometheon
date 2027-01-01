@@ -1,7 +1,8 @@
 //! `GET /api/sessions/{id}/code-nodes`: each Code node of a session as its views show it (where
 //! it is, how long it usually takes in this project, what it printed and what was read from it).
-//! Computed from the workspace store's events on every request: the store is opened read-only,
-//! nothing is kept for it, and no process starts.
+//! Computed from the workspace store's events on every request, only those of the flow's Code
+//! nodes (their states and outputs, and the log of each one's last run): the store is opened
+//! read-only, nothing is kept for it, and no process starts.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,8 +19,9 @@ use flow_contracts::{
 use flow_engine::code_timing::{NodeSpan, code_node_spans, typical_ms, typical_samples};
 
 use crate::{
-    error::Spec002ApiError, routes::AppState, session_export::find_session_ro,
-    timeline_routes::session_events,
+    error::{DaemonError, Spec002ApiError},
+    routes::AppState,
+    session_export::find_session_ro,
 };
 
 /// How many of a node's latest printed lines a view holds.
@@ -43,16 +45,30 @@ async fn get_session_code_nodes(
     if flow.code_nodes.as_ref().is_none_or(Vec::is_empty) {
         return Ok(Json(SessionCodeNodesResponse { nodes: Vec::new() }));
     }
-    let events = session_events(&store, &sid).await?;
+    let code_ids: Vec<NodeId> = (flow.code_nodes.iter().flatten())
+        .map(|n| n.node_id.clone())
+        .collect();
     let db = store.db();
-    let flow_ids = run_flow_ids(db, &session, &events).await?;
-    let history = db
-        .event_store()
+    let events = db.event_store();
+    let states = (events
+        .session_node_states_and_outputs(&sid, &code_ids)
+        .await)
+        .map_err(DaemonError::from)?;
+    let mut logs = BTreeMap::new();
+    for id in &code_ids {
+        if let Some(last) = last_state(&states, id) {
+            let chunks =
+                (events.node_log_chunks(last.run_id, id).await).map_err(DaemonError::from)?;
+            logs.insert(id.clone(), chunks);
+        }
+    }
+    let flow_ids = run_flow_ids(db, &session).await?;
+    let history = (events
         .node_states_of_flows(&flow_ids, CODE_HISTORY_RUNS)
-        .await
-        .map_err(crate::error::DaemonError::from)?;
+        .await)
+        .map_err(DaemonError::from)?;
     Ok(Json(SessionCodeNodesResponse {
-        nodes: code_node_views(flow, &session, &events, &history),
+        nodes: code_node_views(flow, &session, &states, &history, &logs),
     }))
 }
 
@@ -61,20 +77,9 @@ async fn get_session_code_nodes(
 async fn run_flow_ids(
     db: &crate::db::WorkspaceDb,
     session: &Session,
-    events: &[StoredEvent],
-) -> Result<Vec<String>, crate::error::DaemonError> {
-    let run = events.iter().find_map(|e| match &e.payload {
-        EventPayload::Run(RunEvent::NodeStateChanged { run_id, .. }) => Some(run_id),
-        EventPayload::Run(_) | EventPayload::Session(_) => None,
-    });
-    if let Some(run) = run {
-        let found: Option<(String,)> = sqlx::query_as("SELECT flow_id FROM runs WHERE id = ?1")
-            .bind(run.as_str())
-            .fetch_optional(db.pool())
-            .await?;
-        if let Some((flow_id,)) = found {
-            return Ok(vec![flow_id]);
-        }
+) -> Result<Vec<String>, DaemonError> {
+    if let Some(flow_id) = db.event_store().session_run_flow_id(&session.id).await? {
+        return Ok(vec![flow_id]);
     }
     let Some(flow) = &session.flow_id else {
         return Ok(Vec::new());
@@ -87,14 +92,16 @@ async fn run_flow_ids(
 }
 
 /// The views of `flow`'s Code nodes in `session`: the state of each from the session's
-/// `events`, its typical time from `history` (the node state events of the flow's latest runs
-/// in the project, this session's included).
+/// `events` (their states and outputs), its typical time from `history` (the node state events
+/// of the flow's latest runs in the project, this session's included), what it printed from
+/// `logs` (the log chunks of each node's last run).
 #[must_use]
 pub fn code_node_views(
     flow: &FlowConfigFile,
     session: &Session,
     events: &[StoredEvent],
     history: &[StoredEvent],
+    logs: &BTreeMap<NodeId, Vec<StoredEvent>>,
 ) -> Vec<SessionCodeNodeView> {
     let caps: BTreeMap<&NodeId, u32> = (flow.loops.iter())
         .flat_map(|l| {
@@ -144,7 +151,10 @@ pub fn code_node_views(
                 samples: typical_samples(&past),
                 result: last_result(events, id),
                 error: last.as_ref().and_then(|s| s.error.cloned()),
-                log: last.map_or_else(Vec::new, |s| printed_lines(events, s.run_id, id)),
+                log: match (&last, logs.get(id)) {
+                    (Some(s), Some(chunks)) => printed_lines(chunks, s.run_id, id),
+                    (Some(_) | None, _) => Vec::new(),
+                },
             }
         })
         .collect()
