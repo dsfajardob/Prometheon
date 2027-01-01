@@ -18,8 +18,8 @@ use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
-    body::{Body, to_bytes},
-    http::{Method, Request, StatusCode, header},
+    body::{to_bytes, Body},
+    http::{header, Method, Request, StatusCode},
 };
 use flow_contracts::{
     AgentConfigFile, AgentId, AppetiteChoice, CardExecutionState, CliProviderDetector,
@@ -27,12 +27,11 @@ use flow_contracts::{
     Session, SessionCheckpoint, SessionStatus,
 };
 use flow_daemon::{
-    DaemonConfig, RunningDaemon, WorkspaceLookup,
     session_driver::{node_is_disabled, step_value_node},
-    start_daemon_with_detector,
+    start_daemon_with_detector, DaemonConfig, RunningDaemon, WorkspaceLookup,
 };
 use flow_engine::TurnRoundFlowEngine;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -318,8 +317,8 @@ async fn a_checker_verdict_is_read_from_its_answer() -> TestResult {
 }
 
 #[test]
-fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are_listed()
--> TestResult {
+fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are_listed(
+) -> TestResult {
     let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions");
     let mut agents = std::collections::BTreeMap::<AgentId, OutputContract>::new();
     for entry in std::fs::read_dir(defs.join("agents"))? {
@@ -372,6 +371,9 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are
             "tpl_build_then_release_notes/turn_2_plan -> agent-pm",
             "tpl_build_then_release_notes/turn_3_impl -> agent-qa",
             "tpl_build_then_release_notes/turn_6_release_notes -> agent-writer",
+            "tpl_calculator_tdd/turn_1_tests -> agent-tests",
+            "tpl_calculator_tdd/turn_2_red -> code-first-run",
+            "tpl_calculator_tdd/turn_3_green -> code-run-tests",
             "tpl_code_qa_loop/turn_1_design -> agent-architect",
             "tpl_code_qa_loop/turn_2_verify -> agent-qa",
             "tpl_code_qa_loop/turn_3_docs -> agent-writer",
@@ -389,6 +391,10 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are
             "tpl_nano_banana_studio/turn_2_studio -> agent-qa",
             "tpl_nano_banana_studio/turn_3_integrate -> agent-frontend-dev",
             "tpl_parallel_fanout/turn_1_branches -> harness-branch-a",
+            "tpl_pokemon_team/turn_1_names -> agent-names",
+            "tpl_pokemon_team/turn_2_fetch -> code-fetch-one",
+            "tpl_pokemon_team/turn_3_write -> code-write-team",
+            "tpl_pokemon_team/turn_4_present -> agent-presenter",
             "tpl_research_report/turn_1_gather -> agent-researcher",
             "tpl_research_report/turn_2_verify -> agent-reviewer",
             "tpl_research_report/turn_3_report -> agent-writer",
@@ -413,11 +419,13 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are
         [
             "tpl_bounded_loop/turn_1_iterate: loop-controller -> harness-loop-body",
             "tpl_build_then_release_notes/turn_3_impl: impl-router -> agent-qa",
+            "tpl_calculator_tdd/turn_3_green: loop-green -> code-run-tests",
             "tpl_code_qa_loop/turn_2_verify: verify-loop -> agent-qa",
             "tpl_game_dev/turn_2_build: flow-art-tool -> agent-qa",
             "tpl_image_assets/turn_1_make: code-svg-png -> agent-code",
             "tpl_nano_banana_studio/turn_2_studio: asset-loop -> agent-qa",
             "tpl_parallel_fanout/turn_1_branches: harness-branch-b -> harness-branch-a",
+            "tpl_pokemon_team/turn_2_fetch: loop-fetch -> code-fetch-one",
             "tpl_research_then_build/turn_3_impl: impl-router -> agent-qa",
             "tpl_small_fix/turn_2_implement: fix-loop -> agent-reviewer",
             "tpl_software_factory/turn_3_impl: impl-router -> agent-qa",
@@ -476,8 +484,8 @@ async fn run_to_end(d: &RunningDaemon, root: &Path, req: Value) -> TestResult<Se
 }
 
 #[tokio::test]
-async fn a_shipped_flow_ending_a_step_in_two_agents_hands_the_next_step_and_summary_the_right_ones_value()
--> TestResult {
+async fn a_shipped_flow_ending_a_step_in_two_agents_hands_the_next_step_and_summary_the_right_ones_value(
+) -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let (ws, cli, dir) = (root.join("ws"), root.join("claude"), root.display());

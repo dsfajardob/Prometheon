@@ -15,23 +15,23 @@ use std::{
 };
 
 use axum::{
-    body::{Body, to_bytes},
-    http::{Method, Request, StatusCode, header},
+    body::{to_bytes, Body},
+    http::{header, Method, Request, StatusCode},
 };
 use flow_contracts::{
-    AssetStore, Blake3Hash, CodeLanguage, EdgeKind, EphemeralEvent, EphemeralPayload, EventFilter,
-    EventPayload, EventStore, FlowEdge, FlowGraph, FlowId, FlowNode, FlowValue,
-    InvocationProgressEvent, LiveToolCall, LiveWorkerState, LogStream, NewEvent, NodeId, NodeKind,
-    NodePosition, OutputKind, PortId, Project, RunEvent, RunId, Session, SessionEvent, SessionId,
-    StartRunResponse, StepId, StoredEvent, TurnId, WorkspacePaths, default_ports_for_kind, ports,
+    default_ports_for_kind, ports, AssetStore, Blake3Hash, CodeLanguage, EdgeKind, EphemeralEvent,
+    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowEdge, FlowGraph, FlowId, FlowNode,
+    FlowValue, InvocationProgressEvent, LiveToolCall, LiveWorkerState, LogStream, NewEvent, NodeId,
+    NodeKind, NodePosition, OutputKind, PortId, Project, RunEvent, RunId, Session, SessionEvent,
+    SessionId, StartRunResponse, StepId, StoredEvent, TurnId, WorkspacePaths,
 };
 use flow_daemon::{
-    DaemonConfig, LOCK_FILE_NAME, RunningDaemon, WorkspaceDb, event_store::EventRecvOutcome,
-    live_progress::clean_line,
+    event_store::EventRecvOutcome, live_progress::clean_line, DaemonConfig, RunningDaemon,
+    WorkspaceDb, LOCK_FILE_NAME,
 };
-use flow_engine::{SECRET_REMOVED_MARK, collect_secret_pattern_hits, mask_secrets};
+use flow_engine::{collect_secret_pattern_hits, mask_secrets, SECRET_REMOVED_MARK};
 use flow_git_cas::FsAssetStore;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -263,8 +263,8 @@ async fn appended_events_and_previews_mask_runtime_keys_and_match_subscriber_fra
 }
 
 #[tokio::test]
-async fn ephemeral_split_answer_reasoning_and_log_keys_never_leak_live_catchup_or_finished()
--> TestResult {
+async fn ephemeral_split_answer_reasoning_and_log_keys_never_leak_live_catchup_or_finished(
+) -> TestResult {
     let secrets = build_runtime_secrets()?;
     let tmp = TempDir::new()?;
     let paths = WorkspacePaths::of(tmp.path());
@@ -525,8 +525,8 @@ async fn send_json_ok<T: serde::de::DeserializeOwned>(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_next_node()
--> TestResult {
+async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_next_node(
+) -> TestResult {
     let secrets = build_runtime_secrets()?;
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
@@ -677,6 +677,7 @@ async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_ne
             .fetch_all(ws_db.pool())
             .await?;
     let mut joined_chunks = String::new();
+    let mut joined_stdout = String::new();
     let mut sealed_hash: Option<Blake3Hash> = None;
     let mut saw_output = false;
     for (kind, payload_json) in &rows {
@@ -689,8 +690,23 @@ async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_ne
         let parsed: EventPayload = serde_json::from_str(payload_json)?;
         if let EventPayload::Run(ev) = parsed {
             match ev {
-                RunEvent::NodeLogChunk { node_id, text, .. } if node_id.as_str() == "producer" => {
+                // The printed lines stream live too (masked, checked by `assert_clean` on the
+                // output); this test pins the stderr stream, split across writes.
+                RunEvent::NodeLogChunk {
+                    node_id,
+                    text,
+                    stream,
+                    ..
+                } if node_id.as_str() == "producer" && stream == LogStream::Stderr => {
                     joined_chunks.push_str(&text);
+                }
+                RunEvent::NodeLogChunk {
+                    node_id,
+                    text,
+                    stream,
+                    ..
+                } if node_id.as_str() == "producer" && stream == LogStream::Stdout => {
+                    joined_stdout.push_str(&text);
                 }
                 RunEvent::NodeLogSealed {
                     node_id, log_asset, ..
@@ -723,17 +739,27 @@ async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_ne
         format!("stderr split {SECRET_REMOVED_MARK} finished\n")
     );
     assert_clean("joined log chunk events", &joined_chunks, &secrets, true);
+    assert!(
+        !joined_stdout.is_empty(),
+        "expected the printed lines to stream live"
+    );
+    assert_clean("joined stdout chunk events", &joined_stdout, &secrets, true);
 
-    // 3. Sealed stderr CAS log carries the mark.
+    // 3. The sealed CAS log carries the mark. It keeps both streams in the order they arrived
+    // (the printed lines and the stderr split across writes), so only each line is pinned.
     let hash = sealed_hash.ok_or("missing producer NodeLogSealed")?;
     let (_, asset_bytes) =
         send_http(&daemon, Method::GET, &format!("/api/assets/{hash}"), None).await?;
     let sealed_text = String::from_utf8(asset_bytes)?;
-    assert_eq!(
-        sealed_text,
-        format!("stderr split {SECRET_REMOVED_MARK} finished\n")
+    assert!(
+        sealed_text.contains(&format!("stderr split {SECRET_REMOVED_MARK} finished\n")),
+        "sealed log lacks the masked stderr line: {sealed_text:?}"
     );
-    assert_clean("sealed stderr CAS log", &sealed_text, &secrets, true);
+    assert!(
+        sealed_text.contains(&format!("\"text\":\"produced {SECRET_REMOVED_MARK}\"")),
+        "sealed log lacks the masked printed line: {sealed_text:?}"
+    );
+    assert_clean("sealed CAS log", &sealed_text, &secrets, true);
 
     ws_db.pool().close().await;
     daemon.shutdown().await;
@@ -777,8 +803,8 @@ async fn read_ws_frame(stream: &mut TcpStream) -> TestResult<Value> {
 }
 
 #[tokio::test]
-async fn key_free_events_stay_byte_for_byte_and_get_session_replay_leaves_store_db_unchanged()
--> TestResult {
+async fn key_free_events_stay_byte_for_byte_and_get_session_replay_leaves_store_db_unchanged(
+) -> TestResult {
     let secrets = build_runtime_secrets()?;
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
