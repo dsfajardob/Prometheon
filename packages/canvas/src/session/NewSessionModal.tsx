@@ -83,6 +83,7 @@ import { extractInputFields, formatLaunchSummary, isRepeatField, launchRepeat } 
 import { AppetiteChoiceField, PlanPreviewLine, PreRunEstimate, usePreRunEstimate } from './newSession/NewSessionEstimateWidgets';
 import { NewSessionFlowLaunchSection } from './newSession/NewSessionFlowLaunchSection';
 import { NewSessionFoldersSection } from './newSession/NewSessionFoldersSection';
+import type { DeliveryTimingSource } from './newSession/NewSessionFoldersSection';
 import { NewSessionTemplateSection } from './newSession/NewSessionTemplateSection';
 import { NewSessionTurnsSection } from './newSession/NewSessionTurnsSection';
 import {
@@ -546,10 +547,15 @@ function NewSessionModalBody(
   const yoloSwitches: YoloConfig = yoloEnabled ? knownYolo ?? {} : {};
   const yoloFlowDefaults = yoloEnabled && knownYolo === null;
 
-  // A template that declares its delivery timing starts from it; the project's saved timing
-  // fills in for one that does not.
-  const shownTiming: DeliveryPolicy = timingOverride ?? selectedTemplateDoc?.config.delivery_policy ??
-    chosenProject?.settings?.delivery_policy ?? choices.delivery_policy ?? 'AfterEachCard';
+  // Delivery timing: the person's choice here, else the project's own setting, else the timing of
+  // the template that matches the launch (in flow mode the flow's, never a hidden pick), else the
+  // app default.
+  const launchTemplate = flowLaunch ? templates.find((t) => t.config.flow_id === selectedFlowId) ?? null : selectedTemplateDoc;
+  const projectTiming = chosenProject?.settings?.delivery_policy ?? null;
+  const templateTiming = launchTemplate?.config.delivery_policy ?? null;
+  const shownTiming: DeliveryPolicy = timingOverride ?? projectTiming ?? templateTiming ?? 'AfterEachCard';
+  const timingSource: DeliveryTimingSource = timingOverride !== null ? null
+    : projectTiming !== null ? 'project' : templateTiming !== null ? 'template' : null;
 
   const buildRequest = (project: Project): CreateSessionRequest => {
     const trimmedTitle = sessionTitle;
@@ -570,7 +576,7 @@ function NewSessionModalBody(
       }));
 
     const resolvedDeliveryPolicy: DeliveryPolicy | null =
-      timingOverride ?? selectedTemplateDoc?.config.delivery_policy ?? project.settings?.delivery_policy ?? null;
+      timingOverride ?? project.settings?.delivery_policy ?? templateTiming ?? null;
     const resolvedCommitAuthorMode: CommitAuthorMode | null =
       project.settings?.commit_author_mode ?? selectedTemplateDoc?.config.commit_author_mode ?? null;
 
@@ -1068,6 +1074,7 @@ function NewSessionModalBody(
               folderIdentityOverview={folderIdentity.overview}
               folderScopeError={folderScopeError}
               shownTiming={shownTiming}
+              timingSource={timingSource}
               targetBranchByFolderId={targetBranchByFolderId}
               localBranchesByFolderId={localBranchesByFolderId}
               storeFolderBranches={storeFolderBranches}

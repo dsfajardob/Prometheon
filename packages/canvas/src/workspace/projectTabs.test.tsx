@@ -1742,8 +1742,7 @@ describe('Target delivery settings (DELIVERY-06)', () => {
     render(<NewSessionModal isOpen projects={[project]} defaultProjectId={project.id} agents={createStarterAgents(1_765_000_000_000)} identityClient={identityClient} onClose={vi.fn()} onCreated={onCreated} />);
 
     await waitFor(() => { expect(listFolderBranches).toHaveBeenCalledWith('prj_launch', 'fld_app'); });
-    // The Standard product team declares its timing, which beats the project's saved one.
-    await waitFor(() => { expect(screen.getByTestId('new-session-delivery-summary').textContent).toBe('After each card · App → main'); });
+    expect(screen.getByTestId('new-session-delivery-summary').textContent).toBe('After final turn · App → main');
     expect(screen.queryByTestId('new-session-folder-branch-trigger-fld_app')).toBeNull();
 
     fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
@@ -1995,13 +1994,9 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     expect(within(modal).getByTestId('new-session-yolo').textContent).toContain(
       'YOLO on',
     );
-    // The first template, the Standard product team, declares its timing, which beats the
-    // project's saved one; the project's other defaults stay.
-    await waitFor(() => {
-      expect(
-        within(modal).getByTestId('new-session-delivery-summary').textContent,
-      ).toContain('After each card');
-    });
+    expect(
+      within(modal).getByTestId('new-session-delivery-summary').textContent,
+    ).toContain('After final turn');
     expect(
       within(modal).getByTestId('new-session-project-defaults').textContent,
     ).toContain('Squash under my name');
@@ -2017,7 +2012,7 @@ describe('Project 7-tab workspace, ProjectSessionsTab & ProjectSettingsTab', () 
     const created = onSessionCreated.mock.calls[0]?.[0];
     expect(created?.project_id).toBe('prj_alpha');
     expect(created?.yolo_enabled).toBe(true);
-    expect(created?.delivery_policy).toBe('AfterEachCard');
+    expect(created?.delivery_policy).toBe('AfterFinalTurn');
     expect(created?.commit_author_mode).toBe('UseGitConfig');
   });
 
