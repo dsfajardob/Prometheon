@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { gateCanSendBack } from '@prometheon/contracts';
 import type {
@@ -13,7 +13,10 @@ import type {
 import { invocationTotal, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
-import { Button, DrawerLayer, DrawerShell, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import {
+  Button, DrawerLayer, DrawerShell, Icon, Kbd, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, Tooltip, TooltipContent, TooltipTrigger,
+  getLocale, part, translate, useI18n,
+} from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { buildConversationLabeler, conversationAgentOf, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { AgentFace } from './talk/AgentFace';
@@ -25,6 +28,10 @@ import { ScreenshotGallery } from './ScreenshotGallery';
 import { consultAskers, consultRunWords } from './inspectorFacts';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import { CardPanelAbout, CardPanelMeta, forgetCardDraft } from './CardPanelAbout';
+import { peekFocusPendingElsewhere, requestPeekFocus, showInPeek, useCardPeek, watchPeekFocus } from './cardPeek';
+import type { PeekCardActions, PeekFocusTarget } from './cardPeek';
+import { CardMenu } from './board/CardMenu';
+import { boardCardElement } from './board/useBoardKeys';
 
 export { CardDetailContext } from './cardDetailContext';
 
@@ -41,6 +48,15 @@ const TABS: readonly { readonly id: CardDetailTab; readonly label: MessageKey }[
 ];
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
+/** The tab the person chose last, for the app's run: the next card's panel opens on it. */
+let rememberedTab: CardDetailTab | null = null;
+/** Forgets the chosen tab (tests start from the Timeline). */
+export function forgetCardDetailTab(): void { rememberedTab = null; }
+
+/** The one card panel on screen. */
+const DRAWER_TEST_ID = 'card-detail-drawer';
+const drawerElement = (): HTMLElement | null => (typeof document === 'undefined' ? null : document.querySelector<HTMLElement>(`[data-testid="${DRAWER_TEST_ID}"]`));
+
 export interface CardDetailDrawerProps {
   readonly session: Session;
   readonly card: SessionCard;
@@ -55,6 +71,11 @@ export interface CardDetailDrawerProps {
   /** Opens the reviewer with its comments, at `path` when a file was picked; the store's card diff when left out. */
   readonly onOpenChanges?: ((path?: string) => void) | undefined;
   readonly initialTab?: CardDetailTab | undefined;
+  /**
+   * Opens another card in the panel. With it, and while the Board lists the card, the header walks
+   * the Board's visible order (previous, next, "3 of 12"); a view that gives no order shows neither.
+   */
+  readonly onOpenCard?: ((cardId: string) => void) | undefined;
 }
 
 /** A run's tokens on its line: a count no CLI reported reads so, never as 0. */
@@ -218,15 +239,105 @@ function InvocationsTab(props: { readonly session: Session; readonly card: Sessi
   );
 }
 
+/** Previous or next on the Board, with its key in the tooltip. */
+function PanelStep(props: { readonly direction: 'previous' | 'next'; readonly to: string | null; readonly onOpenCard: (cardId: string) => void }): ReactElement {
+  const { direction, to, onOpenCard } = props;
+  const label = tr(direction === 'previous' ? 'board.peek.previous' : 'board.peek.next');
+  return (
+    <Tooltip>
+      <TooltipTrigger>
+        <Button
+          variant="ghost" size="icon-sm" testId={direction === 'previous' ? 'card-detail-prev' : 'card-detail-next'} ariaLabel={label} disabled={to === null}
+          onClick={() => {
+            if (to === null) return;
+            requestPeekFocus(to, direction);
+            onOpenCard(to);
+          }}
+        >
+          <Icon name={direction === 'previous' ? 'chevron-up' : 'chevron-down'} />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent>{label}<Kbd>{direction === 'previous' ? 'K' : 'J'}</Kbd></TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** The panel's own `…`: the card's actions as the Board lists them. */
+function PanelMenu(props: { readonly code: string; readonly actions: PeekCardActions }): ReactElement | null {
+  const [open, setOpen] = useState(false);
+  if (props.actions.items.length === 0) return null;
+  return (
+    <CardMenu
+      code={props.code} items={props.actions.items} onAction={props.actions.onAction} point={null} open={open} onOpenChange={setOpen}
+      triggerTestId="card-detail-menu" triggerSize="panel"
+    />
+  );
+}
+
+/** Previous, next, the place ("3 of 12") in the Board's order, and the card's menu, while the Board gives them. */
+function PanelHeaderActions(props: { readonly cardId: string; readonly code: string; readonly onOpenCard: ((cardId: string) => void) | undefined }): ReactElement | null {
+  const { cardId, code, onOpenCard } = props;
+  const peek = useCardPeek();
+  const at = onOpenCard === undefined ? -1 : peek.order.indexOf(cardId);
+  const actions = peek.actions?.(cardId) ?? null;
+  if (at < 0 && actions === null) return null;
+  return (
+    <>
+      {at >= 0 && onOpenCard !== undefined ? (
+        <>
+          <PanelStep direction="previous" to={peek.order[at - 1] ?? null} onOpenCard={onOpenCard} />
+          <PanelStep direction="next" to={peek.order[at + 1] ?? null} onOpenCard={onOpenCard} />
+          <span data-testid="card-detail-position" className="px-1 text-2xs tabular-nums text-muted-foreground">
+            {tr('board.peek.position', { n: at + 1, total: peek.order.length })}
+          </span>
+        </>
+      ) : null}
+      {actions === null ? null : <PanelMenu code={code} actions={actions} />}
+    </>
+  );
+}
+
 /**
  * A card's whole story in one drawer, the same whichever view opens it (Board, Plan, Assets):
  * what it asks and where it stands in the plan, then its timeline, review, files, conversation
  * and runs.
  */
 export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
-  const { session, card, client, invocations, onInspectInvocation, onClose } = props;
+  const { session, card, client, invocations, onInspectInvocation, onClose, onOpenCard } = props;
   useI18n();
-  const [tab, setTab] = useState<CardDetailTab>(props.initialTab ?? 'timeline');
+  const [tab, setTabState] = useState<CardDetailTab>(props.initialTab ?? rememberedTab ?? 'timeline');
+  const setTab = (next: CardDetailTab): void => {
+    rememberedTab = next;
+    setTabState(next);
+  };
+  const tabRef = useRef(tab);
+  useEffect(() => { tabRef.current = tab; });
+  const cardId = card.id;
+  const closePanel = (): void => { forgetCardDraft(session, card); onClose(); };
+  const closeRef = useRef(closePanel);
+  useEffect(() => { closeRef.current = closePanel; });
+
+  // The Board learns which card the panel shows (its cursor goes to it) and how to close it.
+  useEffect(() => showInPeek(cardId, () => { closeRef.current(); }), [cardId]);
+  useEffect(() => { useSessionStore.getState().focusBoardCard(session.id, card.code); }, [session.id, card.code]);
+  // `Enter` on the Board moves the focus into the panel; previous/next keep it on their button.
+  useLayoutEffect(() => watchPeekFocus(cardId, (target: PeekFocusTarget) => {
+    const drawer = drawerElement();
+    if (drawer === null) return;
+    const find = (id: string): HTMLElement | null => drawer.querySelector<HTMLElement>(`[data-testid="${id}"]:not([disabled])`);
+    const el = target === 'tab'
+      ? find(`card-detail-tab-${tabRef.current}`)
+      : (find(target === 'previous' ? 'card-detail-prev' : 'card-detail-next') ?? find(target === 'previous' ? 'card-detail-next' : 'card-detail-prev'));
+    el?.focus();
+  }), [cardId]);
+  // Closing with the focus inside gives it back to the card on the Board (before the drawer's own
+  // return, which runs after this); moving on to another card keeps it in the panel.
+  useLayoutEffect(() => (): void => {
+    const drawer = drawerElement();
+    const active = typeof document === 'undefined' ? null : document.activeElement;
+    if (drawer === null || !(active instanceof Node) || !drawer.contains(active) || peekFocusPendingElsewhere(cardId)) return;
+    boardCardElement(cardId)?.focus({ preventScroll: true });
+  }, [cardId]);
   const storeArtifacts = useSessionStore((s) => s.artifactsClient);
   const artifactsClient = props.artifactsClient !== undefined ? props.artifactsClient : storeArtifacts;
   const artifacts = useCardRead<readonly ArtifactRecord[]>(card.id, artifactsClient === null ? null : () => artifactsClient.listArtifacts({ session_id: session.id, card_id: card.id }));
@@ -234,7 +345,11 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
   const runs = invocations.filter((run) => run.card_id === card.id).toSorted((a, b) => b.started_at_utc_ms - a.started_at_utc_ms);
   return (
     <DrawerLayer>
-      <DrawerShell title={card.title} subtitle={card.code} meta={<CardPanelMeta session={session} card={card} />} onClose={() => { forgetCardDraft(session, card); onClose(); }} testId="card-detail-drawer" defaultWidth={560} minWidth={420} maxWidth={900} storageKey={CARD_DETAIL_DRAWER_KEY}>
+      <DrawerShell
+        title={card.title} subtitle={card.code} meta={<CardPanelMeta session={session} card={card} />} onClose={closePanel}
+        headerActions={<PanelHeaderActions cardId={cardId} code={card.code} onOpenCard={onOpenCard} />}
+        testId={DRAWER_TEST_ID} defaultWidth={560} minWidth={420} maxWidth={900} storageKey={CARD_DETAIL_DRAWER_KEY}
+      >
         <CardPanelAbout session={session} card={card} />
         <Tabs value={tab} onValueChange={(next) => { const found = TABS.find((t) => t.id === next); if (found !== undefined) setTab(found.id); }} className="flex min-h-0 flex-1 flex-col gap-3">
           <TabsList ariaLabel={tr('cardDetail.about', { code: card.code })}>

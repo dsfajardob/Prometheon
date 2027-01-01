@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   KEYBOARD_PREFS_STORAGE_KEY, resolveShortcut, useConnectionStore, useNavigationStore, useRunTelemetryStore, useSessionStore,
@@ -114,7 +114,12 @@ describe('keyboard shortcuts (ACCESS-02, 1440x900)', () => {
     opener.focus();
     fireEvent.keyDown(opener, { key: '?' });
     const modal = screen.getByTestId('keyboard-shortcuts-modal');
-    expect(Array.from(modal.querySelectorAll('section')).map((s) => s.getAttribute('aria-label'))).toEqual(['Everywhere', 'Go to', 'In a session', 'On a flow canvas']);
+    expect(Array.from(modal.querySelectorAll('section')).map((s) => s.getAttribute('aria-label'))).toEqual(['Everywhere', 'Go to', 'In a session', 'On the Board', 'On a flow canvas']);
+    // The Board's keys, in their own group, each in the app's words with its keys.
+    const board = screen.getByTestId('shortcuts-scope-board');
+    expect(within(board).getByTestId('shortcut-board-peek').textContent).toBe('Peek at the card; again to closeSpace');
+    expect(within(board).getByTestId('shortcut-board-display').textContent).toBe('Display options⇧V');
+    expect(within(board).getAllByTestId(/^shortcut-/u)).toHaveLength(15);
     expect(screen.getByTestId('shortcuts-scope-go-to').textContent).toContain('Library');
     expect(screen.getByTestId('shortcut-canvas-add').textContent).toContain('/');
     // The chat's C and a card's changes' C, J and K are listed too.

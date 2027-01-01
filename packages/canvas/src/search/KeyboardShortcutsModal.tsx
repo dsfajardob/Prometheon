@@ -44,13 +44,14 @@ export function KeyboardShortcutsModal(props: KeyboardShortcutsModalProps): Reac
   const { t } = useI18n();
   return (
     <Dialog open={props.open} onOpenChange={props.onOpenChange}>
-      <DialogContent ariaLabel={t('shortcuts.title')} testId="keyboard-shortcuts-modal" className="max-w-lg">
+      <DialogContent ariaLabel={t('shortcuts.title')} testId="keyboard-shortcuts-modal" className="max-w-4xl">
         <DialogHeader>
           <DialogTitle>{t('shortcuts.title')}</DialogTitle>
         </DialogHeader>
-        <div className="grid grid-cols-2 gap-x-6 gap-y-4 px-5 py-4">
+        {/* The groups flow down three columns (each group kept whole), and the list scrolls in a short window. */}
+        <div className="min-h-0 columns-3 gap-x-8 overflow-y-auto px-5 py-4">
           {shortcutsByScope().map(({ scope, shortcuts }) => (
-            <section key={scope} aria-label={t(`shortcuts.scope.${scope}`)} data-testid={`shortcuts-scope-${scope}`} className="flex flex-col gap-1">
+            <section key={scope} aria-label={t(`shortcuts.scope.${scope}`)} data-testid={`shortcuts-scope-${scope}`} className="mb-4 flex break-inside-avoid flex-col gap-1">
               <h3 className="text-xs font-semibold text-muted-foreground">{t(`shortcuts.scope.${scope}`)}</h3>
               <dl className="flex flex-col gap-1">
                 {shortcuts.map((shortcut) => (

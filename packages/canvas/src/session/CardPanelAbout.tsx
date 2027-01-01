@@ -7,6 +7,8 @@ import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatBoardColumnLabel } from './sessionFormatters';
 import { CardEstimateCompare, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
 import { cardLanding, useDeliveryFolders } from './cardLanding';
+import { AgentFace } from './talk/AgentFace';
+import { StageGlyph } from './board/StageGlyph';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -139,12 +141,24 @@ export function CardPanelMeta(props: { readonly session: Session; readonly card:
   const { session, card } = props;
   const { t } = useI18n();
   const landing = cardLanding(session, card, useDeliveryFolders(session.id));
+  const owner = card.assigned_agent_name ?? null;
+  // The owner's face is looked up by name among the session's agents, as the Board's card does.
+  const ownerId = owner === null ? undefined : session.turns.flatMap((turn) => turn.agents).find((agent) => agent.agent_name === owner)?.agent_id ?? undefined;
   return (
     <>
-      <span data-testid="card-panel-column" className={`rounded-sm px-1.5 py-0.5 text-2xs font-medium ${cardColumnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
+      {/* The stage as the Board draws it: its glyph in the stage's colour, then its name. */}
+      <span data-testid="card-panel-column" className="inline-flex items-center gap-1.5 text-xs text-foreground">
+        <StageGlyph column={card.column} chosenForRound={card.column === 'Backlog' && card.chosen_for_round === true} size="header" testId="card-panel-column-glyph" />
+        {formatBoardColumnLabel(card.column)}
+      </span>
       {landing !== null ? <span data-testid="card-panel-landing" data-landing={landing.state} className={landing.state === 'held' ? 'text-status-warning' : undefined}>{landing.text}</span> : null}
       {landing !== null ? <span aria-hidden="true">·</span> : null}
-      <span>{card.assigned_agent_name ?? t('plan.noOwner')}</span>
+      {owner === null ? <span>{t('plan.noOwner')}</span> : (
+        <span data-testid="card-panel-owner" className="inline-flex items-center gap-1.5">
+          <AgentFace agentId={ownerId} name={owner} size={16} />
+          {owner}
+        </span>
+      )}
       <span aria-hidden="true">·</span>
       <span>{t('plan.size', { size: card.size })}</span>
     </>
