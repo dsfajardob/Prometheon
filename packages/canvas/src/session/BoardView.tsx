@@ -972,7 +972,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
                 data-testid={`board-col-${column}`}
                 className={cn(
                   'group/board-col flex min-h-0 w-72 shrink-0 flex-col rounded-lg bg-muted/40 transition-[opacity,outline-color] duration-120',
-                  look === 'target' ? 'outline-1 outline-offset-2 outline-dashed outline-primary/60' : 'outline-transparent',
+                  // Drawn inside the column: the lanes clip what lies outside it.
+                  look === 'target' ? 'outline-1 -outline-offset-1 outline-dashed outline-primary/60' : 'outline-transparent',
                   look === 'refused' && 'cursor-not-allowed opacity-60',
                 )}
               >
