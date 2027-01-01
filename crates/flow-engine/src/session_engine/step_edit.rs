@@ -575,26 +575,23 @@ fn edit_talk_lines(
     changed: &mut Vec<&'static str>,
 ) {
     let inside = |a: &NodeId, b: &NodeId| reach.members.contains(a) && reach.members.contains(b);
+    let step = &reach.step.id;
     for id in req.remove_talk_line_ids.iter().flatten() {
         let lines = flow.talk_lines.get_or_insert_with(Vec::new);
         let line = lines.iter().position(|l| &l.id == id);
-        let edge = flow
-            .connections
-            .iter()
+        let edge = (flow.connections.iter())
             .position(|c| &c.id == id && c.interaction == EdgeInteraction::Conversation);
-        match (line, edge) {
-            (Some(i), _)
-                if lines
-                    .get(i)
-                    .is_some_and(|l| inside(&l.from_node, &l.to_node)) =>
-            {
-                lines.remove(i);
+        match (line.and_then(|i| lines.get_mut(i).map(|l| (i, l))), edge) {
+            (Some((i, l)), _) if inside(&l.from_node, &l.to_node) => {
+                // A line of this step goes; one the step shares with others is off here only.
+                if l.turn_id.as_ref() == Some(step) || !shared(reach, l) {
+                    lines.remove(i);
+                } else {
+                    set_off_in(l, step, true);
+                }
             }
             (None, Some(i))
-                if flow
-                    .connections
-                    .get(i)
-                    .is_some_and(|c| inside(&c.from_node, &c.to_node)) =>
+                if (flow.connections.get(i)).is_some_and(|c| inside(&c.from_node, &c.to_node)) =>
             {
                 flow.connections.remove(i);
             }
@@ -610,26 +607,60 @@ fn edit_talk_lines(
         changed.push("talk lines");
     }
     for add in req.add_talk_lines.iter().flatten() {
-        match new_talk_line(reach, flow, add) {
-            Ok(line) => flow.talk_lines.get_or_insert_with(Vec::new).push(line),
-            Err(e) => errors.push(e),
+        if let Err(e) = add_talk_line(reach, flow, add) {
+            errors.push(e);
         }
         changed.push("talk lines");
     }
     changed.dedup();
 }
 
-fn new_talk_line(
+/// Whether either end of `line` works in a step other than this one.
+fn shared(reach: &Reach<'_>, line: &FlowTalkLineDef) -> bool {
+    [&line.from_node, &line.to_node].into_iter().any(|id| {
+        (reach.node(id)).is_some_and(|n| node_steps(n).iter().any(|s| *s != &reach.step.id))
+    })
+}
+
+/// Whether `line` lets its two agents talk in `step`.
+fn talks_in(line: &FlowTalkLineDef, step: &StepId) -> bool {
+    let scoped = line.turn_id.as_ref().is_none_or(|t| t == step);
+    let over = (line.step_overrides.iter().flatten()).find(|o| &o.turn_id == step);
+    scoped
+        && over
+            .and_then(|o| o.enabled)
+            .unwrap_or(line.enabled != Some(false))
+}
+
+/// Turns `line` off (or back on) in `step` only.
+fn set_off_in(line: &mut FlowTalkLineDef, step: &StepId, off: bool) {
+    let overrides = line.step_overrides.get_or_insert_with(Vec::new);
+    match overrides.iter_mut().find(|o| &o.turn_id == step) {
+        Some(o) => o.enabled = off.then_some(false),
+        None if off => overrides.push(flow_contracts::TalkLineStepOverride {
+            turn_id: step.clone(),
+            enabled: Some(false),
+            max_messages: None,
+        }),
+        None => {}
+    }
+    overrides.retain(|o| o.enabled.is_some() || o.max_messages.is_some());
+    if overrides.is_empty() {
+        line.step_overrides = None;
+    }
+}
+
+/// Lets the two agents of `add` talk: a line between them that is off in the step is turned on,
+/// else a new line of the step is drawn.
+fn add_talk_line(
     reach: &Reach<'_>,
-    flow: &flow_contracts::FlowConfigFile,
+    flow: &mut flow_contracts::FlowConfigFile,
     add: &StepTalkAdd,
-) -> Result<FlowTalkLineDef, FieldValidationError> {
+) -> Result<(), FieldValidationError> {
     let refuse = |code: &str, message: &str| field("add_talk_lines", code, message);
     let agent = |id: &NodeId| {
         reach.members.contains(id)
-            && reach
-                .node(id)
-                .is_some_and(|n| matches!(n.kind, NodeKind::Agent { .. }))
+            && (reach.node(id)).is_some_and(|n| matches!(n.kind, NodeKind::Agent { .. }))
     };
     if add.from_node == add.to_node || !agent(&add.from_node) || !agent(&add.to_node) {
         return Err(refuse(
@@ -637,12 +668,12 @@ fn new_talk_line(
             "A talk line joins two different agents of this step",
         ));
     }
+    let step = &reach.step.id;
     let same = |a: &NodeId, b: &NodeId| {
         (a == &add.from_node && b == &add.to_node) || (a == &add.to_node && b == &add.from_node)
     };
-    let scoped = |turn: Option<&StepId>| turn.is_none_or(|t| t == &reach.step.id);
     let lined = (flow.talk_lines.iter().flatten())
-        .any(|l| same(&l.from_node, &l.to_node) && scoped(l.turn_id.as_ref()));
+        .any(|l| same(&l.from_node, &l.to_node) && talks_in(l, step));
     let edged = (flow.connections.iter())
         .any(|c| c.interaction == EdgeInteraction::Conversation && same(&c.from_node, &c.to_node));
     if lined || edged {
@@ -652,17 +683,32 @@ fn new_talk_line(
         .map(|l| l.id.clone())
         .chain(flow.connections.iter().map(|c| c.id.clone()))
         .collect();
-    Ok(FlowTalkLineDef {
+    let lines = flow.talk_lines.get_or_insert_with(Vec::new);
+    let off = (lines.iter_mut())
+        .find(|l| same(&l.from_node, &l.to_node) && l.turn_id.as_ref().is_none_or(|t| t == step));
+    if let Some(line) = off {
+        if line.enabled == Some(false) {
+            line.enabled = None;
+            // On here only: the other steps keep it off.
+            for other in (reach.steps.iter()).filter(|s| &s.id != step) {
+                set_off_in(line, &other.id, true);
+            }
+        }
+        set_off_in(line, step, false);
+        return Ok(());
+    }
+    lines.push(FlowTalkLineDef {
         id: fresh_id(&format!("talk_{}_{}", add.from_node, add.to_node), &taken),
         from_node: add.from_node.clone(),
         to_node: add.to_node.clone(),
         direction: Some(add.direction.unwrap_or(TalkDirection::TwoWay)),
-        turn_id: Some(reach.step.id.clone()),
+        turn_id: Some(step.clone()),
         enabled: None,
         max_messages: None,
         purpose: None,
         step_overrides: None,
-    })
+    });
+    Ok(())
 }
 
 /// Each entry narrows what the session was asked or the output of a node that hands over to the

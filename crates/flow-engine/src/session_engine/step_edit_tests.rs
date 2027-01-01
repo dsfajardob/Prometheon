@@ -329,5 +329,27 @@ fn talk_lines_join_two_agents_of_the_step() -> TestResult {
         edit_session_step(&edit.session, &step("s2"), &remove).map_err(|e| format!("{e:?}"))?;
     let snap = edit.session.launch_snapshot.as_ref().ok_or("no snapshot")?;
     assert_eq!(snap.flow.talk_lines, None);
+
+    // A line of the whole flow that is off is turned on for this step only, not drawn twice.
+    let mut off = session()?;
+    if let Some(snap) = off.launch_snapshot.as_mut() {
+        snap.flow.talk_lines = Some(vec![serde_json::from_value(json!({
+            "id": "tl", "from_node": "a3", "to_node": "a2", "enabled": false,
+        }))?]);
+    }
+    let edit =
+        edit_session_step(&off, &step("s2"), &add("a2", "a3")).map_err(|e| format!("{e:?}"))?;
+    let snap = edit.session.launch_snapshot.as_ref().ok_or("no snapshot")?;
+    let lines = snap.flow.talk_lines.as_ref().ok_or("no lines")?;
+    assert_eq!(lines.len(), 1);
+    let line = lines.first().ok_or("no line")?;
+    assert_eq!(line.enabled, None);
+    let off_in: Vec<&str> = line
+        .step_overrides
+        .iter()
+        .flatten()
+        .map(|o| o.turn_id.as_str())
+        .collect();
+    assert_eq!(off_in, ["s1", "s3"]);
     Ok(())
 }
