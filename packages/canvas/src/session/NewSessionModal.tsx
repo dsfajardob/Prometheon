@@ -546,8 +546,10 @@ function NewSessionModalBody(
   const yoloSwitches: YoloConfig = yoloEnabled ? knownYolo ?? {} : {};
   const yoloFlowDefaults = yoloEnabled && knownYolo === null;
 
-  const shownTiming: DeliveryPolicy = timingOverride ?? chosenProject?.settings?.delivery_policy ??
-    selectedTemplateDoc?.config.delivery_policy ?? choices.delivery_policy ?? 'AfterEachCard';
+  // A template that declares its delivery timing starts from it; the project's saved timing
+  // fills in for one that does not.
+  const shownTiming: DeliveryPolicy = timingOverride ?? selectedTemplateDoc?.config.delivery_policy ??
+    chosenProject?.settings?.delivery_policy ?? choices.delivery_policy ?? 'AfterEachCard';
 
   const buildRequest = (project: Project): CreateSessionRequest => {
     const trimmedTitle = sessionTitle;
@@ -568,7 +570,7 @@ function NewSessionModalBody(
       }));
 
     const resolvedDeliveryPolicy: DeliveryPolicy | null =
-      timingOverride ?? project.settings?.delivery_policy ?? selectedTemplateDoc?.config.delivery_policy ?? null;
+      timingOverride ?? selectedTemplateDoc?.config.delivery_policy ?? project.settings?.delivery_policy ?? null;
     const resolvedCommitAuthorMode: CommitAuthorMode | null =
       project.settings?.commit_author_mode ?? selectedTemplateDoc?.config.commit_author_mode ?? null;
 
