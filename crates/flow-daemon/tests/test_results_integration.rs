@@ -49,6 +49,26 @@ async fn send_raw(
     ))
 }
 
+/// The Standard product team's earlier shape, kept as a fixture
+/// (`tests/fixtures/flows/standard-team-v8.json`): Spec with an Architect and a checker, a Review
+/// step and a round Integration, for the engine features the shipped team no longer uses.
+const TEAM_V8: &str = "flw_team_v8";
+
+/// Saves [`TEAM_V8`] on `d` as a created flow, compiled from its fixture file.
+async fn post_team_v8(d: &RunningDaemon) -> TestResult {
+    use flow_contracts::{FlowConfigFile, FlowEngineBackend as _};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/flows/standard-team-v8.json");
+    let config: FlowConfigFile = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&config)?;
+    let body = serde_json::to_value(graph)?;
+    let (status, answer) = send_raw(d, Method::POST, "/api/flows", Some(body)).await?;
+    if !status.is_success() {
+        return Err(format!("saving {TEAM_V8}: {status} {answer}").into());
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn junit_report_path_persists_and_rejects_unsafe_or_secret_values() -> TestResult {
     let tmp = TempDir::new()?;
@@ -293,6 +313,8 @@ async fn card_and_integration_check_commands_persist_and_serve_test_results() ->
     let d =
         flow_daemon::start_daemon_with_detector(support::accepted(cfg), Arc::new(FakeTeam(bin)))
             .await?;
+    // A round Integration runs the integration check: the team's earlier shape has one.
+    post_team_v8(&d).await?;
 
     let outcome = async {
         let (st, proj_val) = send_raw(
@@ -338,7 +360,7 @@ async fn card_and_integration_check_commands_persist_and_serve_test_results() ->
             "/api/sessions",
             Some(json!({
                 "project_id": proj.id,
-                "flow_id": "tpl_software_factory",
+                "flow_id": TEAM_V8,
                 "title": "Test Results Run",
                 "brief": "A notes app.",
                 "yolo_enabled": false,
