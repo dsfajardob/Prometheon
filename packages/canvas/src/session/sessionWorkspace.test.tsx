@@ -271,8 +271,12 @@ describe('SessionWorkspace & 9 Views', () => {
       expect(screen.queryByText(/retrospective/i)).toBeNull();
     }
 
+    expect(screen.getByTestId('session-back-home').textContent).toBe('Home');
     fireEvent.click(screen.getByTestId('session-back-home'));
     expect(onBackToHome).toHaveBeenCalledTimes(1);
+    // Opened from Sessions, the button says so (and goes there).
+    act(() => { useNavigationStore.getState().setActivePage('sessions'); useNavigationStore.getState().openSession('ses_01JCALC_ROUND3'); });
+    expect(screen.getByTestId('session-back-home').textContent).toBe('Sessions');
   });
 
   it('words the stand, loop breaks, card moves and the new-session form from the catalog', () => {
@@ -2007,14 +2011,19 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     expect(screen.queryByTestId('card-diff-folder')).toBeNull();
     expect(sent(spy, '/diff')).toEqual(['GET http://127.0.0.1:4310/api/sessions/ses_diff/cards/crd_a/diff']);
 
+    // What is typed in the review stays when it switches between the overlay and the page.
+    fireEvent.change(screen.getByLabelText('Filter files'), { target: { value: 'a.ts' } });
     fireEvent.click(screen.getByTestId('card-diff-expand'));
     expect(await screen.findByTestId('card-diff-page')).toBeTruthy();
     expect(screen.queryByTestId('card-diff-drawer')).toBeNull();
+    expect(screen.getByLabelText<HTMLInputElement>('Filter files').value).toBe('a.ts');
     expect(screen.queryByTestId('session-view-board')).toBeNull();
     expect(screen.getByTestId('session-menu-tabs').querySelectorAll('button')).toHaveLength(9);
     fireEvent.click(screen.getByTestId('card-diff-collapse'));
     expect(await screen.findByTestId('card-diff-drawer')).toBeTruthy();
     expect(screen.getByTestId('session-view-board')).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>('Filter files').value).toBe('a.ts');
+    fireEvent.change(screen.getByLabelText('Filter files'), { target: { value: '' } });
     fireEvent.click(screen.getByTestId('card-diff-expand'));
     await screen.findByTestId('card-diff-page');
     // Escape leaves an open dialog and a text field alone.

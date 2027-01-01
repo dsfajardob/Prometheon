@@ -92,7 +92,7 @@ export function AttachmentPasteZone(props: AttachmentPasteZoneProps): ReactEleme
       {attachments.length === 0 && uploading === 0 ? null : (
         <ul data-testid={`${testId}-chips`} className="flex flex-wrap gap-1">
           {attachments.map((file) => (
-            <li key={file.hash} {...part('chip')} data-testid={`attachment-chip-${file.hash}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
+            <li key={file.hash} {...part('chip')} data-draft-attachment="" data-testid={`attachment-chip-${file.hash}`} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
               <span className="truncate" title={file.name}>{file.name}</span>
               <button
                 type="button"

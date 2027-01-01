@@ -134,7 +134,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
         actions={(
           <>
             {response !== null && response.active_run_count > 0 ? (
-              <Button size="sm" variant="outline" onClick={props.onWatch} disabled={props.onWatch === undefined}>{t('dashboard.watchRunning', { n: formatNumber(response.active_run_count, locale) })}</Button>
+              <Button size="sm" variant="outline" onClick={props.onWatch} disabled={props.onWatch === undefined}>{t('dashboard.seeRunning', { n: formatNumber(response.active_run_count, locale) })}</Button>
             ) : null}
             {props.actions}
           </>

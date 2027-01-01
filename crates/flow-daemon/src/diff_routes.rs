@@ -25,10 +25,10 @@ use axum::{
     routing::{get, post, put},
 };
 use flow_contracts::{
-    CHANGE_SET_DIFF_SECONDS, CHANGE_SET_FILE_MAX_BYTES, CHANGE_SET_MAX_FILES, CardDiffResponse,
-    CardFolderCommits, CardId, ChangeSetId, ContractError, DiffFileStatus, DiffLinesResponse,
-    FieldValidationError, LinkedFolder, Session, SessionCard, SessionId, UpdateViewedFilesRequest,
-    card_branch_name, is_safe_relative_path, session_branch_name,
+    CHANGE_SET_DIFF_SECONDS, CHANGE_SET_FILE_MAX_BYTES, CHANGE_SET_MAX_FILES, CardDiffFile,
+    CardDiffResponse, CardFolderCommits, CardId, ChangeSetId, ContractError, DiffFileStatus,
+    DiffLinesResponse, FieldValidationError, LinkedFolder, Session, SessionCard, SessionId,
+    UpdateViewedFilesRequest, card_branch_name, is_safe_relative_path, session_branch_name,
 };
 use flow_engine::{
     asset_probe::{probe_file_type, type_named_by},
@@ -118,7 +118,7 @@ pub(crate) fn bad(field: &str, code: &str, why: &str) -> Spec002ApiError {
 }
 
 /// A query value that is missing or cannot be read answers 422 like any other bad query.
-fn read_query<T>(query: Result<Query<T>, QueryRejection>) -> ApiResult<T> {
+pub(crate) fn read_query<T>(query: Result<Query<T>, QueryRejection>) -> ApiResult<T> {
     query
         .map(|Query(q)| q)
         .map_err(|r| bad("query", "bad_query", &r.body_text()))
@@ -132,7 +132,7 @@ fn diff_changed() -> Spec002ApiError {
 /// A path missing at the asked commit is 404; any other refusal Git returned cleanly (no shared
 /// history, submodule, file over its cap) is 409 with that one sentence; unexpected Git failures
 /// are logged and answered with one plain sentence, never Git's stderr or an absolute path.
-fn git_err(err: ContractError) -> Spec002ApiError {
+pub(crate) fn git_err(err: ContractError) -> Spec002ApiError {
     match err {
         ContractError::InvalidInput(why) if why.ends_with(MISSING_AT_COMMIT_SUFFIX) => {
             Spec002ApiError::not_found(why)
@@ -147,8 +147,8 @@ fn git_err(err: ContractError) -> Spec002ApiError {
         | ContractError::Database(_)
         | ContractError::Cancelled
         | ContractError::Other(_)) => {
-            tracing::error!(error = %other, "card diff git operation failed");
-            Spec002ApiError::internal("Git could not read the card's diff.")
+            tracing::error!(error = %other, "a diff read from git failed");
+            Spec002ApiError::internal("Git could not read this diff.")
         }
     }
 }
@@ -422,7 +422,7 @@ async fn find(
 
 /// Whether the Git on `PATH` is 2.44 or newer (`check-attr --source`, `GIT_NO_LAZY_FETCH`),
 /// asked once per daemon on first use: `None` when it is, else the sentence why not.
-async fn require_git() -> ApiResult<()> {
+pub(crate) async fn require_git() -> ApiResult<()> {
     static TOO_OLD: tokio::sync::OnceCell<Option<String>> = tokio::sync::OnceCell::const_new();
     let too_old = TOO_OLD.get_or_init(|| async {
         let mut git = tokio::process::Command::new("git");
@@ -443,10 +443,10 @@ async fn require_git() -> ApiResult<()> {
         match parts[..] {
             [major, minor, ..] if (major, minor) >= (2, 44) => None,
             _ if version.is_empty() => {
-                Some("Card diffs need Git 2.44 or newer, and no Git was found: install Git 2.44 or newer and restart the app.".to_owned())
+                Some("Diffs need Git 2.44 or newer, and no Git was found: install Git 2.44 or newer and restart the app.".to_owned())
             }
             _ => Some(format!(
-                "Card diffs need Git 2.44 or newer; this Git is {version}: update Git to 2.44 or newer and restart the app."
+                "Diffs need Git 2.44 or newer; this Git is {version}: update Git to 2.44 or newer and restart the app."
             )),
         }
     });
@@ -632,9 +632,10 @@ fn not_in_diff(path: &str) -> Spec002ApiError {
     Spec002ApiError::not_found(format!("'{path}' is not a file of the card's diff."))
 }
 
-/// The card and its folder, once `commit` is one of the two commits of a current diff of the
-/// card and `path` a file of that diff: 422 for an unsafe or inexact path, 409 `diff_changed`
-/// for another commit, 404 for a path not in the diff.
+/// The card's folder, once `commit` is one of the two commits of a diff of the card and `path` a
+/// file of that diff: 422 for an unsafe or inexact path, 409 `diff_changed` for another commit,
+/// 404 for a path not in the diff. The stored diffs answer first, from the store and files only;
+/// the card's diff is made again with Git only when neither holds `commit` (it may be newer).
 async fn checked_file(
     state: &AppState,
     ids: (String, String),
@@ -643,23 +644,45 @@ async fn checked_file(
     safe_path(&query.path)?;
     let card = find(state, ids, query.folder.clone(), false).await?;
     require_git().await?;
+    let path = query.path.as_str();
+    let lists = |files: &[CardDiffFile]| {
+        (files.iter()).any(|f| f.path == path || f.old_path.as_deref() == Some(path))
+    };
+    // The diff since the last review is kept only for a card reviewed and not merged.
+    let commits = card.commits.as_ref();
+    let since_kept = commits.is_some_and(|c| {
+        c.reviewed_sha.is_some() && (c.merged_base_sha.is_none() || c.merged_head_sha.is_none())
+    });
     let mut commit_known = false;
+    for since in [false, true] {
+        if since && !since_kept {
+            continue;
+        }
+        let Some(diff) = stored_diff(&card, since).await else {
+            continue;
+        };
+        if diff.base_sha != query.commit && diff.head_sha != query.commit {
+            continue;
+        }
+        commit_known = true;
+        if lists(&diff.files) {
+            return Ok(card.repo);
+        }
+    }
+    if commit_known {
+        return Err(not_in_diff(path));
+    }
     for diff in current_diffs(&card).await? {
         if diff.base_sha != query.commit && diff.head_sha != query.commit {
             continue;
         }
         commit_known = true;
-        let path = Some(query.path.as_str());
-        if diff
-            .files
-            .iter()
-            .any(|f| path == Some(&f.path) || path == f.old_path.as_deref())
-        {
+        if lists(&diff.files) {
             return Ok(card.repo);
         }
     }
     if commit_known {
-        return Err(not_in_diff(&query.path));
+        return Err(not_in_diff(path));
     }
     Err(diff_changed())
 }

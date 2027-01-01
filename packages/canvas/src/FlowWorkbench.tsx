@@ -611,8 +611,9 @@ function ConnectedSessionWorkspace(
     },
     [],
   );
+  // Back to the page the session was opened from (Sessions, a project, Home...).
   const handleBackToHome = useCallback((): void => {
-    useNavigationStore.getState().closeSession();
+    useNavigationStore.getState().leaveSession();
   }, []);
   return (
     <LazySessionWorkspace
@@ -851,9 +852,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [edgeInteraction, setEdgeInteraction] =
     useState<EdgeInteraction>('OutputHandoff');
   const [hideTalkLines, setHideTalkLines] = useState<boolean>(false);
-  // The Watch wall's second-screen mode: no sidebar while it is on the Watch page.
-  const [watchSecondScreen, setWatchSecondScreen] = useState<boolean>(false);
-  const chromeless = watchSecondScreen && activePage === 'watch';
   const [activeTurnFilter, setActiveTurnFilter] = useState<string | null>(null);
   const [createdFlows, setCreatedFlows] = useState<readonly FlowGraph[]>([]);
   const [deletedFlowIds, setDeletedFlowIds] = useState<ReadonlySet<FlowId>>(
@@ -1020,6 +1018,10 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     () => useAttentionStore.getState().watch(resolvedSpec003Client, resolvedApiClient.eventStreamClient?.() ?? null),
     [resolvedSpec003Client, resolvedApiClient],
   );
+  // Every session's list stays current on the same socket: a session that ends, starts from a
+  // trigger or changes while it is not open shows so on Home and Sessions without a reload. It
+  // follows the store's stream client, set just above.
+  useEffect(() => (resolvedApiClient.eventStreamClient === undefined ? undefined : useSessionStore.getState().watchGlobalSessions()), [resolvedApiClient]);
   // Offline, catch-up and version prompts follow the same global socket's reconnects.
   useEffect(() => {
     const health = healthClient ?? createEnvironmentApiClient(resolvedApiBaseUrl);
@@ -1504,8 +1506,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     handleOpenFlows();
   }, [handleOpenFlows]);
 
-  const handleOpenWatch = useCallback((): void => {
-    setActivePage('watch');
+  const handleOpenSessions = useCallback((): void => {
+    setActivePage('sessions');
   }, [setActivePage]);
 
   const handleOpenAgentLibrary = useCallback((): void => {
@@ -1875,7 +1877,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const effectiveRenderSessionWorkspace =
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
-  const navRegions = useAppNavRegions(chromeless, {
+  const navRegions = useAppNavRegions(false, {
     savedFlows,
     activeFlowId: flowId,
     onSelectFlow: handleSelectSavedFlow,
@@ -2000,7 +2002,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
                 onOpenFlowsWith={handleOpenFlowsWith}
-                onOpenWatch={handleOpenWatch}
+                onOpenSessions={handleOpenSessions}
                 onSelectFlow={handleSelectSavedFlow}
                 onSelectWorkspaceProject={handleSelectWorkspaceProject}
                 onBackToProjectsDirectory={handleBackToProjectsDirectory}
@@ -2012,8 +2014,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 renderSessionWorkspace={effectiveRenderSessionWorkspace}
                 onOpenNewSessionModal={effectiveOpenNewSessionModal}
                 createAgentRequestSeq={createAgentRequestSeq}
-                watchSecondScreen={chromeless}
-                onWatchSecondScreenChange={setWatchSecondScreen}
               />
             )}
             </Suspense>

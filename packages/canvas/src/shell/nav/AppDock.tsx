@@ -2,7 +2,7 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExterna
 import type { ReactElement } from 'react';
 import type { ThemeSlotValues } from '@prometheon/contracts';
 import {
-  APP_PAGES, selectAttentionCount, useAttentionStore, useNavigationStore, useRunTelemetryStore,
+  APP_PAGES, selectAttentionCount, useAttentionStore, useNavigationStore,
 } from '@prometheon/domain';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator,
@@ -13,7 +13,7 @@ import { computeVisibleNavCount } from './AppTopbar';
 import { DockQuickCreate } from './DockQuickCreate';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { useOpenProject } from './NavProjects';
-import { getNavPageMeta, goToNavPage, navItemClassName } from './navPageMeta';
+import { getNavPageMeta, goToNavPage, navItemClassName, useNavSection, useWorkGoesOn } from './navPageMeta';
 import { moveRovingFocus } from './rovingFocus';
 import { usePluginPageDialog } from './usePluginPageDialog';
 
@@ -99,14 +99,14 @@ function measureDockBudget(dockEl: HTMLElement, fullWidth: boolean): number {
   return selfW > 0 ? Math.max(0, selfW - DOCK_PAD_X_PX) : 0;
 }
 
-// Isolated subscriber so 30 Hz run telemetry never re-renders the dock shell.
-function DockWatchLiveDot(props: { readonly inline?: boolean | undefined }): ReactElement | null {
-  const isRunning = useRunTelemetryStore((s) => s.runStatus === 'Running');
+// Isolated subscriber so run telemetry and session updates never re-render the dock shell.
+function DockSessionsLiveDot(props: { readonly inline?: boolean | undefined }): ReactElement | null {
+  const isRunning = useWorkGoesOn();
   const { t } = useI18n();
   if (!isRunning) return null;
   return (
     <span
-      data-testid="nav-watch-live-dot"
+      data-testid="nav-sessions-live-dot"
       aria-label={t('shell.sidebar.runActive')}
       className={
         props.inline === true
@@ -125,7 +125,7 @@ interface DockPlace {
   readonly icon: ReactElement;
   readonly isActive: boolean;
   readonly attentionCount: number;
-  readonly isWatch: boolean;
+  readonly isSessions: boolean;
   readonly onSelect: () => void;
 }
 
@@ -139,7 +139,7 @@ export function AppDock(props: AppSidebarProps): ReactElement {
   const { onSelectWorkspaceProject, onAddProject, onNewSession, onNewAgent, spec002Client, pluginsClient } = props;
   const { t } = useI18n();
   const dockLabels = useThemeSlot('dock.labels');
-  const activePage = useNavigationStore((s) => s.activePage);
+  const section = useNavSection();
   const attentionCount = useAttentionStore(selectAttentionCount);
   const pluginPages = usePluginPageDialog(pluginsClient);
   const openProject = useOpenProject(onSelectWorkspaceProject, spec002Client);
@@ -157,12 +157,12 @@ export function AppDock(props: AppSidebarProps): ReactElement {
       label: t(meta.label),
       testId: meta.testId,
       icon: meta.icon,
-      isActive: activePage === page,
+      isActive: section === page,
       attentionCount: page === 'home' ? attentionCount : 0,
-      isWatch: page === 'watch',
+      isSessions: page === 'sessions',
       onSelect: (): void => { goToNavPage(page, openProject); },
     };
-  }), [activePage, attentionCount, openProject, t]);
+  }), [section, attentionCount, openProject, t]);
 
   const pluginPlaces = useMemo<readonly DockPlace[]>(() => pluginPages.pages.map(({ entry, surface }): DockPlace => ({
     key: `plugin:${entry.manifest.plugin_id}/${surface.id}`,
@@ -172,7 +172,7 @@ export function AppDock(props: AppSidebarProps): ReactElement {
     icon: <Icon name="puzzle" className="h-4 w-4 shrink-0" aria-hidden="true" />,
     isActive: pluginPages.shown?.entry.manifest.plugin_id === entry.manifest.plugin_id && pluginPages.shown.surface.id === surface.id,
     attentionCount: 0,
-    isWatch: false,
+    isSessions: false,
     onSelect: (): void => { pluginPages.open(entry.manifest.plugin_id, surface.id); },
   })), [pluginPages]);
 
@@ -265,7 +265,7 @@ export function AppDock(props: AppSidebarProps): ReactElement {
           {String(place.attentionCount)}
         </span>
       ) : null}
-      {place.isWatch ? <DockWatchLiveDot inline /> : null}
+      {place.isSessions ? <DockSessionsLiveDot inline /> : null}
     </button>
   );
 
@@ -340,7 +340,7 @@ export function AppDock(props: AppSidebarProps): ReactElement {
                     {String(place.attentionCount)}
                   </span>
                 ) : null}
-                {place.isWatch ? <DockWatchLiveDot /> : null}
+                {place.isSessions ? <DockSessionsLiveDot /> : null}
               </button>
             );
           })}

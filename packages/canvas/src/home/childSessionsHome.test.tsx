@@ -31,11 +31,11 @@ const FORBIDDEN = /#[0-9a-f]{3,8}\b|bg-(zinc|gray|slate|neutral|black|white)|dar
 const idsOf = (prefix: string): string[] =>
   [...document.querySelectorAll(`[data-testid^="${prefix}"]`)].map((el) => (el.getAttribute('data-testid') ?? '').slice(prefix.length));
 
-function renderPage(activePage: 'dashboard' | 'watch'): void {
+function renderPage(activePage: 'dashboard'): void {
   render(
     <WorkspacePages
       activePage={activePage} activeProject={undefined} savedFlows={[]} spec002Client={createSpec002ApiClient('http://127.0.0.1:1')}
-      registry={createDefaultPluginRegistry()} onOpenFlows={vi.fn()} onOpenWatch={vi.fn()} onSelectFlow={vi.fn()}
+      registry={createDefaultPluginRegistry()} onOpenFlows={vi.fn()} onOpenSessions={vi.fn()} onSelectFlow={vi.fn()}
       onSelectWorkspaceProject={vi.fn()} onRunSingleAgentFlow={vi.fn()}
     />,
   );
@@ -103,7 +103,6 @@ describe('sessions inside on Home and in the session lists (1440x900)', () => {
   it.each([
     ['the project sessions tab', (): void => { render(<ProjectSessionsTab project={PROJECT} sessions={ALL} agents={[]} />); }, 'project-session', ['ses_top', 'ses_alone']],
     ['the dashboard', (): void => { renderPage('dashboard'); }, 'dashboard-session', ['ses_top', 'ses_alone']],
-    ['the watch page', (): void => { renderPage('watch'); }, 'watch-session', ['ses_top']],
   ])('%s lists top sessions; "N inside" shows the sessions inside under their top, and hides them again', async (_name, draw, prefix, tops) => {
     useSessionStore.getState().setSessions(ALL);
     draw();

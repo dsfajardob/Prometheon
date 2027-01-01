@@ -500,6 +500,13 @@ elif [ "$mode" = "fast" ] && [ "$run_rust" -eq 1 ]; then
               hits="$(grep -l -e "$fx" -e "fixtures/$fd" crates/$cr/tests/*.rs 2>/dev/null | head -8)"
               [ -n "$hits" ] || whole=1
               for t in $hits; do sel="$sel $(basename "$t" .rs)"; done ;;
+            crates/$cr/tests/*/*.rs)
+              # a helper module shared by integration files (tests/<dir>/…): the files that declare `mod <dir>`
+              hd="$(basename "$(dirname "$f")")"
+              hits="$(grep -l -E "^[[:space:]]*(pub[[:space:]]+)?mod[[:space:]]+$hd[[:space:]]*;" crates/$cr/tests/*.rs 2>/dev/null)"
+              # no user, or most of the files use it: run the crate whole
+              if [ -z "$hits" ] || [ "$(echo "$hits" | wc -l)" -gt 40 ]; then whole=1; fi
+              for t in $hits; do sel="$sel $(basename "$t" .rs)"; done ;;
             crates/$cr/tests/*.rs) [ -f "$f" ] && sel="$sel $(basename "$f" .rs)" ;;
             crates/$cr/src/*.rs)
               nsrc=$((nsrc + 1)); m="$(basename "$f" .rs)"
