@@ -272,8 +272,8 @@ interface SessionRowProps {
 
 /**
  * One session of a group: its dot, its name and where it stands (the row's button, named by all
- * of it), its sessions inside, when it ended and its duration. A session inside shows indented
- * under its top.
+ * of it, and stretched over the whole row), its sessions inside (a toggle above the button), when
+ * it ended and its duration. A session inside shows indented under its top.
  */
 function SessionRowView(props: SessionRowProps): ReactElement {
   const { session, group, inside, open } = props;
@@ -286,13 +286,13 @@ function SessionRowView(props: SessionRowProps): ReactElement {
     <li
       data-testid={`sessions-row-${session.id}`}
       data-group={group}
-      className={cn('flex min-w-0 items-center gap-3 rounded-md py-1.5 pr-2 text-mid transition-colors hover:bg-accent/60', top ? 'pl-2' : insideIndent(session))}
+      className={cn('relative flex min-w-0 items-center gap-3 rounded-md py-1.5 pr-2 text-mid transition-colors hover:bg-accent/60', top ? 'pl-2' : insideIndent(session))}
     >
       <button
         {...part('row')}
         type="button"
         onClick={(): void => { props.onOpenSession(session.id); }}
-        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-sm text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left after:absolute after:inset-0 after:rounded-md focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
       >
         <SessionStatusDot session={session} />
         <span title={session.title} className="min-w-0 max-w-2/5 shrink-0 truncate font-medium text-foreground">{session.title}</span>
@@ -301,7 +301,9 @@ function SessionRowView(props: SessionRowProps): ReactElement {
         </span>
       </button>
       {top ? (
-        <SessionsInsideCount inside={inside} open={open} onToggle={(): void => { props.onToggleInside(session.id); }} testId={`sessions-inside-${session.id}`} />
+        <span className="relative z-10 shrink-0">
+          <SessionsInsideCount inside={inside} open={open} onToggle={(): void => { props.onToggleInside(session.id); }} testId={`sessions-inside-${session.id}`} />
+        </span>
       ) : null}
       {end !== null ? (
         <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground md:inline">
@@ -320,12 +322,13 @@ function SessionRowView(props: SessionRowProps): ReactElement {
  */
 const SessionRow = memo(SessionRowView, (prev, next) => {
   const a = prev.session, b = next.session;
-  return a === b || (
+  const sameSession = a === b || (
     a.id === b.id && a.status === b.status && a.title === b.title && a.project_name === b.project_name
     && a.updated_at_utc_ms === b.updated_at_utc_ms && a.created_at_utc_ms === b.created_at_utc_ms
     && a.paused_at_utc_ms === b.paused_at_utc_ms && a.finished_by_user_at_utc_ms === b.finished_by_user_at_utc_ms
     && a.turns.length === b.turns.length && a.current_round === b.current_round
-  ) && prev.group === next.group && prev.open === next.open
+  );
+  return sameSession && prev.group === next.group && prev.open === next.open
     && prev.inside?.rows.length === next.inside?.rows.length && prev.inside?.waiting === next.inside?.waiting;
 });
 

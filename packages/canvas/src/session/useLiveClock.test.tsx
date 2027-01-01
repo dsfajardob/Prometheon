@@ -88,10 +88,14 @@ describe('the shared live clock (W7-LIVE)', () => {
   it('keeps a running session\'s time where it was last heard while its daemon cannot be reached', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
     const now = Date.now();
-    render(<SessionDuration testId="going" session={makeSession({ id: 'ses_u', status: 'Running', created_at_utc_ms: now - 10_000 })} />);
+    const session = makeSession({ id: 'ses_u', status: 'Running', created_at_utc_ms: now - 10_000 });
+    // Another clock runs on the whole time.
+    render(<Clock id={3} />);
+    const view = render(<SessionDuration testId="going" session={session} />);
     expect(screen.getByTestId('going').textContent).toBe('0:10');
     act(() => { useRunTelemetryStore.setState({ liveUnreachableBySession: { ses_u: true } }); });
     act(() => { vi.advanceTimersByTime(3_000); });
+    view.rerender(<SessionDuration testId="going" session={session} className="again" />);
     expect(screen.getByTestId('going').textContent).toBe('0:10');
     expect(screen.getByTestId('going').getAttribute('title')).toBe('Ran 10 s when last heard from');
     act(() => { useRunTelemetryStore.setState({ liveUnreachableBySession: {} }); });

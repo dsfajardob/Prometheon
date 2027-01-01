@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import type { ReactElement } from 'react';
 import type { Session } from '@prometheon/contracts';
 import {
@@ -42,7 +43,7 @@ export interface SessionDurationProps {
  * How long a session has gone on, moving each second while its clock runs (on the app's one
  * shared clock, which rests while the tab is hidden). An ended session shows the time it took, a
  * paused one the time it ran up to its pause; neither reads the clock. While the daemon cannot be
- * reached nothing is known to run: the time stays where it was last heard.
+ * reached nothing is known to run: the time stays where it was when contact was lost.
  */
 export function SessionDuration(props: SessionDurationProps): ReactElement {
   const { session, className, testId } = props;
@@ -52,7 +53,11 @@ export function SessionDuration(props: SessionDurationProps): ReactElement {
   const stopped = sessionClockStoppedAtMs(session) !== null;
   const live = !stopped && !unreachable && !appOffline;
   const now = useLiveClock(live);
-  const ms = sessionDurationMs(session, now);
+  // The clock's time when the session last started or stopped counting, read as the render
+  // changes: a session that stops counting stays at it, even while other clocks run on.
+  const [held, setHeld] = useState<{ readonly live: boolean; readonly at: number }>(() => ({ live, at: now }));
+  if (held.live !== live) setHeld({ live, at: now });
+  const ms = sessionDurationMs(session, live ? now : held.at);
   const words = formatSessionDurationWords(ms, t);
   const title = sessionHasEnded(session.status)
     ? t('sessions.duration.took', { duration: words })

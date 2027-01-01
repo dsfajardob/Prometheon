@@ -30,19 +30,31 @@ export function sessionHasEnded(status: SessionStatus): boolean {
  */
 export function sessionEndMs(session: Session): number | null {
   if (!sessionHasEnded(session.status)) return null;
+  return Math.max(session.created_at_utc_ms, lastStepEndMs(session) ?? session.finished_by_user_at_utc_ms ?? session.updated_at_utc_ms);
+}
+
+/** When the session's last step ended, `null` when none did. */
+function lastStepEndMs(session: Session): number | null {
   let end: number | null = null;
   for (const turn of session.turns) {
     if (turn.ended_at_utc_ms != null) end = Math.max(end ?? 0, turn.ended_at_utc_ms);
   }
-  return Math.max(session.created_at_utc_ms, end ?? session.finished_by_user_at_utc_ms ?? session.updated_at_utc_ms);
+  return end;
 }
 
 /**
- * When a session's clock stopped: its end once it ended, the pause of a `Paused` session (else its
- * last change), `null` while its clock runs. A session resumed after a pause counts on from its start.
+ * When a session's clock stopped: its end once it ended; for a `Paused` session, when its work
+ * stopped (the pause is asked before the steps running then finish, so the later of the pause and
+ * its last step's end; else its last change); `null` while its clock runs. A session resumed after
+ * a pause counts on from its start.
  */
 export function sessionClockStoppedAtMs(session: Session): number | null {
-  if (session.status === 'Paused') return Math.max(session.created_at_utc_ms, session.paused_at_utc_ms ?? session.updated_at_utc_ms);
+  if (session.status === 'Paused') {
+    const stepEnd = lastStepEndMs(session);
+    const paused = session.paused_at_utc_ms ?? null;
+    const stopped = paused === null ? stepEnd : Math.max(paused, stepEnd ?? paused);
+    return Math.max(session.created_at_utc_ms, stopped ?? session.updated_at_utc_ms);
+  }
   return sessionEndMs(session);
 }
 

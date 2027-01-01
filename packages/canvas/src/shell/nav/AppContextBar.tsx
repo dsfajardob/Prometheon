@@ -31,6 +31,27 @@ export function resolveNavPlanMeterClient(
 }
 
 /**
+ * The bar's title: the open session's name with its status dot and live duration (a session
+ * page), else the page's or project's name. Its own component, so a session's refresh re-renders
+ * it alone.
+ */
+function ContextBarHeading(props: { readonly screenTitle: string }): ReactElement {
+  const session = useOpenSession();
+  const title = session !== null ? session.title : props.screenTitle;
+  return (
+    <span data-testid="context-bar-heading" className="flex min-w-16 flex-1 items-center gap-2">
+      {session !== null ? <SessionStatusDot session={session} testId="context-bar-session-dot" /> : null}
+      <span data-testid="context-bar-title" title={title} className="min-w-0 truncate text-mid font-semibold tracking-tight">
+        {title}
+      </span>
+      {session !== null ? (
+        <SessionDuration session={session} testId="context-bar-session-duration" className="text-xs opacity-75" />
+      ) : null}
+    </span>
+  );
+}
+
+/**
  * Purely informative top context bar for `rail` and `dock`: brand mark, current screen title (an
  * open session's with its status dot and live duration), live Claude / Antigravity / Codex quota
  * strip, Stop everything, and utility actions.
@@ -52,15 +73,8 @@ export function AppContextBar(props: AppContextBarProps): ReactElement {
     () => projects.find((p) => p.id === activeProjectId) ?? null,
     [projects, activeProjectId],
   );
-  // A session page names its session, with its status dot and its live duration.
-  const activeSession = useOpenSession();
   const pageLabel = t(getNavPageMeta(activePage).label);
-  const screenTitle =
-    activeSession !== null
-      ? activeSession.title
-      : activePage === 'projects' && activeProject !== null
-        ? activeProject.name
-        : pageLabel;
+  const screenTitle = activePage === 'projects' && activeProject !== null ? activeProject.name : pageLabel;
 
   return (
     <header
@@ -78,15 +92,7 @@ export function AppContextBar(props: AppContextBarProps): ReactElement {
           </span>
         ) : null}
         {/* The title takes the bar's ink, which a theme may set on the part. */}
-        <span data-testid="context-bar-heading" className="flex min-w-16 flex-1 items-center gap-2">
-          {activeSession !== null ? <SessionStatusDot session={activeSession} testId="context-bar-session-dot" /> : null}
-          <span data-testid="context-bar-title" title={screenTitle} className="min-w-0 truncate text-mid font-semibold tracking-tight">
-            {screenTitle}
-          </span>
-          {activeSession !== null ? (
-            <SessionDuration session={activeSession} testId="context-bar-session-duration" className="text-xs opacity-75" />
-          ) : null}
-        </span>
+        <ContextBarHeading screenTitle={screenTitle} />
 
         <ContextBarQuotaStrip client={planMeterClient} />
 

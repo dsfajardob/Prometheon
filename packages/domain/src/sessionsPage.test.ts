@@ -53,4 +53,17 @@ describe('Sessions page groups (W7-LIVE)', () => {
     // A clock behind the start never gives a negative time.
     expect(sessionDurationMs(running, T - 5_000)).toBe(0);
   });
+
+  it('stops a paused session when its work stopped: the pause, or the end of the step that ran on after it', () => {
+    const paused = (turnEnd: number | null, pausedAt: number | null): Session => ses('p', {
+      status: 'Paused', created_at_utc_ms: T, updated_at_utc_ms: T + 90 * MIN, paused_at_utc_ms: pausedAt,
+      turns: turnEnd === null ? [] : [makeTurn({ id: 't1', status: 'Done', ended_at_utc_ms: turnEnd })],
+    });
+    // Asked at 30 min while a step ran on to 37 min: the clock stays at 37 min, with no jump back.
+    expect(sessionDurationMs(paused(T + 37 * MIN, T + 30 * MIN), T + 99 * MIN)).toBe(37 * MIN);
+    expect(sessionDurationMs(paused(T + 20 * MIN, T + 30 * MIN), T + 99 * MIN)).toBe(30 * MIN);
+    // Without a pause time, the last step's end, not the last change.
+    expect(sessionDurationMs(paused(T + 20 * MIN, null), T + 99 * MIN)).toBe(20 * MIN);
+    expect(sessionDurationMs(paused(null, null), T + 99 * MIN)).toBe(90 * MIN);
+  });
 });

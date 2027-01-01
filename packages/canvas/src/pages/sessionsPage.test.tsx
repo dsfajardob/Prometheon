@@ -205,11 +205,15 @@ describe('SessionsPage (W7-LIVE, 1440x900)', () => {
     page({ sessions: [top, kid], reader: undefined, stream: undefined });
     expect(rowIds('running')).toEqual(['ses_top']);
     const toggle = screen.getByTestId('sessions-inside-ses_top');
-    expect(toggle.textContent).toBe('1 inside');
+    expect([toggle.textContent, toggle.getAttribute('aria-expanded')]).toEqual(['1 inside', 'false']);
     fireEvent.click(toggle);
     expect(rowIds('running')).toEqual(['ses_top', 'ses_kid']);
+    // The same session with its tree open renders again: the toggle says it is open.
+    expect(screen.getByTestId('sessions-inside-ses_top').getAttribute('aria-expanded')).toBe('true');
     expect(screen.getByTestId('sessions-row-ses_kid').className).toContain('pl-10');
     expect(screen.getByTestId('sessions-duration-ses_kid').textContent).toMatch(/^0:3\d$/);
+    fireEvent.click(screen.getByTestId('sessions-inside-ses_top'));
+    expect([rowIds('running'), screen.getByTestId('sessions-inside-ses_top').getAttribute('aria-expanded')]).toEqual([['ses_top'], 'false']);
   });
 
   it('leaves out a flow run that ended', () => {
