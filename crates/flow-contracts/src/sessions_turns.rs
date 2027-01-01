@@ -1702,6 +1702,10 @@ pub struct UpdateSessionRequest {
     /// above [`crate::settings::MAX_CHOSEN_PARALLEL_CARDS`] it is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_parallel_cards: Option<NonZeroU32>,
+    /// `true`: the session goes back to each step's own number of cards at once (clears
+    /// `Session::max_parallel_cards`). Refused together with `max_parallel_cards`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_max_parallel_cards: Option<bool>,
 }
 
 /// Changes what YOLO does for a running session; `yolo` replaces the earlier switches in full.

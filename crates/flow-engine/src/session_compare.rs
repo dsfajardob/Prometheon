@@ -225,6 +225,16 @@ pub fn align_turns(left: &Session, right: &Session) -> Vec<ComparedTurn> {
         .collect()
 }
 
+/// What `session` runs with: its launch snapshot, with the number of cards at once the person
+/// chose since (`Session::max_parallel_cards`) over the launch default.
+fn settings_in_force(session: &Session) -> Option<SessionSettingsSnapshot> {
+    let mut snapshot = session.settings_snapshot.clone()?;
+    if let Some(chosen) = session.max_parallel_cards {
+        (snapshot.flow_settings).insert("cards_at_once".to_owned(), chosen.to_string());
+    }
+    Some(snapshot)
+}
+
 /// Two sessions of the same flow compared; sessions of different flows, or without one, are
 /// refused.
 ///
@@ -241,8 +251,8 @@ pub fn compare_sessions(
         return Err(CompareRefusal::DifferentFlows);
     }
     let (setting_differences, settings_unknown) =
-        match (&left.settings_snapshot, &right.settings_snapshot) {
-            (Some(l), Some(r)) => (setting_differences(l, r), false),
+        match (settings_in_force(left), settings_in_force(right)) {
+            (Some(l), Some(r)) => (setting_differences(&l, &r), false),
             (Some(_) | None, None) | (None, Some(_)) => (Vec::new(), true),
         };
     Ok(SessionCompareResponse {
@@ -533,6 +543,15 @@ mod tests {
         let cmp = compare_sessions(&left, &right).map_err(CompareRefusal::message)?;
         assert!(!cmp.settings_unknown);
         assert_eq!(cmp.setting_differences, diffs);
+
+        // The number of cards at once a person chose since the launch is the one compared.
+        let mut chosen = session("ses_c", Some("flw_1"), vec![], Some(&l))?;
+        chosen.max_parallel_cards = std::num::NonZeroU32::new(5);
+        let cmp = compare_sessions(&left, &chosen).map_err(CompareRefusal::message)?;
+        let cards: Vec<(&str, Option<&str>, Option<&str>)> = (cmp.setting_differences.iter())
+            .map(|d| (d.key.as_str(), d.left.as_deref(), d.right.as_deref()))
+            .collect();
+        assert_eq!(cards, [("flow.cards_at_once", None, Some("5"))]);
         Ok(())
     }
 

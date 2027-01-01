@@ -1522,6 +1522,22 @@ pub enum SessionEvent {
     CardUpdated {
         card_id: CardId,
         changed_fields: Vec<String>,
+        /// The card's column when the person changed it; missing in events older than it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        column: Option<BoardColumn>,
+    },
+    /// A per-card run ended while what the card asks (its brief or acceptance criteria) had
+    /// changed under it: the card does not move on, it runs once more with what it asks now.
+    CardRunsAgain {
+        card_id: CardId,
+        reason: String,
+    },
+    /// The person chose how many cards the session runs at once (`Session::max_parallel_cards`),
+    /// or went back to each step's own number (`count` missing).
+    CardsAtOnceChanged {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        count: Option<NonZeroU32>,
+        by: Actor,
     },
     CardDeleted {
         card_id: CardId,

@@ -199,6 +199,7 @@ impl Driver {
                         SessionEvent::CardUpdated {
                             card_id: card_id.clone(),
                             changed_fields: vec!["pending_chat_return".to_owned()],
+                            column: None,
                         },
                         None,
                     )
@@ -378,6 +379,32 @@ impl Driver {
         let (card_id, to) = (card_id.clone(), BoardColumn::Done);
         Box::pin(self.exec(EngineCommand::MoveCard { card_id, to })).await?;
         Ok(Ok(()))
+    }
+
+    /// Whether the person changed what the card asks (its brief or acceptance criteria) since
+    /// `started_at_ms`, when a run of it started: a `CardUpdated` of either in the log since
+    /// then. Read from the log, so a driver built again mid-run still knows.
+    pub(super) async fn asks_changed_since(
+        &self,
+        card_id: &CardId,
+        started_at_ms: u64,
+    ) -> Result<bool, DaemonError> {
+        let since = i64::try_from(started_at_ms).unwrap_or(i64::MAX);
+        let session = self.session().await?;
+        // Nothing wrote the card since the run started: the log need not be read.
+        let card = session.cards.iter().find(|c| &c.id == card_id);
+        if card.is_none_or(|c| c.updated_at_utc_ms < since) {
+            return Ok(false);
+        }
+        let log = self.replay_session_events().await?;
+        Ok(log.iter().filter(|e| e.ts_utc_ms >= since).any(|e| {
+            matches!(
+                &e.payload,
+                EventPayload::Session(SessionEvent::CardUpdated { card_id: c, changed_fields, .. })
+                    if c == card_id
+                        && changed_fields.iter().any(|f| f == "brief" || f == "acceptance_criteria")
+            )
+        }))
     }
 
     /// When the run of `key` that ended was cut by a return to the Backlog: the review gates
@@ -1979,6 +2006,7 @@ pub(super) fn card_updated_ev(
     (!changed_fields.is_empty()).then(|| SessionEvent::CardUpdated {
         card_id: id.clone(),
         changed_fields,
+        column: a.map(|c| c.column),
     })
 }
 

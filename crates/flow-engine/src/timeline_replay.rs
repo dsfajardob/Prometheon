@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use flow_contracts::session_runtime::InvocationKind;
 use flow_contracts::{
-    AgentId, CardId, CardTimelineEntry, CardTimelineEntryKind, CardTimelineIteration,
+    AgentId, BoardColumn, CardId, CardTimelineEntry, CardTimelineEntryKind, CardTimelineIteration,
     CardTimelineResponse, EventPayload, FlowValue, InvocationRecord, ReplayFrame, ReplayFrameKind,
     RunEvent, SessionEvent, SessionReplayResponse, SessionRoundRecord, StoredEvent,
 };
@@ -16,6 +16,31 @@ use crate::timeline::wire_name;
 const VALUE_PREVIEW_CHARS: usize = 80;
 
 // ─── Card timeline ──────────────────────────────────────────────────────────
+
+/// The line of a change to what a card asks (its brief, its acceptance criteria) made while it
+/// stood in `column`; `None` when neither changed.
+fn asks_changed_label(changed_fields: &[String], column: BoardColumn) -> Option<String> {
+    let has = |f: &str| changed_fields.iter().any(|c| c == f);
+    let what = match (has("brief"), has("acceptance_criteria")) {
+        (true, true) => "Description and acceptance criteria changed",
+        (true, false) => "Description changed",
+        (false, true) => "Acceptance criteria changed",
+        (false, false) => return None,
+    };
+    Some(format!("{what} while it was {}", column_words(column)))
+}
+
+/// A column as a person reads it on the Board.
+const fn column_words(column: BoardColumn) -> &'static str {
+    match column {
+        BoardColumn::Backlog => "in the Backlog",
+        BoardColumn::InProgress => "in progress",
+        BoardColumn::ToTest => "to test",
+        BoardColumn::HumanReview => "waiting for your review",
+        BoardColumn::Done => "done",
+        BoardColumn::Blocked => "blocked",
+    }
+}
 
 /// A card's history grouped by iteration: its moves, invocations, consults, briefs, output
 /// checks, artifacts, human decisions, integration results and errors, oldest first.
@@ -171,6 +196,21 @@ pub fn project_card_timeline(
                 current,
                 entry(CardTimelineEntryKind::Error, message.clone()),
             ),
+            // What the card asks changed once it had left the Backlog: a plain line, so the
+            // change made while its work went on is seen.
+            SessionEvent::CardUpdated {
+                card_id: c,
+                changed_fields,
+                column: Some(column),
+            } if c == card_id && *column != BoardColumn::Backlog => {
+                let Some(label) = asks_changed_label(changed_fields, *column) else {
+                    continue;
+                };
+                (current, entry(CardTimelineEntryKind::Brief, label))
+            }
+            SessionEvent::CardRunsAgain { card_id: c, reason } if c == card_id => {
+                (current, entry(CardTimelineEntryKind::Brief, reason.clone()))
+            }
             // A variant above whose guard did not hold, or an event never on a card's line.
             // Named one by one so a new event has to be placed.
             SessionEvent::InvocationStarted { .. }
@@ -238,6 +278,8 @@ pub fn project_card_timeline(
             | SessionEvent::TurnSkipped { .. }
             | SessionEvent::TurnProgress { .. }
             | SessionEvent::CardUpdated { .. }
+            | SessionEvent::CardRunsAgain { .. }
+            | SessionEvent::CardsAtOnceChanged { .. }
             | SessionEvent::CardDeleted { .. }
             | SessionEvent::ToolCalled { .. }
             | SessionEvent::ToolReturned { .. }
@@ -440,6 +482,64 @@ mod tests {
             base.extend(more.clone());
         }
         serde_json::from_value(record)
+    }
+
+    /// A change to what the card asks reads on its line once it has left the Backlog, a
+    /// change of anything else or in the Backlog does not, and a rerun says why.
+    #[test]
+    fn a_card_timeline_says_what_the_card_asks_changed_while_it_worked() -> TestResult {
+        let card = CardId("crd_1".to_owned());
+        let updated = |fields: &[&str], column| SessionEvent::CardUpdated {
+            card_id: card.clone(),
+            changed_fields: fields.iter().map(|f| (*f).to_owned()).collect(),
+            column,
+        };
+        let events = vec![
+            session(
+                1,
+                10,
+                updated(&["acceptance_criteria"], Some(BoardColumn::Backlog)),
+            )?,
+            session(2, 20, updated(&["title"], Some(BoardColumn::InProgress)))?,
+            session(3, 30, updated(&["acceptance_criteria"], None))?,
+            session(
+                4,
+                40,
+                updated(
+                    &["brief", "acceptance_criteria"],
+                    Some(BoardColumn::InProgress),
+                ),
+            )?,
+            session(
+                5,
+                50,
+                SessionEvent::CardRunsAgain {
+                    card_id: card.clone(),
+                    reason: "running again".to_owned(),
+                },
+            )?,
+            session(6, 60, updated(&["brief"], Some(BoardColumn::HumanReview)))?,
+        ];
+        let line = project_card_timeline(&card, &events, &[], &BTreeMap::new());
+        let labels: Vec<(&str, CardTimelineEntryKind)> = (line.iterations.iter())
+            .flat_map(|i| &i.entries)
+            .map(|e| (e.label.as_str(), e.kind))
+            .collect();
+        assert_eq!(
+            labels,
+            vec![
+                (
+                    "Description and acceptance criteria changed while it was in progress",
+                    CardTimelineEntryKind::Brief
+                ),
+                ("running again", CardTimelineEntryKind::Brief),
+                (
+                    "Description changed while it was waiting for your review",
+                    CardTimelineEntryKind::Brief
+                ),
+            ]
+        );
+        Ok(())
     }
 
     #[test]

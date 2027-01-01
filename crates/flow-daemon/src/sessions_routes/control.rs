@@ -41,6 +41,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
     session_driver::{RUN_GONE, remove_session_card_worktrees},
+    session_estimates::refreshed_session,
     sessions_db::{apply_turn_status_transition, make_turn_activity_item},
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceSearch, WorkspaceStore},
 };
@@ -240,8 +241,9 @@ pub(super) async fn update_session(
     // `If-Match` names the version (`updated_at_utc_ms`) the client read; a stale one is a 409.
     let if_match = headers.get(header::IF_MATCH).and_then(|v| v.to_str().ok());
     let if_match = if_match.and_then(|v| v.trim().trim_matches('"').parse().ok());
+    let cards_at_once_before = session.max_parallel_cards;
     let mut tries = SessionTries::new(&store, session);
-    let (saved, yolo_changed, timing_changed) = loop {
+    let (mut saved, yolo_changed, timing_changed) = loop {
         let session = tries.next().await?;
         let req = req.clone();
         if let Some(done) = update_session_once(&state, &store, session, req, if_match).await? {
@@ -251,8 +253,16 @@ pub(super) async fn update_session(
     if yolo_changed {
         wake_driver(&state, &store, &session_id).await;
     }
-    // A pass waiting on its runs picks cards again now, under the number just chosen.
-    if req.max_parallel_cards.is_some() {
+    if saved.max_parallel_cards != cards_at_once_before {
+        // The change is logged, the forecast worked out again under it, and a pass waiting on
+        // its runs picks cards again now.
+        let event = SessionEvent::CardsAtOnceChanged {
+            count: saved.max_parallel_cards,
+            by: Actor::User,
+        };
+        let runs = &state.run_manager;
+        crate::session_driver::commit_session_event(&store, runs, &session_id, None, event).await?;
+        saved = Box::pin(refreshed_session(&store, runs, saved)).await;
         state.session_drivers.nudge(&session_id);
     }
     // A session that was stopped, cancelled or failed never delivers on its own: Deliver now
@@ -317,6 +327,14 @@ async fn update_session_once(
             field: "max_parallel_cards".to_owned(),
             code: "too_many".to_owned(),
             message: format!("At most {MAX_CHOSEN_PARALLEL_CARDS} cards can run at once"),
+        });
+    }
+    if req.max_parallel_cards.is_some() && req.reset_max_parallel_cards == Some(true) {
+        errors.push(FieldValidationError {
+            field: "reset_max_parallel_cards".to_owned(),
+            code: "both_given".to_owned(),
+            message: "Choose a number of cards at once or each step's own number, not both"
+                .to_owned(),
         });
     }
 
@@ -411,6 +429,9 @@ async fn update_session_once(
     }
     if let Some(cap) = req.max_parallel_cards {
         session.max_parallel_cards = Some(cap);
+    }
+    if req.reset_max_parallel_cards == Some(true) {
+        session.max_parallel_cards = None;
     }
 
     session.updated_at_utc_ms = now_utc_ms();

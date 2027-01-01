@@ -1643,17 +1643,19 @@ fn build_runs(events: &[SessionEvent], build: &flow_contracts::TurnId) -> Vec<(b
 }
 
 /// The number of cards at once the person chooses on the Plan is kept with the session, wins
-/// over the step's own, and a running session picks cards under it at once; what a card asks
-/// (its brief and acceptance criteria) still changes while it runs, the rest of it does not,
-/// and a Done card does not change at all.
+/// over the step's own, is logged, and a running session picks cards under it at once; going
+/// back to the steps' own numbers is logged too. What a card asks (its brief and acceptance
+/// criteria) still changes while it runs, the rest of it does not: the card then runs once more
+/// with what it asks now, and its timeline says both. A Done card does not change at all.
 #[cfg(unix)]
 #[tokio::test]
 async fn the_chosen_number_of_cards_at_once_holds_from_the_next_pick() -> TestResult {
     use std::os::unix::fs::PermissionsExt;
     let (data, ws, bin) = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
-    // Every run takes two seconds, so runs that overlap are seen in the log.
+    // Every run takes four seconds, so runs that overlap are seen in the log and an edit made
+    // once a card is in progress lands while its run works.
     let cli = bin.path().join("hermes-slow");
-    std::fs::write(&cli, "#!/bin/sh\nsleep 2\necho done\n")?;
+    std::fs::write(&cli, "#!/bin/sh\nsleep 4\necho done\n")?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
     let one = json!({"step_mode": "per_card_loop", "max_parallel_cards": 1});
     let steps = [("plan", "agt_ok", json!({})), ("build", "agt_ok", one)];
@@ -1695,12 +1697,21 @@ async fn the_chosen_number_of_cards_at_once_holds_from_the_next_pick() -> TestRe
         "the plan says the chosen number"
     );
 
-    // The card at work takes new acceptance criteria for its next try, and no new title.
-    let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;
-    let now: Session = serde_json::from_value(body)?;
-    let working = (now.cards.iter())
-        .find(|c| c.column == BoardColumn::InProgress)
-        .ok_or("no card in progress")?;
+    // The card at work takes new acceptance criteria, and no new title.
+    let mut working = None;
+    for _ in 0..400 {
+        let (_, body) = send(&d, Method::GET, &uri, Value::Null).await?;
+        let now: Session = serde_json::from_value(body)?;
+        working = now
+            .cards
+            .into_iter()
+            .find(|c| c.column == BoardColumn::InProgress);
+        if working.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let working = working.ok_or("no card in progress")?;
     let card_uri = format!("{uri}/cards/{}", working.id);
     let ask = json!({"acceptance_criteria": "It works\nIt is fast"});
     let (st, body) = send(&d, Method::PATCH, &card_uri, ask).await?;
@@ -1720,9 +1731,40 @@ async fn the_chosen_number_of_cards_at_once_holds_from_the_next_pick() -> TestRe
         edited.and_then(|c| c.acceptance_criteria.as_deref()),
         Some("It works\nIt is fast")
     );
-    // The other two cards started while the first one still ran.
+    // The other two cards started while the first one still ran; the edited card ran once
+    // more, and said why.
     let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
     let runs = build_runs(&events, &build);
+    let starts = runs.iter().filter(|(start, _)| *start).count();
+    assert_eq!(starts, 4, "three cards and the edited one again: {runs:?}");
+    let again = events.iter().any(
+        |e| matches!(e, SessionEvent::CardRunsAgain { card_id, .. } if card_id == &working.id),
+    );
+    assert!(again, "the edited card runs again");
+    let chosen: Vec<Option<u32>> = (events.iter())
+        .filter_map(|e| {
+            if let SessionEvent::CardsAtOnceChanged { count, .. } = e {
+                Some(count.map(NonZeroU32::get))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(chosen, vec![Some(3)], "the chosen number is logged");
+    let (st, line) = send(
+        &d,
+        Method::GET,
+        &format!("/api/cards/{}/timeline", working.id),
+        Value::Null,
+    )
+    .await?;
+    assert_eq!(st, StatusCode::OK, "{line}");
+    let labels = line.to_string();
+    assert!(
+        labels.contains("Acceptance criteria changed while it was in progress"),
+        "{labels}"
+    );
+    assert!(labels.contains("running again to meet them"), "{labels}");
     let first_end = runs
         .iter()
         .position(|(start, run)| !start && run == &first_run);
@@ -1736,6 +1778,23 @@ async fn the_chosen_number_of_cards_at_once_holds_from_the_next_pick() -> TestRe
     let ask = json!({"acceptance_criteria": "Else"});
     let (st, body) = send(&d, Method::PATCH, &card_uri, ask).await?;
     assert_eq!(st, StatusCode::CONFLICT, "{body}");
+    // Back to each step's own number, never together with a number.
+    let both = json!({"max_parallel_cards": 2, "reset_max_parallel_cards": true});
+    let (st, body) = send(&d, Method::PATCH, &uri, both).await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    let reset = json!({"reset_max_parallel_cards": true});
+    let (st, body) = send(&d, Method::PATCH, &uri, reset).await?;
+    assert_eq!(st, StatusCode::OK, "{body}");
+    assert_eq!(body.get("max_parallel_cards"), None, "{body}");
+    let (events, _) = log_and_checkpoints(&d, ws.path(), &s).await?;
+    let last = events.iter().rev().find_map(|e| {
+        if let SessionEvent::CardsAtOnceChanged { count, .. } = e {
+            Some(*count)
+        } else {
+            None
+        }
+    });
+    assert_eq!(last, Some(None), "the way back is logged");
     d.shutdown().await;
     Ok(())
 }

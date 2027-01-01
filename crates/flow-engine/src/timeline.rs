@@ -215,6 +215,8 @@ pub fn project_turn_line(
                 | SessionEvent::OrphanProcessTerminated { .. }
                 | SessionEvent::TurnSkipped { .. }
                 | SessionEvent::CardUpdated { .. }
+                | SessionEvent::CardRunsAgain { .. }
+                | SessionEvent::CardsAtOnceChanged { .. }
                 | SessionEvent::CardDeleted { .. }
                 | SessionEvent::LoopIteration { .. }
                 | SessionEvent::InvocationStarted { .. }
@@ -524,6 +526,8 @@ fn fold_timeline_events<'a>(
                 | SessionEvent::TurnSkipped { .. }
                 | SessionEvent::TurnProgress { .. }
                 | SessionEvent::CardUpdated { .. }
+                | SessionEvent::CardRunsAgain { .. }
+                | SessionEvent::CardsAtOnceChanged { .. }
                 | SessionEvent::CardDeleted { .. }
                 | SessionEvent::LoopIteration { .. }
                 | SessionEvent::ToolCalled { .. }

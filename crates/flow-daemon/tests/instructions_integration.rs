@@ -606,6 +606,7 @@ async fn create_session_with_status(
             active_turn_id: None,
             after_restart: None,
             max_parallel_cards: None,
+            reset_max_parallel_cards: None,
         })?),
     )
     .await?;
