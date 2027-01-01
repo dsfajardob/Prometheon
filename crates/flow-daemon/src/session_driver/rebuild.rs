@@ -607,6 +607,7 @@ impl Driver {
             replan: false,
             merge_repairs,
             card_notes: BTreeMap::new(),
+            merged_pairs: BTreeMap::new(),
             first_bases: BTreeMap::new(),
             asks: Arc::clone(asks),
             reopened_at: replayed.reopened_at,

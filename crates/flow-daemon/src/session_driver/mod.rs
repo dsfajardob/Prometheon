@@ -131,6 +131,10 @@ struct Driver {
     /// What the driver says on a card's next move that has no comment of its own (a card that
     /// passed with no new commit, its checkers having found the work already done).
     card_notes: BTreeMap<CardId, String>,
+    /// The `(folder_id, merged_base_sha, merged_head_sha)` of each card a unit's end merged
+    /// ([`Driver::merge_done_cards`]) this pass, recorded with its move to Done
+    /// ([`Driver::finish_card`]); dropped once recorded or when the card runs again.
+    merged_pairs: BTreeMap<CardId, Vec<git_merge::MergedPair>>,
     /// Where each unit's first run of a round started, by folder: the commits a later run of
     /// it may rewrite are those made since ([`UnitBranch::first_base`]). Not kept across a
     /// rebuild: a run after one counts from its own start.

@@ -957,6 +957,8 @@ impl Driver {
                 continue;
             }
             let card_id = &start.card_id;
+            // A card that runs again lands, if it does, with the pairs of that run's merge.
+            self.merged_pairs.remove(card_id);
             let count = |s: &mut Session| {
                 for c in s.cards.iter_mut().filter(|c| &c.id == card_id) {
                     let now = (c.iteration, c.max_iterations);

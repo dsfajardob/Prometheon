@@ -1720,6 +1720,11 @@ async fn each_card_lands_in(mode: &str) -> TestResult {
             .ok_or(format!("no {code}"))
     };
     let (k1, k2, k3) = (id_of("K-1")?, id_of("K-2")?, id_of("K-3")?);
+    // Each card went Done with the head its unit's end merged recorded.
+    for card in &session.cards {
+        let merged = (card.folder_commits.iter().flatten()).any(|c| c.merged_head_sha.is_some());
+        assert!(merged, "{}: {:?}", card.code, card.folder_commits);
+    }
     let base = git(&ws, &["rev-list", "--max-parents=0", "main"])?;
     let range = format!("{base}..main");
     let subjects = git(&ws, &["log", "--format=%s", &range])?;

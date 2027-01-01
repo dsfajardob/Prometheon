@@ -119,6 +119,8 @@ impl Driver {
             }
             return Ok(false);
         }
+        // Recorded with the move below: what a unit's end merged is carried no further.
+        self.merged_pairs.remove(card_id);
         let sid = &self.sid;
         let events = (merges.into_iter())
             .map(|e| NewEvent::session(sid.clone(), None, e))

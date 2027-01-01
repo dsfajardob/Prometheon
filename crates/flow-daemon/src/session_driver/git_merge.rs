@@ -36,8 +36,9 @@ impl Driver {
     /// returns the findings its agent must fix (forbidden files, conflicts), with `turn_id`
     /// told why. A card not merged leaves the session branch as it was. A refusal only the user
     /// can resolve returns nothing here: the card passes, and `merge_before_done` holds it.
+    /// The pairs of each card merged are kept for its move to Done (`merged_pairs`).
     pub(super) async fn merge_done_cards(
-        &self,
+        &mut self,
         turn_id: &TurnId,
         after: &[EngineEvent],
     ) -> Result<Vec<OutputFinding>, DaemonError> {
@@ -59,6 +60,10 @@ impl Driver {
         let delivery = self.runs.delivery_driver();
         let merged = merge_all_or_none(&delivery, &merges, &patterns).await;
         let (refused, mut notes, commits, outcomes) = merged;
+        for (card_id, pair) in self.merged_pairs_of(&outcomes) {
+            let kept = self.merged_pairs.entry(card_id).or_default();
+            *kept = carry_pairs(std::mem::take(kept), std::slice::from_ref(&pair));
+        }
         for event in self.merge_events(outcomes) {
             self.event(event, None).await?;
         }
@@ -97,7 +102,9 @@ impl Driver {
         let delivery = self.runs.delivery_driver();
         let merged = merge_all_or_none(&delivery, &merges, &patterns).await;
         let (refused, notes, commits, outcomes) = merged;
-        let (events, pairs) = self.resolve_merge_outcomes(card_id, outcomes).await?;
+        let carried = self.merged_pairs.get(card_id).cloned().unwrap_or_default();
+        let resolved = self.resolve_merge_outcomes(card_id, outcomes, &carried);
+        let (events, pairs) = resolved.await?;
         let turn = self.card_turn(card_id, &session);
         let locked = (self.documents_back(turn.as_ref(), card_id.as_str(), &commits)).await;
         let mut why = (refused.iter())
@@ -196,19 +203,17 @@ impl Driver {
     /// commit and its parent shas if no `Merged` event for that commit was logged yet; after a
     /// logged `Merged`, emits no event. A card squashed in (`UseGitConfig`) is no ancestor of
     /// the session branch: its pair is read from the squash's `Prometheon-Card-Head` trailer.
+    /// `carried` are the pairs a unit's end merged this pass ([`Self::merge_done_cards`], its
+    /// `Merged` logged then): each wins for its folder, and no log is read for it.
     pub(super) async fn resolve_merge_outcomes(
         &self,
         card_id: &CardId,
         outcomes: Outcomes<'_>,
+        carried: &[MergedPair],
     ) -> Result<(Vec<SessionEvent>, Vec<MergedPair>), DaemonError> {
-        let has_nothing = outcomes
-            .iter()
-            .any(|(_, o, _)| matches!(o, MergeOutcome::NothingToMerge));
-        let logged = if has_nothing {
-            self.logged_merge_commits(card_id).await?
-        } else {
-            BTreeSet::new()
-        };
+        // Read once, and only where a merge commit is found for a folder nothing was carried
+        // for: squash mode finds none.
+        let mut logged: Option<BTreeSet<String>> = None;
         let mut events = Vec::with_capacity(outcomes.len());
         let mut pairs = Vec::new();
         for (m, outcome, before) in outcomes {
@@ -227,7 +232,13 @@ impl Driver {
                         find_card_merge_commit(&m.repo, &m.session_branch, &m.card_branch).await
                     {
                         pairs.push((m.folder_id.clone(), base, head));
-                        if !logged.contains(&commit) {
+                        let is_carried = carried.iter().any(|(f, _, _)| f == &m.folder_id);
+                        if !is_carried && logged.is_none() {
+                            logged = Some(self.logged_merge_commits(card_id).await?);
+                        }
+                        let was_logged =
+                            is_carried || logged.as_ref().is_some_and(|l| l.contains(&commit));
+                        if !was_logged {
                             events.push(SessionEvent::CardMerged {
                                 card_id: card_id.clone(),
                                 outcome: MergeOutcome::Merged { commit },
@@ -254,7 +265,20 @@ impl Driver {
                 }
             }
         }
-        Ok((events, pairs))
+        Ok((events, carry_pairs(pairs, carried)))
+    }
+
+    /// The `(card, pair)` of each `Merged` outcome, for a card the engine knows by its code.
+    pub(super) fn merged_pairs_of(&self, outcomes: &Outcomes<'_>) -> Vec<(CardId, MergedPair)> {
+        let card_of = |code: &str| (self.state.cards.iter()).find(|c| c.code == code);
+        (outcomes.iter())
+            .filter(|(_, outcome, _)| matches!(outcome, MergeOutcome::Merged { .. }))
+            .filter_map(|(m, _, before)| {
+                let (base, head) = before.clone()?;
+                let card_id = card_of(&m.code)?.id.clone();
+                Some((card_id, (m.folder_id.clone(), base, head)))
+            })
+            .collect()
     }
 
     /// The `CardMerged` of each card merge tried, for a card the engine knows by its code.
@@ -1099,6 +1123,16 @@ pub(super) type MergedPair = (String, String, String);
 /// and for `Merged` the `(merged_base_sha, merged_head_sha)` read before the Git merge.
 pub(super) type Outcomes<'a> = Vec<(&'a CardMerge, MergeOutcome, Option<(String, String)>)>;
 
+/// `found` with each of `carried` in place of the pair `found` has for its folder (added when
+/// it has none): what a unit's end merged wins over what Git is read for later.
+pub(super) fn carry_pairs(found: Vec<MergedPair>, carried: &[MergedPair]) -> Vec<MergedPair> {
+    let mut pairs: Vec<MergedPair> = (found.into_iter())
+        .filter(|(folder, _, _)| !carried.iter().any(|(f, _, _)| f == folder))
+        .collect();
+    pairs.extend(carried.iter().cloned());
+    pairs
+}
+
 /// Updates `card.folder_commits` with reviewed heads (`(folder_id, reviewed_sha)`) and merged
 /// pairs (`(folder_id, merged_base_sha, merged_head_sha)`), keeping at most one entry per
 /// folder and leaving untouched fields as they were.
@@ -1724,6 +1758,35 @@ mod run_order_tests {
         let of = |n: &NodeId| reaches.get(n).cloned().unwrap_or_default();
         assert_eq!(of(&lc), BTreeSet::from([b.clone(), c.clone()]));
         assert!(of(&b).is_empty() && of(&c).is_empty(), "{reaches:?}");
+    }
+
+    /// What a unit's end merged wins for its folder over what Git is read for when the card
+    /// goes Done (a squash whose card head moved since finds no pair there); the other
+    /// folders keep what Git gave, and a folder only carried is added.
+    #[test]
+    fn a_carried_merge_pair_wins_for_its_folder() {
+        let pair =
+            |f: &str, base: &str, head: &str| (f.to_owned(), base.to_owned(), head.to_owned());
+        let found = vec![pair("f1", "b0", "stale"), pair("f2", "b2", "h2")];
+        let carried = [pair("f1", "b1", "h1"), pair("f3", "b3", "h3")];
+        let mut got = super::carry_pairs(found, &carried);
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                pair("f1", "b1", "h1"),
+                pair("f2", "b2", "h2"),
+                pair("f3", "b3", "h3")
+            ]
+        );
+        assert_eq!(
+            super::carry_pairs(Vec::new(), &carried[..1]),
+            [pair("f1", "b1", "h1")]
+        );
+        assert_eq!(
+            super::carry_pairs(vec![pair("f2", "b2", "h2")], &[]),
+            [pair("f2", "b2", "h2")]
+        );
     }
 }
 
