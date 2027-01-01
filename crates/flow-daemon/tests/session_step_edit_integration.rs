@@ -199,6 +199,10 @@ async fn a_step_that_has_not_started_changes_and_the_driver_runs_it_so() -> Test
     let back = json!({"add_links": [{"from_node": "n_s3", "to_node": "n_s2"}]});
     let (st, body) = send(&d, Method::PATCH, &uri("s2"), back).await?;
     assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    // A change of nothing writes nothing.
+    let (st, body) = send(&d, Method::PATCH, &uri("s2"), json!({})).await?;
+    assert_eq!(st, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["fields"][0]["code"], "nothing_to_change", "{body}");
 
     // s2 names its output anew; s3 also takes s1's output. Both before they start.
     let (st, body) = send(

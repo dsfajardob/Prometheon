@@ -9,7 +9,7 @@ use std::{
     collections::HashMap,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
 };
@@ -167,6 +167,9 @@ pub(super) struct AskQueue {
     pub(super) wake: Notify,
     next_id: AtomicU64,
     rebuilt: Mutex<Option<oneshot::Sender<()>>>,
+    /// A person changed a step of the session's flow that has not started: the driver reads its
+    /// flow and steps again before it starts anything ([`SessionDrivers::reload_steps`]).
+    reload: AtomicBool,
 }
 
 impl AskQueue {
@@ -180,6 +183,16 @@ impl AskQueue {
 
     pub(super) fn rebuilding(&self) -> bool {
         lock_mutex(&self.rebuilt).is_some()
+    }
+
+    /// Whether a changed step waits to be read ([`SessionDrivers::reload_steps`]).
+    pub(super) fn reload_asked(&self) -> bool {
+        self.reload.load(Ordering::SeqCst)
+    }
+
+    /// Takes the changed-step mark: the driver reads the flow now.
+    pub(super) fn take_reload(&self) -> bool {
+        self.reload.swap(false, Ordering::SeqCst)
     }
 
     pub(super) fn take_rebuilt(&self) -> Option<oneshot::Sender<()>> {
@@ -417,6 +430,19 @@ impl SessionDrivers {
             let _ = rx.await;
         } else {
             self.ensure(store, runs, sid).await;
+        }
+    }
+
+    /// Tells the live driver of `sid` that a step of its flow changed before it started: it reads
+    /// the flow and the steps again before it starts anything, keeping its runs, checkers and
+    /// verdicts. A route calls it under the session's [`Self::control`] lock, after writing the
+    /// change; with no live driver there is nothing to tell (the next one reads the store).
+    pub(crate) fn reload_steps(&self, sid: &SessionId) {
+        let reg = self.lock_registry();
+        let live = reg.sessions.get(sid).filter(|e| e.active.is_some());
+        if let Some(queue) = live.and_then(|e| e.asks.as_ref()) {
+            queue.reload.store(true, Ordering::SeqCst);
+            queue.wake.notify_one();
         }
     }
 

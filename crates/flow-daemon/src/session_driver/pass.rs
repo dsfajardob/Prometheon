@@ -80,6 +80,10 @@ impl Driver {
             if self.asks.rebuilding() {
                 return Ok(());
             }
+            // A person changed a step that has not started: the pass plans with it from here.
+            if self.asks.reload_asked() {
+                Box::pin(self.reload_steps()).await?;
+            }
             self.card_starts().await?;
             // A paused or ended session starts nothing: the runs going finish (or were cut),
             // and a paused one still records what they finished.
@@ -1415,6 +1419,12 @@ impl Driver {
                 let Some(_starting) = self.may_start().await? else {
                     return Ok(false);
                 };
+                // A step changed while this command was planned: nothing starts on the flow
+                // as it was; the pass reads the change and plans again.
+                if self.asks.reload_asked() {
+                    self.replan = true;
+                    return Ok(true);
+                }
                 if self.state.integration_turn.as_ref() == Some(&key.turn_id) {
                     Box::pin(self.ensure_integration_card(&key.turn_id, round)).await?;
                 }
