@@ -1665,17 +1665,27 @@ async fn done_cards_are_delivered_and_try_again_delivers_what_was_refused() -> T
 /// The status names the commit of each card and the session reads round 1 as delivered. Taking
 /// K-2 back reverts its commit alone, in one commit: K-1 and K-3 stay on `main`, delivered, with
 /// their commits named.
+/// In both attribution modes: a card merged with its agent's commits kept, or squashed.
 #[tokio::test]
 async fn each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back() -> TestResult {
     if !isolated_git("each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back")? {
         return Ok(());
     }
+    for mode in ["KeepAgentName", "UseGitConfig"] {
+        each_card_lands_in(mode)
+            .await
+            .map_err(|e| format!("{mode}: {e}"))?;
+    }
+    Ok(())
+}
+
+async fn each_card_lands_in(mode: &str) -> TestResult {
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let ws = user_repo(&root, true)?;
     // K-1 waits a second, so the test listens before the first landing.
     let arms = r#"*"Card K-1:"*) sleep 1; echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;; *"Card K-3:"*) echo three > three.txt ;;"#;
-    let extra = json!({ "default_timing": true, "chain3": true });
+    let extra = json!({ "default_timing": true, "chain3": true, "commit_author_mode": mode });
     let (d, s, _project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
     let mut events = store.db().event_store().subscribe();
     let status_uri = format!("/api/sessions/{}/delivery-status", s.id);

@@ -1591,7 +1591,7 @@ pub(super) fn tidy_names(session: &Session, own: String) -> Vec<String> {
 }
 
 /// One line of a delivery message: its words on one line, at most `max` characters.
-fn one_line(text: &str, max: usize) -> String {
+pub(super) fn one_line(text: &str, max: usize) -> String {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if words.chars().count() <= max {
         return words;

@@ -302,8 +302,19 @@ async fn add_work_card(d: &RunningDaemon, sid: &str, code: &str, tag: &str) -> T
     Ok(card(&s, code)?.id.clone())
 }
 
+/// A clean round in both attribution modes: the work cards merged with their agents' commits kept, or
+/// squashed; either way the delivery brings both.
 #[tokio::test]
 async fn clean_integration_round_creates_one_card_opens_no_gate_and_delivers() -> TestResult {
+    for mode in ["KeepAgentName", "UseGitConfig"] {
+        clean_round_in(mode)
+            .await
+            .map_err(|e| format!("{mode}: {e}"))?;
+    }
+    Ok(())
+}
+
+async fn clean_round_in(mode: &str) -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let (bin, ws) = (root.join("bin"), root.join("ws"));
@@ -355,6 +366,7 @@ async fn clean_integration_round_creates_one_card_opens_no_gate_and_delivers() -
                 "brief": "A notes app.",
                 "yolo_enabled": false,
                 "delivery_policy": DeliveryPolicy::AfterEachRoundIntegration,
+                "commit_author_mode": mode,
                 "turns": [],
                 "cards_by": "user",
             }),
