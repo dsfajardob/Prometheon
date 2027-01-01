@@ -1,5 +1,4 @@
 import type { ReactElement, ReactNode } from 'react';
-import { ALL_BOARD_COLUMNS } from '@prometheon/contracts';
 import {
   Button,
   Icon,
@@ -16,11 +15,9 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
-import { formatBoardColumnLabel } from '../sessionFormatters';
-import { displayDiffers, displayFor, withStageHidden } from './boardView';
-import { StageGlyph } from './StageGlyph';
+import { displayDiffers, displayFor } from './boardView';
 import { BOARD_CARD_PROPS, DEFAULT_BOARD_DISPLAY } from './types';
-import type { BoardCardProp, BoardDisplay, BoardGroupBy, BoardOrderBy, BoardTone } from './types';
+import type { BoardCardProp, BoardDisplay, BoardGroupBy, BoardOrderBy } from './types';
 
 export interface DisplayPopoverProps {
   readonly display: BoardDisplay;
@@ -57,9 +54,6 @@ const PROP_LABEL: Readonly<Record<BoardCardProp, MessageKey>> = {
 };
 const GROUPS: readonly BoardGroupBy[] = ['none', 'agent', 'round', 'folder'];
 const ORDERS: readonly BoardOrderBy[] = ['plan', 'age', 'updated', 'key'];
-const HIDEABLE = ALL_BOARD_COLUMNS.filter((column) => column !== 'Backlog');
-/** A hidden stage's glyph goes grey. */
-const HIDDEN_TONE: { readonly tone: BoardTone } = { tone: 'idle' };
 
 const isGroupBy = (value: string): value is BoardGroupBy => GROUPS.some((g) => g === value);
 const isOrderBy = (value: string): value is BoardOrderBy => ORDERS.some((o) => o === value);
@@ -94,8 +88,8 @@ function ToggleChip(props: { readonly on: boolean; readonly onToggle: () => void
 }
 
 /**
- * What the Board shows, not which cards: grouping and order inside each stage, empty stages,
- * which stages are drawn and which facts the cards carry. Every change applies at once.
+ * What the Board shows, not which cards: grouping and order inside each stage, empty stages and
+ * which facts the cards carry. Every change applies at once.
  */
 export function DisplayPopover(props: DisplayPopoverProps): ReactElement {
   const { onDisplayChange, severalFolders, open, onOpenChange } = props;
@@ -103,6 +97,8 @@ export function DisplayPopover(props: DisplayPopoverProps): ReactElement {
   const display = props.display;
   const shownGroup = displayFor(display, severalFolders).groupBy;
   const groups = GROUPS.filter((g) => g !== 'folder' || severalFolders);
+  // The stages are hidden and shown from their columns and the tray, not here: Reset leaves them.
+  const differs = displayDiffers({ ...display, hiddenStages: DEFAULT_BOARD_DISPLAY.hiddenStages });
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <Tooltip>
@@ -150,21 +146,15 @@ export function DisplayPopover(props: DisplayPopoverProps): ReactElement {
           />
         </Row>
         <div className="space-y-1.5">
-          <p className="text-xs text-muted-foreground">{t('board.display.stages')}</p>
-          <div role="group" aria-label={t('board.display.stages')} className="flex flex-wrap gap-1">
-            {HIDEABLE.map((column) => {
-              const shown = !display.hiddenStages.includes(column);
-              return (
-                <ToggleChip key={column} on={shown} testId={`board-display-stage-${column}`} onToggle={() => { onDisplayChange(withStageHidden(display, column, shown)); }}>
-                  <StageGlyph column={column} size="header" {...(shown ? {} : HIDDEN_TONE)} />
-                  {formatBoardColumnLabel(column)}
-                </ToggleChip>
-              );
-            })}
+          {/* Reset sits on this row, not on a row of its own at the bottom edge. */}
+          <div className="flex h-6 items-center justify-between gap-3">
+            <p className="text-xs text-muted-foreground">{t('board.display.onCards')}</p>
+            {differs ? (
+              <Button variant="ghost" size="xs" testId="board-display-reset" onClick={() => { onDisplayChange({ ...DEFAULT_BOARD_DISPLAY, hiddenStages: display.hiddenStages }); }}>
+                {t('board.display.reset')}
+              </Button>
+            ) : null}
           </div>
-        </div>
-        <div className="space-y-1.5">
-          <p className="text-xs text-muted-foreground">{t('board.display.onCards')}</p>
           <div role="group" aria-label={t('board.display.onCards')} className="flex flex-wrap gap-1">
             {BOARD_CARD_PROPS.map((prop) => (
               <ToggleChip
@@ -178,13 +168,6 @@ export function DisplayPopover(props: DisplayPopoverProps): ReactElement {
             ))}
           </div>
         </div>
-        {displayDiffers(display) ? (
-          <div className="flex justify-end">
-            <Button variant="ghost" size="xs" testId="board-display-reset" onClick={() => { onDisplayChange(DEFAULT_BOARD_DISPLAY); }}>
-              {t('board.display.reset')}
-            </Button>
-          </div>
-        ) : null}
       </PopoverContent>
     </Popover>
   );

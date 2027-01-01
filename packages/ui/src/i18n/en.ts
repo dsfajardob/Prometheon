@@ -7230,5 +7230,4 @@ export const en = {
   'cardEdit.createMore': 'Create more',
   'cardEdit.created': '{code} added to the {backlog}',
   'board.noOwner': 'No owner',
-  'board.display.stages': 'Stages',
 };
