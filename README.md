@@ -108,4 +108,5 @@ You need Git 2.38 or newer and at least one of the CLIs above, installed and sig
 - [docs/LANGUAGES.md](docs/LANGUAGES.md): translate the app
 - [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md): what does not work yet
 
-Dual-licensed under MIT or Apache-2.0. Icons from [Lucide](https://lucide.dev) (ISC).
+Licensed under the [Apache License 2.0](LICENSE). Icons from [Lucide](https://lucide.dev) (ISC).
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).
