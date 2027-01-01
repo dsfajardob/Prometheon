@@ -1303,6 +1303,7 @@ async fn parallel_card_worktrees_never_overwrite_each_other_or_user_edits() -> T
         author_mode: CommitAuthorMode::KeepAgentName,
         agent_name: None,
         expected_session_head: None,
+        expected_card_head: None,
     };
     assert!(matches!(
         driver.merge_card(&merge("C-1")).await?,
@@ -1373,6 +1374,7 @@ async fn merge_card_keeps_agent_commits_with_no_ff_or_squashes_as_the_repo_ident
             author_mode,
             agent_name: Some("Agent".to_owned()),
             expected_session_head: None,
+            expected_card_head: None,
         };
         let MergeOutcome::Merged { commit } = driver.merge_card(&req).await? else {
             return Err(format!("{code} did not merge").into());
@@ -1409,7 +1411,8 @@ async fn merge_card_keeps_agent_commits_with_no_ff_or_squashes_as_the_repo_ident
 /// A squashed card merged again is a no-op; once it gains a commit (sent back, reworked) only
 /// that commit is merged, without conflicting with its own earlier squash. Each squash records
 /// the card head it took.
-/// A merge checked against one session head refuses, and moves nothing, once the branch moved.
+/// A merge checked against one session head refuses, and moves nothing, once the branch moved;
+/// one checked against a card head (the head its re-test tested) refuses once the card moved.
 #[tokio::test]
 async fn a_merge_refuses_when_the_session_branch_moved_since_it_was_checked() -> TestResult {
     let tmp = TempDir::new()?;
@@ -1421,7 +1424,7 @@ async fn a_merge_refuses_when_the_session_branch_moved_since_it_was_checked() ->
         .ensure_session_branch(&repo, &sid, "main", None)
         .await?;
     let checked = run_git_test(&repo, &["rev-parse", &session.name]).await?;
-    card_with_commit(&driver, &repo, &session, &sid, "C-7", "g.txt", "g\n").await?;
+    let wt = card_with_commit(&driver, &repo, &session, &sid, "C-7", "g.txt", "g\n").await?;
     // Someone moves the session branch after the check.
     let moved = run_git_test(
         &repo,
@@ -1445,6 +1448,7 @@ async fn a_merge_refuses_when_the_session_branch_moved_since_it_was_checked() ->
         author_mode: CommitAuthorMode::KeepAgentName,
         agent_name: None,
         expected_session_head: Some(checked.clone()),
+        expected_card_head: None,
     };
     let refused = driver.merge_card(&req).await;
     assert!(
@@ -1455,6 +1459,34 @@ async fn a_merge_refuses_when_the_session_branch_moved_since_it_was_checked() ->
         run_git_test(&repo, &["rev-parse", &session.name]).await?,
         moved
     );
+    // The card's branch holds a commit its re-test never saw: refused, nothing moves.
+    let tested = run_git_test(&repo, &["rev-parse", &req.card_branch]).await?;
+    tokio::fs::write(wt.join("h.txt"), "h\n").await?;
+    run_git_test(&wt, &["add", "-A"]).await?;
+    run_git_test(&wt, &["commit", "--no-verify", "-m", "by hand"]).await?;
+    let after = MergeCardRequest {
+        expected_session_head: Some(moved.clone()),
+        expected_card_head: Some(tested.clone()),
+        ..req.clone()
+    };
+    let refused = driver.merge_card(&after).await;
+    assert!(
+        matches!(&refused, Err(ContractError::InvalidInput(why)) if why.contains("re-tested")),
+        "{refused:?}"
+    );
+    assert_eq!(
+        run_git_test(&repo, &["rev-parse", &session.name]).await?,
+        moved
+    );
+    let head = run_git_test(&repo, &["rev-parse", &req.card_branch]).await?;
+    let current = MergeCardRequest {
+        expected_card_head: Some(head),
+        ..after
+    };
+    assert!(matches!(
+        driver.merge_card(&current).await?,
+        MergeOutcome::Merged { .. }
+    ));
     Ok(())
 }
 
@@ -1510,6 +1542,7 @@ async fn a_symbolic_session_branch_is_refused_and_moves_or_creates_nothing() -> 
             author_mode: CommitAuthorMode::KeepAgentName,
             agent_name: None,
             expected_session_head: None,
+            expected_card_head: None,
         };
         let merged = driver.merge_card(&req).await;
         assert!(
@@ -1581,6 +1614,7 @@ async fn a_checked_out_session_branch_is_refused() -> TestResult {
         author_mode: CommitAuthorMode::UseGitConfig,
         agent_name: None,
         expected_session_head: None,
+        expected_card_head: None,
     };
     let merged = driver.merge_card(&req).await;
     assert!(
@@ -1672,6 +1706,7 @@ async fn squashing_a_card_again_merges_only_what_it_gained() -> TestResult {
         author_mode: CommitAuthorMode::UseGitConfig,
         agent_name: None,
         expected_session_head: None,
+        expected_card_head: None,
     };
     // (what the card commits before the merge, its outcome, f.txt on the session branch)
     let cases = [
@@ -1782,6 +1817,7 @@ async fn merge_card_without_a_repo_identity_fails_and_changes_nothing() -> TestR
         author_mode: CommitAuthorMode::UseGitConfig,
         agent_name: None,
         expected_session_head: None,
+        expected_card_head: None,
     };
     let err = driver
         .merge_card(&req)

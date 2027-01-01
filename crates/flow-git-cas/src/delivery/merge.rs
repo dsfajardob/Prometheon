@@ -3,8 +3,9 @@
 use std::{collections::BTreeMap, path::Path};
 
 use flow_contracts::{
-    CommitAuthorMode, ContractError, ContractResult, DeliverRequest, DeliveryOutcome,
-    MergeCardRequest, MergeOutcome, SessionBranch, meeting_branch_name,
+    BringInOutcome, BringSessionInRequest, CommitAuthorMode, ContractError, ContractResult,
+    DeliverRequest, DeliveryOutcome, MergeCardRequest, MergeOutcome, SessionBranch,
+    meeting_branch_name,
 };
 
 use super::{
@@ -490,6 +491,14 @@ impl GitDeliveryDriver {
             )));
         }
         let card_head = require_head(repo, &card_ref).await?;
+        if let Some(expected) = &req.expected_card_head
+            && expected != &card_head
+        {
+            return Err(ContractError::InvalidInput(format!(
+                "'{}' moved since it was re-tested; nothing was merged",
+                req.card_branch
+            )));
+        }
         if is_ancestor(repo, &card_head, &session_head).await? {
             return Ok(MergeOutcome::NothingToMerge);
         }
@@ -631,6 +640,70 @@ impl GitDeliveryDriver {
         )
         .await?;
         Ok(())
+    }
+
+    /// Works in memory like `merge_card`, one level down: the session head is merged into the
+    /// card's branch (a squashed card from the head its last squash took), committed with the
+    /// card head first and the session head second as parents, as the repository's identity in
+    /// both author modes, and the card's branch is advanced as a user's branch is on delivery
+    /// ([`advance_target`]): `merge --ff-only` in the checkout that has it open (keeping
+    /// untracked and ignored files, refusing what is in the way), else a compare-and-swap. A
+    /// conflict, changes in the way or a branch that moved since the caller looked change
+    /// nothing.
+    pub(super) async fn bring_session_in_impl(
+        &self,
+        req: &BringSessionInRequest,
+    ) -> ContractResult<BringInOutcome> {
+        let repo = req.repo.as_path();
+        let session_ref = app_branch_ref(&req.session_branch)?;
+        let card_ref = app_branch_ref(&req.card_branch)?;
+        let lock = self.repo_lock(repo).await?;
+        let _guard = lock.lock().await;
+
+        refuse_symbolic(repo, &card_ref).await?;
+        let session_head = require_head(repo, &session_ref).await?;
+        let card_head = require_head(repo, &card_ref).await?;
+        let expected = [
+            (
+                &req.expected_session_head,
+                &session_head,
+                &req.session_branch,
+            ),
+            (&req.expected_card_head, &card_head, &req.card_branch),
+        ];
+        for (expected, head, branch) in expected {
+            if expected.as_ref().is_some_and(|e| e != head) {
+                return Err(ContractError::InvalidInput(format!(
+                    "'{branch}' moved since it was checked; nothing was brought in"
+                )));
+            }
+        }
+        if is_ancestor(repo, &session_head, &card_head).await? {
+            return Ok(BringInOutcome::UpToDate);
+        }
+        let squashed = match req.author_mode {
+            CommitAuthorMode::KeepAgentName => None,
+            CommitAuthorMode::UseGitConfig => {
+                squashed_card_head(repo, &session_head, &req.card_branch).await?
+            }
+        };
+        let base = match &squashed {
+            Some(from) if is_ancestor(repo, from, &card_head).await? => Some(from.as_str()),
+            Some(_) | None => None,
+        };
+        let tree = match merge_tree_on(repo, base, &card_head, &session_head).await? {
+            Merged::Conflict(files) => return Ok(BringInOutcome::Conflict { files }),
+            Merged::Unchanged => return Ok(BringInOutcome::Unchanged),
+            Merged::Tree(tree) => tree,
+        };
+        let message = clean_message(&req.message, &comment_marks(repo).await);
+        let parents = [card_head.as_str(), session_head.as_str()];
+        let commit = self.commit_tree(repo, &tree, &parents, &message).await?;
+        match advance_target(repo, &card_ref, &card_head, &commit, "re-test").await? {
+            None => Ok(BringInOutcome::Brought { commit }),
+            Some((_, Some(files))) => Ok(BringInOutcome::InTheWay { files }),
+            Some((reason, None)) => Err(ContractError::InvalidInput(reason)),
+        }
     }
 
     /// Works in memory like `merge_card`: the merge commit has the session head as first and

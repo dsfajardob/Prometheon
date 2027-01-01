@@ -42,6 +42,25 @@ function folderOf(card: SessionCard, folders: readonly FolderDeliveryStatus[]): 
     ?? (folders.length === 1 ? folders[0] : undefined);
 }
 
+/** The card's re-test on the combined code, as its Board line reads it (nothing once it passed). */
+export interface CardRetestLine {
+  readonly state: 'running' | 'failed';
+  readonly text: string;
+}
+
+/**
+ * The Board line of a card being re-tested with what landed while it was built, or whose re-test
+ * failed (until its next run starts); `null` when there is none.
+ */
+export function cardRetestLine(card: SessionCard): CardRetestLine | null {
+  const retest = card.retest ?? null;
+  if (retest === null) return null;
+  const cards = retest.with_cards.length > 0 ? retest.with_cards.join(', ') : tr('retest.latestChanges');
+  if (retest.state === 'Running') return { state: 'running', text: tr('retest.running', { cards }) };
+  const why = retest.summary ?? tr('retest.failedTogether', { cards });
+  return { state: 'failed', text: tr('retest.failed', { why }) };
+}
+
 /** Whether a merge of the card recorded a head in some folder: it has work of its own to land. */
 function mergedSomewhere(card: SessionCard): boolean {
   return (card.folder_commits ?? []).some((c) => c.merged_head_sha != null);

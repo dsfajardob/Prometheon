@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CardDiffResponse, ChangeSetEntry, ChangeSetRecord, LinkedFolder, OpenGate, Project, ReviewComment, Session, SessionTurn,
 } from '@prometheon/contracts';
-import { createSpec003ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { createSpec002ApiClient, createSpec003ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { TurnView } from './TurnView';
 import { DeliveryStatusBar } from './DeliveryStatusBar';
 
@@ -206,6 +206,43 @@ describe('comments on a step\'s change, its send back and its delivery', () => {
     folders = [{ folder_id: 'fld_app', delivered: [], undelivered: [], delivered_change_sets: ['chs_1'], undelivered_change_sets: ['chs_2'], waiting: { wait: 'you' }, unverified_by_integration: false }];
     render(<DeliveryStatusBar session={SESSION} folders={[FOLDER]} />);
     expect((await screen.findByTestId('delivery-folder-fld_app')).textContent).toBe('App1 delivered· 1 waiting: waits for you to deliver');
+  });
+
+  it('a folder with no check command is offered its README\'s test command, saved only by a click through the folder\'s route', async () => {
+    folders = [{ folder_id: 'fld_app', delivered: [], undelivered: [], unverified_by_integration: false, check_offer: 'npm test' }];
+    replies = [{ status: 200, body: { ...FOLDER, check_command: 'npm test' } }];
+    render(<DeliveryStatusBar session={SESSION} folders={[FOLDER]} folderClient={createSpec002ApiClient('http://daemon')} />);
+    const offer = await screen.findByTestId('delivery-check-offer-fld_app');
+    expect(offer.textContent).toBe('README says tests run with this command. Use it as this folder’s check?Use itnpm test');
+    // Drawn for the offer alone: no delivery line, and nothing saved or run before the click.
+    expect(screen.queryByTestId('delivery-folder-fld_app')).toBeNull();
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByTestId('delivery-check-offer-use-fld_app'));
+    await waitFor(() => { expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['PUT /api/folders/fld_app']); });
+    expect(calls[0]?.body).toMatchObject({ id: 'fld_app', path: '/w/app', label: 'App', check_command: 'npm test' });
+    await waitFor(() => { expect(useProjectStore.getState().projects[0]?.linked_folders[0]?.check_command).toBe('npm test'); });
+    expect(forbiddenIn()).toEqual([]);
+  });
+
+  it('an offered command is shown whole, wrapped and never cut, and goes once the folder has a check', async () => {
+    const long = `npm test -- ${Array.from({ length: 20 }, (_, i) => `--case-${String(i)}`).join(' ')}; make verify`;
+    folders = [{ folder_id: 'fld_app', delivered: [], undelivered: [], unverified_by_integration: false, check_offer: long }];
+    const { rerender } = render(<DeliveryStatusBar session={SESSION} folders={[FOLDER]} />);
+    const command = await screen.findByTestId('delivery-check-offer-command-fld_app');
+    // The command is the whole text of its own element: nothing of it in the sentence, nothing cut.
+    expect(command.tagName).toBe('CODE');
+    expect(command.textContent).toBe(long);
+    expect(command.className).toContain('whitespace-pre-wrap');
+    expect(command.className).toContain('break-all');
+    expect(command.className).not.toContain('truncate');
+    expect(screen.getByTestId('delivery-check-offer-fld_app').querySelector('.truncate')).toBeNull();
+    // A check command set on the folder elsewhere: the offer goes at once, and the bar is read again.
+    const reads = (): number => vi.mocked(globalThis.fetch).mock.calls.filter(([url]) => typeof url === 'string' && url.endsWith('/delivery-status')).length;
+    const before = reads();
+    rerender(<DeliveryStatusBar session={SESSION} folders={[{ ...FOLDER, check_command: 'make test' }]} />);
+    expect(screen.queryByTestId('delivery-check-offer-fld_app')).toBeNull();
+    await waitFor(() => { expect(reads()).toBe(before + 1); });
+    expect(calls).toEqual([]);
   });
 
   it('a step\'s change held by a conflict offers Try again, which delivers as for cards', async () => {

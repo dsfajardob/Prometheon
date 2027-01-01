@@ -292,8 +292,9 @@ impl Driver {
                 record: rec.clone(),
             };
             let checked = [ev];
-            let merged = Box::pin(self.merge_done_cards(&key.turn_id, &checked));
-            let refused = merged.await?;
+            let run_id = self.run_ids.get(key).cloned();
+            let merged = Box::pin(self.merge_done_cards(&key.turn_id, &checked, run_id.as_ref()));
+            let refused = merged.await?.all_findings();
             if !refused.is_empty() {
                 (rec.passed, rec.errors) = (false, refused);
             }
@@ -1005,10 +1006,17 @@ impl Driver {
                 continue;
             }
             let card_id = &start.card_id;
+            // A card that runs again lands, if it does, with the pairs of that run's merge.
+            self.merged_pairs.remove(card_id);
+            // Its Board's re-test line goes as its next run starts, and what its re-tests said:
+            // its own check tests what it lands now.
+            let clears = self.shows_retest(card_id);
+            self.retest_owed.retain(|(card, _), _| card != card_id);
             let count = |s: &mut Session| {
                 for c in s.cards.iter_mut().filter(|c| &c.id == card_id) {
                     let now = (c.iteration, c.max_iterations);
                     (c.iteration, c.max_iterations) = start_count(start.limit, now);
+                    c.retest = None;
                 }
             };
             let refused = match start.reason {
@@ -1019,7 +1027,7 @@ impl Driver {
                 }
                 None => true,
             };
-            if refused && start.limit.is_some() {
+            if refused && (start.limit.is_some() || clears) {
                 self.edit(count).await?;
             }
         }
@@ -1585,8 +1593,13 @@ impl Driver {
         };
         let evaluated =
             Box::pin(self.evaluate_finished_step(&meta, &result, git, branch_info)).await?;
-        self.record_finished_step_outputs(&meta, &result, ran, step_branch.as_ref(), evaluated)
-            .await
+        let recorded =
+            self.record_finished_step_outputs(&meta, &result, ran, step_branch.as_ref(), evaluated);
+        Box::pin(recorded).await?;
+        for (card_id, refusal) in std::mem::take(&mut self.retest_sendbacks) {
+            Box::pin(self.send_retested_back(&card_id, &refusal)).await?;
+        }
+        Ok(())
     }
 
     async fn apply_finished_run_branches(
@@ -1981,7 +1994,9 @@ impl Driver {
                 record,
             }];
             checked.extend(not_passed(key, ended.as_ref()));
-            let refused = self.merge_done_cards(&key.turn_id, &checked).await?;
+            let run_id = ok.map(|d| &d.summary.run_id);
+            let merged = self.merge_done_cards(&key.turn_id, &checked, run_id);
+            let refused = Box::pin(merged).await?.all_findings();
             found.findings.extend(refused);
         }
         if ok.is_none() {
@@ -2464,10 +2479,17 @@ impl Driver {
                 key: key.clone(),
                 approved,
             }];
-            approved = self
-                .merge_done_cards(&key.turn_id, &given)
-                .await?
-                .is_empty();
+            let run_id = self.run_ids.get(key).cloned();
+            let merged = self.merge_done_cards(&key.turn_id, &given, run_id.as_ref());
+            let merged = Box::pin(merged).await?;
+            approved = merged.findings.is_empty();
+            // A check that failed on the combined code is no review's rejection: once this
+            // attempt is recorded, the card goes back to its builder with the brief, as after a
+            // failed merge, before any gate opens and without a review counted.
+            if approved {
+                let back = (merged.retested.into_iter()).map(|(card, refusal, _)| (card, refusal));
+                self.retest_sendbacks.extend(back);
+            }
         }
         self.apply(EngineEvent::VerdictGiven {
             key: key.clone(),

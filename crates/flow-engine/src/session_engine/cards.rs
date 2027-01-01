@@ -105,8 +105,10 @@ pub fn check_move_for(
             match reason {
                 CardMoveReason::Finished => (from != Done, Done, Mover::Run),
                 CardMoveReason::Requeued => (from == Done, Backlog, Mover::Person),
+                // From To test too: an ungated line that ends at a review sends the card back
+                // from there when its re-test fails on the combined code.
                 CardMoveReason::SentBackToFix => (
-                    matches!(from, Blocked | HumanReview),
+                    matches!(from, Blocked | HumanReview | ToTest),
                     InProgress,
                     Mover::Run,
                 ),
@@ -349,7 +351,9 @@ mod tests {
             (Requeued, Person, Done, Ok(Backlog)),
             (Requeued, Person, Blocked, wrong(Requeued, Blocked)),
             (SentBackToFix, Run, Blocked, Ok(InProgress)),
-            (SentBackToFix, Run, ToTest, wrong(SentBackToFix, ToTest)),
+            // A re-test that failed where an ungated line ends at a review.
+            (SentBackToFix, Run, ToTest, Ok(InProgress)),
+            (SentBackToFix, Run, Done, wrong(SentBackToFix, Done)),
             (MergeBlocked, Run, InProgress, Ok(Blocked)),
             (MergeBlocked, Run, Done, wrong(MergeBlocked, Done)),
             (

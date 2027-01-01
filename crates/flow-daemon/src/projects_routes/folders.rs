@@ -248,6 +248,19 @@ pub(super) async fn validate_folder_input(
         validate_folder_junit_path(input.junit_report_path.take(), prefix, errors);
     let preview =
         validate_folder_preview_fields(&folder_id, &mut input, prev_folders, prefix, errors);
+    let check_command = opt_trimmed(input.check_command.take());
+    // The rules a README's offered test command meets too (`readme_test_command`); its secrets
+    // are refused with the whole folder's above.
+    let problem =
+        (check_command.as_deref()).and_then(flow_engine::readme_check::check_command_problem);
+    if let Some(problem) = problem {
+        errors.push(f_err(
+            prefix,
+            "check_command",
+            problem.code(),
+            problem.message(),
+        ));
+    }
 
     let path_field = prefix.map_or_else(|| "path".to_owned(), |p| format!("{p}.path"));
     let inspected = match inspect_folder_for_field(&input.path, &path_field).await {
@@ -295,7 +308,7 @@ pub(super) async fn validate_folder_input(
         git_branch: inspected.git_branch,
         description: input.description,
         default_target_branch: opt_trimmed(input.default_target_branch),
-        check_command: opt_trimmed(input.check_command),
+        check_command,
         junit_report_path,
         preview_command: preview.preview_command,
         preview_path: preview.preview_path,

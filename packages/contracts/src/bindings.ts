@@ -1604,6 +1604,51 @@ export type BreakpointRelease = "stopped" | "cancelled" | "finished" | "removed"
 /**  Where a session holds before work starts: a node of its flow graph, or one card. */
 export type BreakpointTarget = { target: "node"; node_id: NodeId } | { target: "card"; card_id: CardId };
 
+/**  What bringing the session branch into a card's branch gave. */
+export type BringInOutcome = 
+/**  The card's branch holds the session head already. */
+{ outcome: "up_to_date" } | 
+/**
+ *  The merge changes no file of the card's branch (the session branch gained only the
+ *  card's own earlier squash): no commit.
+ */
+{ outcome: "unchanged" } | 
+/**
+ *  The merge commit, with the card head first and the session head second as parents;
+ *  the card's branch (and its checkout) is there now.
+ */
+{ outcome: "brought"; commit: string } | 
+/**  Nothing moved: these files conflict. */
+{ outcome: "conflict"; files: string[] } | 
+/**
+ *  Nothing moved: changes in the card's checkout are in the way (uncommitted changes to a
+ *  file the merge changes, or an untracked or ignored file where it adds one).
+ */
+{ outcome: "in_the_way"; files: string[] };
+
+/**
+ *  Brings the session branch's head into a card's own branch before the card lands, so its
+ *  tests run on the combined code ([`crate::DeliveryDriver::bring_session_in`]).
+ */
+export type BringSessionInRequest = {
+	repo: string,
+	session_branch: string,
+	card_branch: string,
+	/**
+	 *  How the card merges into the session branch: a squashed card merges from the head its
+	 *  last squash took, so that squash's lines do not conflict here either.
+	 */
+	author_mode: CommitAuthorMode,
+	/**  The merge commit's message, as given. */
+	message: string,
+	/**
+	 *  The heads the caller decided on: refused, nothing moved, when either branch is
+	 *  anywhere else now.
+	 */
+	expected_session_head?: string | null,
+	expected_card_head?: string | null,
+};
+
 export type BrowseDirectoryResponse = {
 	current_path: string,
 	parent_path?: string | null,
@@ -2023,6 +2068,19 @@ export type CardMoveReason =
  */
 "prerequisite_blocked";
 
+/**  A card's re-test on the combined code, as its Board line shows it (`SessionCard::retest`). */
+export type CardRetest = {
+	state: CardRetestState,
+	/**  The codes of the cards whose work it is re-tested with (empty: other changes). */
+	with_cards: string[],
+	folder_id: string,
+	/**  Why it failed, in one line; absent while it runs. */
+	summary?: string | null,
+	at_utc_ms: number,
+};
+
+export type CardRetestState = "Running" | "Failed";
+
 /**
  *  One decision at a card's gate, as the card's review history shows it. Never stored: it is
  *  read from `session_gate_decisions`.
@@ -2060,6 +2118,8 @@ export type CardTimelineEntry = {
 };
 
 export type CardTimelineEntryKind = "Moved" | "Invocation" | "Consult" | "Brief" | "OutputCheck" | "Artifact" | "HumanAction" | "Integration" | "Error" | 
+/**  The card's re-test on the combined code: started, passed, failed or not run. */
+"Retest" | 
 /**
  *  The card's work was merged into the session branch (`succeeded` true), could not be for
  *  a conflict (`succeeded` false, the files in `label`), or had nothing to merge.
@@ -5256,6 +5316,11 @@ export type FolderDeliveryStatus = {
 	 *  the target. Absent before the first delivery.
 	 */
 	card_heads?: DeliveredCardHead[] | null,
+	/**
+	 *  The test command the folder's README names ([`crate::SessionFolderOffer`]), offered as
+	 *  its check command while it has none: shown with a button, never run before it is taken.
+	 */
+	check_offer?: string | null,
 };
 
 /**
@@ -7330,6 +7395,11 @@ export type MergeCardRequest = {
 	 *  nothing moves, when the session branch is anywhere else now.
 	 */
 	expected_session_head?: string | null,
+	/**
+	 *  The card head the card's re-test tested: the merge is refused, and nothing moves, when
+	 *  the card's branch is anywhere else now (it is re-tested again first).
+	 */
+	expected_card_head?: string | null,
 };
 
 export type MergeOutcome = { outcome: "merged"; commit: string } | 
@@ -11045,6 +11115,26 @@ export type RetentionDeletedItem = {
 /**  What Recently Deleted holds. */
 export type RetentionItemKind = "project" | "session" | "flow" | "agent";
 
+/**  Why a card's re-test did not run. */
+export type RetestNotRun = 
+/**  The folder has no check command. */
+"no_check_command" | 
+/**
+ *  The card's checkout could not take the landed work: it is missing, not the card's own,
+ *  holds changes to tracked files, or has files where the landed work goes.
+ */
+"worktree_in_use";
+
+/**  How a card's re-test on the combined code ended ([`SessionEvent::CardRetestFinished`]). */
+export type RetestOutcome = { outcome: "passed" } | 
+/**
+ *  The check command failed on the combined code: what it did, and the card branch's head
+ *  it ran on (the merge of the landed work into the card).
+ */
+{ outcome: "failed"; evidence: CheckCommandEvidence; commit?: string | null } | 
+/**  No re-test ran: the card lands as it is. */
+{ outcome: "not_run"; reason: RetestNotRun };
+
 /**
  *  The body of a request to return a card to the Backlog (`SessionCommand::ReturnCard`), with
  *  an optional comment from the person who returned it.
@@ -11740,6 +11830,12 @@ export type Session = {
 	 *  read (and for "Needs you"), from the cards' checkpoints; never stored.
 	 */
 	card_failures?: { [key in CardId]: FailureInfo } | null,
+	/**
+	 *  The check commands offered for folders that have none ([`SessionFolderOffer`]), written by
+	 *  the session's driver; the delivery status shows one only while its folder still has none.
+	 *  Boxed, as `card_failures` is, so a session held across a driver's await stays small.
+	 */
+	check_offers?: SessionFolderOffer[] | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -11904,6 +12000,12 @@ export type SessionCard = {
 	 *  the workspace store.
 	 */
 	pending_chat_return?: string | null,
+	/**
+	 *  The card's re-test on the combined code while it runs, or after it failed until the
+	 *  card's next run starts; `None` otherwise. Written by the driver with the re-test's
+	 *  events; kept in the workspace store.
+	 */
+	retest?: CardRetest | null,
 	/**
 	 *  What the card asked (its brief and acceptance criteria, `asks_hash`) when its last run
 	 *  started and read it. Written by the driver when a run of the card starts; kept in the
@@ -12314,6 +12416,18 @@ comment?: string | null } | { type: "card_run_started"; card_id: CardId; run_id:
 /**  A card's work was merged into the session branch, or could not be. */
 { type: "card_merged"; card_id: CardId; outcome: MergeOutcome } | 
 /**
+ *  Cards landed on the session branch while this card was built: their work was (or is
+ *  being) merged into the card's own branch in `folder_id`, and the folder's check command
+ *  runs on that combined code. `session_head` and `card_head` are the heads before the
+ *  merge; `with_cards` the codes of the cards that landed meanwhile (empty: other changes).
+ */
+{ type: "card_retest_started"; card_id: CardId; folder_id: string; with_cards: string[]; session_head: string; card_head: string } | 
+/**
+ *  How the re-test of a card on the combined code of `folder_id` ended: passed, failed
+ *  (the card goes back to its builder), or not run (it lands as it is, said so).
+ */
+{ type: "card_retest_finished"; card_id: CardId; folder_id: string; with_cards: string[]; outcome: RetestOutcome } | 
+/**
  *  A question was recorded (`question.asked` in the product's words). For an agent's
  *  question to the person (FTR-QUESTIONS) one event per question of the asking, committed
  *  in the transaction that stores the questions: `from` is the asking agent
@@ -12556,6 +12670,17 @@ export type SessionFolderBinding = {
 	target_branch?: string | null,
 	/**  `prometheon/session-<8hex>` (`session_branch_name`). */
 	session_branch?: string | null,
+};
+
+/**
+ *  A check command the session offers for a linked folder that has none: the one command the
+ *  folder's README.md names under "How to run" after "Test:", read on the session branch when a
+ *  card landed there without a re-test. Only an offer: nothing runs it until the person makes it
+ *  the folder's check command.
+ */
+export type SessionFolderOffer = {
+	folder_id: string,
+	check_command: string,
 };
 
 /**

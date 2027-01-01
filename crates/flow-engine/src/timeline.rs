@@ -187,6 +187,8 @@ pub fn project_turn_line(
                 | SessionEvent::CardRunStarted { .. }
                 | SessionEvent::CardRunFinished { .. }
                 | SessionEvent::CardMerged { .. }
+                | SessionEvent::CardRetestStarted { .. }
+                | SessionEvent::CardRetestFinished { .. }
                 | SessionEvent::QuestionAsked { .. }
                 | SessionEvent::QuestionRouted { .. }
                 | SessionEvent::QuestionAnswered { .. }
@@ -481,6 +483,8 @@ fn fold_timeline_events<'a>(
                 | SessionEvent::CardRunStarted { .. }
                 | SessionEvent::CardRunFinished { .. }
                 | SessionEvent::CardMerged { .. }
+                | SessionEvent::CardRetestStarted { .. }
+                | SessionEvent::CardRetestFinished { .. }
                 | SessionEvent::QuestionAsked { .. }
                 | SessionEvent::QuestionRouted { .. }
                 | SessionEvent::QuestionAnswered { .. }
