@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LinkedFolder } from '@prometheon/contracts';
-import { NEW_BRANCH_NAME_MAX_BYTES, branchNameProblem, branchProblemText, composedBranchName, defaultStartBranch, newBranchProblem } from './newBranchName';
+import { NEW_BRANCH_NAME_MAX_BYTES, branchNameProblem, branchProblemText, composedBranchName, defaultStartBranch, newBranchProblem, startBranches } from './newBranchName';
 
 describe('new branch names', () => {
   it('refuses what Git, an option parser or the app would refuse', () => {
@@ -17,6 +17,12 @@ describe('new branch names', () => {
       ['iso\u2066late', 'invisible'],
       ['byte\uFEFForder', 'invisible'],
       ['soft\u00ADhyphen', 'invisible'],
+      ['hangul\u3164filler', 'invisible'],
+      ['hangul\u115F\u1160', 'invisible'],
+      ['half\uFFA0width', 'invisible'],
+      ['variation\uFE0F', 'invisible'],
+      ['grapheme\u034Fjoiner', 'invisible'],
+      ['tag\u{E0041}', 'invisible'],
       ['a~1', 'char'],
       ['a^', 'char'],
       ['a:b', 'char'],
@@ -65,6 +71,15 @@ describe('new branch names', () => {
     expect(newBranchProblem({ name: 'A\u0301REA', startFrom: 'área' }, accented)).toEqual({ kind: 'exists', branch: 'área' });
     expect(newBranchProblem({ name: 'Árbol', startFrom: 'área' }, accented)).toEqual({ kind: 'clash', branch: 'a\u0301rbol/x' });
     expect(composedBranchName(' cafe\u0301 ')).toBe('café');
+    // Case folding beyond lower case, as the disk folds: ß/ss, σ/ς, ſ/s, µ/μ, ﬁ/fi.
+    const folded = ['fix/straße', 'οδοσ', 'ſtop', 'µ', 'ﬁle'];
+    for (const [typed, branch] of [['fix/strasse', 'fix/straße'], ['ΟΔΟΣ', 'οδοσ'], ['οδος', 'οδοσ'], ['STOP', 'ſtop'], ['μ', 'µ'], ['file', 'ﬁle']] as const) {
+      expect(newBranchProblem({ name: typed, startFrom: 'µ' }, folded), typed).toEqual({ kind: 'exists', branch });
+    }
+    // The start is a listed branch by its exact name, never one of the app's.
+    expect(newBranchProblem({ name: 'x', startFrom: 'prometheon/session-1' }, ['prometheon/session-1', 'main'])).toEqual({ kind: 'noStart' });
+    expect(newBranchProblem({ name: 'x', startFrom: 'old\u200Bname' }, ['old\u200Bname'])).toBeNull();
+    expect(startBranches(['main', 'prometheon/session-1', 'main', 'Prometheon/x', 'develop'])).toEqual(['main', 'develop']);
   });
 
   it('starts from the branch picked here, then a usable checkout, the default target, main or master', () => {

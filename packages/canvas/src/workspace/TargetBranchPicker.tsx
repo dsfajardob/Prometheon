@@ -21,7 +21,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { branchNameKey, branchProblemText, defaultStartBranch, newBranchProblem } from './newBranchName';
+import { branchNameKey, branchProblemText, defaultStartBranch, newBranchProblem, startBranches } from './newBranchName';
 import type { NewBranchDraft } from './newBranchName';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -98,12 +98,15 @@ export interface TargetBranchPickerProps {
   readonly newBranch?: NewBranchDraft | null | undefined;
   /** Offers "Create a branch" (with a branch to start from); called with the draft, or null to pick again. */
   readonly onNewBranchChange?: ((draft: NewBranchDraft | null) => void) | undefined;
+  /** Why the daemon refused this draft when the session tried to start (a check only it can make). */
+  readonly newBranchRefusal?: string | undefined;
 }
 
 interface NewBranchFieldsProps {
   readonly draft: NewBranchDraft;
   readonly branches: readonly string[];
   readonly onChange: (draft: NewBranchDraft | null) => void;
+  readonly refusal?: string | undefined;
   readonly className?: string | undefined;
   readonly testIdPrefix: string;
   readonly testIdSuffix: string;
@@ -111,16 +114,18 @@ interface NewBranchFieldsProps {
 
 /** The name of the branch to make and the branch it starts from, checked as the person types. */
 function NewBranchFields(props: NewBranchFieldsProps): ReactElement {
-  const { draft, branches, onChange, className, testIdPrefix, testIdSuffix } = props;
+  const { draft, branches, onChange, refusal, className, testIdPrefix, testIdSuffix } = props;
   const hintId = useId();
   const problem = newBranchProblem(draft, branches);
   const shownProblem = problem?.kind === 'empty' && draft.name.length === 0 ? null : problem;
+  // What the dialog finds first; else what the daemon refused, until the draft changes.
+  const shownText = shownProblem !== null ? branchProblemText(shownProblem) : (refusal ?? null);
   return (
     <div data-testid={`${testIdPrefix}-new${testIdSuffix}`} className={cn('flex w-full min-w-0 flex-col gap-1', className)}>
       <div className="flex min-w-0 items-center gap-1.5">
         <Icon name="git-branch" className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         <input
-          {...part('field', { state: shownProblem !== null ? 'invalid' : undefined })}
+          {...part('field', { state: shownText !== null ? 'invalid' : undefined })}
           type="text"
           autoFocus
           autoComplete="off"
@@ -128,13 +133,13 @@ function NewBranchFields(props: NewBranchFieldsProps): ReactElement {
           value={draft.name}
           placeholder={tr('branchPicker.new.placeholder')}
           aria-label={tr('branchPicker.new.name')}
-          aria-invalid={shownProblem !== null}
+          aria-invalid={shownText !== null}
           aria-describedby={hintId}
           data-testid={`${testIdPrefix}-new-name${testIdSuffix}`}
           onChange={(e): void => { onChange({ ...draft, name: e.currentTarget.value }); }}
           // Enter never submits the form around it: starting a session is the Start button's.
           onKeyDown={(e): void => { if (e.key === 'Enter') e.preventDefault(); }}
-          className={cn(FIELD_CLASS, 'min-w-0 flex-1 font-mono', shownProblem !== null && 'border-status-error')}
+          className={cn(FIELD_CLASS, 'min-w-0 flex-1 font-mono', shownText !== null && 'border-status-error')}
         />
         <span className="shrink-0 text-2xs text-muted-foreground">{tr('branchPicker.new.from')}</span>
         <select
@@ -145,7 +150,7 @@ function NewBranchFields(props: NewBranchFieldsProps): ReactElement {
           onChange={(e): void => { onChange({ ...draft, startFrom: e.currentTarget.value }); }}
           className={cn(FIELD_CLASS, 'w-auto min-w-0 max-w-[10rem] shrink font-mono')}
         >
-          {[...new Set(branches)].map((b) => <option key={b} value={b}>{b}</option>)}
+          {startBranches(branches).map((b) => <option key={b} value={b}>{b}</option>)}
         </select>
         <Button type="button" variant="ghost" size="icon-sm" ariaLabel={tr('branchPicker.new.cancel')} title={tr('branchPicker.new.cancel')} testId={`${testIdPrefix}-new-cancel${testIdSuffix}`} onClick={(): void => { onChange(null); }}>
           <Icon name="x" className="size-3.5" aria-hidden="true" />
@@ -153,11 +158,11 @@ function NewBranchFields(props: NewBranchFieldsProps): ReactElement {
       </div>
       <p
         id={hintId}
-        role={shownProblem !== null ? 'alert' : undefined}
+        role={shownText !== null ? 'alert' : undefined}
         data-testid={`${testIdPrefix}-new-hint${testIdSuffix}`}
-        className={cn('text-2xs', shownProblem !== null ? 'text-status-error' : 'text-muted-foreground')}
+        className={cn('text-2xs', shownText !== null ? 'text-status-error' : 'text-muted-foreground')}
       >
-        {shownProblem !== null ? branchProblemText(shownProblem) : tr('branchPicker.new.madeAtStart', { start: draft.startFrom })}
+        {shownText ?? tr('branchPicker.new.madeAtStart', { start: draft.startFrom })}
       </p>
     </div>
   );
@@ -165,7 +170,7 @@ function NewBranchFields(props: NewBranchFieldsProps): ReactElement {
 
 /** Searches a linked folder's local branches; a folder that is not a Git repository gets one quiet line instead. */
 export function TargetBranchPicker(props: TargetBranchPickerProps): ReactElement {
-  const { folder, value, branches, onChange, loading = false, error, onRetry, noneLabel, placeholder, align = 'start', className, testIdPrefix, testIdSuffix = '', newBranch = null, onNewBranchChange } = props;
+  const { folder, value, branches, onChange, loading = false, error, onRetry, noneLabel, placeholder, align = 'start', className, testIdPrefix, testIdSuffix = '', newBranch = null, onNewBranchChange, newBranchRefusal } = props;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   useI18n();
@@ -188,7 +193,7 @@ export function TargetBranchPicker(props: TargetBranchPickerProps): ReactElement
   }
   if (newBranch !== null && onNewBranchChange !== undefined) {
     return (
-      <NewBranchFields draft={newBranch} branches={branches} onChange={onNewBranchChange} className={className} testIdPrefix={testIdPrefix} testIdSuffix={testIdSuffix} />
+      <NewBranchFields draft={newBranch} branches={branches} onChange={onNewBranchChange} refusal={newBranchRefusal} className={className} testIdPrefix={testIdPrefix} testIdSuffix={testIdSuffix} />
     );
   }
   const options = [...new Set([...branches, ...(value.length > 0 ? [value] : [])])];

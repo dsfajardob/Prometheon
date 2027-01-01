@@ -118,6 +118,8 @@ export {
 
 /** The field a refused new branch names: `folder_new_branches.<folder id>`. */
 const NEW_BRANCH_FIELD = 'folder_new_branches.';
+/** Refusals only the daemon can find (a remote's branches, two folders of one repository). */
+const DAEMON_ONLY_NEW_BRANCH_CODES: ReadonlySet<string> = new Set(['branch_on_remote', 'branch_asked_twice']);
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -249,6 +251,9 @@ function NewSessionModalBody(
   const [localBranchesByFolderId, setLocalBranchesByFolderId] = useState<Readonly<Record<string, readonly string[]>>>({});
   // Branches to make when the session starts, by folder id (made by the daemon at the start).
   const [newBranchByFolderId, setNewBranchByFolderId] = useState<Readonly<Record<string, NewBranchDraft>>>({});
+  // The daemon's refusals of new branches at the last start, with the drafts they answered: shown
+  // until a draft changes.
+  const [newBranchRefusals, setNewBranchRefusals] = useState<{ readonly drafts: string; readonly byFolderId: Readonly<Record<string, string>> } | null>(null);
   // "Where the work goes": the launch's own timing (none keeps the project's).
   const [timingOverride, setTimingOverride] = useState<DeliveryPolicy | null>(null);
   // Auto (the team sizes it) is sent as nothing.
@@ -513,13 +518,15 @@ function NewSessionModalBody(
   // The folders' branches as the picker lists them, and the new branches this start makes.
   const branchesOf = (folderId: string): readonly string[] =>
     [...(localBranchesByFolderId[folderId] ?? []), ...(storeFolderBranches[folderId] ?? [])].filter((b) => isUsableTargetBranch(b));
+  const refusalByFolderId: Readonly<Record<string, string>> =
+    newBranchRefusals !== null && newBranchRefusals.drafts === JSON.stringify(newBranchByFolderId) ? newBranchRefusals.byFolderId : {};
   const newBranches = (chosenProject?.linked_folders ?? [])
     .filter((f) => selectedFlowProducesCode && checkedFolderIds.has(f.id) && folderHasGit(f) && f.access === 'ReadWrite')
     .flatMap((f) => {
       const draft = newBranchByFolderId[f.id];
-      return draft !== undefined ? [{ folder: f, draft, problem: newBranchProblem(draft, branchesOf(f.id)) }] : [];
+      return draft !== undefined ? [{ folder: f, draft, problem: newBranchProblem(draft, branchesOf(f.id)), refusal: refusalByFolderId[f.id] }] : [];
     });
-  const newBranchBlock = newBranches.find((b) => b.problem !== null);
+  const newBranchBlock = newBranches.find((b) => b.problem !== null || b.refusal !== undefined);
 
   const selectedTemplateDoc = templates.find((doc) => doc.template_id === selectedTemplateId) ?? null;
   const selectedFlow = selectedFlowId !== null ? resolvedFlows.find((f) => f.id === selectedFlowId) : undefined;
@@ -744,7 +751,10 @@ function NewSessionModalBody(
     if (launchReq !== null && missingIdentity.length > 0) return tr('newSession.gitIdentity');
     if (repeatRefused) return tr('newSession.moreOptionsNeedChange');
     if (launchReq !== null && preflightRefusal !== null) return preflightRefusal;
-    if (newBranchBlock?.problem != null) return tr('newSession.startOff.newBranch', { folder: newBranchBlock.folder.label, problem: branchProblemText(newBranchBlock.problem) });
+    if (newBranchBlock !== undefined) {
+      const problem = newBranchBlock.problem !== null ? branchProblemText(newBranchBlock.problem) : (newBranchBlock.refusal ?? '');
+      return tr('newSession.startOff.newBranch', { folder: newBranchBlock.folder.label, problem });
+    }
     return undefined;
   })();
 
@@ -783,8 +793,14 @@ function NewSessionModalBody(
       setLaunchFields(fields);
       // A branch the start would not make (one appeared, or its start went): read that folder's
       // branches again so its picker checks the name against them.
-      const refusedNew = fields.flatMap((f) => (f.field.startsWith(NEW_BRANCH_FIELD) ? [f.field.slice(NEW_BRANCH_FIELD.length)] : []));
-      for (const folderId of new Set(refusedNew)) readBranches(folderId);
+      const refusedNew = fields.flatMap((f) => (f.field.startsWith(NEW_BRANCH_FIELD) ? [{ folderId: f.field.slice(NEW_BRANCH_FIELD.length), field: f }] : []));
+      for (const folderId of new Set(refusedNew.map((r) => r.folderId))) readBranches(folderId);
+      // What only the daemon can check stays under the name, and Start stays off, until a draft changes.
+      const daemonOnly = refusedNew.filter((r) => DAEMON_ONLY_NEW_BRANCH_CODES.has(r.field.code));
+      setNewBranchRefusals(daemonOnly.length === 0 ? null : {
+        drafts: JSON.stringify(newBranchByFolderId),
+        byFolderId: Object.fromEntries(daemonOnly.map((r) => [r.folderId, r.field.message])),
+      });
       if (atRepeat) setShowChange(true);
       else if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : tr('newSession.startFailed'));
       setLaunchIdentityBlockers(gitIdentityBlockers(err));
@@ -1102,6 +1118,7 @@ function NewSessionModalBody(
               storeFolderBranches={storeFolderBranches}
               branchErrorByFolderId={branchErrorByFolderId}
               newBranchByFolderId={newBranchByFolderId}
+              newBranchRefusalByFolderId={refusalByFolderId}
               newBranchBlocked={newBranchBlock !== undefined && newBranchBlock.draft.name.length > 0}
               onChangeNewBranch={(folderId, draft): void => {
                 setNewBranchByFolderId(({ [folderId]: _was, ...rest }) => (draft === null ? rest : { ...rest, [folderId]: draft }));

@@ -168,7 +168,7 @@ pub use media_review::*;
 pub use mixed::*;
 pub use new_branch::{
     BranchNameProblem, NEW_BRANCH_NAME_MAX_BYTES, NewTargetBranch, branch_name_key,
-    branch_name_problem, clashing_branch, composed_branch_name,
+    branch_name_problem, clashing_branch, composed_branch_name, is_app_branch,
 };
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,

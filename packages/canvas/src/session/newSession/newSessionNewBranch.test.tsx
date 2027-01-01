@@ -141,6 +141,31 @@ describe('new session: create a target branch', () => {
     expect(onCreated).not.toHaveBeenCalled();
   });
 
+  it('keeps a refusal only the daemon can make under the name, with Start off, until the draft changes', async () => {
+    const message = "'feature/remote' exists on origin. Check it out first, or pick another name.";
+    const createSpy = vi.spyOn(useSessionStore.getState(), 'createSession').mockRejectedValue(new Spec002ApiError(422, message, [
+      { field: 'folder_new_branches.fld_app', code: 'branch_on_remote', message },
+    ]));
+    const { branches } = open([folder()]);
+    await waitFor(() => { expect(branches).toHaveBeenCalledTimes(1); });
+    fireEvent.click(screen.getByTestId('new-session-delivery-toggle'));
+    fireEvent.click(screen.getByTestId('new-session-folder-branch-trigger-fld_app'));
+    fireEvent.click(screen.getByTestId('new-session-folder-branch-create-fld_app'));
+    const name = screen.getByTestId('new-session-folder-branch-new-name-fld_app');
+    fireEvent.change(name, { target: { value: 'feature/remote' } });
+    const submit = screen.getByTestId('new-session-submit');
+    const hint = (): string => screen.getByTestId('new-session-folder-branch-new-hint-fld_app').textContent;
+    await waitFor(() => { expect(submit).toHaveProperty('disabled', false); });
+    fireEvent.click(submit);
+    await waitFor(() => { expect(hint()).toBe(message); });
+    expect(submit).toHaveProperty('disabled', true);
+    expect(submit.getAttribute('title')).toContain(`App: the new branch can't be made. ${message}`);
+    expect(createSpy).toHaveBeenCalledTimes(1);
+    fireEvent.change(name, { target: { value: 'feature/remote-2' } });
+    expect(hint()).toContain('Made from main');
+    await waitFor(() => { expect(submit).toHaveProperty('disabled', false); });
+  });
+
   it('goes back to the list, keeping the branch chosen before', async () => {
     const { branches } = open([folder()]);
     await waitFor(() => { expect(branches).toHaveBeenCalled(); });

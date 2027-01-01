@@ -43,11 +43,22 @@ export function composedBranchName(name: string): string {
 }
 
 /**
- * What two names are compared by (`branch_name_key` in the daemon): composed and in lower case,
- * as a case- and normalisation-blind disk stores a branch's file, so `ÁREA` and `área` are one.
+ * What two names are compared by (`branch_name_key` in the daemon): composed and case-folded
+ * (lower, upper, then lower case again, so `ß` meets `ss`, `ς` meets `σ`, `ſ` meets `s`), as a
+ * case- and normalisation-blind disk stores one branch file for both.
  */
 export function branchNameKey(name: string): string {
-  return composedBranchName(name).toLowerCase().normalize('NFC');
+  return composedBranchName(name).toLowerCase().toUpperCase().toLowerCase().normalize('NFC');
+}
+
+/** Whether `name` is one of the app's own branches (`prometheon` or under `prometheon/`, any case). */
+export function isAppBranch(name: string): boolean {
+  return (name.split('/')[0] ?? '').toLowerCase() === APP_BRANCH_ROOT;
+}
+
+/** The branches a new branch can start from: the folder's listed ones, by their exact names, but the app's. */
+export function startBranches(branches: readonly string[]): readonly string[] {
+  return [...new Set(branches)].filter((b) => b.length > 0 && !isAppBranch(b));
 }
 
 /**
@@ -57,12 +68,11 @@ export function branchNameKey(name: string): string {
  */
 export function branchNameProblem(raw: string): BranchNameProblem | null {
   const name = composedBranchName(raw);
-  const firstPart = name.split('/')[0] ?? '';
   if (name.length === 0) return { kind: 'empty' };
   if (new TextEncoder().encode(name).length > NEW_BRANCH_NAME_MAX_BYTES) return { kind: 'tooLong' };
   if (name.startsWith('-')) return { kind: 'leadingDash' };
-  // Format characters first: `\s` also matches the byte-order mark.
-  if (/\p{Cf}/u.test(name)) return { kind: 'invisible' };
+  // Format and default-ignorable characters first: `\s` also matches the byte-order mark.
+  if (/[\p{Cf}\p{Default_Ignorable_Code_Point}]/u.test(name)) return { kind: 'invisible' };
   if (/[\s\p{Cc}]/u.test(name)) return { kind: 'space' };
   const forbidden = FORBIDDEN_REF_CHARS.map((ch) => ({ ch, at: name.indexOf(ch) }))
     .filter((f) => f.at >= 0)
@@ -73,7 +83,7 @@ export function branchNameProblem(raw: string): BranchNameProblem | null {
   if (name.endsWith('.') || name.split('/').some((part) => part.startsWith('.') || endsWithLock(part))) return { kind: 'dot' };
   if (name === '@' || name.includes('@{')) return { kind: 'at' };
   if (name === 'HEAD') return { kind: 'head' };
-  if (firstPart.toLowerCase() === APP_BRANCH_ROOT) return { kind: 'appOwned' };
+  if (isAppBranch(name)) return { kind: 'appOwned' };
   return null;
 }
 
@@ -91,7 +101,7 @@ export function newBranchProblem(draft: NewBranchDraft, existing: readonly strin
     if (other === name) return { kind: 'exists', branch };
     if (other.startsWith(`${name}/`) || name.startsWith(`${other}/`)) return { kind: 'clash', branch };
   }
-  if (!existing.includes(draft.startFrom)) return { kind: 'noStart' };
+  if (!startBranches(existing).includes(draft.startFrom)) return { kind: 'noStart' };
   return null;
 }
 
@@ -101,9 +111,9 @@ export function newBranchProblem(draft: NewBranchDraft, existing: readonly strin
  * its default target, `main` or `master`, else the first of `branches`; always one of them.
  */
 export function defaultStartBranch(folder: LinkedFolder, chosen: string, branches: readonly string[]): string | undefined {
-  const usable = (b: string | null | undefined): b is string =>
-    b !== null && b !== undefined && b.length > 0 && branches.includes(b) && branchNameProblem(b) === null;
-  return [chosen, folder.git_branch, folder.default_target_branch, 'main', 'master'].find(usable) ?? branches.find(usable);
+  const starts = startBranches(branches);
+  const usable = (b: string | null | undefined): b is string => b !== null && b !== undefined && starts.includes(b);
+  return [chosen, folder.git_branch, folder.default_target_branch, 'main', 'master'].find(usable) ?? starts[0];
 }
 
 /** What is wrong with a new branch name, in the person's words. */

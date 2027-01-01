@@ -9,10 +9,10 @@ use std::path::{Path, PathBuf};
 
 use flow_contracts::{
     BranchNameProblem, ContractResult, branch_name_key, branch_name_problem, clashing_branch,
-    composed_branch_name,
+    composed_branch_name, is_app_branch,
 };
 
-use crate::git_cmd::{git_raw, is_full_hex};
+use crate::git_cmd::{git_raw, git_raw_env, is_full_hex};
 
 /// A new branch checked against the repository, ready to be made.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,8 +110,10 @@ impl std::fmt::Display for NewBranchRefusal {
 
 impl std::error::Error for NewBranchRefusal {}
 
+/// The full ref of a branch by its exact short name (a listed branch, or a new name already
+/// composed): never rewritten, so a listed branch resolves as it is stored.
 fn heads_ref(name: &str) -> String {
-    format!("refs/heads/{}", composed_branch_name(name))
+    format!("refs/heads/{name}")
 }
 
 /// The lines Git printed, or its failure.
@@ -193,16 +195,17 @@ pub async fn plan_new_branch(
     name: &str,
     start_from: &str,
 ) -> Result<PlannedBranch, NewBranchRefusal> {
-    let (name, start_from) = (composed_branch_name(name), start_from.trim());
+    // The new-name rules and the composed form are for the new name only.
+    let name = composed_branch_name(name);
     if let Some(problem) = branch_name_problem(&name) {
         return Err(NewBranchRefusal::Name(problem));
     }
     let existing = local_branches(repo).await?;
-    // The start is one of the folder's own branches as listed (never an app branch, never a
-    // name Git would refuse), so nothing but a listed branch is ever resolved.
+    // The start is one of the folder's own branches by its exact listed name (never an app
+    // branch), so nothing but a listed branch is ever resolved.
     let start_listed = existing
         .iter()
-        .any(|b| b == start_from && branch_name_problem(b).is_none());
+        .any(|b| b == start_from && !is_app_branch(b));
     if !start_listed {
         return Err(NewBranchRefusal::StartNotFound);
     }
@@ -273,14 +276,18 @@ pub async fn create_planned_branch(
         plan.start_commit.as_str(),
         "",
     ];
-    let out = git_raw(repo, args)
+    // Git's messages in English, so its "exists" is read whatever the person's language.
+    let out = git_raw_env(repo, args, &[("LC_ALL", Some(std::ffi::OsStr::new("C")))])
         .await
         .map_err(|err| NewBranchRefusal::Git(err.to_string()))?;
     if out.code == Some(0) {
         return Ok(());
     }
+    // Git's own "exists" (a ref file the disk folds together with this one) says the same.
     let now = local_branches(repo).await.unwrap_or_default();
-    if clashing_branch(&plan.name, &now).is_some() {
+    let git_says_exists =
+        out.stderr.contains("already exists") || out.stderr.contains("exists; cannot create");
+    if git_says_exists || clashing_branch(&plan.name, &now).is_some() {
         return Err(NewBranchRefusal::AppearedMeanwhile);
     }
     Err(NewBranchRefusal::Git(out.stderr))
@@ -472,6 +479,29 @@ mod tests {
         // Typed decomposed, the branch is made composed.
         let plan = plan_new_branch(dir, "cafe\u{301}", "main").await?;
         assert_eq!(plan.name, "café");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn names_fold_as_the_disk_does_and_a_start_is_taken_as_listed() -> TestResult {
+        let tmp = repo()?;
+        let dir = tmp.path();
+        git(dir, &["branch", "fix/straße", "main"])?;
+        git(dir, &["branch", "οδοσ", "main"])?;
+        for (name, found) in [("fix/strasse", "fix/straße"), ("ΟΔΟΣ", "οδοσ")] {
+            let refused = plan_new_branch(dir, name, "main").await.err();
+            assert_eq!(
+                refused,
+                Some(NewBranchRefusal::Exists(found.to_owned())),
+                "{name}"
+            );
+        }
+        // A listed branch the new-name rules would refuse is still a start, by its exact name.
+        git(dir, &["branch", "old\u{200B}name", "develop"])?;
+        let plan = plan_new_branch(dir, "from-old", "old\u{200B}name").await?;
+        assert_eq!(plan.start_commit, git(dir, &["rev-parse", "develop"])?);
+        let trimmed = plan_new_branch(dir, "from-old", " develop ").await.err();
+        assert_eq!(trimmed, Some(NewBranchRefusal::StartNotFound));
         Ok(())
     }
 

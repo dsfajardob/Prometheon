@@ -35,8 +35,9 @@ pub enum BranchNameProblem {
     LeadingDash,
     /// A space, a tab or another control character.
     SpaceOrControl,
-    /// A character that shows nothing (Unicode format characters: zero-width spaces and joiners,
-    /// text-direction marks, the byte-order mark), so two names that look alike would differ.
+    /// A character that shows nothing (Unicode format characters and default-ignorable code
+    /// points: zero-width spaces and joiners, text-direction marks, variation selectors, the
+    /// Hangul fillers, the byte-order mark), so two names that look alike would differ.
     Invisible,
     Forbidden(char),
     DoubleDot,
@@ -99,6 +100,46 @@ impl BranchNameProblem {
     }
 }
 
+/// Unicode's `Default_Ignorable_Code_Point` ranges (DerivedCoreProperties.txt), the Hangul
+/// fillers among them; the dialog checks `\p{Default_Ignorable_Code_Point}`.
+const DEFAULT_IGNORABLE: [(char, char); 17] = [
+    ('\u{00AD}', '\u{00AD}'),
+    ('\u{034F}', '\u{034F}'),
+    ('\u{061C}', '\u{061C}'),
+    ('\u{115F}', '\u{1160}'),
+    ('\u{17B4}', '\u{17B5}'),
+    ('\u{180B}', '\u{180F}'),
+    ('\u{200B}', '\u{200F}'),
+    ('\u{202A}', '\u{202E}'),
+    ('\u{2060}', '\u{206F}'),
+    ('\u{3164}', '\u{3164}'),
+    ('\u{FE00}', '\u{FE0F}'),
+    ('\u{FEFF}', '\u{FEFF}'),
+    ('\u{FFA0}', '\u{FFA0}'),
+    ('\u{FFF0}', '\u{FFF8}'),
+    ('\u{1BCA0}', '\u{1BCA3}'),
+    ('\u{1D173}', '\u{1D17A}'),
+    ('\u{E0000}', '\u{E0FFF}'),
+];
+
+/// A character that shows nothing: a format character (`Cf`) or a default-ignorable one.
+fn is_invisible(ch: char) -> bool {
+    ch.general_category() == GeneralCategory::Format
+        || DEFAULT_IGNORABLE
+            .iter()
+            .any(|&(low, high)| (low..=high).contains(&ch))
+}
+
+/// Whether `name` is one of the app's own branches (`prometheon` or under `prometheon/`, in any
+/// letter case): never a start and never a new name.
+#[must_use]
+pub fn is_app_branch(name: &str) -> bool {
+    let app_root = APP_BRANCH_PREFIX.trim_end_matches('/');
+    name.split('/')
+        .next()
+        .is_some_and(|first| first.eq_ignore_ascii_case(app_root))
+}
+
 fn ends_with_lock(part: &str) -> bool {
     part.rsplit_once('.')
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lock"))
@@ -111,8 +152,6 @@ fn ends_with_lock(part: &str) -> bool {
 pub fn branch_name_problem(name: &str) -> Option<BranchNameProblem> {
     let composed = composed_branch_name(name);
     let name = composed.as_str();
-    let app_root = APP_BRANCH_PREFIX.trim_end_matches('/');
-    let first_part = name.split('/').next().unwrap_or_default();
     let problem = if name.is_empty() {
         BranchNameProblem::Empty
     } else if name.len() > NEW_BRANCH_NAME_MAX_BYTES {
@@ -121,10 +160,7 @@ pub fn branch_name_problem(name: &str) -> Option<BranchNameProblem> {
         BranchNameProblem::LeadingDash
     } else if name.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         BranchNameProblem::SpaceOrControl
-    } else if name
-        .chars()
-        .any(|ch| ch.general_category() == GeneralCategory::Format)
-    {
+    } else if name.chars().any(is_invisible) {
         BranchNameProblem::Invisible
     } else if let Some(ch) = name.chars().find(|ch| FORBIDDEN_REF_CHARS.contains(ch)) {
         BranchNameProblem::Forbidden(ch)
@@ -142,7 +178,7 @@ pub fn branch_name_problem(name: &str) -> Option<BranchNameProblem> {
         BranchNameProblem::At
     } else if name == "HEAD" {
         BranchNameProblem::Head
-    } else if first_part.eq_ignore_ascii_case(app_root) {
+    } else if is_app_branch(name) {
         BranchNameProblem::AppOwned
     } else {
         return None;
@@ -157,13 +193,17 @@ pub fn composed_branch_name(name: &str) -> String {
     name.trim().nfc().collect()
 }
 
-/// What two names are compared by: composed and in lower case, as a case- and
-/// normalisation-blind disk (APFS, NTFS) stores a branch's file, so `ÁREA` and `área` are one.
+/// What two names are compared by: composed and case-folded (lower, upper, then lower case
+/// again, so `ß` meets `ss`, `ς` meets `σ`, `ſ` meets `s` and `ﬁ` meets `fi`), as a case- and
+/// normalisation-blind disk (APFS, NTFS) stores one branch file for both: `ÁREA` and `área`,
+/// `straße` and `STRASSE` are one.
 #[must_use]
 pub fn branch_name_key(name: &str) -> String {
     name.trim()
         .nfc()
         .collect::<String>()
+        .to_lowercase()
+        .to_uppercase()
         .to_lowercase()
         .nfc()
         .collect()
@@ -206,6 +246,12 @@ mod tests {
             ("iso\u{2066}late", BranchNameProblem::Invisible),
             ("\u{FEFF}bom", BranchNameProblem::Invisible),
             ("soft\u{AD}hyphen", BranchNameProblem::Invisible),
+            ("hangul\u{3164}filler", BranchNameProblem::Invisible),
+            ("hangul\u{115F}\u{1160}", BranchNameProblem::Invisible),
+            ("half\u{FFA0}width", BranchNameProblem::Invisible),
+            ("variation\u{FE0F}", BranchNameProblem::Invisible),
+            ("grapheme\u{34F}joiner", BranchNameProblem::Invisible),
+            ("tag\u{E0041}", BranchNameProblem::Invisible),
             ("a~1", BranchNameProblem::Forbidden('~')),
             ("a^", BranchNameProblem::Forbidden('^')),
             ("a:b", BranchNameProblem::Forbidden(':')),
@@ -276,5 +322,20 @@ mod tests {
             Some(("a\u{301}rbol/x", false))
         );
         assert_eq!(composed_branch_name(" a\u{301}rea "), "área");
+        // Case folding beyond lower case: one branch file for both on a case-blind disk.
+        let folded = vec![
+            "fix/straße".to_owned(),
+            "οδοσ".to_owned(),
+            "ſtop".to_owned(),
+        ];
+        assert_eq!(
+            clashing_branch("fix/strasse", &folded),
+            Some(("fix/straße", true))
+        );
+        assert_eq!(clashing_branch("ΟΔΟΣ", &folded), Some(("οδοσ", true)));
+        assert_eq!(clashing_branch("οδος", &folded), Some(("οδοσ", true)));
+        assert_eq!(clashing_branch("STOP", &folded), Some(("ſtop", true)));
+        assert_eq!(branch_name_key("µ"), branch_name_key("μ"));
+        assert_eq!(branch_name_key("ﬁx"), branch_name_key("fix"));
     }
 }

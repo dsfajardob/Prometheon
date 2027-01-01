@@ -20,6 +20,8 @@ export interface NewSessionFoldersSectionProps {
   readonly branchErrorByFolderId: Readonly<Record<string, string>>;
   /** Branches to make when the session starts, by folder id. */
   readonly newBranchByFolderId: Readonly<Record<string, NewBranchDraft>>;
+  /** Why the daemon refused a folder's new branch at the last start, while its draft is unchanged. */
+  readonly newBranchRefusalByFolderId: Readonly<Record<string, string>>;
   /** A new branch cannot be made as typed: keeps "Where the work goes" open so its reason shows. */
   readonly newBranchBlocked: boolean;
   readonly onChangeNewBranch: (folderId: string, draft: NewBranchDraft | null) => void;
@@ -42,6 +44,7 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
     storeFolderBranches,
     branchErrorByFolderId,
     newBranchByFolderId,
+    newBranchRefusalByFolderId,
     newBranchBlocked,
     onChangeNewBranch,
     onToggleFolder,
@@ -165,7 +168,7 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
                       testIdSuffix={`-${folder.id}`}
                       onChange={(b): void => { onChangeTargetBranch(folder.id, b); }}
                       {...(folder.access === 'ReadWrite'
-                        ? { newBranch: newBranchByFolderId[folder.id] ?? null, onNewBranchChange: (draft: NewBranchDraft | null): void => { onChangeNewBranch(folder.id, draft); } }
+                        ? { newBranch: newBranchByFolderId[folder.id] ?? null, newBranchRefusal: newBranchRefusalByFolderId[folder.id], onNewBranchChange: (draft: NewBranchDraft | null): void => { onChangeNewBranch(folder.id, draft); } }
                         : {})}
                     />
                   </div>
