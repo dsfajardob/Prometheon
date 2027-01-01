@@ -24,8 +24,8 @@
 //   PNGs.
 // - `builder` (picture-page): writes index.html and styles.css; until its prompt holds the
 //   check's `unused_count` it leaves the last picture off the page. Commits them.
-// - `modeller` (blender-scene): writes scene.py without a lamp, and with one once its prompt
-//   holds the critic's `add a lamp`. Commits it.
+// - `modeller` (blender-scene): writes scene.py, of primitives and marked with its take, without
+//   a lamp, and with one once its prompt holds the critic's `add a lamp`. Commits it.
 // - `critic` (blender-scene, agy): cannot see pictures, so it reads scene.py: a progress note,
 //   then `rejected` and `- add a lamp` while there is no lamp (always, with plan.critic
 //   "always_reject"), else a note and `approved`.
@@ -187,6 +187,32 @@ function builder() {
   return `Built index.html with ${shown.length} pictures.`;
 }
 
+function modeller() {
+  const lamp = /add a lamp/.test(prompt);
+  const take = read(path.join(rec, 'calls.jsonl')).split('\n').filter((l) => l.includes('"role":"modeller"')).length + 1;
+  const lines = [
+    '# Blender 9.9.9',
+    `# Take ${take}`,
+    'import bpy',
+    'bpy.ops.mesh.primitive_plane_add(size=12)',
+    'bpy.ops.mesh.primitive_cube_add(location=(0, 0, 0.75))  # Desk',
+    'bpy.ops.mesh.primitive_cylinder_add(location=(0.4, 0, 1.6))  # Mug',
+    'bpy.ops.mesh.primitive_cone_add(location=(-0.5, 0, 1.7))  # Plant',
+  ];
+  if (lamp) lines.push('bpy.ops.mesh.primitive_uv_sphere_add(location=(0, 0.4, 2.2))  # Desk lamp');
+  put('scene.py', `${lines.join('\n')}\n`);
+  commit(lamp ? 'Add a desk lamp' : 'A desk with a mug and a plant');
+  return lamp ? 'Added a desk lamp, as the critic asked.' : 'Wrote scene.py: a desk, a mug and a plant.';
+}
+
+function critic() {
+  const lamp = /lamp/i.test(read('scene.py'));
+  if (lamp && plan.critic !== 'always_reject') {
+    return 'Opening render.png to look at the picture.\napproved\nI see: a low-poly desk with a lamp, a mug and a plant.';
+  }
+  return 'Opening render.png to look at the picture.\nrejected\nI see: a desk with a mug and a plant, and no lamp.\n- add a lamp';
+}
+
 async function answer() {
   switch (role) {
     case 'notes':
@@ -207,6 +233,10 @@ async function answer() {
       return painter();
     case 'builder':
       return builder();
+    case 'modeller':
+      return modeller();
+    case 'critic':
+      return critic();
     default:
       return 'Done.';
   }

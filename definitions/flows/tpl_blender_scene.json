@@ -1,0 +1,349 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_blender_scene",
+  "sort_index": 106,
+  "name": "Example: a 3D scene, rendered by Blender",
+  "description": "The example in examples/blender-scene. Say what you want to see: Claude Code writes the Blender script, Blender renders it with no window, and Antigravity looks at the picture and says what to change, for up to three rounds; after the third the last picture lands whatever the critic said. Needs Blender, python3, Claude Code and Antigravity.",
+  "is_template": true,
+  "template_badge": "2-Step DAG · Blender",
+  "prerequisites": [
+    "Blender",
+    "python3",
+    "Claude Code",
+    "Antigravity"
+  ],
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1680,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_find",
+      "order_index": 1,
+      "title": "1 Find Blender",
+      "description": "find_blender.py finds Blender and asks its version, before any agent runs",
+      "output_name": "blender",
+      "output_kind": "Data"
+    },
+    {
+      "id": "turn_2_scene",
+      "order_index": 2,
+      "title": "2 Model, render, look",
+      "description": "Claude Code writes scene.py, Blender renders it and Antigravity judges the picture, up to three rounds",
+      "output_name": "scene",
+      "output_kind": "Code"
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-modeller",
+      "label": "Modeller",
+      "agent_id": "agt_cli_claude",
+      "output_kind": "Code",
+      "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 180,
+          "max_turns": 12,
+          "max_consults": 3
+        },
+        "main_prompt": "Rewrite scene.py, the Blender Python script of this project, so that its render shows the idea below. Write it for the Blender version you are handed and put that version in the file's first line, as `# Blender <version>`. Keep the rules in the file's head, and the helpers mat() and look_at(), and follow the rules. Name every object for what it is. You may run `python3 render.py --check` at most three times to see whether Blender accepts the script, and fix what it says; if it says Blender was not found, go on without it. Do not render and change no other file: the next node renders the scene and an art critic looks at the picture. In a later round you are handed the critic's words: change exactly what they ask. Commit scene.py.\n\nThe idea:\n\n{{brief}}\n\nThe Blender found, or the critic's words from the round before:\n\n{{feedback}}"
+      },
+      "turn_id": "turn_2_scene",
+      "round_id": null,
+      "parent_loop_id": "loop-scene",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 840,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-critic",
+      "label": "Art Critic",
+      "agent_id": "agt_cli_antigravity",
+      "output_kind": "Verdict",
+      "overrides": {
+        "budgets": {
+          "timeout_secs": 120,
+          "max_turns": 12,
+          "max_consults": 3
+        },
+        "main_prompt": "You are the art critic of a 3D scene. The render's values are below. When rendered is 0, answer `rejected` alone on the first line, then its notes as they are. Otherwise open render.png in this folder and look at the picture itself, not the script, and answer with nothing before it: the word approved or rejected alone on a line; then `I see: ` and one sentence of what is in the picture; when rejected, at most five changes, one per line, most important first, in words a modeller can act on (add, move, scale, colour, camera, light). Approve when a stranger would name the idea from the picture: the things it names are there, in frame and lit, and nothing floats or cuts through something else. Change no file.\n\nThe idea:\n\n{{brief}}\n\nThe render:\n\n{{feedback}}"
+      },
+      "turn_id": "turn_2_scene",
+      "round_id": null,
+      "parent_loop_id": "loop-scene",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 1352,
+        "y": 184
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "loop-scene",
+      "label": "Scene Rounds",
+      "turn_id": "turn_2_scene",
+      "round_id": null,
+      "member_node_ids": [
+        "agent-modeller",
+        "agent-critic"
+      ],
+      "policy": {
+        "max_iterations": 3,
+        "max_duration_ms": 300000,
+        "max_loop_tokens": null,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": "approved == true"
+      },
+      "position": {
+        "x": 700,
+        "y": 120
+      }
+    }
+  ],
+  "code_nodes": [
+    {
+      "node_id": "code-find-blender",
+      "label": "Find Blender",
+      "language": "Python",
+      "script": "",
+      "output_kind": "Data",
+      "writes_code": false,
+      "timeout_secs": 30,
+      "env_names": [
+        "BLENDER"
+      ],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "found",
+          "field_type": "number",
+          "required": true,
+          "description": "1 when Blender was found and answered."
+        },
+        {
+          "name": "version",
+          "field_type": "text",
+          "required": true,
+          "description": "The version Blender says it is."
+        },
+        {
+          "name": "how",
+          "field_type": "text",
+          "required": false,
+          "description": "How it was found: input, BLENDER, PATH or usual place."
+        }
+      ],
+      "program": {
+        "file": "find_blender.py",
+        "runner": "Python",
+        "inputs": [
+          {
+            "name": "blender",
+            "value": ""
+          }
+        ]
+      },
+      "turn_id": "turn_1_find",
+      "parent_loop_id": null,
+      "position": {
+        "x": 472,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "code-render",
+      "label": "Render",
+      "language": "Python",
+      "script": "",
+      "output_kind": "Data",
+      "writes_code": true,
+      "timeout_secs": 90,
+      "env_names": [
+        "BLENDER"
+      ],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "rendered",
+          "field_type": "number",
+          "required": true,
+          "description": "1 when Blender rendered render.png in this round, else 0."
+        },
+        {
+          "name": "objects",
+          "field_type": "number",
+          "required": true,
+          "description": "How many objects the scene built."
+        },
+        {
+          "name": "seconds",
+          "field_type": "number",
+          "required": true,
+          "description": "How long Blender took."
+        },
+        {
+          "name": "file",
+          "field_type": "text",
+          "required": false,
+          "description": "The picture: render.png."
+        },
+        {
+          "name": "engine",
+          "field_type": "text",
+          "required": false,
+          "description": "The render engine Blender used."
+        },
+        {
+          "name": "notes",
+          "field_type": "text",
+          "required": false,
+          "description": "What went wrong, or what the launcher added (a camera, a light)."
+        }
+      ],
+      "program": {
+        "file": "render.py",
+        "runner": "Python",
+        "inputs": [
+          {
+            "name": "blender",
+            "value": ""
+          }
+        ]
+      },
+      "turn_id": "turn_2_scene",
+      "parent_loop_id": "loop-scene",
+      "position": {
+        "x": 1096,
+        "y": 184
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-bs-start-find",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "code-find-blender",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-bs-ws-find",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "code-find-blender",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-bs-find-loop",
+      "from_node": "code-find-blender",
+      "from_port": "text",
+      "to_node": "loop-scene",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-bs-loop-modeller",
+      "from_node": "loop-scene",
+      "from_port": "continue",
+      "to_node": "agent-modeller",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-bs-ws-modeller",
+      "from_node": "code-find-blender",
+      "from_port": "workspace",
+      "to_node": "agent-modeller",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-bs-modeller-render",
+      "from_node": "agent-modeller",
+      "from_port": "workspace",
+      "to_node": "code-render",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-bs-render-critic-ws",
+      "from_node": "code-render",
+      "from_port": "workspace",
+      "to_node": "agent-critic",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-bs-render-critic",
+      "from_node": "code-render",
+      "from_port": "text",
+      "to_node": "agent-critic",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-bs-critic-loopback",
+      "from_node": "agent-critic",
+      "from_port": "text",
+      "to_node": "loop-scene",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

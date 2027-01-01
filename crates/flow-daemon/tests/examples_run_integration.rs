@@ -823,3 +823,241 @@ async fn the_picture_page_example_hands_the_pictures_to_the_page() -> TestResult
     b.d.shutdown().await;
     Ok(())
 }
+
+// ---------------------------------------------------------------------------------------------
+// blender-scene
+
+const BLENDER_SCENE: &str = "tpl_blender_scene";
+
+/// A stand-in for Blender in `dir`: a two-line `sh` file over `tests/fixtures/fake-blender.py`
+/// that logs each render to `dir/blender.jsonl` and sleeps `sleep` seconds first.
+fn fake_blender(dir: &Path, sleep: u32) -> TestResult<PathBuf> {
+    let fake = std::fs::canonicalize(repo("tests/fixtures/fake-blender.py"))?;
+    let path = dir.join(format!("blender-{sleep}"));
+    let log = dir.join("blender.jsonl");
+    let body = format!(
+        "#!/bin/sh\nFAKE_BLENDER_LOG='{}' FAKE_BLENDER_SLEEP={sleep} exec python3 -B '{}' \"$@\"\n",
+        log.display(),
+        fake.display()
+    );
+    std::fs::write(&path, body)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))?;
+    Ok(path)
+}
+
+/// The renders the stand-in in `dir` was asked for, each its arguments.
+fn blender_calls(dir: &Path) -> TestResult<Vec<Vec<String>>> {
+    let log = std::fs::read_to_string(dir.join("blender.jsonl")).unwrap_or_default();
+    Ok(log
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?)
+}
+
+/// Runs the program `file` of `dir` as its Code node runs it (input `blender` empty, on stdin
+/// and in its variable), with `BLENDER` set to `blender`: its exit status and what it printed.
+fn run_blender_program(dir: &Path, file: &str, extra: &[&str], blender: &Path) -> TestResult<(bool, Value, String)> {
+    use std::io::Write as _;
+    let mut child = std::process::Command::new("python3")
+        .arg(file)
+        .args(extra)
+        .current_dir(dir)
+        .env("BLENDER", blender)
+        .env("PROMETHEON_IN_BLENDER", "")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdin = json!({"in": {"blender": ""}}).to_string();
+    child.stdin.take().ok_or("no stdin")?.write_all(stdin.as_bytes())?;
+    let out = child.wait_with_output()?;
+    let mut values = serde_json::Map::new();
+    let mut log = String::new();
+    for line in String::from_utf8_lossy(&out.stdout).lines() {
+        match serde_json::from_str::<Value>(line) {
+            Ok(Value::Object(fields)) => values.extend(fields),
+            _ => log.push_str(line),
+        }
+    }
+    Ok((out.status.success(), Value::Object(values), log))
+}
+
+/// The Blender template as a created flow whose two `blender` inputs name `blender`: a test
+/// cannot set `BLENDER` for the daemon it runs in, but it can fill in the input.
+async fn post_blender_flow(b: &Bench, blender: &Path) -> TestResult<&'static str> {
+    const ID: &str = "flw_blender_test";
+    let mut file = read(&format!("definitions/flows/{BLENDER_SCENE}.json"))?;
+    file["flow_id"] = json!(ID);
+    file["is_template"] = json!(false);
+    for node in file["code_nodes"].as_array_mut().into_iter().flatten() {
+        node["program"]["inputs"] = json!([{"name": "blender", "value": blender}]);
+    }
+    let config: FlowConfigFile = serde_json::from_value(file)?;
+    let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&config)?)?;
+    let (status, body) = send(&b.d, Method::POST, "/api/flows", graph).await?;
+    if !status.is_success() {
+        return Err(format!("flow: {status} {body}").into());
+    }
+    Ok(ID)
+}
+
+/// The files a session added on `main` since `start`.
+fn added(ws: &Path, start: &str) -> TestResult<Vec<String>> {
+    let range = format!("{}..main", start.trim());
+    let names = git(ws, &["diff", "--name-only", "--diff-filter=A", &range])?;
+    let mut names: Vec<String> = names.lines().map(str::to_owned).collect();
+    names.sort();
+    Ok(names)
+}
+
+/// The Blender example over a stand-in: step 1 finds it (`found` 1, `9.9.9`) before any agent
+/// runs; the critic is handed the render's values and the idea, rejects the scene without a lamp
+/// and approves it once the modeller adds one, so the loop ends on its condition in round 2;
+/// `scene.py` changed and the picture and the Blender file are new on `main`, nothing else; each
+/// of the two renders was headless, with factory settings and the job.
+#[tokio::test]
+async fn the_blender_scene_example_renders_until_the_critic_approves() -> TestResult {
+    if !has_python3() {
+        eprintln!("skipped: no python3");
+        return Ok(());
+    }
+    let plan = json!({"roles": {"agent-modeller": "modeller", "agent-critic": "critic"}});
+    let b = Bench::new("blender-scene", plan, true).await?;
+    let root = b.rec.parent().ok_or("no folder")?.to_owned();
+    let flow = post_blender_flow(&b, &fake_blender(&root, 0)?).await?;
+    let start = git(&b.ws, &["rev-parse", "main"])?;
+    let brief = read("examples/blender-scene/example.json")?["brief"].clone();
+    let brief = brief.as_str().ok_or("no brief")?;
+    let sid = b.start(flow, brief, json!({})).await?;
+    let s = b.ended(&sid).await?;
+    assert_eq!(s.status, SessionStatus::Completed, "{}{:?}", b.errors(), s.turns);
+
+    let found = b.results(&sid, "code-find-blender").await?;
+    assert_eq!(
+        found.first().map(|f| (&f["found"], &f["version"])),
+        Some((&json!(1), &json!("9.9.9"))),
+        "{found:?}"
+    );
+    assert_eq!(b.roles()?, ["modeller", "critic", "modeller", "critic"]);
+    let calls = b.calls()?;
+    let judged = calls[1]["prompt"].as_str().unwrap_or_default();
+    assert!(judged.contains("rendered") && judged.contains(brief), "{judged}");
+    assert_eq!(
+        b.loop_breaks(&sid, "loop-scene").await?,
+        [json!({"round": 2, "reason": {"DataConditionMet": {"predicate_index": 0}}})]
+    );
+    assert_eq!(added(&b.ws, &start)?, ["render.png", "scene.blend"]);
+    let changed = git(&b.ws, &["diff", "--name-only", &format!("{}..main", start.trim())])?;
+    assert_eq!(changed.lines().collect::<Vec<_>>(), ["render.png", "scene.blend", "scene.py"]);
+    let picture = std::process::Command::new("git")
+        .args(["-C", &b.ws.to_string_lossy(), "show", "main:render.png"])
+        .output()?
+        .stdout;
+    assert!(picture.starts_with(b"\x89PNG\r\n\x1a\n"), "render.png is not a PNG");
+    let renders = blender_calls(&root)?;
+    assert_eq!(renders.len(), 2, "{renders:?}");
+    for args in &renders {
+        for flag in ["--background", "--factory-startup", "--python"] {
+            assert!(args.iter().any(|a| a == flag), "{flag} in {args:?}");
+        }
+    }
+    b.d.shutdown().await;
+    Ok(())
+}
+
+/// A critic that never approves: the loop ends on its cap after round 3, the session still
+/// completes, and the third round's picture is the one on `main`.
+#[tokio::test]
+async fn the_blender_scene_example_ends_after_three_rounds_with_its_last_picture() -> TestResult {
+    if !has_python3() {
+        eprintln!("skipped: no python3");
+        return Ok(());
+    }
+    let plan = json!({"roles": {"agent-modeller": "modeller", "agent-critic": "critic"},
+        "critic": "always_reject"});
+    let b = Bench::new("blender-scene", plan, true).await?;
+    let root = b.rec.parent().ok_or("no folder")?.to_owned();
+    let flow = post_blender_flow(&b, &fake_blender(&root, 0)?).await?;
+    let start = git(&b.ws, &["rev-parse", "main"])?;
+    let sid = b.start(flow, "A desk with a lamp.", json!({})).await?;
+    let s = b.ended(&sid).await?;
+    assert_eq!(s.status, SessionStatus::Completed, "{}{:?}", b.errors(), s.turns);
+    assert_eq!(b.roles()?.iter().filter(|r| *r == "critic").count(), 3);
+    assert_eq!(
+        b.loop_breaks(&sid, "loop-scene").await?,
+        [json!({"round": 3, "reason": "MaxIterationsReached"})]
+    );
+    assert_eq!(blender_calls(&root)?.len(), 3);
+    assert_eq!(added(&b.ws, &start)?, ["render.png", "scene.blend"]);
+    let scene = git(&b.ws, &["show", "main:scene.py"])?;
+    assert!(scene.contains("# Take 3"), "{scene}");
+    b.d.shutdown().await;
+    Ok(())
+}
+
+/// The two programs say plainly what went wrong, as their nodes run them: a Blender that is not
+/// there is the one plain line and exit 1 for both; a scene that imports `os`, or does not parse,
+/// is `rendered` 0 with the reason and Blender is not started; a Blender that takes too long is
+/// stopped after `--timeout` and said so. `--places` is what the manifest lists.
+#[tokio::test]
+async fn the_blender_launcher_says_plainly_what_went_wrong() -> TestResult {
+    if !has_python3() {
+        eprintln!("skipped: no python3");
+        return Ok(());
+    }
+    let tmp = tempfile::TempDir::new()?;
+    let dir = tmp.path().join("project");
+    copy_tree(&repo("examples/blender-scene/project"), &dir)?;
+    let not_there = "Blender was not found. Install it from blender.org, or set BLENDER to its path.";
+    for file in ["find_blender.py", "render.py"] {
+        let (ok, _, said) = run_blender_program(&dir, file, &[], &tmp.path().join("nothing"))?;
+        assert!(!ok && said == not_there, "{file}: {said}");
+    }
+    let blender = fake_blender(tmp.path(), 0)?;
+    let (ok, found, _) = run_blender_program(&dir, "find_blender.py", &[], &blender)?;
+    assert!(ok, "{found}");
+    assert_eq!((&found["found"], &found["version"], &found["how"]), (&json!(1), &json!("9.9.9"), &json!("BLENDER")));
+
+    for (scene, reason) in [("import bpy\nimport os\n", "imports os"), ("def (\n", "line 1")] {
+        std::fs::write(dir.join("scene.py"), scene)?;
+        let (ok, result, _) = run_blender_program(&dir, "render.py", &[], &blender)?;
+        assert!(ok && result["rendered"] == 0, "{result}");
+        assert!(result["notes"].as_str().unwrap_or_default().contains(reason), "{result}");
+    }
+    assert!(blender_calls(tmp.path())?.is_empty(), "Blender was started for a refused scene");
+
+    std::fs::copy(repo("examples/blender-scene/project/scene.py"), dir.join("scene.py"))?;
+    let slow = fake_blender(tmp.path(), 5)?;
+    let (ok, result, _) = run_blender_program(&dir, "render.py", &["--timeout", "1"], &slow)?;
+    assert!(ok && result["rendered"] == 0, "{result}");
+    assert!(result["notes"].as_str().unwrap_or_default().contains("took longer"), "{result}");
+
+    let (ok, result, _) = run_blender_program(&dir, "render.py", &[], &blender)?;
+    assert!(ok && result["rendered"] == 1 && result["file"] == "render.png", "{result}");
+    assert_eq!(result["objects"], 2, "{result}");
+
+    let (_, places, _) = python(&dir, &["find_blender.py", "--places"])?;
+    let places: Value = serde_json::from_str(&places)?;
+    let app = &read("examples/blender-scene/example.json")?["needs"]["apps"][0];
+    assert_eq!((&places["env"], &places["command"], &places["paths"]), (&app["env"], &app["command"], &app["paths"]));
+    Ok(())
+}
+
+/// The hand check, run by name only and never in a gate: the real Blender of this machine (found
+/// as the example finds it) renders the starter scene of the example in a scratch copy, headless
+/// and with factory settings. `cargo test -p flow-daemon --test examples_run_integration --
+/// --ignored a_real_blender_renders_the_starter_scene`
+#[test]
+#[ignore = "starts the real Blender; run by name only"]
+fn a_real_blender_renders_the_starter_scene() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let dir = tmp.path().join("project");
+    copy_tree(&repo("examples/blender-scene/project"), &dir)?;
+    let (ok, printed, said) = python(&dir, &["render.py"])?;
+    assert!(ok, "{printed}{said}");
+    assert!(printed.contains("{\"rendered\": 1}"), "{printed}");
+    let picture = std::fs::read(dir.join("render.png"))?;
+    assert!(picture.starts_with(b"\x89PNG\r\n\x1a\n") && picture.len() > 10_000);
+    assert!(!dir.join("scene.blend1").exists() && !dir.join("__pycache__").exists());
+    Ok(())
+}

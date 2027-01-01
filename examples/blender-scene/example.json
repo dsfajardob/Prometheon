@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "id": "blender-scene",
+  "sort_index": 70,
+  "name": "A 3D scene, rendered by Blender",
+  "pitch": "Say what you want to see: Claude Code writes the Blender script, Blender renders it with no window, and Antigravity looks at the picture and says what to change.",
+  "shows": ["A real app in the loop", "An agent judges a picture", "Three rounds at most"],
+  "flow_id": "tpl_blender_scene",
+  "needs": {
+    "clis": ["Antigravity", "ClaudeCode"],
+    "programs": ["python3"],
+    "apps": [
+      {
+        "name": "Blender",
+        "env": "BLENDER",
+        "command": "blender",
+        "paths": [
+          "/Applications/Blender.app/Contents/MacOS/Blender",
+          "/usr/bin/blender",
+          "/snap/bin/blender",
+          "C:\\Program Files\\Blender Foundation\\Blender *\\blender.exe"
+        ]
+      }
+    ],
+    "internet": false
+  },
+  "minutes": { "usual": 6, "cap": 12 },
+  "brief": "A cosy low-poly desk with a lamp, a mug and a plant."
+}
