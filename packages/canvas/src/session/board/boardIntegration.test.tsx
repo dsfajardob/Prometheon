@@ -74,6 +74,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   useSessionStore.getState().reset();
   resetCardPeek();
   forgetCardDetailTab();
@@ -102,6 +103,35 @@ describe('the Board with its panel and its keys', () => {
     press(' ');
     expect(panel()).toBeNull();
     expect(card('K-2').hasAttribute('aria-current')).toBe(false);
+  });
+
+  it('the lanes and the toolbar leave the panel’s width free, so the search and Display stay beside it', async () => {
+    // Layout, measured: the panel's host is 540 px wide at the right while it holds a drawer.
+    const observers: (() => void)[] = [];
+    vi.stubGlobal('ResizeObserver', class {
+      private readonly run: () => void;
+      constructor(run: () => void) { this.run = run; }
+      observe(): void { observers.push(this.run); this.run(); }
+      disconnect(): void { /* the test ends with the page */ }
+    });
+    const box = (left: number, right: number): DOMRect => DOMRect.fromRect({ x: left, y: 0, width: right - left, height: 800 });
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function measured(this: HTMLElement): DOMRect {
+      if (this.dataset['testid'] === 'session-drawer-host') return this.childElementCount === 0 ? box(1440, 1440) : box(900, 1440);
+      return box(0, 1440);
+    });
+    await mountBoard();
+    const lanes = screen.getByTestId('board-lanes');
+    const toolbar = screen.getByTestId('board-toolbar');
+    expect([lanes.style.paddingRight, toolbar.style.paddingRight]).toEqual(['', '']);
+    cursorOn('K-3');
+    press(' ');
+    expect(panel()).not.toBeNull();
+    act(() => { for (const run of observers) run(); });
+    expect([lanes.style.paddingRight, lanes.style.scrollPaddingRight, toolbar.style.paddingRight]).toEqual(['540px', '540px', '540px']);
+    press(' ', card('K-3'));
+    expect(panel()).toBeNull();
+    act(() => { for (const run of observers) run(); });
+    expect([lanes.style.paddingRight, toolbar.style.paddingRight]).toEqual(['', '']);
   });
 
   it('Enter moves the focus into the panel (also in a Strict Mode build); J/K there step through the cards; Esc gives it back', async () => {

@@ -818,7 +818,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const lanePull = useLanePull();
 
   // The panel lies over the lanes (§12.1): they leave that much room at its side, so every column
-  // can be scrolled out from under it, and the cursor card comes out when the panel opens.
+  // can be scrolled out from under it, and the cursor card comes out when the panel opens. The
+  // toolbar row leaves the same room, so its search and Display stay beside the panel.
   const lanesEl = useRef<HTMLDivElement | null>(null);
   const lanesRef = useCallback((lanes: HTMLDivElement | null): (() => void) | undefined => {
     lanesEl.current = lanes;
@@ -828,12 +829,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
       const a = lanes.getBoundingClientRect();
       const b = host.getBoundingClientRect();
       const room = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
-      const side = host.dataset['side'] === 'left' ? 'Left' : 'Right';
-      const other = side === 'Left' ? 'Right' : 'Left';
-      lanes.style.setProperty(`padding-${side.toLowerCase()}`, room > 0 ? `${String(room)}px` : '');
-      lanes.style.setProperty(`scroll-padding-${side.toLowerCase()}`, room > 0 ? `${String(room)}px` : '');
-      lanes.style.setProperty(`padding-${other.toLowerCase()}`, '');
-      lanes.style.setProperty(`scroll-padding-${other.toLowerCase()}`, '');
+      const left = host.dataset['side'] === 'left';
+      const toolbar = lanes.parentElement?.querySelector<HTMLElement>('[data-testid="board-toolbar"]') ?? null;
+      for (const [el, paddings] of [[lanes, ['padding', 'scroll-padding']], [toolbar, ['padding']]] as const) {
+        for (const prop of paddings) {
+          el?.style.setProperty(`${prop}-${left ? 'left' : 'right'}`, room > 0 ? `${String(room)}px` : '');
+          el?.style.setProperty(`${prop}-${left ? 'right' : 'left'}`, '');
+        }
+      }
       const focused = lanes.querySelector<HTMLElement>('[data-focused="true"]');
       if (room > 0 && focused !== null && typeof focused.scrollIntoView === 'function') focused.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     };
