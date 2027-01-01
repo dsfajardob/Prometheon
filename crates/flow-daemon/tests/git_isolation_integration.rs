@@ -379,8 +379,14 @@ async fn cards_session(
     } else {
         ""
     };
+    // `chain3`: K-1, then K-2 after it, then K-3 after K-2, each with what it must meet.
+    let listed = if extra.get("chain3").is_some() {
+        r#"[{"code":"K-1","title":"One","brief":"First","acceptance_criteria":"one.txt says one"AT},{"code":"K-2","title":"Two","brief":"Second","depends_on_codes":["K-1"]AT},{"code":"K-3","title":"Three","brief":"Third","depends_on_codes":["K-2"]AT}]"#
+    } else {
+        r#"[{"code":"K-1","title":"One","brief":"First"AT},{"code":"K-2","title":"Two","brief":"Second"DEPAT}]"#
+    };
     let write_cli = |at: &str| {
-        let cards = r#"[{"code":"K-1","title":"One","brief":"First"AT},{"code":"K-2","title":"Two","brief":"Second"DEPAT}]"#.replace("DEP", dep).replace("AT", at);
+        let cards = listed.replace("DEP", dep).replace("AT", at);
         let script =
             format!("#!/bin/sh\ncase \"$*\" in {arms} *) printf '%s\\n' '{cards}' ;; esac\n");
         std::fs::write(&cli, script)?;
@@ -470,7 +476,7 @@ async fn cards_session(
                 }
                 write_cli(&format!(r#","folder_id":"{folder}""#))?;
             }
-            "no_global_identity" | "k2_after_k1" | "select_gate" => {}
+            "no_global_identity" | "k2_after_k1" | "select_gate" | "chain3" => {}
             "default_timing" => {
                 req.as_object_mut().map(|r| r.remove("delivery_policy"));
             }
@@ -1648,6 +1654,174 @@ async fn done_cards_are_delivered_and_try_again_delivers_what_was_refused() -> T
     let uri = format!("/api/projects/{}/folders/{folder}/branches", project.id);
     let (status, body) = send(&d, Method::GET, &uri, None).await?;
     assert_eq!((status, body), (StatusCode::OK, json!(["main"])));
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Landing on Done (the default timing, after each card): K-1, K-2 and K-3, one after another,
+/// land on `main` as three commits in that order, each named for its card, with its brief, the
+/// criteria it met and the session trailers. The status names the commit of each card and the
+/// session reads round 1 as delivered. Taking K-2 back reverts its commit alone: K-1 and K-3
+/// stay on `main` and stay delivered.
+#[tokio::test]
+async fn each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back() -> TestResult {
+    if !isolated_git("each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;; *"Card K-3:"*) echo three > three.txt ;;"#;
+    let extra = json!({ "default_timing": true, "chain3": true });
+    let (d, s, _project, _store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let session = completed(&d, &s).await?;
+    let id_of = |code: &str| {
+        (session.cards.iter())
+            .find(|c| c.code == code)
+            .map(|c| c.id.clone())
+            .ok_or(format!("no {code}"))
+    };
+    let (k1, k2, k3) = (id_of("K-1")?, id_of("K-2")?, id_of("K-3")?);
+    let base = git(&ws, &["rev-list", "--max-parents=0", "main"])?;
+    let range = format!("{base}..main");
+    let subjects = git(&ws, &["log", "--format=%s", &range])?;
+    assert_eq!(subjects, "K-3: Three\nK-2: Two\nK-1: One");
+    let heads = git(&ws, &["log", "--format=%H", &range])?;
+    let heads: Vec<&str> = heads.lines().collect();
+    let body = git(&ws, &["log", "-1", "--format=%B", "main~2"])?;
+    let trailer = format!("Prometheon-Session: {}", s.id);
+    assert!(
+        body.starts_with("K-1: One\n\nFirst\n\nAcceptance criteria met:\n- one.txt says one\n\n")
+            && body.contains(&trailer),
+        "{body}"
+    );
+    for (path, text) in [
+        ("one.txt", "one"),
+        ("two.txt", "two"),
+        ("three.txt", "three"),
+    ] {
+        assert_eq!(git(&ws, &["show", &format!("main:{path}")])?, text);
+    }
+    let status_uri = format!("/api/sessions/{}/delivery-status", s.id);
+    let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+    let mut card_heads: Vec<(String, String)> = (status[0]["card_heads"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|h| {
+            Some((
+                h["card_id"].as_str()?.to_owned(),
+                h["delivered_head"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    card_heads.sort_by_key(|(_, head)| heads.iter().position(|h| h == head));
+    let want: Vec<(String, String)> = [(&k3, heads[0]), (&k2, heads[1]), (&k1, heads[2])]
+        .map(|(id, head)| (id.as_str().to_owned(), head.to_owned()))
+        .into();
+    assert_eq!(card_heads, want, "{status}");
+    assert_eq!(status[0]["undelivered"], json!([]));
+    assert_eq!(
+        status[0]["last_delivery"]["delivered_head"],
+        json!(heads[0])
+    );
+    assert_eq!(session.delivered_round, 1);
+
+    // Take K-2 back: its delivery alone.
+    let uri = format!("/api/sessions/{}/deliveries", s.id);
+    let records: Vec<DeliveryRecord> =
+        serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+    assert_eq!(records.len(), 3, "one delivery per card: {records:?}");
+    let of_k2 = (records.iter())
+        .find(|r| r.cards.as_deref() == Some(std::slice::from_ref(&k2)))
+        .ok_or("no delivery of K-2 alone")?;
+    let taken = format!("{uri}/{}/take-back", of_k2.delivery_id);
+    let (code, body) = send(&d, Method::POST, &taken, None).await?;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert!(
+        git(&ws, &["show", "main:two.txt"]).is_err(),
+        "K-2's file left main"
+    );
+    assert_eq!(git(&ws, &["show", "main:one.txt"])?, "one");
+    assert_eq!(git(&ws, &["show", "main:three.txt"])?, "three");
+    let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+    let delivered: Vec<&str> = (status[0]["delivered"].as_array().into_iter().flatten())
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(
+        delivered.contains(&k1.as_str())
+            && delivered.contains(&k3.as_str())
+            && !delivered.contains(&k2.as_str()),
+        "{status}"
+    );
+    d.shutdown().await;
+    Ok(())
+}
+
+/// Landing on Done meets a conflict: `main` got its own `k.txt` while K-1 ran, so K-1's landing
+/// conflicts. `main` keeps the person's commit, K-1 stays Done and undelivered, and the status
+/// says the landing waits on the conflict in `k.txt`.
+#[tokio::test]
+async fn a_card_landing_in_conflict_stays_off_the_target_and_says_so() -> TestResult {
+    if !isolated_git("a_card_landing_in_conflict_stays_off_the_target_and_says_so")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    // K-1 runs until the test lets it end (`go`, at most 60 s).
+    let go = root.join("go");
+    let arms = format!(
+        r#"*"Card K-1:"*) i=0; while [ ! -f '{}' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; echo one > k.txt ;; *"Card K-2:"*) echo two > two.txt ;;"#,
+        go.display()
+    );
+    let extra = json!({ "default_timing": true, "k2_after_k1": true });
+    let (d, s, _project, _store) = cards_session(&root, &ws, &arms, &["build"], extra).await?;
+    let uri = format!("/api/sessions/{}", s.id);
+    for _ in 0..300 {
+        let now: Session = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+        if now
+            .cards
+            .iter()
+            .any(|c| c.code == "K-1" && c.column == BoardColumn::InProgress)
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    std::fs::write(ws.join("k.txt"), "theirs\n")?;
+    git(&ws, &["add", "k.txt"])?;
+    git(&ws, &["commit", "-q", "-m", "theirs"])?;
+    let theirs = git(&ws, &["rev-parse", "main"])?;
+    std::fs::write(&go, "")?;
+    let status_uri = format!("{uri}/delivery-status");
+    let mut status = Value::Null;
+    for _ in 0..300 {
+        status = send(&d, Method::GET, &status_uri, None).await?.1;
+        if status[0]["waiting"]["wait"] == "conflict" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(
+        status[0]["waiting"],
+        json!({"wait": "conflict", "files": ["k.txt"]}),
+        "{status}"
+    );
+    let now: Session = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+    let k1 = (now.cards.iter())
+        .find(|c| c.code == "K-1")
+        .ok_or("no K-1")?;
+    assert_eq!(k1.column, BoardColumn::Done);
+    assert!(
+        (status[0]["undelivered"].as_array().into_iter().flatten()).any(|c| c == k1.id.as_str()),
+        "{status}"
+    );
+    assert_eq!(
+        git(&ws, &["rev-parse", "main"])?,
+        theirs,
+        "main keeps the person's commit"
+    );
+    assert_eq!(git(&ws, &["show", "main:k.txt"])?, "theirs");
     d.shutdown().await;
     Ok(())
 }

@@ -319,12 +319,15 @@ impl Driver {
         self.event(started, None).await?;
         let delivery = self.runs.delivery_driver();
         let source = (delivery.identity(&folder.repo).await.ok().flatten()).map(|r| r.source);
+        // A card landing on Done is one commit named for it; a delivery of several lists them.
+        let records = self.store.db().list_session_deliveries(&self.sid).await?;
+        let landing = landing_cards(&session, &folder.id, &records);
         let req = DeliverRequest {
             delivery_id: delivery_id.clone(),
             repo: folder.repo.clone(),
             session_branch: folder.session_branch.clone(),
             target_branch: folder.target.clone(),
-            message: delivery_message(&session, &folder.id),
+            message: delivery_message(&session, &landing),
             author_mode: session.commit_author_mode,
             session_id: Some(self.sid.clone()),
         };
@@ -1584,12 +1587,35 @@ fn one_line(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// The message of a delivery's one commit (decision 3, squash on delivery): the session's title,
-/// then what it did in words: its finished steps with their agents (latest round of each) and
-/// the folder's finished cards. Never an engine checkpoint or a hidden ref; the driver adds the
-/// trailers.
-pub(crate) fn delivery_message(session: &Session, folder_id: &str) -> String {
+/// The folder's `Done` cards that no delivery in `records` not taken back brought: what its
+/// next delivery lands.
+pub(crate) fn landing_cards<'a>(
+    session: &'a Session,
+    folder_id: &str,
+    records: &[DeliveryRecord],
+) -> Vec<&'a SessionCard> {
+    let landed: BTreeSet<&CardId> = (records.iter())
+        .filter(|r| r.taken_back.is_none())
+        .filter(|r| r.folder_id.as_deref().is_none_or(|f| f == folder_id))
+        .flat_map(|r| r.cards.iter().flatten())
+        .collect();
+    (session.cards.iter())
+        .filter(|c| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_none())
+        .filter(|c| c.folder_id.as_deref().is_none_or(|f| f == folder_id))
+        .filter(|c| carries_merged_work(c) && !landed.contains(&c.id))
+        .collect()
+}
+
+/// The message of a delivery's one commit (decision 3, squash on delivery) that lands `cards`.
+/// One card (a card landing on Done): its code and title, its brief, and the acceptance criteria
+/// it met. Otherwise the session's title, then what it did in words: its finished steps with
+/// their agents (latest round of each) and `cards`. Never an engine checkpoint or a hidden ref;
+/// the driver adds the trailers.
+pub(crate) fn delivery_message(session: &Session, cards: &[&SessionCard]) -> String {
     const MAX_LINES: usize = 40;
+    if let [card] = cards {
+        return card_message(card, MAX_LINES);
+    }
     let title = one_line(&session.title, 72);
     let mut message = if title.is_empty() {
         "Prometheon session".to_owned()
@@ -1614,9 +1640,7 @@ pub(crate) fn delivery_message(session: &Session, folder_id: &str) -> String {
         }
         steps.push((turn.title.as_str(), agents));
     }
-    let cards: Vec<String> = (session.cards.iter())
-        .filter(|c| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_none())
-        .filter(|c| c.folder_id.as_deref().is_none_or(|f| f == folder_id))
+    let cards: Vec<String> = (cards.iter())
         .map(|c| one_line(&format!("{}: {}", c.code, c.title), 100))
         .collect();
     let mut section = |heading: &str, lines: Vec<String>| {
@@ -1644,5 +1668,35 @@ pub(crate) fn delivery_message(session: &Session, folder_id: &str) -> String {
         .collect();
     section("Steps:", steps);
     section("Cards:", cards);
+    message
+}
+
+/// The message of the commit that lands one card: `CODE: title`, then its brief (at most
+/// `max_lines` lines), then "Acceptance criteria met:" with one line per criterion.
+fn card_message(card: &SessionCard, max_lines: usize) -> String {
+    let mut message = one_line(&format!("{}: {}", card.code, card.title), 72);
+    let brief: Vec<&str> = (card.brief.lines().map(str::trim_end))
+        .skip_while(|l| l.trim().is_empty())
+        .take(max_lines)
+        .collect();
+    let brief = brief.join("\n");
+    if !brief.trim().is_empty() {
+        message.push_str("\n\n");
+        message.push_str(brief.trim_end());
+    }
+    let criteria: Vec<String> = (card.acceptance_criteria.iter())
+        .flat_map(|c| c.lines())
+        .map(|l| l.trim().trim_start_matches(['-', '*']).trim())
+        .filter(|l| !l.is_empty())
+        .take(max_lines)
+        .map(|l| one_line(l, 100))
+        .collect();
+    if !criteria.is_empty() {
+        message.push_str("\n\nAcceptance criteria met:");
+        for line in criteria {
+            message.push_str("\n- ");
+            message.push_str(&line);
+        }
+    }
     message
 }

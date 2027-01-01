@@ -36,8 +36,8 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    DeliveryId, FolderAccessMode, OpenInEditorRequest, OpenInEditorResponse, OpenOutcome,
-    PullRequestOutcome, SessionId, is_safe_relative_path,
+    BoardColumn, DeliveryId, FolderAccessMode, OpenInEditorRequest, OpenInEditorResponse,
+    OpenOutcome, PullRequestOutcome, SessionCard, SessionId, is_safe_relative_path,
 };
 use flow_harnesses::platform::paths::find_on_path;
 use tokio::{io::AsyncWriteExt as _, process::Command};
@@ -162,8 +162,19 @@ async fn open_pull_request(
         }
         Err(reason) => return Ok(Json(PullRequestOutcome::Unavailable { reason })),
     }
+    // The pull request says what this delivery landed: its cards, or the folder's Done cards
+    // when an older record did not keep them.
     let folder_id = record.folder_id.as_deref().unwrap_or_default();
-    let message = delivery_message(&session, folder_id);
+    let landed: Vec<&SessionCard> = match &record.cards {
+        Some(ids) => (session.cards.iter())
+            .filter(|c| ids.contains(&c.id))
+            .collect(),
+        None => (session.cards.iter())
+            .filter(|c| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_none())
+            .filter(|c| c.folder_id.as_deref().is_none_or(|f| f == folder_id))
+            .collect(),
+    };
+    let message = delivery_message(&session, &landed);
     let (title, body) = message.split_once('\n').unwrap_or((message.as_str(), ""));
     let body = format!(
         "{}\n\nDelivered by Prometheon into `{branch}`.\n",
