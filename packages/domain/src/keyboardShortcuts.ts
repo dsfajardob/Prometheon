@@ -3,7 +3,7 @@ import { getLocalStorage } from './navigationStore';
 import type { AppPage } from './navigationStore';
 
 /** Where a shortcut works; the shortcuts list groups by it. */
-export type ShortcutScope = 'everywhere' | 'go-to' | 'session' | 'canvas';
+export type ShortcutScope = 'everywhere' | 'go-to' | 'session' | 'board' | 'canvas';
 
 /** What a shortcut the app shell answers does. A shortcut without one is answered by its screen. */
 export type ShortcutAction =
@@ -26,7 +26,7 @@ export interface KeyboardShortcut {
   readonly action?: ShortcutAction | undefined;
 }
 
-const SHORTCUT_SCOPES: readonly ShortcutScope[] = ['everywhere', 'go-to', 'session', 'canvas'];
+const SHORTCUT_SCOPES: readonly ShortcutScope[] = ['everywhere', 'go-to', 'session', 'board', 'canvas'];
 
 const goTo = (letter: string, page: AppPage, label: string): KeyboardShortcut => ({
   id: `go-${page}`, scope: 'go-to', keys: ['G', letter], description: label, singleKey: true, action: { kind: 'go', page },
@@ -60,6 +60,22 @@ export const KEYBOARD_SHORTCUTS: readonly KeyboardShortcut[] = [
   { id: 'diff-comment', scope: 'session', keys: ['C'], description: 'Comment on the chosen line of a card’s changes', singleKey: true },
   { id: 'diff-next-file', scope: 'session', keys: ['J'], description: 'Next file of a card’s changes', singleKey: true },
   { id: 'diff-previous-file', scope: 'session', keys: ['K'], description: 'Previous file of a card’s changes', singleKey: true },
+  // The Board answers these itself, on the card of its cursor (else the one under the pointer).
+  { id: 'board-next', scope: 'board', keys: ['J'], description: 'Next card', singleKey: true },
+  { id: 'board-previous', scope: 'board', keys: ['K'], description: 'Previous card', singleKey: true },
+  { id: 'board-next-stage', scope: 'board', keys: ['L'], description: 'Next stage', singleKey: true },
+  { id: 'board-previous-stage', scope: 'board', keys: ['H'], description: 'Previous stage', singleKey: true },
+  { id: 'board-open', scope: 'board', keys: ['Enter'], description: 'Open the card beside the Board', singleKey: false },
+  { id: 'board-peek', scope: 'board', keys: ['Space'], description: 'Peek at the card; again to close', singleKey: false },
+  { id: 'board-choose', scope: 'board', keys: ['X'], description: 'Tick the card for the round', singleKey: true },
+  { id: 'board-new', scope: 'board', keys: ['N'], description: 'Add a card', singleKey: true },
+  { id: 'board-edit', scope: 'board', keys: ['E'], description: 'Edit the card', singleKey: true },
+  { id: 'board-changes', scope: 'board', keys: ['D'], description: 'View its changes', singleKey: true },
+  { id: 'board-return', scope: 'board', keys: ['B'], description: 'Return it to the Backlog', singleKey: true },
+  { id: 'board-menu', scope: 'board', keys: ['M'], description: 'Card actions', singleKey: true },
+  { id: 'board-filter', scope: 'board', keys: ['F'], description: 'Filter the cards', singleKey: true },
+  { id: 'board-clear-filters', scope: 'board', keys: ['⇧', 'F'], description: 'Clear the filters', singleKey: true },
+  { id: 'board-display', scope: 'board', keys: ['⇧', 'V'], description: 'Display options', singleKey: true },
   { id: 'canvas-add', scope: 'canvas', keys: ['/'], description: 'Add a node', singleKey: true },
   { id: 'canvas-fit', scope: 'canvas', keys: ['F'], description: 'Fit the flow to the screen', singleKey: true },
   { id: 'canvas-duplicate', scope: 'canvas', keys: ['Mod', 'D'], description: 'Duplicate the selected node', singleKey: false },
