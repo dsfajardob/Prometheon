@@ -143,7 +143,7 @@ function levelTone(level: ActivityLevel): TimelineTone {
 // A line kept before lines said their level is read from the daemon's English words. The
 // screens' own notes name a step or a card in them ("Completed Error handling"): never guessed.
 const ACTIVITY_PLAIN = /^(?:Started|Completed|Operator sent note in|Reviewer posted preview note in|Retry asked for|Start it again asked for|Spec revised to|Skipped:) /;
-const ACTIVITY_ERROR = /\b(?:failed|fails|failure|crashed|did not succeed)\b/i;
+const ACTIVITY_ERROR = /\b(?:failed|fails|failure|errors?|crashed|did not succeed)\b/i;
 const ACTIVITY_CAUTION = /\b(?:conflicts?|not merged|could not (?:be )?merged?|(?:was|could) not (?:be )?put on|not delivered|blocked|on hold|interrupted)\b/i;
 const ACTIVITY_WARNING = /\b(?:retried|new try|warnings?|limit (?:hit|reached)|quota|stuck|timed out|took the default|process cleanup|over (?:its|the) appetite|not recorded)\b/i;
 

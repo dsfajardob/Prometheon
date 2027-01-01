@@ -166,10 +166,9 @@ function ReviewTab(props: { readonly session: Session; readonly card: SessionCar
 function ConversationTab(props: { readonly session: Session; readonly card: SessionCard }): ReactElement {
   const { session, card } = props;
   const listing = useConversations({ sessionId: session.id, cardId: card.id }, session.status === 'Running');
-  const listRef = useRef<HTMLOListElement>(null);
   const said = listing === null ? [] : groupConversationThreads(listing).flatMap(({ conversation, threads }) => threads.flatMap((thread) => thread.messages.map((message) => ({ conversation, message }))));
   const newest = newestFirst(said, ({ message }) => message.created_at_utc_ms);
-  useKeepReadingPlace(listRef, `${String(newest.length)}|${newest[0]?.message.id ?? ''}`);
+  const listRef = useKeepReadingPlace(`${String(newest.length)}|${newest[0]?.message.id ?? ''}`);
   if (listing === null || listing.conversations.length === 0) return <p className="text-xs text-muted-foreground">{tr('cardDetail.noTalk')}</p>;
   const labelFor = buildConversationLabeler(session.turns.flatMap((t) => t.agents));
   return (

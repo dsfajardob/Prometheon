@@ -41,7 +41,9 @@ const TIMELINE: CardTimelineResponse = {
 describe('the card timeline while its agent works (1440x900)', () => {
   let sockets: LiveSocket[] = [];
   const socket = (): LiveSocket => { const s = sockets[0]; if (s === undefined) throw new Error('no socket'); return s; };
-  const frame = (payload: Readonly<Record<string, unknown>>, extra: Readonly<Record<string, unknown>> = {}): unknown => ({ seq: 0, ts_utc_ms: 1, session_id: S, invocation_id: 'inv_live', ...extra, payload });
+  // Live frames count up; a follow's catch-up comes with `seq` 0.
+  let seq = 0;
+  const frame = (payload: Readonly<Record<string, unknown>>, extra: Readonly<Record<string, unknown>> = {}): unknown => ({ seq: (seq += 1), ts_utc_ms: 1, session_id: S, invocation_id: 'inv_live', ...extra, payload });
 
   beforeEach(() => {
     sockets = [];
@@ -85,6 +87,8 @@ describe('the card timeline while its agent works (1440x900)', () => {
     expect(within(now).getByTestId('card-live-announce').textContent).toBe('It has gone quiet, still running');
     // What a follow brings again is no sign of life; a new piece of its answer is.
     socket().emit(frame({ type: 'text_so_far', text: 'Here is the form.' }));
+    // A long catch-up sent in pieces: its later pieces (seq 0) are what was said already.
+    socket().emit(frame({ type: 'reasoning_delta', text: ' more of before' }, { seq: 0 }));
     expect(within(now).getByTestId('card-live-silence').textContent).toBe('Quiet for 3 min, still running');
     socket().emit(frame({ type: 'text_delta', text: ' It checks on submit.' }));
     expect([now.getAttribute('data-quiet'), within(now).getByTestId('card-live-silence').textContent]).toEqual([null, 'Updated just now']);
@@ -92,7 +96,10 @@ describe('the card timeline while its agent works (1440x900)', () => {
     // Sub-agents at work inside the run: a long silence of the run itself is no alarm.
     socket().emit(frame({ type: 'inside_changed', active_subagents: 3 }));
     act(() => { vi.advanceTimersByTime(180_000); });
-    expect([now.getAttribute('data-quiet'), within(now).getByTestId('card-live-silence').textContent]).toEqual([null, '3 sub-agents at work']);
+    expect([now.getAttribute('data-quiet'), within(now).getByTestId('card-live-silence').textContent]).toEqual([null, '3 sub-agents at work · Last update 3 min ago']);
+    // Only a much longer silence is said as one.
+    act(() => { vi.advanceTimersByTime(720_000); });
+    expect([now.getAttribute('data-quiet'), within(now).getByTestId('card-live-silence').className.includes('text-status-warning')]).toEqual(['true', true]);
     // Asking the person: it waits for them, it is not quiet.
     socket().emit(frame({ type: 'progress', state: { kind: 'waiting_answer' }, telemetry: 'not_reported_until_end', elapsed_ms: 430_000, last_action: 'ask_user',
       recent_tool_calls: [{ seq: 3, name: 'mcp__prometheon__ask_user', summary: 'Which colour?', ok: null }], tool_calls_total: 3 }));

@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactElement } from 'react';
 import { ALL_OUTPUT_KINDS, agentFailureState, sessionFailure } from '@prometheon/contracts';
 import type {
@@ -887,8 +887,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
   );
 
   // Newest on top: a reader further down the activity keeps their place when a line comes.
-  const activityRef = useRef<HTMLDivElement>(null);
-  useKeepReadingPlace(activityRef, `${String(turn.activity.length)}|${turn.activity.at(-1)?.id ?? ''}`);
+  const activityRef = useKeepReadingPlace(`${String(turn.activity.length)}|${turn.activity.at(-1)?.id ?? ''}`);
 
   return (
     <div

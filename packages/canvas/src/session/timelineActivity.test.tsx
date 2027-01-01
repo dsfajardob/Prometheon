@@ -1,12 +1,13 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { Session, SessionEvent } from '@prometheon/contracts';
+import type { Session, SessionEvent, SessionTimelineResponse } from '@prometheon/contracts';
+import { createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
 import {
   TimelineView,
   formatOrphanProcessTerminatedActivity,
 } from './TimelineView';
 
-afterEach(cleanup);
+afterEach(() => { cleanup(); useSessionStore.getState().reset(); });
 
 function makeSessionWithActivity(
   activity: Session['turns'][number]['activity'],
@@ -112,5 +113,31 @@ describe('TimelineView orphan cleanup activity lines', () => {
         'data-activity-kind',
       ),
     ).toBe('turn_activity');
+  });
+});
+
+describe('TimelineView lanes in their tones', () => {
+  it('fills a failed or stopped run in its tone, never the colour of work done, and says a limit in words', async () => {
+    const at = (s: number): number => 1_700_000_000_000 + s * 1_000;
+    const timeline: SessionTimelineResponse = {
+      lanes: [{ name: 'Builder', spans: [
+        { kind: 'Work', label: 'Build', start_utc_ms: at(0), end_utc_ms: at(20), open: false, succeeded: true },
+        { kind: 'Work', label: 'Build again', start_utc_ms: at(20), end_utc_ms: at(40), open: false, succeeded: false },
+        { kind: 'Work', label: 'Stopped', start_utc_ms: at(40), end_utc_ms: at(60), open: false, succeeded: false, error_class: 'cancelled' },
+      ] }],
+      arrows: [],
+      marks: [{ kind: 'Limit', at_utc_ms: at(30), label: 'login_gone', succeeded: null }],
+    };
+    useSessionStore.setState({ client: { ...createSpec003ApiClient('http://127.0.0.1:1'), getSessionTimeline: () => Promise.resolve(timeline) } });
+    render(
+      <TimelineView session={makeSessionWithActivity([])} agents={[]} flows={[]} selectedTurnId={null} visibleViewIds={['timeline']} onSelectTurn={vi.fn()} onAddTurn={vi.fn()} onOpenView={vi.fn()} />,
+    );
+    const mark = await screen.findByTestId('timeline-mark-limit-0');
+    expect([mark.getAttribute('aria-label'), mark.title.startsWith('Its CLI was signed out · ')]).toEqual(['Its CLI was signed out', true]);
+    const fill = (id: string): readonly boolean[] => {
+      const bar = screen.getByTestId(`timeline-span-${id}`).className;
+      return [bar.includes('bg-status-success'), bar.includes('bg-status-error'), bar.includes('prometheon-tone-caution-mark') || bar.includes('bg-status-warning')];
+    };
+    expect([fill('Builder:0'), fill('Builder:1'), fill('Builder:2')]).toEqual([[true, false, false], [false, true, false], [false, false, true]]);
   });
 });

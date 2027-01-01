@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type { AgentProfile, InvocationRecord, Session, SessionTurn, UserQuestion } from '@prometheon/contracts';
 import { useAppSettingsStore } from '@prometheon/domain';
@@ -288,9 +288,8 @@ export function TalkTranscript(props: TalkTranscriptProps): ReactElement {
 
   const cardCode: CardCode = (cardId) => session.cards.find((c) => c.id === cardId)?.code ?? null;
   // Newest on top: a reader further down keeps their place when a line comes or the live one grows.
-  const listRef = useRef<HTMLOListElement>(null);
   const top = talk.lines[0];
-  useKeepReadingPlace(listRef, `${String(talk.lines.length)}|${String(talk.waiting.length)}|${top?.id ?? ''}|${top?.type === 'say' ? String(top.text.length) : ''}`);
+  const listRef = useKeepReadingPlace(`${String(talk.lines.length)}|${String(talk.waiting.length)}|${top?.id ?? ''}|${top?.type === 'say' ? String(top.text.length) : ''}`);
   if (talk.lines.length === 0 && talk.waiting.length === 0) {
     return <p data-testid="turn-talk-empty" className="text-mid text-muted-foreground">{t('turn.noConversation')}</p>;
   }

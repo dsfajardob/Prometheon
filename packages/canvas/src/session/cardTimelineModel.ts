@@ -60,8 +60,9 @@ export function cardCheckpoints(card: Pick<SessionCard, 'column' | 'column_enter
   let stop: Checkpoint | null = null;
   if (card.column === 'Blocked') {
     // Where it was when it got blocked: the column of the move before the last move to Blocked.
+    // A story read before its move to Blocked was logged places it by its last move.
     const blockedAt = moves.findLastIndex((m) => m.column === 'Blocked');
-    const before = blockedAt > 0 ? moves.slice(0, blockedAt).findLast((m) => m.column !== 'Blocked') : undefined;
+    const before = (blockedAt >= 0 ? moves.slice(0, blockedAt) : moves).findLast((m) => m.column !== 'Blocked');
     place = before === undefined || before.column === 'Blocked' ? (timeline === null ? 'InProgress' : 'Backlog') : before.column;
     const reason = blockedAt >= 0 ? moves[blockedAt]?.reason ?? null : null;
     stop = { id: reason === 'failed' ? 'Failed' : 'Blocked', state: 'stopped', atMs: enteredNow };
@@ -83,6 +84,18 @@ export function cardCheckpoints(card: Pick<SessionCard, 'column' | 'column_enter
   return result;
 }
 
+// ─── Limits ─────────────────────────────────────────────────────────────────
+
+const LIMIT_WORDS: Readonly<Record<string, MessageKey>> = {
+  quota: 'cardTimeline.limitQuota', outage: 'cardTimeline.limitOutage', login_gone: 'cardTimeline.limitSignedOut',
+};
+
+/** The daemon's word for what held a CLI back (`quota`, `outage`, `login_gone`) in words; `null`: not one of them. */
+export function limitWords(word: string): string | null {
+  const key = LIMIT_WORDS[word.trim()];
+  return key === undefined ? null : translate(getLocale(), key);
+}
+
 // ─── Live activity words ────────────────────────────────────────────────────
 
 /** A silence this long reads "quiet for …, still running", in the warning tone. */
@@ -95,12 +108,21 @@ export interface SilenceWords {
   readonly quiet: boolean;
 }
 
+/** While sub-agents work inside the run, a silence of the run itself this long is still said. */
+export const HELPERS_QUIET_AFTER_MS: number = 15 * 60_000;
+
+/** How long ago the last sign of life came, never as an alarm ("Last update 14 min ago"). */
+export function updatedWords(quietMs: number): Omit<SilenceWords, 'quiet'> {
+  const ms = Math.max(0, quietMs);
+  if (ms < 5_000) return { key: 'cardLive.updatedNow', params: {} };
+  if (ms < 60_000) return { key: 'cardLive.updatedSeconds', params: { n: Math.floor(ms / 1_000) } };
+  return { key: 'cardLive.updatedMinutes', params: { n: Math.floor(ms / 60_000) } };
+}
+
 export function silenceWords(quietMs: number): SilenceWords {
   const ms = Math.max(0, quietMs);
-  if (ms < 5_000) return { key: 'cardLive.updatedNow', params: {}, quiet: false };
-  if (ms < 60_000) return { key: 'cardLive.updatedSeconds', params: { n: Math.floor(ms / 1_000) }, quiet: false };
   const minutes = Math.floor(ms / 60_000);
-  if (ms < QUIET_AFTER_MS) return { key: 'cardLive.updatedMinutes', params: { n: minutes }, quiet: false };
+  if (ms < QUIET_AFTER_MS) return { ...updatedWords(ms), quiet: false };
   return { key: minutes >= 60 ? 'cardLive.quietHours' : 'cardLive.quiet', params: { n: minutes >= 60 ? Math.floor(minutes / 60) : minutes }, quiet: true };
 }
 

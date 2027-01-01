@@ -1,5 +1,4 @@
-import { useEffect, useLayoutEffect, useRef } from 'react';
-import type { RefObject } from 'react';
+import { useCallback, useLayoutEffect, useRef } from 'react';
 
 // The nearest box that scrolls the list; the page itself when none does.
 function scrollerOf(list: HTMLElement): HTMLElement | null {
@@ -17,36 +16,85 @@ function anchorsItself(scroller: HTMLElement): boolean {
     && getComputedStyle(scroller).overflowAnchor !== 'none';
 }
 
+const topOfView = (scroller: HTMLElement): number => (scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top);
+
+/** The row the reader is at: the first of the list still in sight at the scroller's top, and where it stands. */
+interface ReadingPlace {
+  readonly row: Element;
+  readonly top: number;
+  /** The reader is past the list's top; at its top, new rows show and nothing moves. */
+  readonly pastTop: boolean;
+}
+
+/** The first row in sight at `viewTop`; a group that spans it (a round, a section) is looked into. */
+function rowAt(parent: Element, viewTop: number, depth: number): Element | null {
+  for (const row of Array.from(parent.children)) {
+    const box = row.getBoundingClientRect();
+    if (box.bottom <= viewTop) continue;
+    if (box.top < viewTop && row.children.length > 0 && depth < 6) return rowAt(row, viewTop, depth + 1) ?? row;
+    return row;
+  }
+  return null;
+}
+
+function placeIn(list: HTMLElement, scroller: HTMLElement): ReadingPlace | null {
+  const viewTop = topOfView(scroller);
+  const pastTop = list.getBoundingClientRect().top < viewTop - 1;
+  const row = rowAt(list, viewTop, 0);
+  return row === null ? null : { row, top: row.getBoundingClientRect().top, pastTop };
+}
+
 /**
- * Keeps the reader's place in a list that grows at its top (newest first). When `key` changes
- * (new rows) while the reader is past the list's top, the scroller moves down by what was added,
- * so the rows under their eyes stay put; while the list's top is in sight the new rows show. A
- * browser with scroll anchoring does this itself, unless the scroller opts out with
- * `overflow-anchor: none`, as a feed whose top should show new rows does.
+ * Keeps the reader's place in a list that grows or shrinks at its top (newest first): the row
+ * at the top of their view stays where it is when rows come or go above it, or a part above it
+ * grows or shrinks; a reader at the list's top sees the new rows. After each change of `key`, and
+ * whenever the list's size changes (a resize observer), the scroller moves by what the row under
+ * the reader's eyes moved. A browser with scroll anchoring does this itself, unless the scroller
+ * opts out with `overflow-anchor: none`, as a feed whose top should show new rows does.
+ *
+ * Returns the ref to put on the list, so a list that first renders later is watched from then.
  */
-export function useKeepReadingPlace(listRef: RefObject<HTMLElement | null>, key: string): void {
-  // The list's height when its rows were last `key`: only what new rows add moves the place.
-  const seen = useRef<{ readonly key: string; height: number } | null>(null);
-  // A change that is not new rows (a line that opens, a part inside that grows and keeps its own
-  // place) moves nothing: the height is kept up to date so the next rows count only themselves.
-  useEffect(() => {
+export function useKeepReadingPlace(key: string): (list: HTMLElement | null) => void {
+  const listRef = useRef<HTMLElement | null>(null);
+  const place = useRef<ReadingPlace | null>(null);
+  const detach = useRef<(() => void) | null>(null);
+
+  const keep = useCallback((): void => {
     const list = listRef.current;
-    if (list === null || typeof ResizeObserver === 'undefined') return undefined;
-    const watch = new ResizeObserver(() => { if (seen.current !== null) seen.current.height = list.offsetHeight; });
-    watch.observe(list);
-    return (): void => { watch.disconnect(); };
-  }, [listRef]);
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (list === null || seen.current?.key === key) return;
-    const before = seen.current?.height ?? null;
-    seen.current = { key, height: list.offsetHeight };
-    const grown = before === null ? 0 : list.offsetHeight - before;
-    if (grown <= 0) return;
+    if (list === null) return;
     const scroller = scrollerOf(list);
-    if (scroller === null || anchorsItself(scroller)) return;
-    const visibleTop = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
-    if (list.getBoundingClientRect().top >= visibleTop - 1) return;
-    scroller.scrollTop += grown;
-  }, [listRef, key]);
+    if (scroller === null) return;
+    const held = place.current;
+    if (held !== null && held.pastTop && held.row.isConnected && !anchorsItself(scroller)) {
+      const moved = held.row.getBoundingClientRect().top - held.top;
+      if (moved !== 0) scroller.scrollTop += moved;
+    }
+    place.current = placeIn(list, scroller);
+  }, []);
+
+  // After a commit that changed the rows.
+  const keptFor = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (keptFor.current === key) return;
+    keptFor.current = key;
+    keep();
+  }, [keep, key]);
+
+  return useCallback((list: HTMLElement | null): void => {
+    detach.current?.();
+    detach.current = null;
+    listRef.current = list;
+    place.current = null;
+    if (list === null) return;
+    const scroller = scrollerOf(list);
+    if (scroller === null) return;
+    place.current = placeIn(list, scroller);
+    // Reading moves the place; a size change of the list (a part that grows, a picture that loads) keeps it.
+    const target: EventTarget = scroller === document.scrollingElement ? window : scroller;
+    const read = (): void => { place.current = placeIn(list, scroller); };
+    target.addEventListener('scroll', read, { passive: true });
+    const watch = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(keep);
+    watch?.observe(list);
+    detach.current = (): void => { target.removeEventListener('scroll', read); watch?.disconnect(); };
+  }, [keep]);
 }

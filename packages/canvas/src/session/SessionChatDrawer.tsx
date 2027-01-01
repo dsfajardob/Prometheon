@@ -240,7 +240,8 @@ const MessageItem = memo(function MessageItem(props: MessageItemProps): ReactEle
         return (
           <li key={id} className="min-w-0 max-w-full">
             {artifacts === null ? <span className="block truncate" title={name}>{name}</span> : fileNames[id]?.picture === true ? (
-              <a {...part('link')} href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('block rounded-md', FOCUS_RING)}>
+              // The picture's room is kept before it loads, so the messages around it never move.
+              <a {...part('link')} href={artifacts.contentUrl(id)} target="_blank" rel="noreferrer" title={name} className={cn('flex h-32 items-start rounded-md', FOCUS_RING)}>
                 <img src={artifacts.contentUrl(id)} alt={name} loading="lazy" data-testid={`chat-picture-${id}`} className="max-h-32 max-w-full rounded-md border border-border" />
               </a>
             ) : (
@@ -349,7 +350,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const chatId = chosenId ?? listing?.chats.find((c) => c.is_default)?.id ?? listing?.chats[0]?.id ?? null;
   const thread = useChatStore(selectChatThread(chatId ?? ''));
   const messages = useChatStore(selectChatMessages(chatId ?? ''));
-  const firstOrchestratorId = messages.find((m) => m.role === 'orchestrator')?.id;
+  // The role is explained once, on the orchestrator's newest message: the one nearest the top.
+  const explainedOrchestratorId = messages.findLast((m) => m.role === 'orchestrator')?.id;
   const [opened] = useState(() => drafts?.get(sessionId));
   const [draft, setDraft] = useState(opened?.text ?? '');
   const [caret, setCaret] = useState(draft.length);
@@ -374,7 +376,6 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
-  const feedListRef = useRef<HTMLDivElement>(null);
   // A reopened draft gets its caret at the end.
   const pendingCaret = useRef<{ readonly pos: number; readonly forKey: string } | null>({
     pos: draft.length,
@@ -453,7 +454,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const caretKey = `${draft}\0${String(caret)}`;
   const feedScrollKey = `${String(messages.length)}\0${messages.at(-1)?.id ?? ''}\0${footer ?? ''}\0${feedState ?? ''}`;
   // Newest on top: a reader at the top sees what comes; one reading further down keeps their place.
-  useKeepReadingPlace(feedListRef, feedScrollKey);
+  const feedListRef = useKeepReadingPlace(feedScrollKey);
   const showNewest = (): void => { if (feedRef.current !== null) feedRef.current.scrollTop = 0; };
   // Put the caret after a reopened draft or a mention just chosen.
   useLayoutEffect(() => {
@@ -639,8 +640,9 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   return (
     <DrawerShell title={words.title} onClose={onClose} headerActions={threadActions} testId={DRAWER_TEST_ID} defaultWidth={384} resizable storageKey={DRAWER_WIDTH_KEY}>
       <div className="flex h-full flex-col">
-        {answers === null ? null : (
-          <div className="mb-2 shrink-0">
+        {/* Its line keeps its room while the answerer is read, so the box under it never moves. */}
+        <div className="mb-2 min-h-4 shrink-0">
+          {answers === null ? null : (<>
             <p data-testid="chat-responder" className="flex min-w-0 items-baseline gap-1 text-2xs text-muted-foreground">
               <span className="shrink-0">{words.answers}</span>{' '}
               <AttributionLink text={answers} testId="chat-responder-link" />
@@ -650,8 +652,8 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
                 {words.codexNote}
               </p>
             ) : null}
-          </div>
-        )}
+          </>)}
+        </div>
         {/* The box first, as in Talk: the newest message is right under it. */}
         <div className="relative mb-3 flex flex-col gap-2">
           {listOpen ? (
@@ -672,24 +674,6 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
               ))}
             </ul>
           ) : null}
-          {files.length === 0 ? null : (
-            <ul className="flex flex-wrap gap-1" data-testid="chat-composer-files">
-              {files.map((file, index) => (
-                <li key={`${file.name}-${String(index)}`} {...part('chip', { tone: 'neutral' })} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
-                  <span className="truncate" title={file.name}>{file.name}</span>
-                  <button
-                    type="button"
-                    {...part('button', { variant: 'ghost', size: 'icon-sm' })}
-                    aria-label={words.remove(file.name)}
-                    onClick={() => { setFiles((held) => held.filter((_, i) => i !== index)); setNotice(null); composerRef.current?.focus(); }}
-                    className={cn('rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground', FOCUS_RING)}
-                  >
-                    <Icon name="x" className="size-3" aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
           {/* Laid over the top of the feed, under the composer: neither moves when it comes and goes. */}
           {notice === null ? null : (
             <p role="alert" data-testid="chat-composer-notice" title={notice} className="absolute inset-x-0 top-full mt-1 line-clamp-3 break-words bg-background text-2xs text-status-warning">{notice}</p>
@@ -714,6 +698,25 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
             className={cn(FIELD_CLASS, 'h-auto w-full resize-none py-2 leading-relaxed')}
           />
           </AttachmentPasteZone>
+          {/* Under the box, beside its pictures: the box itself never moves as files come and go. */}
+          {files.length === 0 ? null : (
+            <ul className="flex flex-wrap gap-1" data-testid="chat-composer-files">
+              {files.map((file, index) => (
+                <li key={`${file.name}-${String(index)}`} {...part('chip', { tone: 'neutral' })} className="flex max-w-full items-center gap-1 rounded-sm bg-secondary py-0.5 pr-0.5 pl-1.5 text-2xs text-secondary-foreground">
+                  <span className="truncate" title={file.name}>{file.name}</span>
+                  <button
+                    type="button"
+                    {...part('button', { variant: 'ghost', size: 'icon-sm' })}
+                    aria-label={words.remove(file.name)}
+                    onClick={() => { setFiles((held) => held.filter((_, i) => i !== index)); setNotice(null); composerRef.current?.focus(); }}
+                    className={cn('rounded-sm p-0.5 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground', FOCUS_RING)}
+                  >
+                    <Icon name="x" className="size-3" aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
           <div className="flex items-center gap-2">
             <input ref={fileInputRef} {...part('field')} type="file" multiple hidden data-testid="chat-file-input" onChange={(event) => { addFiles(Array.from(event.target.files ?? [])); event.target.value = ''; }} />
             <Button variant="ghost" size="icon-sm" ariaLabel={words.attach} title={words.attach} disabled={sending} onClick={() => { fileInputRef.current?.click(); }} className="mr-auto">
@@ -757,7 +760,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
               attribution={message.role === 'orchestrator' || message.role === 'agent' ? attributionText(message.attribution, harnesses, words) : null}
               fileNames={fileNames}
               artifacts={artifacts}
-              explainsRole={message.id === firstOrchestratorId}
+              explainsRole={message.id === explainedOrchestratorId}
             />
           ))}
           </div>

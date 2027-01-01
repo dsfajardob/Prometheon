@@ -1012,9 +1012,10 @@ function receiveLiveEphemeral(sessionId: SessionId, event: EphemeralEvent): void
     return;
   }
   // Any other live frame is a sign of life, though it changes no picture: a sub-agent's raw lines,
-  // text, thinking. What a follow brings first comes before its progress frame, which then says
-  // how long the run had been still.
-  if (payload.type === 'text_delta' || payload.type === 'reasoning_delta' || payload.type === 'log' || payload.type === 'inside_changed') {
+  // text, thinking. What a follow brings again (`seq` 0) is none: its progress frame says how
+  // long the run had been still.
+  const lively = payload.type === 'text_delta' || payload.type === 'reasoning_delta' || payload.type === 'log' || payload.type === 'inside_changed';
+  if (lively && event.seq !== 0) {
     const atMs = Date.now();
     setLiveView(invocationId, (prev) => (prev === undefined ? prev : touchLiveView(prev, atMs)));
   }

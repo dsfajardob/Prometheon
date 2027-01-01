@@ -1,12 +1,10 @@
-import { useRef } from 'react';
 import type { ReactElement } from 'react';
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useKeepReadingPlace } from './useKeepReadingPlace';
 
 function Feed(props: { readonly rows: readonly string[] }): ReactElement {
-  const listRef = useRef<HTMLUListElement>(null);
-  useKeepReadingPlace(listRef, `${String(props.rows.length)}|${props.rows[0] ?? ''}`);
+  const listRef = useKeepReadingPlace(`${String(props.rows.length)}|${props.rows[0] ?? ''}`);
   return (
     <div data-testid="scroller" style={{ overflowY: 'auto', overflowAnchor: 'none', height: 300 }}>
       <ul ref={listRef} data-testid="list">{props.rows.map((row) => <li key={row}>{row}</li>)}</ul>
@@ -14,32 +12,46 @@ function Feed(props: { readonly rows: readonly string[] }): ReactElement {
   );
 }
 
-// jsdom lays nothing out: each row counts 40 px and the list's top is where the test puts it.
-function layout(listTop: number): void {
-  const list = screen.getByTestId('list');
-  Object.defineProperty(list, 'offsetHeight', { configurable: true, get: () => list.children.length * 40 });
-  list.getBoundingClientRect = (): DOMRect => DOMRect.fromRect({ x: 0, y: listTop, width: 300, height: list.children.length * 40 });
-  screen.getByTestId('scroller').getBoundingClientRect = (): DOMRect => DOMRect.fromRect({ x: 0, y: 0, width: 300, height: 300 });
-}
+// jsdom lays nothing out: each row is 40 px tall, the scroller's top at 0, moved by its scrollTop.
+const ROW = 40;
+beforeEach(() => {
+  vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function rect(this: Element): DOMRect {
+    const scroller = document.querySelector('[data-testid="scroller"]');
+    const scrolled = scroller instanceof HTMLElement ? scroller.scrollTop : 0;
+    if (this === scroller) return DOMRect.fromRect({ x: 0, y: 0, width: 300, height: 300 });
+    const list = this.parentElement?.dataset['testid'] === 'list' ? this.parentElement : null;
+    if (this instanceof HTMLElement && this.dataset['testid'] === 'list') return DOMRect.fromRect({ x: 0, y: -scrolled, width: 300, height: this.children.length * ROW });
+    const index = list === null ? 0 : Array.from(list.children).indexOf(this);
+    return DOMRect.fromRect({ x: 0, y: index * ROW - scrolled, width: 300, height: ROW });
+  });
+});
+afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+
+const readTo = (top: number): HTMLElement => {
+  const scroller = screen.getByTestId('scroller');
+  scroller.scrollTop = top;
+  fireEvent.scroll(scroller);
+  return scroller;
+};
 
 describe('useKeepReadingPlace (newest on top)', () => {
-  afterEach(() => { cleanup(); });
-
-  it('keeps the rows under a reader further down where they are when new ones come on top', () => {
-    const { rerender } = render(<Feed rows={['b', 'a']} />);
-    layout(-200);
-    rerender(<Feed rows={['c', 'b', 'a']} />);
-    const scroller = screen.getByTestId('scroller');
-    scroller.scrollTop = 200;
+  it('keeps the row under a reader further down where it is when new ones come on top', () => {
+    const { rerender } = render(<Feed rows={['c', 'b', 'a']} />);
+    const scroller = readTo(80);
     rerender(<Feed rows={['e', 'd', 'c', 'b', 'a']} />);
-    expect(scroller.scrollTop).toBe(280);
+    expect(scroller.scrollTop).toBe(160);
+  });
+
+  it('keeps it too when rows above it go (a block that leaves, a capped feed)', () => {
+    const { rerender } = render(<Feed rows={['x', 'c', 'b', 'a']} />);
+    const scroller = readTo(120);
+    rerender(<Feed rows={['c', 'b', 'a']} />);
+    expect(scroller.scrollTop).toBe(80);
   });
 
   it('shows the new rows to a reader at the top', () => {
     const { rerender } = render(<Feed rows={['b', 'a']} />);
-    layout(0);
-    const scroller = screen.getByTestId('scroller');
-    scroller.scrollTop = 0;
+    const scroller = readTo(0);
     rerender(<Feed rows={['c', 'b', 'a']} />);
     expect(scroller.scrollTop).toBe(0);
   });

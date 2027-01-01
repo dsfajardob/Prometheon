@@ -37,6 +37,8 @@ import { SessionInvocationContext } from './sessionInvocationContext';
 import { newestFirst, timelineTone, tonePresentation } from './timelineTone';
 import type { TimelineTone } from './timelineTone';
 import { ToneGlyph } from './ToneGlyph';
+import { limitWords } from './cardTimelineModel';
+import { useKeepReadingPlace } from './useKeepReadingPlace';
 import { FlowStepLanes } from './NestedFlowSteps';
 
 export { OverrideBadges } from './OverrideBadges';
@@ -66,6 +68,11 @@ const spanToneOf = (span: DisplaySpan): TimelineTone => timelineTone({ kind: 'sp
 const GATE_HATCH = 'bg-[image:repeating-linear-gradient(135deg,var(--border-strong)_0_2px,transparent_2px_6px)]';
 /** The height of one lane row, the arrows' unit. */
 const LANE_ROW_PX = 41;
+
+/** What a mark says: a limit in words when the daemon named what held the CLI back. */
+function markWords(mark: TimelineMark): string {
+  return mark.kind === 'Limit' ? limitWords(mark.label) ?? mark.label : mark.label;
+}
 
 function markClass(mark: TimelineMark): string {
   // A delivery that did not land is orange, a limit yellow (`timelineTone`); the rest keep their colour.
@@ -151,6 +158,8 @@ const LEGEND_KINDS: readonly TimelineSpanKind[] = [
 const AXIS_MIN_SPAN_MS = 10_000;
 /** The narrowest a bar is drawn, so a run of a few hundred milliseconds stays in sight. */
 const SPAN_MIN_WIDTH_PX = 6;
+/** The share of the lane a bar needs before its tone glyph fits in it. */
+const GLYPH_MIN_WIDTH_PCT = 2.5;
 
 /**
  * The names a turn's agent may have as a lane: the daemon names a lane after its flow node's
@@ -474,6 +483,9 @@ export function TimelineView(props: SessionViewProps): ReactElement {
     [session, serverTimeline],
   );
   const sessionQuestions = useQuestionStore(selectSessionQuestions(session.id));
+  // Newest on top: a reader further down the activity or the table keeps their place as lines come.
+  const activityRef = useKeepReadingPlace(`${String(activityEntries.length)}|${activityEntries[0]?.id ?? ''}`);
+  const tableRef = useKeepReadingPlace(`${String(spans.length)}|${String(Math.max(0, ...spans.map((span) => span.start_utc_ms)))}`);
 
   // A run that recorded sub-agents (or has some at work) unfolds into one lane per sub-agent.
   const records = useMemo(() => new Map((invocations?.invocations ?? []).map((r) => [r.id, r])), [invocations]);
@@ -654,7 +666,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                       const pres = getSpanPresentation(span.kind);
                       const auto = isAutoApproved(span);
                       const outcome = span.succeeded === false ? spanToneOf(span) : 'normal';
-                      const outcomeLabel = tonePresentation(outcome).label;
+                      const outcomeLook = tonePresentation(outcome);
+                      const outcomeLabel = outcomeLook.label;
+                      // A run that failed or was stopped is filled in its tone, never the colour of work done.
+                      const barFill = outcomeLook.mark === null ? pres.barClass : `${outcomeLook.mark} hover:opacity-90`;
                       return (
                         <button
                           key={span.id}
@@ -678,9 +693,10 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                             width: `${widthPct.toFixed(2)}%`,
                             minWidth: `${String(SPAN_MIN_WIDTH_PX)}px`,
                           }}
-                          className={`absolute top-1 flex h-4 items-center justify-end overflow-hidden rounded-sm pr-0.5 transition-[left,width,box-shadow,background-color] ${pres.barClass} ${isSelected ? 'ring-2 ring-ring' : ''}`}
+                          className={`absolute top-1 flex h-4 items-center justify-end overflow-hidden rounded-sm pr-0.5 transition-[left,width,box-shadow,background-color,opacity] ${barFill} ${isSelected ? 'ring-2 ring-ring' : ''}`}
                         >
-                          <ToneGlyph tone={outcome} className="size-2.5" />
+                          {/* The glyph only where it fits; the fill and the label say it on a thin bar. */}
+                          {widthPct >= GLYPH_MIN_WIDTH_PCT ? <ToneGlyph tone={outcome} onFill className="size-2.5" /> : null}
                           {auto ? <Icon name="zap" aria-hidden="true" className="size-2.5 shrink-0 text-foreground" /> : null}
                         </button>
                       );
@@ -740,8 +756,8 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                   key={`mark-${String(i)}`}
                   role="img"
                   data-testid={`timeline-mark-${mark.kind.toLowerCase()}-${String(i)}`}
-                  aria-label={mark.label}
-                  title={`${mark.label} · ${formatClockTime(mark.at_utc_ms, false)}`}
+                  aria-label={markWords(mark)}
+                  title={`${markWords(mark)} · ${formatClockTime(mark.at_utc_ms, false)}`}
                   style={{ left: `${Math.max(0, Math.min(100, ((mark.at_utc_ms - minMs) / totalRangeMs) * 100)).toFixed(2)}%` }}
                   className={`pointer-events-auto absolute inset-y-0 ${mark.kind === 'Delivery' ? 'w-0.5' : 'w-px opacity-70'} ${markClass(mark)}`}
                 />
@@ -823,7 +839,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
             <h3 className="text-xs font-medium text-foreground">{t('turn.activity')}</h3>
             <span className="text-2xs tabular-nums text-muted-foreground">{String(activityEntries.length)}</span>
           </div>
-          <ul className="divide-y divide-border text-xs">
+          <ul ref={activityRef} className="divide-y divide-border text-xs">
             {activityEntries.map((entry) => {
               const tone = entry.isAsset === true ? 'normal' : entry.isProcessCleanup ? 'warning' : timelineTone({ kind: 'activity', text: entry.text, level: entry.level });
               const look = tonePresentation(tone);
@@ -877,7 +893,7 @@ export function TimelineView(props: SessionViewProps): ReactElement {
                 <th scope="col" className="py-2 text-right font-medium">{t('turn.meta.duration')}</th>
               </tr>
             </thead>
-            <tbody className="text-secondary-foreground">
+            <tbody ref={tableRef} className="text-secondary-foreground">
               {newestFirst(spans, (span) => span.start_utc_ms).map((span) => (
                 <tr key={span.id} data-tone={spanToneOf(span)} className="border-t border-border">
                   <th scope="row" className="py-1.5 pr-3 font-medium text-foreground">

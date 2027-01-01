@@ -1,4 +1,3 @@
-import { useRef } from 'react';
 import type { ReactElement } from 'react';
 import { describeFailure } from '@prometheon/contracts';
 import type { SessionId } from '@prometheon/contracts';
@@ -21,9 +20,8 @@ export function WhatHappenedSection(props: WhatHappenedSectionProps): ReactEleme
   const feed = useAttentionStore((state) => state.activity);
   const now = useMinuteNow();
   const { t } = useI18n();
-  const listRef = useRef<HTMLUListElement>(null);
   const activity = newestFirst(feed, (row) => row.at_utc_ms);
-  useKeepReadingPlace(listRef, `${String(activity.length)}|${activity[0]?.id ?? ''}`);
+  const listRef = useKeepReadingPlace(`${String(activity.length)}|${activity[0]?.id ?? ''}`);
   if (activity.length === 0) return null;
   return (
     <section data-testid="home-section-what-happened" aria-label={t('home.last30.whatHappened')} className="space-y-1">

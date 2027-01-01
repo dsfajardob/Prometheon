@@ -9,7 +9,7 @@ import type { MessageKey, MessageParams, StatusShape } from '@prometheon/ui';
 import { moveReasonWords } from './BoardView';
 import { useRunningInvocations } from './LiveActivityLine';
 import { AgentFace } from './talk/AgentFace';
-import { cardCheckpoints, cardTimelineNewestFirst, lastLines, silenceWords, toolCallWords, waitsOnPurpose } from './cardTimelineModel';
+import { HELPERS_QUIET_AFTER_MS, cardCheckpoints, cardTimelineNewestFirst, lastLines, limitWords, silenceWords, toolCallWords, updatedWords, waitsOnPurpose } from './cardTimelineModel';
 import type { Checkpoint } from './cardTimelineModel';
 import {
   formatBoardColumnLabel, formatClockTime, formatDurationCompact, formatLastAction, formatLiveElapsed, formatLiveStateLabel,
@@ -143,10 +143,16 @@ function silenceLine(props: {
   if (stuck) return { text: tr('cardLive.stuck'), tone: 'error', quiet: false };
   if (state?.kind === 'waiting_answer' && askedYou) return { text: tr('cardLive.waitingForYou'), tone: 'muted', quiet: false };
   if (quietMs === null) return { text: tr('cardLive.waitingFirst'), tone: 'muted', quiet: false };
+  // Sub-agents work inside the run, where their lines may not reach the run's own picture: the
+  // silence is said with them, and warns only after a longer while.
+  if (helpers > 0) {
+    const updated = updatedWords(quietMs);
+    const text = `${tr(helpers === 1 ? 'cardLive.helpers.one' : 'cardLive.helpers.other', { n: helpers })} · ${tr(updated.key, updated.params)}`;
+    const long = quietMs >= HELPERS_QUIET_AFTER_MS && !waitsOnPurpose(state);
+    return { text, tone: long ? 'warning' : 'muted', quiet: long };
+  }
   const silence = silenceWords(quietMs);
   if (!silence.quiet) return { text: tr(silence.key, silence.params), tone: 'muted', quiet: false };
-  // Sub-agents work inside the run: their lines may not reach the run's own picture.
-  if (helpers > 0) return { text: tr(helpers === 1 ? 'cardLive.helpers.one' : 'cardLive.helpers.other', { n: helpers }), tone: 'muted', quiet: false };
   if (waitsOnPurpose(state)) return { text: tr('cardLive.updatedMinutes', { n: Math.floor(quietMs / 60_000) }), tone: 'muted', quiet: false };
   return { text: tr(silence.key, silence.params), tone: 'warning', quiet: true };
 }
@@ -155,12 +161,12 @@ function silenceLine(props: {
  * What the card's agent does right now: who, a calm working mark, the latest tool call in words,
  * its thinking when the CLI streams it, how long it has run and how fresh its last sign of life
  * is, so working and stuck never look alike. Shown only while a run of the card goes on. Its
- * lines keep their room as they fill, and only a turn to quiet or stuck is announced.
+ * lines keep their room as they fill (the panel keeps the reader's place when it grows), and
+ * only a turn to quiet or stuck is announced.
  */
 function CardLiveNow(props: LiveNowProps): ReactElement {
   const { sessionId, invocationId, agentId, agentName } = props;
   const [open, setOpen] = useState(false);
-  const blockRef = useRef<HTMLElement>(null);
   // The panel reads like an inspector: a pinned follow brings the thinking from its first word.
   useEffect(() => useRunTelemetryStore.getState().watchLiveInvocation(sessionId, invocationId, true), [sessionId, invocationId]);
   const view = useRunTelemetryStore(selectLiveInvocation(invocationId));
@@ -184,10 +190,8 @@ function CardLiveNow(props: LiveNowProps): ReactElement {
   const shown = !writes && reasoning.length > 0 ? { label: 'live.state.thinking' as const, body: reasoning } : answer.length > 0 ? { label: 'live.state.writing' as const, body: answer } : null;
   const excerpt = shown === null ? '' : open ? lastLines(shown.body, 60, 6_000) : lastLines(shown.body, 3, 280);
   const tokens = view?.tokens ?? null;
-  useKeepReadingPlace(blockRef, `${doing !== null || lastAction !== null ? 'doing' : ''}|${shown === null ? '' : 'shown'}|${String(open)}`);
   return (
     <section
-      ref={blockRef}
       {...part('well')}
       data-testid="card-live-now"
       data-quiet={line.quiet ? 'true' : undefined}
@@ -261,11 +265,6 @@ function kindDot(kind: CardTimelineEntryKind): string {
   }
 }
 
-/** The daemon's word for what held a card's CLI back; what came of it has its own lines. */
-const LIMIT_WORDS: Readonly<Record<string, MessageKey>> = {
-  quota: 'cardTimeline.limitQuota', outage: 'cardTimeline.limitOutage', login_gone: 'cardTimeline.limitSignedOut',
-};
-
 const HUMAN_WORDS: Readonly<Record<string, MessageKey>> = {
   approve: 'cardTimeline.human.approve', send_back: 'cardTimeline.human.sendBack', stop: 'cardTimeline.human.stop', select: 'cardTimeline.human.select',
 };
@@ -284,7 +283,7 @@ export function cardEntryTitle(entry: CardTimelineEntry): string {
         : entry.succeeded === false ? tr(label.length > 0 ? 'cardTimeline.conflict' : 'cardTimeline.conflictPlain', { files: label })
           : tr('cardTimeline.nothingToMerge');
     case 'Limit':
-      return tr(LIMIT_WORDS[label] ?? 'cardTimeline.limitPlain');
+      return limitWords(label) ?? tr('cardTimeline.limitPlain');
     case 'OutputCheck':
       return label.length > 0 ? label : tr(entry.succeeded === false ? 'cardTimeline.checkFailed' : 'cardTimeline.checkPassed');
     case 'HumanAction': {
@@ -454,10 +453,9 @@ export function CardTimeline(props: CardTimelineProps): ReactElement {
   const agentName = (agentId === null ? undefined : session.turns.flatMap((t) => t.agents).find((a) => a.agent_id === agentId)?.agent_name)
     ?? (agentId === null ? undefined : roster.find((a) => a.id === agentId)?.name)
     ?? card.assigned_agent_name ?? agentId ?? tr('talk.anAgent');
-  const rootRef = useRef<HTMLDivElement>(null);
   const entries = timeline === null ? [] : timeline.iterations.flatMap((i) => i.entries);
   // Newest on top: a reader further down keeps their place when a line or the live block comes.
-  useKeepReadingPlace(rootRef, `${String(entries.length)}|${String(Math.max(0, ...entries.map((e) => e.seq)))}|${liveId ?? ''}`);
+  const rootRef = useKeepReadingPlace(`${String(entries.length)}|${String(Math.max(0, ...entries.map((e) => e.seq)))}|${liveId ?? ''}`);
   return (
     <div ref={rootRef} data-testid="card-timeline" className="space-y-4">
       <CheckpointStepper marks={cardCheckpoints(card, timeline)} running={liveId !== null} />
