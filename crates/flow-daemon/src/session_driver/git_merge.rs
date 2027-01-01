@@ -72,7 +72,8 @@ impl Driver {
             }
         }
         for text in notes {
-            self.push_turn_activity(turn_id, &text).await?;
+            self.push_turn_activity_at(flow_contracts::ActivityLevel::HeldUp, turn_id, &text)
+                .await?;
         }
         Ok(found)
     }
@@ -119,7 +120,8 @@ impl Driver {
             .collect();
         if let Some(turn_id) = turn {
             for text in notes {
-                self.push_turn_activity(&turn_id, &text).await?;
+                self.push_turn_activity_at(flow_contracts::ActivityLevel::HeldUp, &turn_id, &text)
+                    .await?;
             }
         }
         let refusal = (!why.is_empty()).then(|| MergeRefusal {

@@ -19,7 +19,7 @@ import type {
 import type { DurableEventFrame } from './eventStreamClient';
 import { applyInsideChange } from './insideRun';
 import type { InsideChange, InsideReadState } from './insideRun';
-import { appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows } from './liveProgress';
+import { appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows, touchLiveView } from './liveProgress';
 import type { LiveInvocationView, LiveText, RunningInvocation } from './liveProgress';
 import { useSessionStore } from './sessionStore';
 import { parseRunProcessRecord, parseSubRunRecord } from './spec003ApiClient';
@@ -1010,6 +1010,13 @@ function receiveLiveEphemeral(sessionId: SessionId, event: EphemeralEvent): void
     const receivedAtMs = Date.now();
     setLiveView(invocationId, (prev) => applyProgressFrame(prev, invocationId, payload, receivedAtMs));
     return;
+  }
+  // Any other live frame is a sign of life, though it changes no picture: a sub-agent's raw lines,
+  // text, thinking. What a follow brings first comes before its progress frame, which then says
+  // how long the run had been still.
+  if (payload.type === 'text_delta' || payload.type === 'reasoning_delta' || payload.type === 'log' || payload.type === 'inside_changed') {
+    const atMs = Date.now();
+    setLiveView(invocationId, (prev) => (prev === undefined ? prev : touchLiveView(prev, atMs)));
   }
   if (payload.type === 'inside_changed') {
     const kept = payload.processes_kept ?? 0;

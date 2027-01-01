@@ -32,6 +32,7 @@ import {
   appendLiveText,
   applyProgressFrame,
   mergeLiveToolCalls,
+  touchLiveView,
 } from '../../liveProgress';
 import type { QuestionApiClient } from '../../questionApiClient';
 import { createQuestionStore } from '../../questionStore';
@@ -516,6 +517,11 @@ describe('Phase 3 characterization — runTelemetryStore isolation, ordering & b
     const caughtUp = applyProgressFrame(undefined, 'inv_q', { elapsed_ms: 90_000, last_action: 'Bash make', quiet_ms: 70_000 }, 100_000);
     expect(caughtUp.changedAtMs).toBe(30_000);
     expect(applyProgressFrame(caughtUp, 'inv_q', { elapsed_ms: 91_000, last_action: 'Read a.ts' }, 101_000).changedAtMs).toBe(101_000);
+    // A follow again after the socket dropped: its copy replaces a silence held from before.
+    expect(applyProgressFrame(caughtUp, 'inv_q', { elapsed_ms: 200_000, last_action: 'Bash make', quiet_ms: 5_000 }, 210_000).changedAtMs).toBe(205_000);
+    // A piece of text or a raw line is life too, counted at most once a second.
+    expect(touchLiveView(caughtUp, 30_400)).toBe(caughtUp);
+    expect(touchLiveView(caughtUp, 140_000).changedAtMs).toBe(140_000);
   });
 });
 

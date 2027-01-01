@@ -211,8 +211,11 @@ async fn update_session_turn_once(
         if let Some(activity_text) = req.add_activity {
             let trimmed = activity_text.trim();
             if !trimmed.is_empty() {
-                turn.activity
-                    .push(make_turn_activity_item(trimmed.to_owned(), now));
+                // The screens write plain notes here ("Started …", "Completed …"): they say so.
+                let level = flow_contracts::ActivityLevel::Info;
+                let said =
+                    crate::sessions_db::make_activity_item_at(level, trimmed.to_owned(), now);
+                turn.activity.push(said);
             }
         }
         if let Some(new_status) = req.status {
@@ -324,7 +327,11 @@ async fn retry_session_turn_once(
     }
     apply_turn_status_transition(turn, TurnStatus::Pending, now);
     turn.activity
-        .push(make_turn_activity_item("Retry asked for".to_owned(), now));
+        .push(crate::sessions_db::make_activity_item_at(
+            flow_contracts::ActivityLevel::Info,
+            "Retry asked for".to_owned(),
+            now,
+        ));
     session.status = compute_session_status(&session.turns, &session.cards);
     session.updated_at_utc_ms = now;
     let written = write_session(store, &session, read).await?;
@@ -591,7 +598,12 @@ fn unlock_for_step(s: &mut Session, turn_id: &TurnId) {
             "The spec is unlocked: the step may change {}",
             paths.join(", ")
         );
-        t.activity.push(make_turn_activity_item(text, now_utc_ms()));
+        let level = flow_contracts::ActivityLevel::Info;
+        (t.activity).push(crate::sessions_db::make_activity_item_at(
+            level,
+            text,
+            now_utc_ms(),
+        ));
     }
 }
 

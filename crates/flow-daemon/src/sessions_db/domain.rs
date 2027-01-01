@@ -3,10 +3,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use flow_contracts::{
-    AgentId, AgentProfile, AgentRuntimeConfig, BoardColumn, CardId, CreateSessionTurnInput, GateId,
-    GateKind, OpenGate, Session, SessionCard, SessionFolderBinding, SessionId, SessionStatus,
-    SessionTurn, TokenUsage, TurnActivityItem, TurnAgentExecution, TurnId, TurnStatus,
-    generate_prefixed_ulid,
+    ActivityLevel, AgentId, AgentProfile, AgentRuntimeConfig, BoardColumn, CardId,
+    CreateSessionTurnInput, GateId, GateKind, OpenGate, Session, SessionCard, SessionFolderBinding,
+    SessionId, SessionStatus, SessionTurn, TokenUsage, TurnActivityItem, TurnAgentExecution,
+    TurnId, TurnStatus, generate_prefixed_ulid,
 };
 use flow_engine::{
     mask_json_text,
@@ -374,13 +374,28 @@ pub fn find_next_active_turn_id(turns: &[SessionTurn], after_idx: usize) -> Opti
         .map(|turn| turn.id.clone())
 }
 
-/// Creates a new [`TurnActivityItem`] stamped with `timestamp_utc_ms`.
+/// Creates a new [`TurnActivityItem`] stamped with `timestamp_utc_ms`, saying no level: a
+/// screen reads one from its words.
 #[must_use]
 pub fn make_turn_activity_item(text: String, timestamp_utc_ms: i64) -> TurnActivityItem {
     TurnActivityItem {
         id: generate_prefixed_ulid("act"),
         text,
         timestamp_utc_ms,
+        level: None,
+    }
+}
+
+/// Creates a new [`TurnActivityItem`] that says how it reads (`level`), for a writer that knows.
+#[must_use]
+pub fn make_activity_item_at(
+    level: ActivityLevel,
+    text: String,
+    timestamp_utc_ms: i64,
+) -> TurnActivityItem {
+    TurnActivityItem {
+        level: Some(level),
+        ..make_turn_activity_item(text, timestamp_utc_ms)
     }
 }
 

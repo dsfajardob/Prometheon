@@ -1394,8 +1394,13 @@ impl Driver {
                 None,
                 |s| {
                     if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
-                        t.activity
-                            .push(make_turn_activity_item(why.clone(), now_utc_ms()));
+                        let level = flow_contracts::ActivityLevel::Error;
+                        let said = crate::sessions_db::make_activity_item_at(
+                            level,
+                            why.clone(),
+                            now_utc_ms(),
+                        );
+                        t.activity.push(said);
                     }
                 },
             );

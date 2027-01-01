@@ -330,6 +330,8 @@ fn collect_invocation_spans<'a>(
             card_id: record.card_id.clone(),
             card_code: None,
             invocation_id: Some(record.id.clone()),
+            succeeded: Some(record.succeeded),
+            error_class: record.error_class.filter(|_| !record.succeeded),
         });
     }
     ended
@@ -374,6 +376,8 @@ fn fold_timeline_events<'a>(
                             card_id: event.card_id.clone(),
                             card_code: None,
                             invocation_id: invocation.map(str::to_owned),
+                            succeeded: None,
+                            error_class: None,
                         });
                 }
             }
@@ -590,6 +594,8 @@ fn close_open_spans(
                 card_id: card_id.clone(),
                 card_code: None,
                 invocation_id: Some(invocation_id.clone()),
+                succeeded: None,
+                error_class: None,
             });
     }
     for gate in open.gates.into_values() {
@@ -612,6 +618,8 @@ fn close_open_spans(
                 card_id: None,
                 card_code: None,
                 invocation_id: invocation.map(str::to_owned),
+                succeeded: None,
+                error_class: None,
             });
     }
 }
@@ -640,6 +648,8 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                 card_id: None,
                 card_code: span.card_code.clone(),
                 invocation_id: None,
+                succeeded: None,
+                error_class: None,
             });
     }
 
@@ -669,6 +679,8 @@ fn gate_span(
         card_id: card_id.cloned(),
         card_code: None,
         invocation_id: None,
+        succeeded: None,
+        error_class: None,
     }
 }
 

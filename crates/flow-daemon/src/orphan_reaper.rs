@@ -1002,6 +1002,7 @@ async fn record_orphan_terminated_activity(
                 id: generate_prefixed_ulid("act_orphan"),
                 text: format_orphan_cleanup_activity(&record.executable, pid, pgid, reason),
                 timestamp_utc_ms: now,
+                level: Some(flow_contracts::ActivityLevel::Warning),
             });
             session.updated_at_utc_ms = now.max(read_ts.saturating_add(1));
             let _ = db.update_session(&session, read_ts).await?;

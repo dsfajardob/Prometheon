@@ -390,7 +390,8 @@ impl Driver {
                 apply_turn_status_transition(turn, TurnStatus::Skipped, now);
                 let text = "Skipped: the session was finished".to_owned();
                 skip_evs.push(mk_skip_ev(turn, text.clone()));
-                turn.activity.push(make_turn_activity_item(text, now));
+                let level = flow_contracts::ActivityLevel::Info;
+                (turn.activity).push(crate::sessions_db::make_activity_item_at(level, text, now));
             }
             Ok(!skip_evs.is_empty())
         })
@@ -2326,6 +2327,20 @@ impl Driver {
         self.edit_turn(turn_id, |t, now| {
             t.activity
                 .push(make_turn_activity_item(text.to_owned(), now));
+        })
+        .await
+    }
+
+    /// Says `text` on the turn, with how it reads (`level`), for a writer that knows.
+    pub(super) async fn push_turn_activity_at(
+        &self,
+        level: flow_contracts::ActivityLevel,
+        turn_id: &TurnId,
+        text: &str,
+    ) -> Result<(), DaemonError> {
+        self.edit_turn(turn_id, |t, now| {
+            let said = crate::sessions_db::make_activity_item_at(level, text.to_owned(), now);
+            t.activity.push(said);
         })
         .await
     }

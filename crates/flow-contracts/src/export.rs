@@ -5,7 +5,7 @@ use specta_typescript::Typescript;
 use specta_util::Remapper;
 
 use crate::{
-    Actor, AgentBackingKind, AgentCardMove, AgentCategory, AgentConfigFile,
+    ActivityLevel, Actor, AgentBackingKind, AgentCardMove, AgentCategory, AgentConfigFile,
     AgentConfigFileDocument, AgentDefinitionSnapshot, AgentId, AgentInvocation, AgentLevelInfo,
     AgentLevelTier, AgentNotRunnableReason, AgentOverride, AgentPerformanceCardPayload,
     AgentPerformanceRecord, AgentProfile, AgentRuntimeConfig, AgentToolCall, AgentToolName,
@@ -282,6 +282,7 @@ pub fn collect_types() -> Types {
         .register::<TurnOutputSpec>()
         .register::<TurnOutputRecord>()
         .register::<TurnConversationItem>()
+        .register::<ActivityLevel>()
         .register::<TurnActivityItem>()
         .register::<TurnAgentExecution>()
         .register::<SessionTurn>()

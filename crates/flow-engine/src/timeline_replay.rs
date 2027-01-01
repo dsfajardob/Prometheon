@@ -51,6 +51,7 @@ pub fn project_card_timeline(
             column: None,
             reason: None,
             succeeded: None,
+            error_class: None,
             duration_ms: None,
             tokens: None,
         };
@@ -105,16 +106,14 @@ pub fn project_card_timeline(
             }
             SessionEvent::LimitHit { detail, .. } if on_card => (
                 current,
-                entry(
-                    CardTimelineEntryKind::Limit,
-                    detail.clone().unwrap_or_default(),
-                ),
+                entry(CardTimelineEntryKind::Limit, limit_word(detail.as_deref())),
             ),
             SessionEvent::InvocationFinished {
                 invocation_id,
                 succeeded,
                 duration_ms,
                 output_summary,
+                error_class,
                 ..
             } if own_invocations.contains(invocation_id.as_str()) => {
                 let record = records.get(invocation_id.as_str());
@@ -127,6 +126,7 @@ pub fn project_card_timeline(
                 let mut item = entry(kind, output_summary.clone().unwrap_or_default());
                 item.invocation_id = Some(invocation_id.clone());
                 item.succeeded = Some(*succeeded);
+                item.error_class = (*error_class).filter(|_| !*succeeded);
                 item.duration_ms = Some(*duration_ms);
                 if let Some(r) = record {
                     item.agent_name = Some(
@@ -295,6 +295,18 @@ pub fn project_card_timeline(
         card_id: card_id.clone(),
         iterations: iterations.collect(),
     }
+}
+
+/// The word a card's limit line shows: what the runner said held the CLI back (its `Debug` name,
+/// lower-cased), or nothing when it is not one of the words a screen knows.
+fn limit_word(detail: Option<&str>) -> String {
+    match detail.unwrap_or_default() {
+        "quota" => "quota",
+        "outage" => "outage",
+        "logingone" | "login_gone" => "login_gone",
+        _ => "",
+    }
+    .to_owned()
 }
 
 // ─── Replay ─────────────────────────────────────────────────────────────────
@@ -608,7 +620,8 @@ mod tests {
         let limit = SessionEvent::LimitHit {
             harness_id: "claude".into(),
             reset_at_utc_ms: None,
-            detail: Some("quota".into()),
+            // The runner's word for a lost sign-in, read as the word a screen knows.
+            detail: Some("logingone".into()),
         };
         let events = vec![
             session(1, 10, merged(conflict))?,
@@ -639,7 +652,7 @@ mod tests {
             [
                 (E::Merge, "src/a.rs, src/b.rs", Some(false), None),
                 (E::Moved, "", None, Some(CardMoveReason::MergeBlocked)),
-                (E::Limit, "quota", None, None),
+                (E::Limit, "login_gone", None, None),
                 (E::Merge, "0123456", Some(true), None),
             ]
         );

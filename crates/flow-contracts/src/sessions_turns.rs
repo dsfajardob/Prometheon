@@ -183,12 +183,30 @@ pub struct TurnConversationItem {
     pub timestamp_utc_ms: i64,
 }
 
+/// How a step's activity line reads, said by the one who writes it, so no screen guesses it
+/// from the words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ActivityLevel {
+    /// What happened, nothing wrong.
+    Info,
+    /// Worth a look: a retry, a limit, a default taken, a wait.
+    Warning,
+    /// The work is held up: not put on the session branch, on hold, interrupted.
+    HeldUp,
+    /// Something failed.
+    Error,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TurnActivityItem {
     pub id: String,
     pub text: String,
     #[specta(type = specta_typescript::Number)]
     pub timestamp_utc_ms: i64,
+    /// Absent on lines kept before levels existed, and from writers that do not say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<ActivityLevel>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -638,6 +656,12 @@ pub struct TimelineLaneSpan {
     /// The run a click opens (`GET /api/invocations/{id}`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invocation_id: Option<String>,
+    /// How a finished run went; absent on anything else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub succeeded: Option<bool>,
+    /// Why a run that did not succeed ended (`cancelled`: it was stopped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<crate::harness::AdapterErrorClass>,
 }
 
 /// One agent's lane, or the person's lane for gates.
@@ -704,7 +728,9 @@ pub enum CardTimelineEntryKind {
     /// The card's work was merged into the session branch (`succeeded` true), could not be for
     /// a conflict (`succeeded` false, the files in `label`), or had nothing to merge.
     Merge,
-    /// A plan, rate or budget limit cut the card's run (`label`: which, in a word).
+    /// The card's CLI hit a limit (`label`: `quota`, `outage` or `login_gone`; empty when not
+    /// known). What came of it (another model, a wait, a stop) follows in its own entries.
+    /// A session's own limits (`LimitReached`) are the session's, not a card's: not listed here.
     Limit,
 }
 
@@ -731,6 +757,9 @@ pub struct CardTimelineEntry {
     pub reason: Option<crate::session_runtime::CardMoveReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub succeeded: Option<bool>,
+    /// Why a run that did not succeed ended (`cancelled`: it was stopped, not failed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_class: Option<crate::harness::AdapterErrorClass>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub duration_ms: Option<u64>,
