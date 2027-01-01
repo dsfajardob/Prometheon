@@ -1669,6 +1669,11 @@ pub struct CreateSessionRequest {
     /// of its local branches (never an app branch). It wins over `folder_bindings`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_target_branches: Option<BTreeMap<String, String>>,
+    /// Branches to make when the session starts, by folder id: each one becomes its folder's
+    /// target, made at its start branch's commit without switching any checkout. A folder named
+    /// here is not also in `folder_target_branches`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_new_branches: Option<BTreeMap<String, crate::NewTargetBranch>>,
     /// How much work the session is held to; missing means `Auto` (the team sizes it).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub appetite: Option<AppetiteChoice>,

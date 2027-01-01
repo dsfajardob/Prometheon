@@ -4,6 +4,7 @@ mod cards;
 mod control;
 mod failures;
 mod launch;
+mod new_branch;
 mod pagination;
 mod templates;
 mod turns;

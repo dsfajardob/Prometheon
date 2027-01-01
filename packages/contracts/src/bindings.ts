@@ -3099,6 +3099,12 @@ export type CreateSessionRequest = {
 	 *  of its local branches (never an app branch). It wins over `folder_bindings`.
 	 */
 	folder_target_branches?: { [key in string]: string } | null,
+	/**
+	 *  Branches to make when the session starts, by folder id: each one becomes its folder's
+	 *  target, made at its start branch's commit without switching any checkout. A folder named
+	 *  here is not also in `folder_target_branches`.
+	 */
+	folder_new_branches?: { [key in string]: NewTargetBranch } | null,
 	/**  How much work the session is held to; missing means `Auto` (the team sizes it). */
 	appetite?: AppetiteChoice | null,
 	/**  Values for what the flow takes (`FlowInterfaceDef::takes`), by name (`given.<name>`). */
@@ -7345,6 +7351,14 @@ export type NewReviewComment = {
 	 *  empty.
 	 */
 	media_anchor?: MediaCommentAnchor | null,
+};
+
+/**  A branch to make in one folder when the session starts; the folder's target becomes it. */
+export type NewTargetBranch = {
+	/**  The short name of the branch, which does not exist yet (`feature/login`). */
+	name: string,
+	/**  One of the folder's local branches: the new branch starts at its commit. */
+	start_from: string,
 };
 
 /**  How a cut run's node continues its work ([`CutRunRecord`]). */

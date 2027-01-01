@@ -31,6 +31,7 @@ pub mod library;
 pub mod live;
 pub mod media_review;
 pub mod mixed;
+pub mod new_branch;
 pub mod overrides;
 pub mod plans;
 pub mod platform;
@@ -165,6 +166,10 @@ pub use library::*;
 pub use live::*;
 pub use media_review::*;
 pub use mixed::*;
+pub use new_branch::{
+    BranchNameProblem, NEW_BRANCH_NAME_MAX_BYTES, NewTargetBranch, branch_name_key,
+    branch_name_problem, clashing_branch, composed_branch_name, is_app_branch,
+};
 pub use overrides::{
     AgentOverride, ContextMode, DisabledImpactSeverity, DisabledNodeEffect, DisabledNodeRef,
     FieldProvenance, OverrideLayer, PredictDisabledEffectsRequest, ProjectAgentOverride,
