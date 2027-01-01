@@ -4063,6 +4063,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            retest: None,
         }],
         timeline: Vec::new(),
         assets: Vec::new(),

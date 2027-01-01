@@ -9,12 +9,15 @@ use flow_contracts::{
     APP_BRANCH_PREFIX, CardFolderCommits, CardId, CardWorktree, CommitAuthorMode, DeliveryDriver,
     EventPayload, FindingSeverity, FlowGraph, FlowValue, FolderAccessMode, GateKind,
     MergeCardRequest, MergeOutcome, NodeId, NodeKind, OutputFinding, PortId, RunDetailsResponse,
-    RunResultBranch, Session, SessionCard, SessionEvent, TurnId, card_branch_name,
+    RunId, RunResultBranch, Session, SessionCard, SessionEvent, TurnId, card_branch_name,
     session_branch_name, session_runtime::GateDecision, session_short_hash,
 };
 use flow_engine::{
-    CodeOutputCheck, PathChange, asset_collection::stray_asset_findings,
-    asset_paths::effective_asset_paths, evaluate_added_paths, session_engine::state::EngineEvent,
+    CodeOutputCheck, PathChange,
+    asset_collection::stray_asset_findings,
+    asset_paths::effective_asset_paths,
+    evaluate_added_paths,
+    session_engine::{card_loop::passes_line, state::EngineEvent},
 };
 use flow_git_cas::{
     GitDeliveryDriver, delivery::squashed_card_head, ensure_card_checkout, git_raw_below,
@@ -28,6 +31,7 @@ use crate::{
 use super::{
     Driver, Moved, UnitBranch,
     delivery::{one_line, session_folders},
+    retest::BeforeMerge,
 };
 
 impl Driver {
@@ -37,10 +41,15 @@ impl Driver {
     /// told why. A card not merged leaves the session branch as it was. A refusal only the user
     /// can resolve returns nothing here: the card passes, and `merge_before_done` holds it.
     /// The pairs of each card merged are kept for its move to Done (`merged_pairs`).
+    /// First each card `after` takes off its per-card line with every check passed (a gated
+    /// one before anyone reviews it) is re-tested with what landed meanwhile (`run_id`: the
+    /// unit's run that ended); a card that fails it, or whose landed work conflicts, is its
+    /// agent's to fix, and nothing is merged.
     pub(super) async fn merge_done_cards(
         &mut self,
         turn_id: &TurnId,
         after: &[EngineEvent],
+        run_id: Option<&RunId>,
     ) -> Result<Vec<OutputFinding>, DaemonError> {
         let mut next = self.state.clone();
         for event in after {
@@ -51,6 +60,14 @@ impl Driver {
             .filter(|c| next.card_approved(&c.id) && !self.state.card_approved(&c.id))
             .map(|c| c.id.clone())
             .collect();
+        let passing: Vec<CardId> = (next.open_cards())
+            .filter(|c| passes_line(&next, &c.id) && !passes_line(&self.state, &c.id))
+            .map(|c| c.id.clone())
+            .collect();
+        let retested = Box::pin(self.retest_passing(turn_id, &passing, run_id)).await?;
+        if !retested.is_empty() {
+            return Ok(retested);
+        }
         if done.is_empty() {
             return Ok(Vec::new());
         }
@@ -58,7 +75,7 @@ impl Driver {
             return Ok(Vec::new());
         };
         let delivery = self.runs.delivery_driver();
-        let merged = merge_all_or_none(&delivery, &merges, &patterns).await;
+        let merged = merge_all_or_none(&delivery, &merges, &patterns, self).await;
         let (refused, mut notes, commits, outcomes) = merged;
         for (card_id, pair) in self.merged_pairs_of(&outcomes) {
             let kept = self.merged_pairs.entry(card_id).or_default();
@@ -92,7 +109,7 @@ impl Driver {
     /// (forbidden files, conflicts), with any conflicting `(session_branch, files)` carried as
     /// data.
     pub(super) async fn merge_before_done(
-        &self,
+        &mut self,
         card_id: &CardId,
     ) -> Result<(Option<MergeRefusal>, Vec<SessionEvent>, Vec<MergedPair>), DaemonError> {
         let ids = std::slice::from_ref(card_id);
@@ -100,7 +117,8 @@ impl Driver {
             return Ok((None, Vec::new(), Vec::new()));
         };
         let delivery = self.runs.delivery_driver();
-        let merged = merge_all_or_none(&delivery, &merges, &patterns).await;
+        // Re-tested right before it lands, with what landed while it was built or reviewed.
+        let merged = merge_all_or_none(&delivery, &merges, &patterns, self).await;
         let (refused, notes, commits, outcomes) = merged;
         let carried = self.merged_pairs.get(card_id).cloned().unwrap_or_default();
         let resolved = self.resolve_merge_outcomes(card_id, outcomes, &carried);
@@ -119,14 +137,53 @@ impl Driver {
             .collect::<Vec<_>>();
         // A change to a locked document is its agent's to undo.
         why.extend(locked.into_iter().map(|f| f.message));
-        let agents =
-            (refused.iter()).all(|(_, r)| matches!(r, Refusal::Agent(_) | Refusal::Conflict(_)));
-        let conflicts = (refused.iter())
+        let agents = (refused.iter()).all(|(_, r)| {
+            matches!(
+                r,
+                Refusal::Agent(_) | Refusal::Conflict(_) | Refusal::Retest { .. }
+            )
+        });
+        let conflicts: Vec<(String, Vec<String>)> = (refused.iter())
             .filter_map(|(m, r)| match r {
                 Refusal::Conflict(files) => Some((m.session_branch.clone(), files.clone())),
-                Refusal::Agent(_) | Refusal::User(_) => None,
+                Refusal::Agent(_) | Refusal::User(_) | Refusal::Retest { .. } => None,
             })
             .collect();
+        let mut landed: Vec<String> = Vec::new();
+        for (m, r) in &refused {
+            if matches!(r, Refusal::Conflict(_)) {
+                for code in self.landed_for(m, &session).await {
+                    if !landed.contains(&code) {
+                        landed.push(code);
+                    }
+                }
+            }
+        }
+        let retests: Vec<(&str, &[String], &flow_contracts::CheckCommandEvidence)> = (refused
+            .iter())
+        .filter_map(|(_, r)| match r {
+            Refusal::Retest {
+                brief,
+                with_cards,
+                evidence,
+            } => Some((brief.as_str(), with_cards.as_slice(), evidence)),
+            Refusal::Agent(_) | Refusal::User(_) | Refusal::Conflict(_) => None,
+        })
+        .collect();
+        let brief = (!retests.is_empty()).then(|| {
+            retests
+                .iter()
+                .map(|(b, _, _)| *b)
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        });
+        let blocked = retests.first().map(|(_, with, evidence)| {
+            flow_engine::session_engine::retest::retest_blocked_sentence(
+                with,
+                evidence,
+                flow_engine::session_engine::retest::CHECK_TIMEOUT_SECS,
+            )
+        });
         if let Some(turn_id) = turn {
             for text in notes {
                 self.push_turn_activity(&turn_id, &text).await?;
@@ -136,6 +193,9 @@ impl Driver {
             why: why.join("; "),
             agents,
             conflicts,
+            landed,
+            brief,
+            blocked,
         });
         let pairs = if refusal.is_some() { Vec::new() } else { pairs };
         Ok((refusal, events, pairs))
@@ -989,23 +1049,36 @@ pub(super) struct MergeRefusal {
     pub(super) why: String,
     pub(super) agents: bool,
     pub(super) conflicts: Vec<(String, Vec<String>)>,
+    /// The cards that landed on the session branch while it was built, for a conflict's words.
+    pub(super) landed: Vec<String>,
+    /// What its builder is told when it goes back to work (a failed re-test); `None`: the
+    /// conflict brief or `why`.
+    pub(super) brief: Option<String>,
+    /// The sentence a failed re-test leaves on the card when it goes to Blocked instead.
+    pub(super) blocked: Option<String>,
 }
 
 /// Plain-sentence brief for the builder after a first merge conflict, naming each session
-/// branch to bring in and the conflicting files.
-pub(super) fn conflict_brief(conflicts: &[(String, Vec<String>)]) -> String {
+/// branch to bring in, the conflicting files and the cards that landed meanwhile (`landed`).
+pub(super) fn conflict_brief(conflicts: &[(String, Vec<String>)], landed: &[String]) -> String {
+    let with = if landed.is_empty() {
+        String::new()
+    } else {
+        format!(" with work that landed meanwhile: {}", landed.join(", "))
+    };
     (conflicts.iter())
         .map(|(branch, files)| {
             if files.is_empty() {
                 format!(
-                    "Your branch could not be merged into {branch} because of a merge conflict. \
-                     Bring {branch} into your branch, resolve the conflict, and commit the result."
+                    "Your branch could not be merged into {branch} because of a merge \
+                     conflict{with}. Bring {branch} into your branch, resolve the conflict, and \
+                     commit the result."
                 )
             } else {
                 format!(
-                    "Your branch could not be merged into {branch} because of conflicts in {}. \
-                     Bring {branch} into your branch, resolve the conflicts in those files, and \
-                     commit the result.",
+                    "Your branch could not be merged into {branch} because of conflicts in \
+                     {}{with}. Bring {branch} into your branch, resolve the conflicts in those \
+                     files, and commit the result.",
                     files.join(", ")
                 )
             }
@@ -1070,6 +1143,14 @@ pub(super) enum Refusal {
     /// Anything its agent cannot fix (no Git identity, a session branch that is symbolic, open
     /// in a checkout or moved, a lost compare-and-swap, a Git error): the user's, in their words.
     User(String),
+    /// The folder's check command fails on the card's work combined with what landed on the
+    /// session branch while it was built (`with_cards`; that work is in the card's branch now):
+    /// its builder's to fix, told `brief`. Not a conflict: no branch is left to bring in.
+    Retest {
+        with_cards: Vec<String>,
+        evidence: flow_contracts::CheckCommandEvidence,
+        brief: String,
+    },
 }
 
 impl Refusal {
@@ -1087,6 +1168,19 @@ impl Refusal {
                 .collect::<Vec<_>>()
                 .join("; "),
             Self::User(why) => why.clone(),
+            Self::Retest {
+                with_cards,
+                evidence,
+                ..
+            } => format!(
+                "its check fails together with {}: `{}` {}",
+                flow_engine::session_engine::retest::landed_words(with_cards),
+                evidence.command,
+                flow_engine::session_engine::retest::check_end_words(
+                    evidence,
+                    flow_engine::session_engine::retest::CHECK_TIMEOUT_SECS
+                )
+            ),
         }
     }
 
@@ -1103,6 +1197,7 @@ impl Refusal {
             }
             Self::Agent(findings) => Some(findings),
             Self::User(_) => None,
+            Self::Retest { brief, .. } => Some(vec![finding(brief, None)]),
         }
     }
 }
@@ -1251,6 +1346,7 @@ pub(super) async fn merge_all_or_none<'a>(
     delivery: &GitDeliveryDriver,
     merges: &'a [CardMerge],
     patterns: &[String],
+    before: &mut dyn BeforeMerge,
 ) -> (
     Vec<(&'a CardMerge, Refusal)>,
     Vec<String>,
@@ -1285,7 +1381,35 @@ pub(super) async fn merge_all_or_none<'a>(
     }
     let mut merged: Vec<&CardMerge> = Vec::new();
     let mut commits = Vec::new();
-    for m in todo {
+    // The cards merged before a refused one stay merged (a branch only moves forward): say so.
+    let already = |merged: &[&CardMerge]| -> Vec<String> {
+        (merged.iter())
+            .map(|done| {
+                format!(
+                    "{} is already in {} of {}",
+                    done.code,
+                    done.session_branch,
+                    done.repo.display()
+                )
+            })
+            .collect()
+    };
+    let mut retested: Option<&str> = None;
+    for (at, m) in todo.iter().enumerate() {
+        // Each card's folders are re-tested before any of its merges, on the head its merges
+        // start from (the card merged before it included).
+        if retested != Some(m.code.as_str()) {
+            retested = Some(m.code.as_str());
+            for r in todo[at..].iter().take_while(|r| r.code == m.code) {
+                match retest_before_merge(before, r, &mut heads).await {
+                    Ok(()) => {}
+                    Err(refusal) => {
+                        return (vec![(*r, refusal)], already(&merged), commits, outcomes);
+                    }
+                }
+            }
+        }
+        let m = *m;
         // One line: a title with line breaks could open a trailer block of its own.
         let (code, title) = (&m.code, one_line(&m.title, 200));
         let message = match m.mode {
@@ -1332,18 +1456,7 @@ pub(super) async fn merge_all_or_none<'a>(
             Ok(MergeOutcome::Conflict { files }) => Refusal::Conflict(files),
             Err(err) => Refusal::User(err.to_string()),
         };
-        // The cards merged before this one stay merged (a branch only moves forward): say so.
-        let notes = (merged.iter())
-            .map(|done| {
-                format!(
-                    "{} is already in {} of {}",
-                    done.code,
-                    done.session_branch,
-                    done.repo.display()
-                )
-            })
-            .collect();
-        return (vec![(m, failed)], notes, commits, outcomes);
+        return (vec![(m, failed)], already(&merged), commits, outcomes);
     }
     let mut notes = Vec::new();
     for m in merges {
@@ -1354,6 +1467,37 @@ pub(super) async fn merge_all_or_none<'a>(
         }
     }
     (Vec::new(), notes, commits, outcomes)
+}
+
+/// Runs `before` (the re-test) for `m` on its repository's head in `heads`. When the session
+/// branch moved while it ran (nothing in this pass moves it, something outside may), the head
+/// is read again and the re-test runs once more on it; a branch that moves again is left to
+/// the merge's own compare-and-swap, which refuses it as today. A store error refuses the
+/// merge as the user's to see (the merge is tried again on the next pass).
+async fn retest_before_merge(
+    before: &mut dyn BeforeMerge,
+    m: &CardMerge,
+    heads: &mut HashMap<PathBuf, String>,
+) -> Result<(), Refusal> {
+    let session_ref = format!("refs/heads/{}^{{commit}}", m.session_branch);
+    for again in [false, true] {
+        let Some(head) = heads.get(&m.repo).cloned() else {
+            return Ok(());
+        };
+        match before.before_merge(m, &head).await {
+            Ok(None) => {}
+            Ok(Some(refusal)) => return Err(refusal),
+            Err(err) => return Err(Refusal::User(err.to_string())),
+        }
+        let now = git_text(&m.repo, &["rev-parse", "--verify", &session_ref]).await;
+        match now {
+            Ok(now) if now != head && !again => {
+                heads.insert(m.repo.clone(), now);
+            }
+            Ok(_) | Err(_) => return Ok(()),
+        }
+    }
+    Ok(())
 }
 
 /// Checks, under the repository's lock, that a card can be merged without merging it: the
@@ -2823,13 +2967,16 @@ mod merge_tests {
             let merges = [merge("A"), merge("B")];
             let driver = GitDeliveryDriver::new(SharedRepoLocks::default());
             let patterns = ["*notes*.md".to_owned()];
-            let (refused, _, _, _) = merge_all_or_none(&driver, &merges, &patterns).await;
+            let no_retest = &mut super::super::retest::NoRetest;
+            let merged = merge_all_or_none(&driver, &merges, &patterns, no_retest).await;
+            let (refused, _, _, _) = merged;
             let refused: Vec<_> = (refused.iter())
                 .map(|(m, refusal)| {
                     let paths = match refusal {
                         Refusal::Conflict(files) => files.iter().map(String::as_str).collect(),
                         Refusal::Agent(f) => f.iter().filter_map(|f| f.path.as_deref()).collect(),
                         Refusal::User(why) => vec![why.as_str()],
+                        Refusal::Retest { brief, .. } => vec![brief.as_str()],
                     };
                     (m.code.as_str(), paths)
                 })

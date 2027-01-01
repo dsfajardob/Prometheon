@@ -93,6 +93,8 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::CardRunStarted { .. } => "session.card_run_started",
             SessionEvent::CardRunFinished { .. } => "session.card_run_finished",
             SessionEvent::CardMerged { .. } => "session.card_merged",
+            SessionEvent::CardRetestStarted { .. } => "session.card_retest_started",
+            SessionEvent::CardRetestFinished { .. } => "session.card_retest_finished",
             SessionEvent::QuestionAsked { .. } => "session.question_asked",
             SessionEvent::QuestionRouted { .. } => "session.question_routed",
             SessionEvent::QuestionAnswered { .. } => "session.question_answered",

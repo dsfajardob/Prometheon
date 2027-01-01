@@ -253,6 +253,18 @@ pub fn left_line_move(state: &SessionState, card_id: &CardId) -> Option<CardMove
     })
 }
 
+/// Whether the card is off its per-card line with every check passed: approved, or waiting
+/// only for a card gate or a later review. A card that passes its line is re-tested with the
+/// work that landed meanwhile before anyone reviews it.
+#[must_use]
+pub fn passes_line(state: &SessionState, card_id: &CardId) -> bool {
+    if state.card_approved(card_id) {
+        return true;
+    }
+    let mut per_card = state.turns.iter().filter(|t| t.per_card()).peekable();
+    per_card.peek().is_some() && per_card.all(|t| state.checks_passed(t, Some(card_id)))
+}
+
 /// `graph` with the loop of `step_id` limited to one round when no checker is left in it (the
 /// checker is off for the session): the writer is not run again for nothing. Any other graph
 /// is returned as it is.

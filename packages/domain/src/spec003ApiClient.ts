@@ -31,6 +31,7 @@ import type {
   CardDiffResponse,
   CardFolderCommits,
   CardId,
+  CardRetest,
   CardTimelineEntry,
   CardTimelineEntryKind,
   AdapterErrorClass,
@@ -837,6 +838,20 @@ export function parseDiffLinesResponse(value: unknown, field: string): DiffLines
   };
 }
 
+function parseCardRetest(value: unknown, field: string): CardRetest {
+  const rec = expectRecord(value, field);
+  const state = rec['state'];
+  if (state !== 'Running' && state !== 'Failed') throw new Error(`${field}.state must be Running or Failed`);
+  const summary = expectNullableString(rec['summary'] ?? null, `${field}.summary`);
+  return {
+    state,
+    with_cards: expectStringArray(rec['with_cards'], `${field}.with_cards`),
+    folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
+    ...(summary === null ? {} : { summary }),
+    at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
+  };
+}
+
 function parseCardFolderCommits(value: unknown, field: string): CardFolderCommits {
   const rec = expectRecord(value, field);
   return {
@@ -1458,6 +1473,7 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['conflict_retry_used'] !== undefined ? { conflict_retry_used: parseNullableBoolean(rec['conflict_retry_used'], `${field}.conflict_retry_used`) } : {}),
     ...(rec['chosen_for_round'] !== undefined ? { chosen_for_round: parseNullableBoolean(rec['chosen_for_round'], `${field}.chosen_for_round`) } : {}),
     ...(rec['folder_commits'] != null ? { folder_commits: expectArray(rec['folder_commits'], `${field}.folder_commits`).map((c, i) => parseCardFolderCommits(c, `${field}.folder_commits[${String(i)}]`)) } : {}),
+    ...(rec['retest'] != null ? { retest: parseCardRetest(rec['retest'], `${field}.retest`) } : {}),
     ...(rec['kind'] != null ? { kind: parseCardKind(rec['kind'], `${field}.kind`) } : {}),
     ...(rec['related_card_ids'] != null ? { related_card_ids: expectStringArray(rec['related_card_ids'], `${field}.related_card_ids`) } : {}),
   };
@@ -2435,7 +2451,7 @@ function parseTurnLineEntry(value: unknown, field: string): TurnLineEntry {
   };
 }
 
-const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error'];
+const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error', 'Retest'];
 
 function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntry {
   const rec = expectRecord(value, field);

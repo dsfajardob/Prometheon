@@ -29,7 +29,8 @@
 //   NO_VERDICT the developer does the same and QA answers with no verdict word at all.
 // - A developer whose prompt holds `Write shared.txt with: <line>` also writes `<line>` to
 //   shared.txt; when asked to bring a session branch into its branch, it merges that branch and
-//   resolves shared.txt unless its prompt holds KEEP_CONFLICT.
+//   resolves shared.txt unless its prompt holds KEEP_CONFLICT. One told that its check fails
+//   together with the work that landed while it was built (RETEST_FAILED) also writes ok.txt.
 // - In `5 Integration`, the fixers leave the repository untouched unless QA reported
 //   INTEGRATION_FINDING or a person sent the Integration card back with feedback; Integration QA
 //   approves at once by default, asks for a fix once when the prompt holds INTEGRATION_ASK_FIX,
@@ -58,6 +59,7 @@ const CANNOT_BUILD = 'The developer cannot build this card.';
 const ALREADY_DONE = 'An earlier card already did this work.';
 const NO_VERDICT = 'QA answers this card with no verdict.';
 const KEEP_CONFLICT = 'Never resolve a merge conflict.';
+const RETEST_FAILED = 'not together with the work that landed while it was built';
 const ASK_ARCHITECT = 'Ask the architect before building.';
 const ADVISER_VERDICT = 'ADVISER_VERDICT:';
 const INTEGRATION_ASK_FIX = 'Integration QA asks for a fix once.';
@@ -172,6 +174,9 @@ function commitWork(prompt) {
     const shared = intShared || prompt.match(/Write shared\.txt with: ([^\n]+)/);
     if (shared) {
       write('shared.txt', `${shared[1].trim()}\n`);
+    }
+    if (prompt.includes(RETEST_FAILED)) {
+      write('ok.txt', 'ok\n');
     }
     const name = crypto.createHash('sha1').update(prompt).digest('hex').slice(0, 12);
     write(`work/${name}.md`, 'The card is implemented.\n');

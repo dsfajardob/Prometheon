@@ -113,7 +113,8 @@ impl Driver {
             } else {
                 let comment = match &no_git {
                     Some(cli) => Some(conflict_by_hand_sentence(cli, &refusal.conflicts)),
-                    None => is_conflict.then(|| conflict_blocked_sentence(&refusal.conflicts)),
+                    None if is_conflict => Some(conflict_blocked_sentence(&refusal.conflicts)),
+                    None => refusal.blocked.clone(),
                 };
                 Box::pin(self.block_card(card_id, refusal.why, comment, merges, &reviewed)).await?;
             }
@@ -377,6 +378,8 @@ impl Driver {
         if card.column != BoardColumn::Blocked || !merge_blocked {
             return refused("The card is not blocked by a merge; there is no merge to try again.");
         }
+        // Trying again runs a failed re-test's command again, and nothing else.
+        self.retest_again(card_id);
         let (card_id, to) = (card_id.clone(), BoardColumn::Done);
         Box::pin(self.exec(EngineCommand::MoveCard { card_id, to })).await?;
         Ok(Ok(()))
@@ -682,10 +685,10 @@ impl Driver {
             "{}. Its agent is asked to fix that: the card runs again",
             refusal.why
         );
-        let brief = if refusal.conflicts.is_empty() {
-            text.clone()
-        } else {
-            conflict_brief(&refusal.conflicts)
+        let brief = match &refusal.brief {
+            Some(brief) => brief.clone(),
+            None if refusal.conflicts.is_empty() => text.clone(),
+            None => conflict_brief(&refusal.conflicts, &refusal.landed),
         };
         let reopened: BTreeSet<TurnId> = slots.iter().map(|(_, (t, _))| t.clone()).collect();
         let sid = &self.sid;
@@ -1723,6 +1726,7 @@ pub(super) async fn add_fix_card(
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            retest: None,
         });
         Ok(true)
     })

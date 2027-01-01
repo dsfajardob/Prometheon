@@ -441,6 +441,31 @@ pub struct SessionCard {
     /// the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_chat_return: Option<String>,
+    /// The card's re-test on the combined code while it runs, or after it failed until the
+    /// card's next run starts; `None` otherwise. Written by the driver with the re-test's
+    /// events; kept in the workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retest: Option<CardRetest>,
+}
+
+/// A card's re-test on the combined code, as its Board line shows it (`SessionCard::retest`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CardRetest {
+    pub state: CardRetestState,
+    /// The codes of the cards whose work it is re-tested with (empty: other changes).
+    pub with_cards: Vec<String>,
+    pub folder_id: String,
+    /// Why it failed, in one line; absent while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum CardRetestState {
+    Running,
+    Failed,
 }
 
 /// The commits of a card's work in one linked folder of its session
@@ -701,6 +726,8 @@ pub enum CardTimelineEntryKind {
     HumanAction,
     Integration,
     Error,
+    /// The card's re-test on the combined code: started, passed, failed or not run.
+    Retest,
 }
 
 /// One thing that happened to a card.

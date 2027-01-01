@@ -369,6 +369,7 @@ async fn create_session_card_once(
         chosen_for_round: None,
         chat_draft: req.chat_draft.filter(|&b| b),
         pending_chat_return: None,
+        retest: None,
     };
 
     let code = card.code.clone();
@@ -1634,6 +1635,7 @@ pub(crate) fn apply_card_drafts(
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            retest: None,
         });
     }
 

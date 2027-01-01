@@ -358,6 +358,45 @@ pub struct MergeCardRequest {
     pub expected_session_head: Option<String>,
 }
 
+/// Brings the session branch's head into a card's own branch before the card lands, so its
+/// tests run on the combined code ([`crate::DeliveryDriver::bring_session_in`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct BringSessionInRequest {
+    pub repo: PathBuf,
+    pub session_branch: String,
+    pub card_branch: String,
+    /// How the card merges into the session branch: a squashed card merges from the head its
+    /// last squash took, so that squash's lines do not conflict here either.
+    pub author_mode: CommitAuthorMode,
+    /// The merge commit's message, as given.
+    pub message: String,
+    /// The heads the caller decided on: refused, nothing moved, when either branch is
+    /// anywhere else now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_session_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_card_head: Option<String>,
+}
+
+/// What bringing the session branch into a card's branch gave.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum BringInOutcome {
+    /// The card's branch holds the session head already.
+    UpToDate,
+    /// The merge changes no file of the card's branch (the session branch gained only the
+    /// card's own earlier squash): no commit.
+    Unchanged,
+    /// The merge commit, with the card head first and the session head second as parents;
+    /// the card's branch (and its checkout) is there now.
+    Brought { commit: String },
+    /// Nothing moved: these files conflict.
+    Conflict { files: Vec<String> },
+    /// Nothing moved: changes in the card's checkout are in the way (uncommitted changes to a
+    /// file the merge changes, or an untracked or ignored file where it adds one).
+    InTheWay { files: Vec<String> },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum MergeOutcome {

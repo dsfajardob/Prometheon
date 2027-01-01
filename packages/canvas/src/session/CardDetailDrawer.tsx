@@ -64,6 +64,8 @@ function runTokens(total: number | null): string {
 
 /** The dot of a timeline line, by what happened. */
 function kindDot(kind: CardTimelineEntryKind, succeeded: boolean | undefined): string {
+  // A re-test that failed or did not run is a warning: the builder fixes it, nothing broke.
+  if (kind === 'Retest') return succeeded === true ? 'bg-status-success' : succeeded === false ? 'bg-status-warning' : 'bg-status-running';
   if (succeeded === false) return 'bg-status-error';
   switch (kind) {
     case 'Moved': return 'bg-status-accent';

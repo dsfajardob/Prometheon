@@ -608,6 +608,7 @@ impl Driver {
             merge_repairs,
             card_notes: BTreeMap::new(),
             merged_pairs: BTreeMap::new(),
+            retest_owed: flow_engine::session_engine::retest::retest_owed(&replayed.log),
             first_bases: BTreeMap::new(),
             asks: Arc::clone(asks),
             reopened_at: replayed.reopened_at,

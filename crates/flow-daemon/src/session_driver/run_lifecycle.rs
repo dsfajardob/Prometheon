@@ -273,7 +273,8 @@ impl Driver {
                 record: rec.clone(),
             };
             let checked = [ev];
-            let merged = Box::pin(self.merge_done_cards(&key.turn_id, &checked));
+            let run_id = self.run_ids.get(key).cloned();
+            let merged = Box::pin(self.merge_done_cards(&key.turn_id, &checked, run_id.as_ref()));
             let refused = merged.await?;
             if !refused.is_empty() {
                 (rec.passed, rec.errors) = (false, refused);
@@ -959,10 +960,13 @@ impl Driver {
             let card_id = &start.card_id;
             // A card that runs again lands, if it does, with the pairs of that run's merge.
             self.merged_pairs.remove(card_id);
+            // Its Board's re-test line goes as its next run starts.
+            let clears = self.shows_retest(card_id);
             let count = |s: &mut Session| {
                 for c in s.cards.iter_mut().filter(|c| &c.id == card_id) {
                     let now = (c.iteration, c.max_iterations);
                     (c.iteration, c.max_iterations) = start_count(start.limit, now);
+                    c.retest = None;
                 }
             };
             let refused = match start.reason {
@@ -973,7 +977,7 @@ impl Driver {
                 }
                 None => true,
             };
-            if refused && start.limit.is_some() {
+            if refused && (start.limit.is_some() || clears) {
                 self.edit(count).await?;
             }
         }
@@ -1921,7 +1925,9 @@ impl Driver {
                 record,
             }];
             checked.extend(not_passed(key, ended.as_ref()));
-            let refused = self.merge_done_cards(&key.turn_id, &checked).await?;
+            let run_id = ok.map(|d| &d.summary.run_id);
+            let merged = self.merge_done_cards(&key.turn_id, &checked, run_id);
+            let refused = Box::pin(merged).await?;
             found.findings.extend(refused);
         }
         if ok.is_none() {
@@ -2353,10 +2359,9 @@ impl Driver {
                 key: key.clone(),
                 approved,
             }];
-            approved = self
-                .merge_done_cards(&key.turn_id, &given)
-                .await?
-                .is_empty();
+            let run_id = self.run_ids.get(key).cloned();
+            let merged = self.merge_done_cards(&key.turn_id, &given, run_id.as_ref());
+            approved = Box::pin(merged).await?.is_empty();
         }
         self.apply(EngineEvent::VerdictGiven {
             key: key.clone(),

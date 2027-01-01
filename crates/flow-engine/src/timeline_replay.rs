@@ -7,9 +7,12 @@ use flow_contracts::session_runtime::InvocationKind;
 use flow_contracts::{
     AgentId, CardId, CardTimelineEntry, CardTimelineEntryKind, CardTimelineIteration,
     CardTimelineResponse, EventPayload, FlowValue, InvocationRecord, ReplayFrame, ReplayFrameKind,
-    RunEvent, SessionEvent, SessionReplayResponse, SessionRoundRecord, StoredEvent,
+    RetestOutcome, RunEvent, SessionEvent, SessionReplayResponse, SessionRoundRecord, StoredEvent,
 };
 
+use crate::session_engine::retest::{
+    CHECK_TIMEOUT_SECS, retest_finished_line, retest_started_line,
+};
 use crate::timeline::wire_name;
 
 /// The longest preview of an emitted value in a replay frame.
@@ -171,6 +174,28 @@ pub fn project_card_timeline(
                 current,
                 entry(CardTimelineEntryKind::Error, message.clone()),
             ),
+            SessionEvent::CardRetestStarted {
+                card_id: c,
+                with_cards,
+                ..
+            } if c == card_id => (
+                current,
+                entry(
+                    CardTimelineEntryKind::Retest,
+                    retest_started_line(with_cards),
+                ),
+            ),
+            SessionEvent::CardRetestFinished {
+                card_id: c,
+                with_cards,
+                outcome,
+                ..
+            } if c == card_id => {
+                let label = retest_finished_line(with_cards, outcome, CHECK_TIMEOUT_SECS);
+                let mut item = entry(CardTimelineEntryKind::Retest, label);
+                item.succeeded = Some(matches!(outcome, RetestOutcome::Passed));
+                (current, item)
+            }
             // A variant above whose guard did not hold, or an event never on a card's line.
             // Named one by one so a new event has to be placed.
             SessionEvent::InvocationStarted { .. }
@@ -207,6 +232,8 @@ pub fn project_card_timeline(
             | SessionEvent::CardRunStarted { .. }
             | SessionEvent::CardRunFinished { .. }
             | SessionEvent::CardMerged { .. }
+            | SessionEvent::CardRetestStarted { .. }
+            | SessionEvent::CardRetestFinished { .. }
             | SessionEvent::QuestionAsked { .. }
             | SessionEvent::QuestionRouted { .. }
             | SessionEvent::QuestionAnswered { .. }
@@ -555,6 +582,74 @@ mod tests {
                 outputs: 2,
                 output_bytes: 9
             })
+        );
+        Ok(())
+    }
+
+    /// A card's re-test on the combined code is one entry when it starts (running) and one
+    /// when it ends: passed, or failed with the command and how it ended (a warning).
+    #[test]
+    fn a_retest_shows_on_the_card_timeline_as_it_starts_and_ends() -> TestResult {
+        let card = CardId("crd_1".to_owned());
+        let with_cards = vec!["K-1".to_owned()];
+        let evidence = flow_contracts::CheckCommandEvidence {
+            command: "npm test".to_owned(),
+            exit_code: Some(1),
+            timed_out: false,
+            output_tail: String::new(),
+        };
+        let on_card = |seq, event| stored(seq, 1, Some("crd_1"), EventPayload::Session(event));
+        let events = vec![
+            on_card(
+                1,
+                SessionEvent::CardRetestStarted {
+                    card_id: card.clone(),
+                    folder_id: "f".to_owned(),
+                    with_cards: with_cards.clone(),
+                    session_head: "s".to_owned(),
+                    card_head: "c".to_owned(),
+                },
+            )?,
+            on_card(
+                2,
+                SessionEvent::CardRetestFinished {
+                    card_id: card.clone(),
+                    folder_id: "f".to_owned(),
+                    with_cards: with_cards.clone(),
+                    outcome: RetestOutcome::Failed {
+                        evidence,
+                        commit: None,
+                    },
+                },
+            )?,
+            on_card(
+                3,
+                SessionEvent::CardRetestFinished {
+                    card_id: card.clone(),
+                    folder_id: "f".to_owned(),
+                    with_cards,
+                    outcome: RetestOutcome::Passed,
+                },
+            )?,
+        ];
+        let timeline = project_card_timeline(&card, &events, &[], &BTreeMap::new());
+        let entries: Vec<(CardTimelineEntryKind, &str, Option<bool>)> =
+            (timeline.iterations.iter())
+                .flat_map(|i| i.entries.iter())
+                .map(|e| (e.kind, e.label.as_str(), e.succeeded))
+                .collect();
+        use CardTimelineEntryKind::Retest;
+        assert_eq!(
+            entries,
+            [
+                (Retest, "Re-testing with K-1", None),
+                (
+                    Retest,
+                    "Re-test failed: `npm test` exited with 1",
+                    Some(false)
+                ),
+                (Retest, "Passed with K-1", Some(true)),
+            ]
         );
         Ok(())
     }

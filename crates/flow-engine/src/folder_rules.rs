@@ -607,6 +607,7 @@ mod tests {
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            retest: None,
         }
     }
 

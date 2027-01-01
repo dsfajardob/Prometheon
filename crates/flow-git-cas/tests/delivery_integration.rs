@@ -9,9 +9,9 @@
 use std::{error::Error, path::Path};
 
 use flow_contracts::{
-    CommitAuthorMode, ContractError, DeliverRequest, DeliveryDriver, DeliveryId, DeliveryOutcome,
-    MergeCardRequest, MergeOutcome, ProjectDocumentsSettings, SessionBranch, SessionId,
-    card_branch_name,
+    BringInOutcome, BringSessionInRequest, CommitAuthorMode, ContractError, DeliverRequest,
+    DeliveryDriver, DeliveryId, DeliveryOutcome, MergeCardRequest, MergeOutcome,
+    ProjectDocumentsSettings, SessionBranch, SessionId, card_branch_name,
 };
 use flow_git_cas::{
     GitDeliveryDriver, SharedRepoLocks, extract_changed_documents, probe_documents,
@@ -1668,5 +1668,148 @@ async fn delete_card_branch_refuses_all_but_our_unopened_unmoved_card_branch() -
         Del::Deleted
     );
     assert_eq!(d.delete_card_branch(repo, &open, &head).await?, Del::Gone);
+    Ok(())
+}
+
+/// W7-RETEST: the session branch is brought into a card's own branch, open in its checkout. The
+/// merge commit has the card head first and the session head second as parents; the checkout
+/// follows it and keeps its untracked and ignored files; asked again, the card is up to date.
+/// After the card's own squash with nothing else landed, the merge changes no file: no commit. A
+/// conflict, and a tracked file changed in the checkout where the merge writes, change nothing.
+#[tokio::test]
+async fn the_session_branch_is_brought_into_a_card_for_its_retest() -> TestResult {
+    if !in_isolated_home("the_session_branch_is_brought_into_a_card_for_its_retest").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    let forked = fx.head(&fx.session).await?;
+    let open = |code: &str| fx._tmp.path().join(format!("wt-{code}"));
+    let card = fx.card("K-2", &forked).await?;
+    let wt = open("K-2");
+    git(
+        &fx.repo,
+        &["worktree", "add", "-q", wt.to_str().ok_or("path")?, &card],
+    )
+    .await?;
+    let card_head = commit(&wt, &[("two.txt", "two\n")], "K-2 work").await?;
+    fx.commit_on(&fx.session, &[("one.txt", "one\n")], "K-1: One")
+        .await?;
+    let landed = fx.head(&fx.session).await?;
+    tokio::fs::write(wt.join("notes.txt"), "mine\n").await?;
+    tokio::fs::write(wt.join("test.log"), "report\n").await?;
+    let req = |branch: &str, mode, session: &str, card: &str| BringSessionInRequest {
+        repo: fx.repo.clone(),
+        session_branch: fx.session.clone(),
+        card_branch: branch.to_owned(),
+        author_mode: mode,
+        message: "Bring K-1 into K-2".to_owned(),
+        expected_session_head: Some(session.to_owned()),
+        expected_card_head: Some(card.to_owned()),
+    };
+    let keep = CommitAuthorMode::KeepAgentName;
+    let brought = fx
+        .driver
+        .bring_session_in(&req(&card, keep, &landed, &card_head))
+        .await?;
+    let BringInOutcome::Brought { commit: merged } = brought else {
+        return Err(format!("not brought in: {brought:?}").into());
+    };
+    let parents = git(&fx.repo, &["show", "-s", "--format=%P", &merged]).await?;
+    assert_eq!(parents, format!("{card_head} {landed}"));
+    assert_eq!(git(&wt, &["rev-parse", "HEAD"]).await?, merged);
+    assert_eq!(
+        tokio::fs::read_to_string(wt.join("one.txt")).await?,
+        "one\n"
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(wt.join("notes.txt")).await?,
+        "mine\n"
+    );
+    assert_eq!(
+        tokio::fs::read_to_string(wt.join("test.log")).await?,
+        "report\n"
+    );
+    let again = fx
+        .driver
+        .bring_session_in(&req(&card, keep, &landed, &merged))
+        .await?;
+    assert_eq!(again, BringInOutcome::UpToDate);
+    // A head that moved since it was read is refused, and nothing moves.
+    let stale = fx
+        .driver
+        .bring_session_in(&req(&card, keep, &forked, &merged))
+        .await;
+    assert!(
+        matches!(stale, Err(ContractError::InvalidInput(_))),
+        "{stale:?}"
+    );
+
+    // The card squashed in, nothing else landed: nothing to bring in.
+    let squash = CommitAuthorMode::UseGitConfig;
+    let merge = MergeCardRequest {
+        repo: fx.repo.clone(),
+        session_branch: fx.session.clone(),
+        card_branch: card.clone(),
+        message: "K-2: Two".to_owned(),
+        author_mode: squash,
+        agent_name: None,
+        expected_session_head: Some(landed.clone()),
+    };
+    let MergeOutcome::Merged { commit: squashed } = fx.driver.merge_card(&merge).await? else {
+        return Err("not squashed".into());
+    };
+    let own = fx
+        .driver
+        .bring_session_in(&req(&card, squash, &squashed, &merged))
+        .await?;
+    assert_eq!(own, BringInOutcome::Unchanged);
+    assert_eq!(fx.head(&card).await?, merged);
+
+    // A conflict names its files; the card and its checkout stay.
+    let k3 = fx.card("K-3", &forked).await?;
+    let wt3 = open("K-3");
+    git(
+        &fx.repo,
+        &["worktree", "add", "-q", wt3.to_str().ok_or("path")?, &k3],
+    )
+    .await?;
+    let k3_head = commit(&wt3, &[("one.txt", "mine\n")], "K-3 work").await?;
+    let clash = fx
+        .driver
+        .bring_session_in(&req(&k3, keep, &squashed, &k3_head))
+        .await?;
+    let conflict = BringInOutcome::Conflict {
+        files: vec!["one.txt".to_owned()],
+    };
+    assert_eq!(clash, conflict);
+    assert_eq!(fx.head(&k3).await?, k3_head);
+    assert_eq!(git(&wt3, &["rev-parse", "HEAD"]).await?, k3_head);
+
+    // A tracked file changed in the checkout where the merge writes is in the way.
+    fx.commit_on(&fx.session, &[("b.txt", "landed\n")], "K-5: Five")
+        .await?;
+    let now = fx.head(&fx.session).await?;
+    let k4 = fx.card("K-4", &forked).await?;
+    let wt4 = open("K-4");
+    git(
+        &fx.repo,
+        &["worktree", "add", "-q", wt4.to_str().ok_or("path")?, &k4],
+    )
+    .await?;
+    let k4_head = commit(&wt4, &[("four.txt", "four\n")], "K-4 work").await?;
+    tokio::fs::write(wt4.join("b.txt"), "editing\n").await?;
+    let blocked = fx
+        .driver
+        .bring_session_in(&req(&k4, keep, &now, &k4_head))
+        .await?;
+    let in_the_way = BringInOutcome::InTheWay {
+        files: vec!["b.txt".to_owned()],
+    };
+    assert_eq!(blocked, in_the_way);
+    assert_eq!(fx.head(&k4).await?, k4_head);
+    assert_eq!(
+        tokio::fs::read_to_string(wt4.join("b.txt")).await?,
+        "editing\n"
+    );
     Ok(())
 }

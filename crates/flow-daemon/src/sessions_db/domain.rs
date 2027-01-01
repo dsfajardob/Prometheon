@@ -544,6 +544,7 @@ mod tests {
             chosen_for_round: Some(true),
             chat_draft: None,
             pending_chat_return: None,
+            retest: None,
         }
     }
 

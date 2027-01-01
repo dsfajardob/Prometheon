@@ -10,6 +10,7 @@ mod output_eval;
 mod pass;
 mod rebuild;
 mod registry;
+mod retest;
 mod run_lifecycle;
 mod spec_check;
 
@@ -26,6 +27,7 @@ use flow_contracts::{
 };
 use flow_engine::session_engine::{
     card_loop::CardLoop,
+    retest::RetestEntry,
     slice_compiler::EntryInputs,
     spec_check::CheckPhase,
     state::{SessionState, UnitKey, UnitPhase},
@@ -135,6 +137,10 @@ struct Driver {
     /// ([`Driver::merge_done_cards`]) this pass, recorded with its move to Done
     /// ([`Driver::finish_card`]); dropped once recorded or when the card runs again.
     merged_pairs: BTreeMap<CardId, Vec<git_merge::MergedPair>>,
+    /// Where each (card, folder)'s re-test on the combined code stands: folded from the log
+    /// when the driver is built (`retest::retest_owed`) and kept live by the re-tests of this
+    /// pass.
+    retest_owed: BTreeMap<(CardId, String), RetestEntry>,
     /// Where each unit's first run of a round started, by folder: the commits a later run of
     /// it may rewrite are those made since ([`UnitBranch::first_base`]). Not kept across a
     /// rebuild: a run after one counts from its own start.

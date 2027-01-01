@@ -31,6 +31,7 @@ pub mod progress;
 pub mod recovery;
 pub mod resolve_agent;
 pub mod restore;
+pub mod retest;
 pub mod rounds;
 pub mod routing;
 pub mod run_graph;
