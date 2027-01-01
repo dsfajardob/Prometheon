@@ -412,6 +412,29 @@ async fn a_clean_exit_keeps_its_values_though_a_child_holds_stdout_open() -> Tes
     Ok(())
 }
 
+/// A program whose output goes through a logger it started (`tee` into a file, then on, a beat
+/// late) keeps its last line: after a clean exit the logger is given time to pass it on
+/// before the process tree is stopped.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_clean_exit_waits_for_a_logger_passing_the_last_line_on() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (exec, _sink, paths) = executor(tmp.path()).await?;
+    let script = "mkfifo relay.fifo\n\
+                  ( tee run.log < relay.fifo | { sleep 0.05; cat; } ) &\n\
+                  exec > relay.fifo\n\
+                  rm relay.fifo\n\
+                  printf '{\"step\": 8}\\n'\n";
+    let fields = vec![field("step", DataFieldType::Number)];
+    let node = code_node("logs_through_tee", script, None, Some(fields), 20);
+    let res = exec.execute(request(&paths, node, BTreeMap::new())).await?;
+    assert_eq!(failure_of(&res), "");
+    assert_eq!(result_of(&res), json!({"step": 8}));
+    let logged = std::fs::read_to_string(paths.workspace_root.join("run.log"))?;
+    assert_eq!(logged.trim(), r#"{"step": 8}"#);
+    Ok(())
+}
+
 /// A printed line is streamed as `Stdout` while the program still runs; more than 1 MB on
 /// stdout fails the node instead of cutting its last values.
 #[tokio::test]

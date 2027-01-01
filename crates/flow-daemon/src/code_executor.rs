@@ -444,30 +444,36 @@ impl NodeExecutor for CodeExecutor {
             };
 
         let (workdir, wt_path, base_snap) = self.acquire_workdir(&req).await?;
-        if let (true, Some((_, rest))) = (self.workspace_is_git, req.workspace_inputs.split_first())
+        if let (true, Some(((first, _), rest))) =
+            (self.workspace_is_git, req.workspace_inputs.split_first())
         {
+            let mut merged = vec![first.as_str()];
             for (other, snap) in rest {
                 if self.worktree_driver.merge_snapshot(&workdir, snap).await?
                     == WorktreeMergeOutcome::Conflict
                 {
-                    return Ok(self
-                        .fail(
-                            &req,
-                            wt_path,
-                            None,
-                            false,
-                            format!("merge conflict from '{other}'"),
-                        )
-                        .await);
+                    let msg = format!("the work of {} and {other} conflicts", merged.join(", "));
+                    return Ok(self.fail(&req, wt_path, None, false, msg).await);
                 }
+                merged.push(other.as_str());
             }
         }
+        // What a node that writes nothing hands on when it merged the work of several: the
+        // merge, read before its program runs (a commit of its own is never handed on).
+        let merged = req.workspace_inputs.len() > 1;
+        let merged_head = match (merged, wt_path.as_deref()) {
+            (true, Some(wt)) => Some(head_of(wt).await?),
+            (true, None) | (false, _) => None,
+        };
 
-        // A node that writes code works on each other folder in its own worktree of it.
-        let handed: Vec<_> = std::iter::once((NodeId::from("workspace"), base_snap.clone()))
-            .chain(req.workspace_inputs.iter().skip(1).cloned())
-            .collect();
-        let folders = if writes_code {
+        // A node that writes code works on each other folder in its own worktree of it, and so
+        // does one that writes nothing but merges the work of several there.
+        let handed: Vec<_> = if req.workspace_inputs.is_empty() {
+            vec![(NodeId::from("workspace"), base_snap.clone())]
+        } else {
+            req.workspace_inputs.clone()
+        };
+        let folders = if writes_code || merged {
             &self.folders[..]
         } else {
             &[][..]
@@ -480,6 +486,12 @@ impl NodeExecutor for CodeExecutor {
             }
             Err(NodeExecutionFailure::Contract(err)) => return Err(err),
         };
+        let mut tree_heads = Vec::new();
+        if !writes_code {
+            for tree in &trees {
+                tree_heads.push(head_of(&tree.path).await?);
+            }
+        }
 
         // In a folder without Git the program runs in the folder itself, as an agent does there:
         // nothing is copied aside or put back, whatever it writes.
@@ -544,6 +556,10 @@ impl NodeExecutor for CodeExecutor {
         if let (false, Some(wt)) = (writes_code, wt_path.as_deref()) {
             discard_git(wt).await?;
         }
+        // What it wrote in another folder is discarded too: it hands on the merge there.
+        for (tree, head) in trees.iter().zip(&tree_heads) {
+            reset_to(&tree.path, head).await?;
+        }
 
         let ran = match child_res? {
             Ok(ran) => ran,
@@ -577,8 +593,8 @@ impl NodeExecutor for CodeExecutor {
                 &req,
                 wt_path.as_deref(),
                 base_snap,
-                writes_code,
-                output_kind,
+                (writes_code, output_kind),
+                merged_head,
             )
             .await?;
         if !trees.is_empty() {
@@ -672,8 +688,8 @@ impl CodeExecutor {
         req: &NodeExecutionRequest,
         wt: Option<&Path>,
         mut base: GitSnapshot,
-        writes_code: bool,
-        output_kind: OutputKind,
+        (writes_code, output_kind): (bool, OutputKind),
+        merged_head: Option<String>,
     ) -> ContractResult<(GitSnapshot, Option<String>)> {
         let Some(wt) = wt else {
             return Ok((base, None));
@@ -706,20 +722,13 @@ impl CodeExecutor {
         base.repo_root = req.workspace.workspace_root.clone();
         // One that merged the work of several nodes hands on the merge, kept under its own
         // hidden ref: the first input alone would lose the others' work.
-        let merged = req.workspace_inputs.len() > 1;
-        if merged || base.commit_sha.trim().is_empty() {
-            String::from_utf8_lossy(&git(wt, ["rev-parse", "HEAD"]).await?)
-                .trim()
-                .clone_into(&mut base.commit_sha);
-        }
-        if merged {
-            git(
-                wt,
-                ["update-ref", "--no-deref", &hidden_ref, &base.commit_sha],
-            )
-            .await?;
+        if let Some(head) = merged_head {
+            git(wt, ["update-ref", "--no-deref", &hidden_ref, &head]).await?;
+            base.commit_sha = head;
             base.hidden_ref = hidden_ref;
             base.diff_asset = None;
+        } else if base.commit_sha.trim().is_empty() {
+            base.commit_sha = head_of(wt).await?;
         }
         Ok((base, None))
     }
@@ -1021,10 +1030,15 @@ pub(crate) async fn run_program(
             let _ = p.shutdown().await;
         }))
     });
-    let out_t = (child.stdout.take())
-        .map(|r| AbortOnDrop::new(tokio::spawn(drain_stdout(r, watch.live.clone()))));
-    let err_t = (child.stderr.take())
-        .map(|r| AbortOnDrop::new(tokio::spawn(drain_stream(r, watch.live.clone()))));
+    let stop = tokio_util::sync::CancellationToken::new();
+    let mut out_r = StreamReader::new(
+        (child.stdout.take())
+            .map(|r| tokio::spawn(drain_stdout(r, watch.live.clone(), stop.clone()))),
+    );
+    let mut err_r = StreamReader::new(
+        (child.stderr.take())
+            .map(|r| tokio::spawn(drain_stream(r, watch.live.clone(), stop.clone()))),
+    );
 
     let (code, timed_out, cancelled, wait_err) = tokio::select! {
         biased;
@@ -1041,10 +1055,30 @@ pub(crate) async fn run_program(
         t.abort();
         let _ = t.await;
     }
-    // The tree goes before the last reads, after a clean exit too: a child left running in the
-    // background would keep stdout open, and what the program printed would be lost.
+    // After a clean exit the streams end at once unless a child still holds them: one passing
+    // the last lines on (a logger, `tee`) gets DRAIN_TIMEOUT to finish before the tree is
+    // stopped, one left running in the background is stopped then.
+    if !(timed_out || cancelled || wait_err.is_some()) {
+        tokio::join!(
+            out_r.ended_within(DRAIN_TIMEOUT),
+            err_r.ended_within(DRAIN_TIMEOUT)
+        );
+    }
     terminate_process_tree(&mut child, &mut guard, watch.grace_period_ms).await;
-    let ((out, _), (err_b, _)) = tokio::join!(drain_reader(out_t), drain_reader(err_t));
+    // With the tree gone the streams end. A process that left the tree and still holds one is
+    // not waited for: the readers are told to stop and keep what they read.
+    let (out_ended, err_ended) = tokio::join!(
+        out_r.ended_within(DRAIN_TIMEOUT),
+        err_r.ended_within(DRAIN_TIMEOUT)
+    );
+    if !(out_ended && err_ended) {
+        stop.cancel();
+        tokio::join!(
+            out_r.ended_within(DRAIN_TIMEOUT),
+            err_r.ended_within(DRAIN_TIMEOUT)
+        );
+    }
+    let (out, err_b) = (out_r.into_read(), err_r.into_read());
     Ok(Ok(ProgramRun {
         code,
         timed_out,
@@ -1072,11 +1106,12 @@ struct StdoutRead {
 async fn drain_stdout<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
     live: Option<Live>,
+    stop: tokio_util::sync::CancellationToken,
 ) -> StdoutRead {
     let (mut read, mut buf) = (StdoutRead::default(), [0_u8; 8192]);
     let mut mask = flow_engine::MaskedStream::default();
     let mut pending: Vec<u8> = Vec::new();
-    while let Ok(n) = reader.read(&mut buf).await {
+    while let Some(n) = read_until_stopped(&mut reader, &mut buf, &stop).await {
         let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
             break;
         };
@@ -1116,11 +1151,12 @@ async fn drain_stdout<R: tokio::io::AsyncRead + Unpin>(
 async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
     live: Option<Live>,
+    stop: tokio_util::sync::CancellationToken,
 ) -> Vec<u8> {
     let (mut out, mut buf) = (Vec::new(), [0_u8; 4096]);
     let mut mask = flow_engine::MaskedStream::default();
     let mut decoder = Utf8ChunkDecoder::default();
-    while let Ok(n) = reader.read(&mut buf).await {
+    while let Some(n) = read_until_stopped(&mut reader, &mut buf, &stop).await {
         let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
             break;
         };
@@ -1152,6 +1188,59 @@ async fn keep_stderr_chunk(
     }
 }
 
+/// The next read of `reader` into `buf`: `None` at an error or once `stop` is cancelled, the
+/// reader then ending with what it read so far.
+async fn read_until_stopped<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut [u8],
+    stop: &tokio_util::sync::CancellationToken,
+) -> Option<usize> {
+    tokio::select! {
+        biased;
+        () = stop.cancelled() => None,
+        read = reader.read(buf) => read.ok(),
+    }
+}
+
+/// A task reading one of a program's streams ([`drain_stdout`], [`drain_stream`]), and what it
+/// returned once it ended.
+struct StreamReader<T> {
+    task: Option<AbortOnDrop<T>>,
+    done: Option<T>,
+}
+
+impl<T: Default> StreamReader<T> {
+    fn new(task: Option<JoinHandle<T>>) -> Self {
+        Self {
+            task: task.map(AbortOnDrop::new),
+            done: None,
+        }
+    }
+
+    /// Waits up to `wait` for the task to end; whether it has (or there is none).
+    async fn ended_within(&mut self, wait: Duration) -> bool {
+        if self.done.is_some() {
+            return true;
+        }
+        let Some(handle) = self.task.as_mut().and_then(|t| t.0.as_mut()) else {
+            return true;
+        };
+        let Ok(res) = tokio::time::timeout(wait, handle).await else {
+            return false;
+        };
+        if let Some(task) = self.task.as_mut() {
+            task.0 = None;
+        }
+        self.done = Some(res.unwrap_or_default());
+        true
+    }
+
+    /// What the task returned; nothing when it never ended (it is aborted then).
+    fn into_read(mut self) -> T {
+        self.done.take().unwrap_or_default()
+    }
+}
+
 async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
     let (mut out, mut buf) = (Vec::new(), [0_u8; 8192]);
     while let Ok(n) = reader.read(&mut buf).await {
@@ -1165,8 +1254,8 @@ async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usiz
     out
 }
 
-/// What a reader task read, or the default when it did not end within [`DRAIN_TIMEOUT`] (the
-/// `bool` is then `true`).
+/// What a git command's reader task read, or the default when it did not end within
+/// [`DRAIN_TIMEOUT`] (the `bool` is then `true`).
 async fn drain_reader<T: Default>(task: Option<AbortOnDrop<T>>) -> (T, bool) {
     let Some(mut task) = task else {
         return (T::default(), false);
@@ -1302,6 +1391,19 @@ async fn git_env_with_timeout<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
         )));
     }
     Ok(stdout)
+}
+
+/// The commit checked out in `worktree`.
+async fn head_of(worktree: &Path) -> ContractResult<String> {
+    let out = git(worktree, ["rev-parse", "HEAD"]).await?;
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
+}
+
+/// `worktree` back at `head`, with nothing left of what was written in it since.
+async fn reset_to(worktree: &Path, head: &str) -> ContractResult<()> {
+    git(worktree, ["reset", "--hard", head]).await?;
+    git(worktree, ["clean", "-fd", "-e", ".prometheon"]).await?;
+    Ok(())
 }
 
 async fn discard_git(worktree: &Path) -> ContractResult<()> {
@@ -1567,7 +1669,11 @@ mod tests {
             node_id: NodeId::from("code_1"),
             sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
         });
-        let task = tokio::spawn(drain_stream(reader, live));
+        let task = tokio::spawn(drain_stream(
+            reader,
+            live,
+            tokio_util::sync::CancellationToken::new(),
+        ));
 
         writer
             .write_all(format!("err: {first_half}").as_bytes())
@@ -1639,7 +1745,11 @@ mod tests {
             node_id: NodeId::from("code_utf8"),
             sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
         });
-        let task = tokio::spawn(drain_stream(reader, live));
+        let task = tokio::spawn(drain_stream(
+            reader,
+            live,
+            tokio_util::sync::CancellationToken::new(),
+        ));
         let text = "héllo ─ 世界 🚀\n";
         for &byte in text.as_bytes() {
             writer.write_all(&[byte]).await?;

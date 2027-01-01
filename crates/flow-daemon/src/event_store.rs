@@ -864,6 +864,19 @@ impl WorkspaceEventStore {
     }
 }
 
+// The filters of the Code node view's queries. `+kind` keeps SQLite off the kind index, which
+// it would otherwise pick and walk every event of that kind in the workspace: these go by
+// session or run instead (`idx_events_session_id`, `idx_events_run_id`).
+/// A session's node states and outputs, for the nodes `?2` (a JSON list).
+const SESSION_NODE_STATES_WHERE: &str = "session_id = ?1
+    AND +kind IN ('run.node_state_changed', 'run.node_output_produced')
+    AND node_id IN (SELECT value FROM json_each(?2))";
+/// One node's log chunks in one run.
+const NODE_LOG_CHUNKS_WHERE: &str = "run_id = ?1 AND node_id = ?2 AND +kind = 'run.node_log_chunk'";
+/// The node states of the latest `?2` runs of the flow `?1`.
+const FLOW_NODE_STATES_WHERE: &str = "+kind = 'run.node_state_changed'
+    AND run_id IN (SELECT id FROM runs WHERE flow_id = ?1 ORDER BY started_at_ms DESC LIMIT ?2)";
+
 impl WorkspaceEventStore {
     /// The newest `limit` events of `kind` in this workspace, newest first (`ORDER BY seq DESC`).
     ///
@@ -899,10 +912,7 @@ impl WorkspaceEventStore {
         let ids: Vec<&str> = node_ids.iter().map(NodeId::as_str).collect();
         let ids = serde_json::to_string(&ids).map_err(|e| ContractError::Other(e.to_string()))?;
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {SELECT_EVENT_COLS} FROM events
-             WHERE session_id = ?1
-             AND kind IN ('run.node_state_changed', 'run.node_output_produced')
-             AND node_id IN (SELECT value FROM json_each(?2))
+            "SELECT {SELECT_EVENT_COLS} FROM events WHERE {SESSION_NODE_STATES_WHERE}
              ORDER BY seq ASC"
         )))
         .bind(sid.as_str())
@@ -923,8 +933,7 @@ impl WorkspaceEventStore {
         node_id: &NodeId,
     ) -> ContractResult<Vec<StoredEvent>> {
         let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-            "SELECT {SELECT_EVENT_COLS} FROM events
-             WHERE run_id = ?1 AND node_id = ?2 AND kind = 'run.node_log_chunk'
+            "SELECT {SELECT_EVENT_COLS} FROM events WHERE {NODE_LOG_CHUNKS_WHERE}
              ORDER BY seq ASC"
         )))
         .bind(run_id.as_str())
@@ -965,10 +974,7 @@ impl WorkspaceEventStore {
         let mut out = Vec::new();
         for flow_id in flow_ids {
             let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT {SELECT_EVENT_COLS} FROM events
-                 WHERE kind = 'run.node_state_changed'
-                 AND run_id IN (SELECT id FROM runs WHERE flow_id = ?1
-                                ORDER BY started_at_ms DESC LIMIT ?2)
+                "SELECT {SELECT_EVENT_COLS} FROM events WHERE {FLOW_NODE_STATES_WHERE}
                  ORDER BY seq ASC"
             )))
             .bind(flow_id)
@@ -1505,6 +1511,35 @@ mod tests {
             event_kind_label(&EventPayload::Session(collected)),
             "session.assets_collected"
         );
+    }
+
+    /// The Code node view's queries go by session or run, never over every event of a kind.
+    #[tokio::test]
+    async fn the_code_node_view_queries_use_the_session_and_run_indexes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let ws_db = WorkspaceDb::connect(&WorkspacePaths::of(tmp.path()).store_db).await?;
+        for (filter, index) in [
+            (SESSION_NODE_STATES_WHERE, "idx_events_session_id"),
+            (NODE_LOG_CHUNKS_WHERE, "idx_events_run_id"),
+            (FLOW_NODE_STATES_WHERE, "idx_events_run_id"),
+        ] {
+            let sql = format!(
+                "EXPLAIN QUERY PLAN SELECT {SELECT_EVENT_COLS} FROM events WHERE {filter}
+                 ORDER BY seq ASC"
+            );
+            let rows: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .bind("a")
+                .bind("[\"b\"]")
+                .fetch_all(ws_db.pool())
+                .await?;
+            let plan: Vec<&str> = rows.iter().map(|r| r.3.as_str()).collect();
+            let on_events = (plan.iter())
+                .find(|d| d.contains("events"))
+                .ok_or("no plan")?;
+            assert!(on_events.contains(index), "{filter}: {plan:?}");
+        }
+        Ok(())
     }
 
     #[tokio::test]

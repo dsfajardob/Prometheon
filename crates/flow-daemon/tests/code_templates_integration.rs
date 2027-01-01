@@ -339,7 +339,7 @@ fn fetched(stdout: &str) -> TestResult<Value> {
 
 /// A name the PokeAPI does not know is skipped and said why; any other refusal (403, which is
 /// what the real service answers Python's own User-Agent) fails the node with the reason. Names
-/// are cleaned first, and a Pokémon asked for by number is not asked for again.
+/// are cleaned first, and a Pokémon already in the team (25 is pikachu) is skipped too.
 #[tokio::test]
 async fn the_pokemon_fetch_skips_unknown_names_and_fails_on_any_other_refusal() -> TestResult {
     if !has_python3() {
@@ -358,8 +358,12 @@ async fn the_pokemon_fetch_skips_unknown_names_and_fails_on_any_other_refusal() 
 
     let (ok, stdout, _) = fetch_one(&base, &round_1)?;
     assert!(ok, "{stdout}");
+    assert!(
+        stdout.contains("25 is pikachu, already in the team"),
+        "{stdout}"
+    );
     let round_2 = fetched(&stdout)?;
-    assert_eq!(round_2["pokemons"][1]["asked"], "25");
+    assert_eq!(round_2["pokemons"].as_array().map(Vec::len), Some(1));
 
     let (ok, stdout, _) = fetch_one(&base, &round_2)?;
     assert!(ok, "{stdout}");
@@ -374,7 +378,7 @@ async fn the_pokemon_fetch_skips_unknown_names_and_fails_on_any_other_refusal() 
             &round_3["wanted"],
             &round_3["fetched_pokemons"]
         ),
-        (&json!(["nobody"]), &json!(2), &json!(2))
+        (&json!(["25", "nobody"]), &json!(1), &json!(1))
     );
 
     let blocked = json!({"names": ["blocked"], "pokemons": [], "skipped": [], "times_asked": 0});

@@ -353,7 +353,7 @@ mod tests {
     fn a_code_node_that_writes_nothing_passes_the_work_through() {
         let ws = ports::HARNESS_OUT_WORKSPACE;
         let exit = ports::LOOP_EXIT;
-        let cases: [Case<'_>; 6] = [
+        let cases: &[Case<'_>] = &[
             (
                 "a writer after an agent",
                 &[("a", "agent"), ("w", "writer")],
@@ -390,8 +390,48 @@ mod tests {
                 &[("a", ws, "l", true), ("l", exit, "b", false)],
                 &["b"],
             ),
+            (
+                "a reader after a reader",
+                &[("a", "agent"), ("r", "reader"), ("s", "reader")],
+                &[("a", ws, "r", false), ("r", ws, "s", false)],
+                &["a"],
+            ),
+            (
+                "an agent after two readers",
+                &[
+                    ("a", "agent"),
+                    ("r", "reader"),
+                    ("s", "reader"),
+                    ("b", "agent"),
+                ],
+                &[
+                    ("a", ws, "r", false),
+                    ("r", ws, "s", false),
+                    ("s", ws, "b", false),
+                ],
+                &["b"],
+            ),
+            (
+                // The calculator example: tests, a first run, then a loop of the implementer
+                // and the run that hands its text back.
+                "the calculator",
+                &[
+                    ("tests", "agent"),
+                    ("first", "reader"),
+                    ("l", "loop"),
+                    ("impl", "agent"),
+                    ("run", "reader"),
+                ],
+                &[
+                    ("tests", ws, "first", false),
+                    ("first", ws, "impl", false),
+                    ("impl", ws, "run", false),
+                    ("run", ports::HARNESS_OUT_TEXT, "l", true),
+                ],
+                &["impl"],
+            ),
         ];
-        for (case, nodes, edges, want) in cases {
+        for &(case, nodes, edges, want) in cases {
             assert_eq!(results(nodes, edges), want, "{case}");
         }
     }

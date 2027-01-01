@@ -33,7 +33,7 @@ use flow_contracts::{
 };
 use flow_daemon::{CodeExecutor, DaemonConfig, RunningDaemon, start_daemon_with_detector};
 use flow_engine::{
-    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator,
+    CoordinatorConfig, CoordinatorServices, EngineError, FlowCoordinator, RunExecutionReport,
     executors::{LeaseTrackingWorktreeDriver, NodeKindKey},
 };
 use flow_git_cas::{FsAssetStore, GitWorktreeDriver};
@@ -856,13 +856,15 @@ async fn worktree_write_control_discard_vs_attributed_commit_and_nongit_in_place
     Ok(())
 }
 
-/// A code node that writes nothing but is handed the work of two nodes merges it and hands the
-/// merge on: the node after it starts from both, and it alone is the run's result.
+/// A run of two code nodes writing `files` (the first's, the second's), both handed to a code
+/// node that writes nothing, which hands its workspace to a third that lists the files; over a
+/// new Git repository in `tmp`. The report and the repository.
 #[cfg(unix)]
-#[tokio::test]
-async fn a_reader_handed_two_workspaces_hands_on_their_merge() -> TestResult {
-    let tmp = TempDir::new()?;
-    let git_ws = tmp.path().join("git-ws");
+async fn fan_in_run(
+    tmp: &Path,
+    files: [&str; 2],
+) -> TestResult<(Result<RunExecutionReport, EngineError>, PathBuf)> {
+    let git_ws = tmp.join("git-ws");
     let head_sha = init_git_repo(&git_ws).await?;
     let git_paths = WorkspacePaths::of(&git_ws);
     let git_assets: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&git_paths.assets));
@@ -871,7 +873,7 @@ async fn a_reader_handed_two_workspaces_hands_on_their_merge() -> TestResult {
             .max_connections(2)
             .connect_with(
                 SqliteConnectOptions::new()
-                    .filename(tmp.path().join("fan-in.db"))
+                    .filename(tmp.join("fan-in.db"))
                     .create_if_missing(true)
                     .journal_mode(SqliteJournalMode::Wal),
             )
@@ -908,8 +910,8 @@ async fn a_reader_handed_two_workspaces_hands_on_their_merge() -> TestResult {
             );
         },
     );
-    let writer = |id: &str, file: &str| {
-        let script = format!("ls > {file}\nprintf '{{\"file\":\"{file}\"}}\\n'\n");
+    let writer = |id: &str, file: &str, script: String| {
+        let script = format!("{script}printf '{{\"file\":\"{file}\"}}\\n'\n");
         make_code_node(
             id,
             id,
@@ -933,6 +935,7 @@ async fn a_reader_handed_two_workspaces_hands_on_their_merge() -> TestResult {
         vec![],
         true,
     );
+    let [first, second] = files;
     let (ws_out, ws_in) = (ports::HARNESS_OUT_WORKSPACE, ports::HARNESS_IN_WORKSPACE);
     let graph = FlowGraph {
         id: FlowId::from("fan-in"),
@@ -940,10 +943,10 @@ async fn a_reader_handed_two_workspaces_hands_on_their_merge() -> TestResult {
         description: String::new(),
         nodes: vec![
             make_start_node("start"),
-            writer("one", "one.txt"),
-            writer("two", "two.txt"),
+            writer("one", first, format!("printf 'one\\n' > {first}\n")),
+            writer("two", second, format!("printf 'two\\n' > {second}\n")),
             reader,
-            writer("after", "after.txt"),
+            writer("after", "after.txt", "ls > after.txt\n".to_owned()),
         ],
         edges: vec![
             make_edge(
@@ -973,7 +976,19 @@ async fn a_reader_handed_two_workspaces_hands_on_their_merge() -> TestResult {
             graph,
             CancellationToken::new(),
         )
-        .await?;
+        .await;
+    Ok((report, git_ws))
+}
+
+/// A code node that writes nothing but is handed the work of two nodes merges it and hands the
+/// merge on: the node after it starts from both, and it alone is the run's result. Work that
+/// conflicts fails it with the sentence an agent's merge gives.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_reader_handed_two_workspaces_hands_on_their_merge() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (report, git_ws) = fan_in_run(tmp.path(), ["one.txt", "two.txt"]).await?;
+    let report = report?;
     assert_eq!(report.status, RunStatus::Succeeded);
     let published: Vec<_> = (report.result_branches.iter())
         .map(|b| b.node_id.as_str())
@@ -984,6 +999,13 @@ async fn a_reader_handed_two_workspaces_hands_on_their_merge() -> TestResult {
     for file in ["one.txt", "two.txt"] {
         assert!(seen.lines().any(|l| l == file), "{file} in {seen}");
     }
+
+    let tmp = TempDir::new()?;
+    let (report, _) = fan_in_run(tmp.path(), ["same.txt", "same.txt"]).await?;
+    let Err(EngineError::Execution(why)) = report else {
+        return Err(format!("the run did not fail on the conflict: {report:?}").into());
+    };
+    assert_eq!(why, "the work of one and two conflicts");
     Ok(())
 }
 
