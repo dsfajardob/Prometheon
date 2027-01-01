@@ -138,6 +138,7 @@ fn sample_session(sid: &SessionId, tid: &TurnId, run_id: &RunId) -> Session {
         settings_snapshot: None,
         pause_reason: None,
         paused_at_utc_ms: None,
+        work_stopped_at_utc_ms: None,
         finishing_runs_count: None,
         finished_by_user_at_utc_ms: None,
         guard_limits: None,

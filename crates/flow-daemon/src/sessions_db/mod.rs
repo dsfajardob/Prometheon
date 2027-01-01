@@ -1048,6 +1048,7 @@ impl WorkspaceDb {
             let settle = session.status == SessionStatus::Pausing && !live_sessions.contains(&sid);
             if settle {
                 (session.status, session.finishing_runs_count) = (SessionStatus::Paused, None);
+                session.work_stopped_at_utc_ms = Some(now);
             } else if !keeps_ended_status(&session) {
                 session.status = compute_session_status(&session.turns, &session.cards);
             }
@@ -2287,6 +2288,7 @@ mod tests {
             settings_snapshot: None,
             pause_reason: None,
             paused_at_utc_ms: None,
+            work_stopped_at_utc_ms: None,
             finishing_runs_count: None,
             finished_by_user_at_utc_ms: None,
             guard_limits: None,

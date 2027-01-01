@@ -23,7 +23,9 @@ use flow_contracts::{
 };
 use flow_engine::session_engine::{
     gates::EngineGate,
-    lifecycle::{Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition},
+    lifecycle::{
+        Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition, work_stopped_at,
+    },
     progress::{
         active_nodes, round_selection, running_card_runs, turn_card_progress, works_on_cards,
     },
@@ -95,11 +97,9 @@ pub(super) async fn get_session(
             Ok(Some(with_stopped_by(&store, session).await?))
         })
         .await?;
-    let WorkspaceSearch::Found(session) = found else {
-        return Err(Spec002ApiError::not_found(format!(
-            "Session '{session_id}' not found"
-        )));
-    };
+    // A folder the daemon cannot open now may hold the session: 409 workspace_unavailable, not
+    // 404, so a page keeps it rather than closing it as gone.
+    let session = found.into_write_result(format!("Session '{session_id}' not found"))?;
     Ok(Json(session))
 }
 
@@ -1081,6 +1081,8 @@ async fn apply_control_transition(
         }
         let paused_at = session.paused_at_utc_ms.unwrap_or(now);
         session.paused_at_utc_ms = next.pause_reason.as_ref().map(|_| paused_at);
+        session.work_stopped_at_utc_ms =
+            work_stopped_at(session.status, next.status, session.work_stopped_at_utc_ms, now);
         session.finishing_runs_count =
             (next.status == SessionStatus::Pausing).then_some(next.finishing_runs);
         if control == SessionControl::Finish {

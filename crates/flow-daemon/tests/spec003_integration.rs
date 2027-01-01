@@ -1254,7 +1254,7 @@ async fn writes_to_unavailable_workspace_return_409_with_folder_and_reason() -> 
         }
     }
 
-    // 3. Missing folder.
+    // 3. Missing folder: its session may be in it, so a read answers 409 too, never 404 (gone).
     daemon.state().workspaces.close_all().await;
     tokio::fs::rename(&proj_a.root_path, tmp.path().join("ws-target-moved")).await?;
     check_409(
@@ -1268,6 +1268,18 @@ async fn writes_to_unavailable_workspace_return_409_with_folder_and_reason() -> 
         .await?,
         "missing",
     );
+    check_409(
+        "missing/read",
+        send_json(&daemon, Method::GET, &ses_uri, None).await?,
+        "missing",
+    );
+    tokio::fs::rename(tmp.path().join("ws-target-moved"), &proj_a.root_path).await?;
+    daemon.state().workspaces.close_all().await;
+    let (back_st, back): (_, Session) = send_json(&daemon, Method::GET, &ses_uri, None).await?;
+    assert_eq!((back_st, back.id), (StatusCode::OK, ses_a.id.clone()));
+    let (gone_st, _): (_, ApiErrorEnvelope) =
+        send_json(&daemon, Method::GET, "/api/sessions/ses_missing", None).await?;
+    assert_eq!(gone_st, StatusCode::NOT_FOUND);
 
     daemon.shutdown().await;
     Ok(())

@@ -1392,6 +1392,12 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub paused_at_utc_ms: Option<i64>,
+    /// When a `Paused` session's work actually stopped: stamped as it becomes `Paused` (after its
+    /// last running CLI run finished, which `paused_at_utc_ms`, the time the pause was asked, does
+    /// not wait for); cleared when it resumes. Missing on sessions paused before it existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub work_stopped_at_utc_ms: Option<i64>,
     /// CLI runs still finishing while the session is `Pausing`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finishing_runs_count: Option<u32>,
@@ -2129,7 +2135,9 @@ mod tests {
             (session.finishing_runs_count, session.guard_limits),
             (None, None)
         );
+        assert_eq!(session.work_stopped_at_utc_ms, None);
         assert!(!serde_json::to_string(&session)?.contains("pause_reason"));
+        assert!(!serde_json::to_string(&session)?.contains("work_stopped_at_utc_ms"));
         // (status, its wire name): the states a pause and a cancel go through.
         for (status, wire) in [
             (SessionStatus::Pausing, "\"Pausing\""),
@@ -2142,6 +2150,7 @@ mod tests {
         session.status = SessionStatus::Pausing;
         session.pause_reason = Some(PauseReason::User);
         session.paused_at_utc_ms = Some(5);
+        session.work_stopped_at_utc_ms = Some(7);
         session.finishing_runs_count = Some(2);
         session.guard_limits = Some(serde_json::from_str(r#"{"max_tokens":9000}"#)?);
         let back: Session = serde_json::from_str(&serde_json::to_string(&session)?)?;

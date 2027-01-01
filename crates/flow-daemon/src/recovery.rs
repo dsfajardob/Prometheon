@@ -465,6 +465,7 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
         };
         session.status = next.status;
         session.pause_reason = Some(reason.clone());
+        session.work_stopped_at_utc_ms = (next.status == SessionStatus::Paused).then_some(now);
         (session.paused_at_utc_ms, session.finishing_runs_count) = (Some(now), None);
         session.updated_at_utc_ms = now;
         db.update_session(&session, read).await?;
@@ -660,6 +661,7 @@ async fn resume(
     let now = now_utc_ms();
     (session.status, session.pause_reason) = (next.status, next.pause_reason);
     (session.paused_at_utc_ms, session.updated_at_utc_ms) = (None, now);
+    session.work_stopped_at_utc_ms = None;
     db.update_session(&session, read).await?;
     let resumed = SessionEvent::SessionResumed { by };
     (db.event_store())

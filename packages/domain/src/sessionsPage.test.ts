@@ -65,5 +65,7 @@ describe('Sessions page groups (W7-LIVE)', () => {
     // Without a pause time, the last step's end, not the last change.
     expect(sessionDurationMs(paused(T + 20 * MIN, null), T + 99 * MIN)).toBe(20 * MIN);
     expect(sessionDurationMs(paused(null, null), T + 99 * MIN)).toBe(90 * MIN);
+    // The daemon's stamp of when its work stopped wins.
+    expect(sessionDurationMs({ ...paused(T + 37 * MIN, T + 30 * MIN), work_stopped_at_utc_ms: T + 38 * MIN }, T + 99 * MIN)).toBe(38 * MIN);
   });
 });
