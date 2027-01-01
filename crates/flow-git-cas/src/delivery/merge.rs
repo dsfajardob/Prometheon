@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     git_cmd::{
-        GitOut, git, git_raw, git_raw_env, git_with_hooks, is_full_hex, read_only_git,
+        GitOut, git, git_raw, git_raw_env_input, git_with_hooks, is_full_hex, read_only_git,
         read_only_raw,
     },
     identity::IdentityEnv,
@@ -81,8 +81,69 @@ pub(super) async fn merge_tree_on(
     Ok(Merged::Tree(tree))
 }
 
+/// The longest line of a commit message the app words, in characters, and the whole message's
+/// size in bytes, before its trailers.
+const MAX_MESSAGE_LINE_CHARS: usize = 1_000;
+const MAX_MESSAGE_BYTES: usize = 16 * 1024;
+
+/// What the repository's Git reads as a comment line's start besides `#` and `;`: its
+/// `core.commentString` or `core.commentChar`, unless `auto`. Read-only.
+pub(crate) async fn comment_mark(repo: &Path) -> Option<String> {
+    for key in ["core.commentString", "core.commentChar"] {
+        let read = read_only_git(repo, &["config", "--get", key], 256).await;
+        let mark = read
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
+        if let Some(mark) = mark.filter(|m| !m.is_empty()) {
+            return (mark != "auto").then_some(mark);
+        }
+    }
+    None
+}
+
+/// A message worded from people's and agents' text made safe to commit above trailers: control
+/// characters dropped (newlines and tabs kept), each line and the whole capped, and a line Git
+/// would read as a comment or a patch divider (`#`, `;` or the repository's `mark` first, or
+/// `---`) indented, so a scissors line or a forged trailer above it never hides the real trailers.
+pub(crate) fn clean_message(text: &str, mark: Option<&str>) -> String {
+    let mut out = String::new();
+    for line in text.lines() {
+        let line: String = line
+            .chars()
+            .filter(|c| *c == '\t' || !c.is_control())
+            .collect();
+        let mut line = line.trim_end().to_owned();
+        if line.chars().count() > MAX_MESSAGE_LINE_CHARS {
+            line = line
+                .chars()
+                .take(MAX_MESSAGE_LINE_CHARS - 1)
+                .collect::<String>()
+                + "…";
+        }
+        let commented = mark.is_some_and(|m| line.starts_with(m));
+        if commented || line.starts_with(['#', ';']) || line.starts_with("---") {
+            line.insert_str(0, "  ");
+        }
+        if out.len() + line.len() + 1 > MAX_MESSAGE_BYTES {
+            out.push_str("\n…");
+            break;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line);
+    }
+    let out = out.trim().to_owned();
+    if out.is_empty() {
+        "Prometheon".to_owned()
+    } else {
+        out
+    }
+}
+
 /// Commits `tree` with `parents` and `message` verbatim as the identity `env` reads (none from
-/// the daemon's environment). A repository without an identity is the missing-identity error.
+/// the daemon's environment), the message read on stdin (`-F -`), so no command-line limit
+/// applies. A repository without an identity is the missing-identity error.
 pub(super) async fn commit_tree(
     repo: &Path,
     env: &IdentityEnv,
@@ -96,8 +157,8 @@ pub(super) async fn commit_tree(
     for parent in parents {
         args.extend(["-p", parent]);
     }
-    args.extend(["-m", message]);
-    let made = git_raw_env(repo, &args, &env.vars()).await?;
+    args.extend(["-F", "-"]);
+    let made = git_raw_env_input(repo, &args, &env.vars(), message.as_bytes()).await?;
     if made.code == Some(0) {
         return Ok(made.stdout);
     }
@@ -185,13 +246,13 @@ pub async fn squashed_card_head(
 }
 
 /// The message of a delivery's squash commit: the request's message, then its trailers.
-fn squash_message(req: &DeliverRequest, session_head: &str) -> String {
+fn squash_message(req: &DeliverRequest, session_head: &str, mark: Option<&str>) -> String {
     let session = (req.session_id.as_ref()).map_or_else(String::new, |id| {
         format!("{SESSION_TRAILER}: {}\n", id.as_str())
     });
     format!(
         "{}\n\n{session}{SESSION_HEAD_TRAILER}: {session_head}",
-        req.message.trim_end()
+        clean_message(&req.message, mark)
     )
 }
 
@@ -437,11 +498,12 @@ impl GitDeliveryDriver {
             Merged::Unchanged => return Ok(MergeOutcome::NothingToMerge),
             Merged::Tree(tree) => tree,
         };
+        let mark = comment_mark(repo).await;
+        let text = clean_message(&req.message, mark.as_deref());
         let message = match req.author_mode {
-            CommitAuthorMode::KeepAgentName => req.message.clone(),
+            CommitAuthorMode::KeepAgentName => text,
             CommitAuthorMode::UseGitConfig => format!(
-                "{}\n\n{CARD_TRAILER}: {}\n{CARD_HEAD_TRAILER}: {card_head}",
-                req.message.trim_end(),
+                "{text}\n\n{CARD_TRAILER}: {}\n{CARD_HEAD_TRAILER}: {card_head}",
                 req.card_branch
             ),
         };
@@ -501,7 +563,8 @@ impl GitDeliveryDriver {
                 Merged::Tree(tree) => tree,
             }
         };
-        let message = squash_message(req, &session_head);
+        let mark = comment_mark(repo).await;
+        let message = squash_message(req, &session_head, mark.as_deref());
         let new = self.commit_tree(repo, &tree, &[&old], &message).await?;
 
         Ok(

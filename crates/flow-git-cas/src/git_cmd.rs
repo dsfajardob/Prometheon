@@ -11,7 +11,10 @@ use std::{
 };
 
 use flow_contracts::{ContractError, ContractResult};
-use tokio::{io::AsyncReadExt, process::Command};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    process::Command,
+};
 
 /// Git environment variables cleared on every `git -C <path>` invocation so parent hooks or
 /// enclosing worktrees never hijack the target repository.
@@ -145,6 +148,7 @@ pub(crate) async fn git_exec<I, S>(
     timeout: Duration,
     hooks: Hooks<'_>,
     stdout_cap: Option<usize>,
+    input: Option<&[u8]>,
 ) -> ContractResult<GitBytes>
 where
     I: IntoIterator<Item = S>,
@@ -170,7 +174,11 @@ where
     cmd.arg("-C")
         .arg(cwd)
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .kill_on_drop(true)
         .env("GIT_TERMINAL_PROMPT", "0");
     for key in ISOLATED_GIT_ENV_KEYS {
@@ -195,11 +203,21 @@ where
     #[cfg(not(unix))]
     let _ = own_group;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
+    // What git reads on stdin, written whole, then stdin closed.
+    let stdin = child.stdin.take();
+    let feed = async move {
+        if let (Some(mut pipe), Some(bytes)) = (stdin, input) {
+            pipe.write_all(bytes).await?;
+            pipe.shutdown().await?;
+        }
+        Ok::<(), std::io::Error>(())
+    };
     let finished = async {
         tokio::try_join!(
             child.wait(),
             read_pipe(stdout, stdout_cap),
-            read_pipe_bounded_drain(stderr, MAX_GIT_STDERR_BYTES)
+            read_pipe_bounded_drain(stderr, MAX_GIT_STDERR_BYTES),
+            feed
         )
     };
     let Ok(finished) = tokio::time::timeout(timeout, finished).await else {
@@ -216,7 +234,7 @@ where
             leftover_index_lock(cwd).await
         )));
     };
-    let (status, stdout, (stderr_bytes, stderr_truncated)) = finished?;
+    let (status, stdout, (stderr_bytes, stderr_truncated), ()) = finished?;
     #[cfg(unix)]
     {
         group.0 = None;
@@ -367,6 +385,31 @@ where
     git_run(cwd, args, None, envs, GIT_TIMEOUT).await
 }
 
+/// [`git_raw_env`] with `input` written to git's stdin: a commit message read with `-F -`, so
+/// no length limit of the command line applies and it is never taken for an option.
+pub(crate) async fn git_raw_env_input<I, S>(
+    cwd: &Path,
+    args: I,
+    envs: &[(&str, Option<&OsStr>)],
+    input: &[u8],
+) -> ContractResult<GitOut>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let out = git_exec(
+        cwd,
+        args,
+        None,
+        envs,
+        GIT_TIMEOUT,
+        Hooks::Off,
+        None,
+        Some(input),
+    );
+    Ok(out.await?.trimmed())
+}
+
 /// The one git runner behind [`git_raw_below`] and [`git_raw_env`], bounded by `timeout`.
 pub(crate) async fn git_run<I, S>(
     cwd: &Path,
@@ -380,7 +423,7 @@ where
     S: AsRef<OsStr>,
 {
     Ok(
-        git_exec(cwd, args, ceiling, envs, timeout, Hooks::Off, None)
+        git_exec(cwd, args, ceiling, envs, timeout, Hooks::Off, None, None)
             .await?
             .trimmed(),
     )
@@ -396,7 +439,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    git_exec(cwd, args, None, envs, GIT_TIMEOUT, Hooks::Off, None).await
+    git_exec(cwd, args, None, envs, GIT_TIMEOUT, Hooks::Off, None, None).await
 }
 
 /// [`git_bytes`] that reads at most `max` bytes of stdout: past that git is stopped and the
@@ -411,7 +454,18 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    match git_exec(cwd, args, None, envs, GIT_TIMEOUT, Hooks::Off, Some(max)).await {
+    match git_exec(
+        cwd,
+        args,
+        None,
+        envs,
+        GIT_TIMEOUT,
+        Hooks::Off,
+        Some(max),
+        None,
+    )
+    .await
+    {
         Err(ContractError::Io(err)) if err.kind() == std::io::ErrorKind::FileTooLarge => Ok(None),
         other => other.map(Some),
     }
@@ -437,6 +491,7 @@ where
         envs,
         GIT_TIMEOUT,
         Hooks::On(inherit_only),
+        None,
         None,
     )
     .await?
@@ -480,6 +535,7 @@ where
         &[],
         GIT_CHECKED_TIMEOUT,
         Hooks::On(None),
+        None,
         None,
     )
     .await?;
@@ -647,6 +703,7 @@ mod tests {
             Duration::from_secs(15),
             Hooks::On(None),
             None,
+            None,
         )
         .await?;
         assert_eq!(out.code, Some(0));
@@ -662,6 +719,7 @@ mod tests {
             &[],
             Duration::from_millis(250),
             Hooks::On(None),
+            None,
             None,
         )
         .await;
