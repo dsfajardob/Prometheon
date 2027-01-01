@@ -1067,6 +1067,7 @@
   "codeInspector.timeoutAria": "Timeout seconds",
   "codeInspector.unreviewed": "Unreviewed",
   "codeInspector.writesCode": "Writes code (worktree)",
+  "codeInspector.writesCode.noGit": "In a folder without Git, the program runs in the folder itself.",
   "commandLine.close": "close",
   "commandLine.hint": "Press / or {keys} to type a command",
   "commandLine.label": "Command line",

@@ -4323,6 +4323,7 @@ export const en = {
   'codeInspector.timeoutAria': 'Timeout seconds',
   'codeInspector.unreviewed': 'Unreviewed',
   'codeInspector.writesCode': 'Writes code (worktree)',
+  'codeInspector.writesCode.noGit': 'In a folder without Git, the program runs in the folder itself.',
   'inlineComment.confirmDelete': 'Delete this comment?',
   'inlineComment.delete': 'Delete',
   'inlineComment.developer': 'Developer',

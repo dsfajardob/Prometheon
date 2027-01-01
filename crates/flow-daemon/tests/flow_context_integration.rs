@@ -742,7 +742,7 @@ async fn code_node_data_fields_fail_once_without_repair_and_match_test_run_sente
         let (st, body) = send(&d, Method::POST, "/api/flows", Some(serde_json::to_value(graph)?)).await?;
         assert_eq!(st, StatusCode::CREATED, "{body}");
 
-        // 1. Test-run route (`code_routes.rs`) checks stored `data_fields` and reports `"invalid output: ..."`.
+        // 1. Test-run route (`code_routes.rs`) checks stored `data_fields` and names the field.
         let (tr_st, tr_val) = send(
             &d,
             Method::POST,
@@ -762,10 +762,10 @@ async fn code_node_data_fields_fail_once_without_repair_and_match_test_run_sente
         assert_eq!(tr_st, StatusCode::OK);
         let tr_missing: CodeNodeTestRunResponse = serde_json::from_value(tr_val)?;
         assert!(!tr_missing.ok);
-        let expected_missing = "invalid output: Required field 'currency' is missing.";
+        let expected_missing = "Required field 'currency' is missing.";
         assert_eq!(tr_missing.error.as_deref(), Some(expected_missing));
 
-        // Wrong field type in test-run also reports `"invalid output: ..."` and never quotes raw value.
+        // Wrong field type in test-run also names the field and never quotes the raw value.
         let (tr_type_st, tr_type_val) = send(
             &d,
             Method::POST,
@@ -787,7 +787,7 @@ async fn code_node_data_fields_fail_once_without_repair_and_match_test_run_sente
         assert!(!tr_wrong_type.ok);
         assert_eq!(
             tr_wrong_type.error.as_deref(),
-            Some("invalid output: Field 'price' must be a number.")
+            Some("Field 'price' must be a number.")
         );
         assert!(
             !tr_wrong_type
@@ -819,7 +819,7 @@ async fn code_node_data_fields_fail_once_without_repair_and_match_test_run_sente
         assert!(!tr_arr.ok);
         assert_eq!(
             tr_arr.error.as_deref(),
-            Some("invalid output: Data output must be a JSON object.")
+            Some("Data output must be a JSON object.")
         );
 
         // 2. Session execution runs the code node ONCE (no repair) and fails with the exact same sentence.

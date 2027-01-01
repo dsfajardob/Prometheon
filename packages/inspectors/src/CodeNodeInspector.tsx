@@ -315,6 +315,7 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
                 onChange={(e): void => { updateCode({ writes_code: e.currentTarget.checked }); }} className="h-3.5 w-3.5 accent-primary"
               /><span>{t('codeInspector.writesCode')}</span>
             </label>
+            <p data-testid="code-node-writes-code-no-git" className="col-span-2 text-2xs text-muted-foreground">{t('codeInspector.writesCode.noGit')}</p>
           </div>
         </Panel>
 
