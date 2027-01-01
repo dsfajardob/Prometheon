@@ -184,7 +184,7 @@ function StepNeighbourhoodDialog(props: DialogProps): ReactElement {
           const name = far.isStart ? entryLabel : `${far.label} · ${otherName(row, side, entryLabel)}`;
           const inside = side === 'in' ? row.to.label : row.from.label;
           return (
-            <li key={row.id} data-testid={`${testId}-link-${row.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5">
+            <li key={row.id} {...part('row')} data-testid={`${testId}-link-${row.id}`} className="flex flex-wrap items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5">
               <span className="min-w-0 text-xs">
                 <span className="font-medium text-foreground">{name}</span>
                 <span className="text-muted-foreground">{side === 'in' ? ` → ${inside}` : ` ← ${inside}`}</span>
@@ -255,7 +255,7 @@ function StepNeighbourhoodDialog(props: DialogProps): ReactElement {
                 {relations.talks.map((talk) => {
                   const name = t(TALK_KEYS[talk.direction], { a: talk.a.label, b: talk.b.label });
                   return (
-                    <li key={talk.id} data-testid={`${testId}-talk-${talk.id}`} className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs">
+                    <li key={talk.id} {...part('row')} data-testid={`${testId}-talk-${talk.id}`} className="flex items-center justify-between gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs">
                       <span className="text-foreground">
                         {name}
                         {talk.named ? <span className="text-muted-foreground">{` · ${t('stepRelations.named')}`}</span> : null}
