@@ -195,6 +195,13 @@ const PALETTE_NODE_OPTIONS: readonly PaletteNodeOption[] = [
     icon: <Icon name="bot" className="h-3.5 w-3.5 text-primary" aria-hidden="true" />,
   },
   {
+    kind: 'Code',
+    label: 'inspector.kind.Code',
+    subtitle: 'palette.sub.Code',
+    testId: 'palette-add-code',
+    icon: <Icon name="code-2" className="h-3.5 w-3.5 text-status-accent" aria-hidden="true" />,
+  },
+  {
     kind: 'LoopController',
     label: 'inspector.kind.LoopController',
     subtitle: 'palette.sub.LoopController',

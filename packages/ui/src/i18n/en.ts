@@ -6198,6 +6198,7 @@ export const en = {
   'palette.searchAria': 'Search palette agents',
   'palette.sub.Agent': 'Any CLI harness',
   'palette.sub.AutoGate': 'Route on an automatic decision',
+  'palette.sub.Code': 'Runs a program and reads what it prints',
   'palette.sub.Input': 'Workspace / Text / Code / Image / Video',
   'palette.sub.LoopController': 'Repeat agents in rounds',
   'palette.sub.Router': 'Branch on conditions',
