@@ -236,7 +236,7 @@ const ownersCheckedReads = new Map<SessionId, number>();
 
 /** The session events after which the delivery status is read again. */
 const DELIVERY_EVENT_TYPES: ReadonlySet<string> = new Set([
-  'delivery_started', 'delivery_finished', 'delivery_taken_back', 'target_brought_in', 'conflict_fix_card_added',
+  'delivery_started', 'delivery_finished', 'delivery_recorded', 'delivery_taken_back', 'target_brought_in', 'conflict_fix_card_added',
   'card_moved', 'card_merged', 'session_finished', 'session_reopened', 'branches_tidied', 'change_set_recorded',
 ]);
 

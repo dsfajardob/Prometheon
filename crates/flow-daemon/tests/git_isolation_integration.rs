@@ -1660,9 +1660,11 @@ async fn done_cards_are_delivered_and_try_again_delivers_what_was_refused() -> T
 
 /// Landing on Done (the default timing, after each card): K-1, K-2 and K-3, one after another,
 /// land on `main` as three commits in that order, each named for its card, with its brief, the
-/// criteria it met and the session trailers. The status names the commit of each card and the
-/// session reads round 1 as delivered. Taking K-2 back reverts its commit alone: K-1 and K-3
-/// stay on `main` and stay delivered.
+/// criteria it met and the session trailers, which Git reads back. Each delivery's last event
+/// comes once its record is kept: a status read it triggers already sees the cards it brought.
+/// The status names the commit of each card and the session reads round 1 as delivered. Taking
+/// K-2 back reverts its commit alone, in one commit: K-1 and K-3 stay on `main`, delivered, with
+/// their commits named.
 #[tokio::test]
 async fn each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back() -> TestResult {
     if !isolated_git("each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back")? {
@@ -1671,9 +1673,35 @@ async fn each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back()
     let tmp = TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let ws = user_repo(&root, true)?;
-    let arms = r#"*"Card K-1:"*) echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;; *"Card K-3:"*) echo three > three.txt ;;"#;
+    // K-1 waits a second, so the test listens before the first landing.
+    let arms = r#"*"Card K-1:"*) sleep 1; echo one > one.txt ;; *"Card K-2:"*) echo two > two.txt ;; *"Card K-3:"*) echo three > three.txt ;;"#;
     let extra = json!({ "default_timing": true, "chain3": true });
-    let (d, s, _project, _store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let (d, s, _project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let mut events = store.db().event_store().subscribe();
+    let status_uri = format!("/api/sessions/{}/delivery-status", s.id);
+    let deliveries_uri = format!("/api/sessions/{}/deliveries", s.id);
+    let mut announced = 0;
+    while announced < 3 {
+        let stored = tokio::time::timeout(Duration::from_secs(60), events.recv()).await??;
+        let EventPayload::Session(SessionEvent::DeliveryRecorded { delivery_id }) = stored.payload
+        else {
+            continue;
+        };
+        let records: Vec<DeliveryRecord> =
+            serde_json::from_value(send(&d, Method::GET, &deliveries_uri, None).await?.1)?;
+        let record = (records.iter())
+            .find(|r| r.delivery_id == delivery_id)
+            .ok_or("a delivery announced before its record was kept")?;
+        let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+        for card in record.cards.iter().flatten() {
+            let delivered = status[0]["delivered"].as_array().into_iter().flatten();
+            assert!(
+                delivered.clone().any(|c| c == card.as_str()),
+                "{card} delivered when announced: {status}"
+            );
+        }
+        announced += 1;
+    }
     let session = completed(&d, &s).await?;
     let id_of = |code: &str| {
         (session.cards.iter())
@@ -1702,7 +1730,20 @@ async fn each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back()
     ] {
         assert_eq!(git(&ws, &["show", &format!("main:{path}")])?, text);
     }
-    let status_uri = format!("/api/sessions/{}/delivery-status", s.id);
+    // Git reads each commit's trailers back: the session, and the session tip it squashed.
+    for head in &heads {
+        let read = |key: &str| {
+            let format = format!("--format=%(trailers:key={key},valueonly)");
+            git(&ws, &["log", "-1", &format, head])
+        };
+        assert_eq!(read("Prometheon-Session")?.trim(), s.id.as_str());
+        let tip = read("Prometheon-Session-Head")?;
+        assert_eq!(
+            git(&ws, &["cat-file", "-t", tip.trim()])?,
+            "commit",
+            "{head}"
+        );
+    }
     let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
     let mut card_heads: Vec<(String, String)> = (status[0]["card_heads"].as_array())
         .into_iter()
@@ -1727,7 +1768,7 @@ async fn each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back()
     assert_eq!(session.delivered_round, 1);
 
     // Take K-2 back: its delivery alone.
-    let uri = format!("/api/sessions/{}/deliveries", s.id);
+    let uri = deliveries_uri;
     let records: Vec<DeliveryRecord> =
         serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
     assert_eq!(records.len(), 3, "one delivery per card: {records:?}");
@@ -1753,13 +1794,43 @@ async fn each_card_lands_on_the_target_as_its_own_commit_and_one_is_taken_back()
             && !delivered.contains(&k2.as_str()),
         "{status}"
     );
+    // One commit on main took it back (its second parent is the shared base the session
+    // branch gets); K-1 and K-3 keep naming their own, and the last delivery kept is K-3's.
+    let after = git(&ws, &["log", "--first-parent", "--format=%H %s", &range])?;
+    let after: Vec<&str> = after.lines().collect();
+    assert_eq!(after.len(), 4, "{after:?}");
+    assert!(after[0].contains("Take back"), "{after:?}");
+    assert_eq!(git(&ws, &["rev-parse", "main~1"])?, heads[0]);
+    let mut card_heads: Vec<(String, String)> = (status[0]["card_heads"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|h| {
+            Some((
+                h["card_id"].as_str()?.to_owned(),
+                h["delivered_head"].as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    card_heads.sort();
+    let mut want: Vec<(String, String)> = [(&k1, heads[2]), (&k3, heads[0])]
+        .map(|(id, head)| (id.as_str().to_owned(), head.to_owned()))
+        .into();
+    want.sort();
+    assert_eq!(card_heads, want, "{status}");
+    assert_eq!(
+        status[0]["last_delivery"]["delivered_head"],
+        json!(heads[0]),
+        "{status}"
+    );
     d.shutdown().await;
     Ok(())
 }
 
 /// Landing on Done meets a conflict: `main` got its own `k.txt` while K-1 ran, so K-1's landing
 /// conflicts. `main` keeps the person's commit, K-1 stays Done and undelivered, and the status
-/// says the landing waits on the conflict in `k.txt`.
+/// says the landing waits on the conflict in `k.txt`. K-2 finishes while the conflict stands
+/// and waits with it. Bringing `main` in adds a card to fix it; once the person took their
+/// change back, Try again lands both cards, with no Integration step asked for.
 #[tokio::test]
 async fn a_card_landing_in_conflict_stays_off_the_target_and_says_so() -> TestResult {
     if !isolated_git("a_card_landing_in_conflict_stays_off_the_target_and_says_so")? {
@@ -1822,6 +1893,65 @@ async fn a_card_landing_in_conflict_stays_off_the_target_and_says_so() -> TestRe
         "main keeps the person's commit"
     );
     assert_eq!(git(&ws, &["show", "main:k.txt"])?, "theirs");
+
+    // K-2 finishes while the conflict stands: its landing waits with K-1's.
+    let k1_id = k1.id.clone();
+    let mut now = now;
+    for _ in 0..300 {
+        now = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+        let k2_done = (now.cards.iter()).any(|c| c.code == "K-2" && c.column == BoardColumn::Done);
+        if k2_done && now.status != SessionStatus::Running {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let k2 = (now.cards.iter())
+        .find(|c| c.code == "K-2")
+        .ok_or("no K-2")?;
+    assert_eq!(k2.column, BoardColumn::Done);
+    let status = send(&d, Method::GET, &status_uri, None).await?.1;
+    assert_eq!(status[0]["waiting"]["wait"], "conflict", "{status}");
+    let undelivered = status[0]["undelivered"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        [&k1_id, &k2.id]
+            .iter()
+            .all(|id| undelivered.iter().any(|c| c == id.as_str())),
+        "{status}"
+    );
+    assert_eq!(git(&ws, &["rev-parse", "main"])?, theirs);
+
+    // Bring main in: it conflicts too and adds a card to fix it.
+    let folder = status[0]["folder_id"].as_str().ok_or("no folder")?;
+    let bring = format!("{uri}/folders/{folder}/bring-target");
+    let (code, body) = send(&d, Method::POST, &bring, None).await?;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "conflict", "{body}");
+    let now: Session = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+    assert!(
+        (now.cards.iter()).any(|c| c.title == "Fix conflicts with main"),
+        "a fix card"
+    );
+    // The person takes their change back; Try again lands both cards at once.
+    git(&ws, &["revert", "--no-edit", "HEAD"])?;
+    let (code, body) = send(&d, Method::POST, &format!("{uri}/deliver"), None).await?;
+    assert_eq!(code, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["results"][0]["outcome"]["outcome"], "delivered",
+        "{body}"
+    );
+    assert_eq!(git(&ws, &["show", "main:k.txt"])?, "one");
+    assert_eq!(git(&ws, &["show", "main:two.txt"])?, "two");
+    let landed = git(&ws, &["log", "-1", "--format=%B", "main"])?;
+    assert!(
+        landed.contains("K-1: One") && landed.contains("K-2: Two"),
+        "{landed}"
+    );
+    let status = send(&d, Method::GET, &status_uri, None).await?.1;
+    assert_eq!(status[0]["undelivered"], json!([]), "{status}");
+    assert!(status[0].get("waiting").is_none(), "{status}");
     d.shutdown().await;
     Ok(())
 }

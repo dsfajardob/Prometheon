@@ -36,8 +36,9 @@ use axum::{
     routing::post,
 };
 use flow_contracts::{
-    BoardColumn, DeliveryId, FolderAccessMode, OpenInEditorRequest, OpenInEditorResponse,
-    OpenOutcome, PullRequestOutcome, SessionCard, SessionId, is_safe_relative_path,
+    BoardColumn, DeliveryId, DeliveryPolicy, FolderAccessMode, OpenInEditorRequest,
+    OpenInEditorResponse, OpenOutcome, PullRequestOutcome, SessionCard, SessionId,
+    is_safe_relative_path,
 };
 use flow_harnesses::platform::paths::find_on_path;
 use tokio::{io::AsyncWriteExt as _, process::Command};
@@ -174,7 +175,9 @@ async fn open_pull_request(
             .filter(|c| c.folder_id.as_deref().is_none_or(|f| f == folder_id))
             .collect(),
     };
-    let message = delivery_message(&session, &landed);
+    let one_card = session.delivery_policy == DeliveryPolicy::AfterEachCard
+        && record.change_sets.as_ref().is_none_or(Vec::is_empty);
+    let message = delivery_message(&session, &landed, one_card);
     let (title, body) = message.split_once('\n').unwrap_or((message.as_str(), ""));
     let body = format!(
         "{}\n\nDelivered by Prometheon into `{branch}`.\n",
