@@ -479,6 +479,17 @@ impl WorkspaceDb {
         rows.iter().map(crate::db::row_to_run_summary).collect()
     }
 
+    /// Whether a session of this store (a deleted one too) targets a branch named `branch` in
+    /// one of its folders.
+    pub async fn any_session_targets(&self, branch: &str) -> Result<bool, DaemonError> {
+        let found: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM session_folders WHERE target_branch = ?1 LIMIT 1")
+                .bind(branch)
+                .fetch_optional(self.pool())
+                .await?;
+        Ok(found.is_some())
+    }
+
     /// The sessions that have not ended, ordered as [`Self::list_sessions`]: a failed one is
     /// kept (it keeps its failed turn), a completed, stopped or cancelled one is never read.
     pub async fn list_sessions_waiting(

@@ -1600,6 +1600,7 @@ async fn prepare_launch_inputs(
         req.folder_new_branches.take(),
         &chosen_folders,
         &linked_folders,
+        store.db(),
     )
     .await?;
     let started_as = if flow_returns_code {

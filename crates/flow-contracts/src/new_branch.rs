@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use unicode_normalization::UnicodeNormalization;
+use unicode_properties::{GeneralCategory, UnicodeGeneralCategory};
 
 use crate::APP_BRANCH_PREFIX;
 
@@ -33,6 +35,9 @@ pub enum BranchNameProblem {
     LeadingDash,
     /// A space, a tab or another control character.
     SpaceOrControl,
+    /// A character that shows nothing (Unicode format characters: zero-width spaces and joiners,
+    /// text-direction marks, the byte-order mark), so two names that look alike would differ.
+    Invisible,
     Forbidden(char),
     DoubleDot,
     /// Starts or ends with `/`, or has `//`.
@@ -56,6 +61,7 @@ impl BranchNameProblem {
             Self::TooLong
             | Self::LeadingDash
             | Self::SpaceOrControl
+            | Self::Invisible
             | Self::Forbidden(_)
             | Self::DoubleDot
             | Self::Slash
@@ -75,6 +81,7 @@ impl BranchNameProblem {
             }
             Self::LeadingDash => "A branch name cannot start with \"-\".".to_owned(),
             Self::SpaceOrControl => "A branch name cannot contain spaces.".to_owned(),
+            Self::Invisible => "A branch name cannot contain invisible characters.".to_owned(),
             Self::Forbidden(ch) => format!("A branch name cannot contain \"{ch}\"."),
             Self::DoubleDot => "A branch name cannot contain \"..\".".to_owned(),
             Self::Slash => {
@@ -97,12 +104,13 @@ fn ends_with_lock(part: &str) -> bool {
         .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("lock"))
 }
 
-/// Why `name` (trimmed) cannot be a new branch, or `None` when Git and the app both take it.
+/// Why `name` (trimmed and composed, [`composed_branch_name`]) cannot be a new branch, or `None` when Git and the app both take it.
 /// Git's `check-ref-format --branch` rules, plus a name never read as an option and never one of
 /// the app's own branches (in any letter case, as a case-blind disk stores them alike).
 #[must_use]
 pub fn branch_name_problem(name: &str) -> Option<BranchNameProblem> {
-    let name = name.trim();
+    let composed = composed_branch_name(name);
+    let name = composed.as_str();
     let app_root = APP_BRANCH_PREFIX.trim_end_matches('/');
     let first_part = name.split('/').next().unwrap_or_default();
     let problem = if name.is_empty() {
@@ -113,6 +121,11 @@ pub fn branch_name_problem(name: &str) -> Option<BranchNameProblem> {
         BranchNameProblem::LeadingDash
     } else if name.chars().any(|ch| ch.is_whitespace() || ch.is_control()) {
         BranchNameProblem::SpaceOrControl
+    } else if name
+        .chars()
+        .any(|ch| ch.general_category() == GeneralCategory::Format)
+    {
+        BranchNameProblem::Invisible
     } else if let Some(ch) = name.chars().find(|ch| FORBIDDEN_REF_CHARS.contains(ch)) {
         BranchNameProblem::Forbidden(ch)
     } else if name.contains("..") {
@@ -137,14 +150,33 @@ pub fn branch_name_problem(name: &str) -> Option<BranchNameProblem> {
     Some(problem)
 }
 
+/// `name` trimmed and in Unicode's composed form (NFC), as the branch is made: Git on macOS
+/// composes names itself, so a name typed decomposed would not be the one the session targets.
+#[must_use]
+pub fn composed_branch_name(name: &str) -> String {
+    name.trim().nfc().collect()
+}
+
+/// What two names are compared by: composed and in lower case, as a case- and
+/// normalisation-blind disk (APFS, NTFS) stores a branch's file, so `ÁREA` and `área` are one.
+#[must_use]
+pub fn branch_name_key(name: &str) -> String {
+    name.trim()
+        .nfc()
+        .collect::<String>()
+        .to_lowercase()
+        .nfc()
+        .collect()
+}
+
 /// The existing branch (one of `existing`, short names) that keeps `name` from being made: the
-/// same name in any letter case, or one whose name is a folder of the other's
-/// (`feature` and `feature/login` cannot both exist).
+/// same name in any letter case or Unicode form ([`branch_name_key`]), or one whose name is a
+/// folder of the other's (`feature` and `feature/login` cannot both exist).
 #[must_use]
 pub fn clashing_branch<'a>(name: &str, existing: &'a [String]) -> Option<(&'a str, bool)> {
-    let name = name.trim().to_ascii_lowercase();
+    let name = branch_name_key(name);
     existing.iter().find_map(|branch| {
-        let other = branch.to_ascii_lowercase();
+        let other = branch_name_key(branch);
         if other == name {
             Some((branch.as_str(), true))
         } else if other.starts_with(&format!("{name}/")) || name.starts_with(&format!("{other}/")) {
@@ -168,6 +200,12 @@ mod tests {
             ("--force", BranchNameProblem::LeadingDash),
             ("my branch", BranchNameProblem::SpaceOrControl),
             ("tab\there", BranchNameProblem::SpaceOrControl),
+            ("zero\u{200B}width", BranchNameProblem::Invisible),
+            ("join\u{200D}er", BranchNameProblem::Invisible),
+            ("bidi\u{202E}gol", BranchNameProblem::Invisible),
+            ("iso\u{2066}late", BranchNameProblem::Invisible),
+            ("\u{FEFF}bom", BranchNameProblem::Invisible),
+            ("soft\u{AD}hyphen", BranchNameProblem::Invisible),
             ("a~1", BranchNameProblem::Forbidden('~')),
             ("a^", BranchNameProblem::Forbidden('^')),
             ("a:b", BranchNameProblem::Forbidden(':')),
@@ -226,5 +264,17 @@ mod tests {
         );
         assert_eq!(clashing_branch("feature/signup", &existing), None);
         assert_eq!(clashing_branch("mainline", &existing), None);
+        // Any letter case and Unicode form: one file on a case-blind disk.
+        let accented = vec!["área".to_owned(), "a\u{301}rbol/x".to_owned()];
+        assert_eq!(clashing_branch("ÁREA", &accented), Some(("área", true)));
+        assert_eq!(
+            clashing_branch("A\u{301}REA", &accented),
+            Some(("área", true))
+        );
+        assert_eq!(
+            clashing_branch("Árbol", &accented),
+            Some(("a\u{301}rbol/x", false))
+        );
+        assert_eq!(composed_branch_name(" a\u{301}rea "), "área");
     }
 }

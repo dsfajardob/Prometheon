@@ -9,14 +9,14 @@ use std::{
 
 use flow_contracts::{
     FieldValidationError, FolderAccessMode, FolderLinkStatus, LinkedFolder, NewTargetBranch,
-    SessionFolderBinding,
+    SessionFolderBinding, clashing_branch,
 };
 use flow_git_cas::{
     NewBranchRefusal, PlannedBranch, create_planned_branch, plan_new_branch, remove_created_branch,
 };
 
 use super::field_err;
-use crate::error::Spec002ApiError;
+use crate::{db::WorkspaceDb, error::Spec002ApiError};
 
 /// A branch to make in one folder's repository when the session starts.
 pub(super) struct BranchToMake {
@@ -54,14 +54,52 @@ fn refusal_error(
     )
 }
 
+/// A new branch against one planned earlier for another folder.
+enum AgainstEarlier {
+    /// Another repository, or names that can sit side by side.
+    Apart,
+    /// The same branch from the same start in the same repository: made once, both folders
+    /// target it.
+    Shared,
+    /// The same repository cannot make both as asked: why.
+    Refused(String),
+}
+
+fn against_earlier(item: &BranchToMake, earlier: &BranchToMake) -> AgainstEarlier {
+    if item.plan.repository != earlier.plan.repository {
+        return AgainstEarlier::Apart;
+    }
+    let (name, other) = (&item.plan.name, &earlier.plan.name);
+    let Some((_, same)) = clashing_branch(name, std::slice::from_ref(other)) else {
+        return AgainstEarlier::Apart;
+    };
+    let (a, b) = (&earlier.label, &item.label);
+    if same && name == other && item.plan.start_from == earlier.plan.start_from {
+        AgainstEarlier::Shared
+    } else if same && name == other {
+        AgainstEarlier::Refused(format!(
+            "'{a}' and '{b}' are one repository, so the new branch '{name}' starts from one \
+             branch: choose the same start for both, or another name for one."
+        ))
+    } else {
+        AgainstEarlier::Refused(format!(
+            "'{a}' and '{b}' are one repository, which cannot hold both '{other}' and '{name}'. \
+             Type another name for one of them."
+        ))
+    }
+}
+
 /// Checks each new branch against its folder's repository and points that folder's binding at
 /// it. Writes nothing. A folder whose target is also chosen in `chosen_elsewhere`
-/// (`folder_target_branches`) is refused: one target per folder.
+/// (`folder_target_branches`) is refused: one target per folder. Folders of one repository that
+/// ask for the same branch from the same start share it; `db` tells whether a branch found
+/// already made (a start cut off after making it) is some session's target by now.
 pub(super) async fn plan_new_target_branches(
     bindings: &mut [SessionFolderBinding],
     asked: Option<BTreeMap<String, NewTargetBranch>>,
     chosen_elsewhere: &BTreeSet<String>,
     folders: &[LinkedFolder],
+    db: &WorkspaceDb,
 ) -> Result<Vec<BranchToMake>, Spec002ApiError> {
     let mut errors = Vec::new();
     let mut planned = Vec::new();
@@ -104,22 +142,40 @@ pub(super) async fn plan_new_target_branches(
             errors.push(field_err(field(&folder_id), code, message));
             continue;
         }
-        match plan_new_branch(&folder.path, &asked.name, &asked.start_from).await {
-            Ok(plan) => {
-                binding.target_branch = Some(plan.name.clone());
-                planned.push(BranchToMake {
-                    label: label.to_owned(),
-                    repo: folder.path.clone(),
-                    folder_id,
-                    plan,
-                });
+        let mut planning = plan_new_branch(&folder.path, &asked.name, &asked.start_from).await;
+        if let Ok(plan) = &planning
+            && plan.already_made
+            && db.any_session_targets(&plan.name).await?
+        {
+            planning = Err(NewBranchRefusal::Exists(plan.name.clone()));
+        }
+        let plan = match planning {
+            Ok(plan) => plan,
+            Err(refusal) => {
+                let asked = (asked.name.as_str(), asked.start_from.as_str());
+                errors.push(refusal_error(&folder_id, label, asked, &refusal));
+                continue;
             }
-            Err(refusal) => errors.push(refusal_error(
-                &folder_id,
-                label,
-                (&asked.name, &asked.start_from),
-                &refusal,
-            )),
+        };
+        let item = BranchToMake {
+            label: label.to_owned(),
+            repo: folder.path.clone(),
+            folder_id,
+            plan,
+        };
+        let met = (planned.iter())
+            .map(|earlier| against_earlier(&item, earlier))
+            .find(|met| !matches!(met, AgainstEarlier::Apart));
+        match met {
+            Some(AgainstEarlier::Refused(message)) => {
+                let code = "branch_asked_twice";
+                errors.push(field_err(field(&item.folder_id), code, message));
+            }
+            Some(AgainstEarlier::Shared) => binding.target_branch = Some(item.plan.name),
+            Some(AgainstEarlier::Apart) | None => {
+                binding.target_branch = Some(item.plan.name.clone());
+                planned.push(item);
+            }
         }
     }
     if errors.is_empty() {

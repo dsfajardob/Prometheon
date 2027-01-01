@@ -8,8 +8,10 @@
 //! A branch the person asks for in the new-session dialog (`folder_new_branches`) is made when
 //! the session starts, at its start branch's commit, and becomes the folder's target; the
 //! person's checkout is never switched. A name Git or the app would refuse, one that exists, a
-//! start that is not a branch and a folder that is not a Git repository are refused with the
-//! folder's field named, and nothing is written. Real git with a sandboxed global config; no CLI.
+//! start that is not a branch, a name only a remote has and a folder that is not a Git repository
+//! are refused with the folder's field named, and nothing is written. Two folders of one
+//! repository share one branch; a start cut off after making its branch finds it made; a trigger
+//! never makes one. Real git with a sandboxed global config; no CLI.
 
 mod support;
 
@@ -222,6 +224,177 @@ async fn a_new_branch_is_made_at_its_start_and_becomes_the_target() -> TestResul
     .await?;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
     assert_eq!(body["fields"][0]["code"], "branch_exists", "{body}");
+
+    // A start cut off after making its branch (no session targets it): the retry finds it made.
+    git(&root, &["branch", "cut/off", "develop"])?;
+    let (status, session) = send(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        launch(&project, &folder, asked("cut/off", "develop")),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    assert_eq!(session["folder_bindings"][0]["target_branch"], "cut/off");
+    // Once a session targets it, it is a branch that exists.
+    let (status, body) = send(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        launch(&project, &folder, asked("cut/off", "develop")),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["fields"][0]["code"], "branch_exists", "{body}");
+
+    // A name only a remote has is checked out first, never made fresh.
+    git(
+        &root,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.invalid/shop.git",
+        ],
+    )?;
+    let develop = git(&root, &["rev-parse", "develop"])?;
+    git(
+        &root,
+        &["update-ref", "refs/remotes/origin/feature/remote", &develop],
+    )?;
+    let (status, body) = send(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        launch(&project, &folder, asked("feature/remote", "main")),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(body["fields"][0]["code"], "branch_on_remote", "{body}");
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|d| d.contains("origin")),
+        "{body}"
+    );
+    assert!(git(&root, &["branch", "--list", "feature/remote"])?.is_empty());
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn two_folders_of_one_repository_share_one_new_branch() -> TestResult {
+    let (tmp, data) = (TempDir::new()?, TempDir::new()?);
+    let root = tmp.path().join("shop");
+    std::fs::create_dir_all(&root)?;
+    git(&root, &["init", "-b", "main"])?;
+    std::fs::write(root.join("README.md"), "# Shop\n")?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-m", "init"])?;
+    git(&root, &["branch", "develop"])?;
+    let other = tmp.path().join("shop-two");
+    let other_arg = other.to_string_lossy().into_owned();
+    git(&root, &["worktree", "add", "--detach", &other_arg, "main"])?;
+    let (daemon, project, folder) = daemon_with_project(data.path(), &root).await?;
+    let pid = project["id"].as_str().ok_or("no project id")?;
+    let body = json!({ "path": other, "label": "Two", "is_primary_output": false,
+        "access": "ReadWrite", "description": "" });
+    let uri = format!("/api/projects/{pid}/folders");
+    let (status, linked) = send(&daemon, Method::POST, &uri, body).await?;
+    assert_eq!(status, StatusCode::CREATED, "{linked}");
+    let (_, project) = send(
+        &daemon,
+        Method::GET,
+        &format!("/api/projects/{pid}"),
+        Value::Null,
+    )
+    .await?;
+    let folders = project["linked_folders"].as_array().ok_or("no folders")?;
+    let second = (folders.iter())
+        .find_map(|f| (f["label"] == "Two").then(|| f["id"].as_str()).flatten())
+        .ok_or("no second folder")?
+        .to_owned();
+    let both = |a: (&str, &str), b: (&str, &str)| {
+        json!({
+            "folder_bindings": [
+                { "folder_id": folder, "target_branch": null },
+                { "folder_id": second, "target_branch": null },
+            ],
+            "folder_new_branches": {
+                &folder: { "name": a.0, "start_from": a.1 },
+                &second: { "name": b.0, "start_from": b.1 },
+            },
+        })
+    };
+    // Other starts, or names one repository cannot hold together: refused, nothing made.
+    for extra in [
+        both(("shared", "main"), ("shared", "develop")),
+        both(("feature", "main"), ("feature/x", "main")),
+        both(("Área", "main"), ("área", "main")),
+    ] {
+        let (status, body) = send(
+            &daemon,
+            Method::POST,
+            "/api/sessions",
+            launch(&project, &folder, extra.clone()),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{extra} {body}");
+        assert_eq!(body["fields"][0]["code"], "branch_asked_twice", "{body}");
+    }
+    assert_eq!(git(&root, &["branch", "--list"])?.lines().count(), 2);
+
+    // The same name from the same start is made once; both folders target it.
+    let (status, session) = send(
+        &daemon,
+        Method::POST,
+        "/api/sessions",
+        launch(
+            &project,
+            &folder,
+            both(("shared", "develop"), ("shared", "develop")),
+        ),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let bindings = session["folder_bindings"].as_array().ok_or("no bindings")?;
+    assert_eq!(bindings.len(), 2, "{session}");
+    assert!(
+        bindings.iter().all(|b| b["target_branch"] == "shared"),
+        "{session}"
+    );
+    assert_eq!(
+        git(&root, &["rev-parse", "refs/heads/shared"])?,
+        git(&root, &["rev-parse", "develop"])?
+    );
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_trigger_never_makes_a_new_branch() -> TestResult {
+    let (tmp, data) = (TempDir::new()?, TempDir::new()?);
+    let root = tmp.path().join("shop");
+    std::fs::create_dir_all(&root)?;
+    git(&root, &["init", "-b", "main"])?;
+    std::fs::write(root.join("README.md"), "# Shop\n")?;
+    git(&root, &["add", "-A"])?;
+    git(&root, &["commit", "-m", "init"])?;
+    let (daemon, project, folder) = daemon_with_project(data.path(), &root).await?;
+    let pid = project["id"].as_str().ok_or("no project id")?;
+    let launch = json!({ "project_id": null, "project_name": null, "flow_id": null,
+        "title": "Run", "brief": "Go", "yolo_enabled": false, "turns": [],
+        "folder_new_branches": { &folder: { "name": "nightly", "start_from": "main" } } });
+    let body = json!({ "name": "T", "enabled": true, "kind": { "kind": "local_call" },
+        "daily_ceiling": 5, "overlap": "queue", "launch": launch });
+    let uri = format!("/api/projects/{pid}/triggers");
+    let (status, body) = send(&daemon, Method::POST, &uri, body).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
+    assert_eq!(
+        body["fields"][0]["field"], "launch.folder_new_branches",
+        "{body}"
+    );
+    assert!(git(&root, &["branch", "--list", "nightly"])?.is_empty());
     daemon.shutdown().await;
     Ok(())
 }
