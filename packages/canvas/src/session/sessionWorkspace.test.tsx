@@ -1881,16 +1881,23 @@ describe('Take back a delivery and send its cards back to the Backlog', () => {
     expect(screen.getByTestId('session-view-board').querySelectorAll('[data-part="board-column"]')).toHaveLength(6);
     expect(screen.getByTestId('board-card-taken-back-K-1')).toBeTruthy();
     expect(screen.queryByTestId('board-card-taken-back-K-3')).toBeNull();
+    // Taken back is a State value of the filter menu (W8-BOARD §5.2).
+    fireEvent.click(screen.getByTestId('board-filter-button'));
+    fireEvent.click(screen.getByTestId('board-filter-prop-state'));
     fireEvent.click(screen.getByTestId('board-filter-taken-back'));
     expect(screen.queryByTestId('board-card-K-3')).toBeNull();
     expect(screen.getByTestId('board-card-K-2')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('board-filter-taken-back'));
+    fireEvent.click(screen.getByTestId('board-filter-clear'));
+    expect(screen.getByTestId('board-card-K-3')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('board-backlog-K-1'));
     await waitFor(() => { expect(screen.queryByTestId('board-card-taken-back-K-1')).toBeNull(); });
     const bodies = spy.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(typeof init?.body === 'string' ? init.body : 'null'));
     expect(bodies).toEqual([{ card_ids: ['crd_a'] }]);
+    // One card left taken back: the Done menu offers no "all".
+    fireEvent.click(screen.getByTestId('board-col-menu-Done'));
     expect(screen.queryByTestId('board-backlog-all')).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 
     answer = () => refusal('card_has_commits', "Card K-2's branch holds 1 commit(s) not in the session");
     fireEvent.click(screen.getByTestId('board-backlog-K-2'));
@@ -1900,8 +1907,10 @@ describe('Take back a delivery and send its cards back to the Backlog', () => {
     useSessionStore.getState().setSessions([session]);
     answer = () => json(backlog(['crd_a', 'crd_b']));
     render(<Live />);
+    fireEvent.click(screen.getByTestId('board-col-menu-Done'));
     fireEvent.click(screen.getByTestId('board-backlog-all'));
-    await waitFor(() => { expect(screen.queryByTestId('board-filter-taken-back')).toBeNull(); });
+    await waitFor(() => { expect(screen.queryByTestId('board-card-taken-back-K-1')).toBeNull(); });
+    expect(screen.queryByTestId('board-card-taken-back-K-2')).toBeNull();
     const last = spy.mock.calls.filter(([, init]) => init?.method === 'POST').at(-1);
     expect(JSON.parse(typeof last?.[1]?.body === 'string' ? last[1].body : 'null')).toEqual({});
 
@@ -1918,6 +1927,7 @@ describe('Take back a delivery and send its cards back to the Backlog', () => {
     render(<Live />);
     expect(screen.getByTestId('board-card-taken-back-K-1')).toBeTruthy();
     expect(screen.queryByTestId('board-backlog-K-1')).toBeNull();
+    fireEvent.click(screen.getByTestId('board-col-menu-Done'));
     expect(screen.queryByTestId('board-backlog-all')).toBeNull();
   });
 });
@@ -2749,10 +2759,10 @@ describe('SessionWorkspace Suspense transition and tab preload (PERF-006)', () =
     expect(stripTokens).toContain('flex-wrap');
     expect(stripTokens).not.toContain('truncate');
 
-    const board = await screen.findByTestId('session-view-board');
-    const lanesGrid = board.querySelector('.overflow-x-auto');
-    expect(lanesGrid).not.toBeNull();
-    expect(lanesGrid?.className).toContain('relative');
+    await screen.findByTestId('session-view-board');
+    const lanesGrid = screen.getByTestId('board-lanes');
+    expect(lanesGrid.className).toContain('overflow-x-auto');
+    expect(lanesGrid.className).toContain('relative');
 
     const blockedCard = screen.getByTestId('board-card-K-4');
     expect(blockedCard.className).toContain('relative');

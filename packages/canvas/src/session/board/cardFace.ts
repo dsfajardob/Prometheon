@@ -13,6 +13,8 @@ import { cardLight } from './cardFacts';
 import type { CardLight } from './cardFacts';
 import { cardSignal } from './cardSignal';
 import type { CardSignal } from './cardSignal';
+import type { CardMenuOpen, CardMenuPoint } from './CardMenu';
+import { dragStartRule } from './useBoardDrag';
 import type { BoardDisplay, BoardFactsContext, CardActionId, CardActionItem } from './types';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -57,6 +59,9 @@ export interface CardFace {
   readonly more: CardChip | null;
   readonly hiddenChips: readonly CardChip[];
   readonly menu: readonly CardActionItem[];
+  /** The card's menu is open: on its `…` button (`point` null) or where it was right-clicked. */
+  readonly menuOpen: boolean;
+  readonly menuPoint: CardMenuPoint | null;
   /** The visible action of the signal line is waiting for the daemon. */
   readonly actionBusy: boolean;
   readonly draggable: boolean;
@@ -105,6 +110,8 @@ export interface CardFaceContext {
   /** Actions in flight, by card. */
   readonly busy: ReadonlyMap<CardId, ReadonlySet<CardActionId>>;
   readonly errors: ReadonlyMap<CardId, readonly CardFaceError[]>;
+  /** The one open card menu of the Board. */
+  readonly menuOpen: CardMenuOpen | null;
 }
 
 const NO_RUNS: readonly SessionPipelineNodeSummary[] = Object.freeze([]);
@@ -114,6 +121,22 @@ const NO_ERRORS: readonly CardFaceError[] = Object.freeze([]);
 
 function gateOf(ctx: CardFaceContext, card: SessionCard): OpenGate | null {
   return ctx.facts.gateByCardId.get(card.id) ?? null;
+}
+
+/** A card's actions, as its menu, its keys and the side panel's menu list them. */
+export function cardMenuOf(card: SessionCard, ctx: CardFaceContext): readonly CardActionItem[] {
+  const move = ctx.moves?.[card.id] ?? null;
+  return cardActionList({
+    card,
+    cards: ctx.session.cards,
+    gate: gateOf(ctx, card),
+    pendingQuestions: ctx.facts.pendingQuestions[card.id] ?? 0,
+    selectGateOpen: ctx.selectGateOpen,
+    ticked: ctx.ticked.has(card.id),
+    canRedo: ctx.canRedo,
+    moveReason: move !== null && move.to === card.column ? move.reason : null,
+    busy: ctx.busy.get(card.id),
+  });
 }
 
 /** The card's face: the pure rules of the signal line, the chips and the menu, in one object. */
@@ -158,17 +181,7 @@ export function cardFace(card: SessionCard, ctx: CardFaceContext): CardFace {
   });
   const ticked = ctx.ticked.has(card.id);
   const busy = ctx.busy.get(card.id);
-  const menu = cardActionList({
-    card,
-    cards: ctx.session.cards,
-    gate,
-    pendingQuestions: pending,
-    selectGateOpen: ctx.selectGateOpen,
-    ticked,
-    canRedo: ctx.canRedo,
-    moveReason: intoColumn?.reason ?? null,
-    busy,
-  });
+  const menu = cardMenuOf(card, ctx);
   const entered = card.column_entered_at_utc_ms ?? null;
   const ageText = entered === null ? null : columnAge(entered, ctx.nowMs);
   const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
@@ -178,7 +191,6 @@ export function cardFace(card: SessionCard, ctx: CardFaceContext): CardFace {
     : null;
   const ownerName = card.assigned_agent_name ?? '';
   const agent = props.agent && ownerName !== '' ? { name: ownerName, id: ctx.agentsByName.get(ownerName.trim().toLowerCase())?.id ?? null } : null;
-  const integration = card.kind === 'integration';
   const sendBack = ctx.sendBack !== null && ctx.sendBack.cardId === card.id && gate !== null && gate.kind !== 'approve_card'
     ? { note: ctx.sendBack.note, busy: busy?.has('send_back') === true }
     : null;
@@ -204,9 +216,11 @@ export function cardFace(card: SessionCard, ctx: CardFaceContext): CardFace {
     more: chips.more,
     hiddenChips: chips.hidden,
     menu,
+    menuOpen: ctx.menuOpen?.cardId === card.id,
+    menuPoint: ctx.menuOpen?.cardId === card.id ? ctx.menuOpen.point : null,
     actionBusy,
     // A Done card may be picked up: the drag is refused at its start unless it can go back (§5.6).
-    draggable: !integration && card.column !== 'Backlog',
+    draggable: dragStartRule(card, ctx.canRedo) !== 'none',
     dragState: ctx.draggingId === card.id ? ctx.dragState : null,
     cursor: ctx.cursorCode === card.code,
     selected: ctx.selectedId === card.id,

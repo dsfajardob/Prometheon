@@ -731,7 +731,7 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
     fireEvent.change(screen.getByTestId('board-add-card-deps'), {
       target: { value: 'C-2' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Create card' }));
     await waitFor(() => {
       expect(screen.getByTestId('board-card-criteria-C-3').textContent).toBe('1');
       expect(screen.getByTestId('board-card-blocked-deps-C-3').textContent).toBe('C-2');

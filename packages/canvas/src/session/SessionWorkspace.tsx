@@ -1402,7 +1402,15 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         ref={setSessionDrawerHost}
         data-testid="session-drawer-host"
         data-side={inspectorSide}
-        className={cn(DRAWER_HOST_CLASS, 'shrink-0 max-xl:absolute max-xl:inset-y-0 max-xl:z-30', inspectorSide === 'left' ? 'order-first max-xl:left-0' : 'max-xl:right-0')}
+        // On the Board the panel lies over the lanes at every width (they scroll sideways under it);
+        // elsewhere it docks beside the view from xl up.
+        className={cn(
+          DRAWER_HOST_CLASS,
+          'shrink-0',
+          activeView?.id === 'board'
+            ? cn('absolute inset-y-0 z-30 shadow-pop', inspectorSide === 'left' ? 'left-0' : 'right-0')
+            : cn('max-xl:absolute max-xl:inset-y-0 max-xl:z-30', inspectorSide === 'left' ? 'order-first max-xl:left-0' : 'max-xl:right-0'),
+        )}
       />
       </div>
 

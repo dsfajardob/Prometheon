@@ -98,8 +98,10 @@ describe('a Board card (W8-BOARD §5.4)', () => {
     render(<BoardView {...props(session)} />);
     const lanes = screen.getByTestId('board-lanes');
     expect(lanes.className).toContain('overflow-x-auto');
-    expect(lanes.firstElementChild?.className).toContain('auto-cols-[18rem]');
     expect(lanes.firstElementChild?.className).toContain('w-max');
+    // Fixed 288 px columns (§12.1).
+    expect(screen.getByTestId('board-col-Backlog').className).toContain('w-72');
+    expect(screen.getByTestId('board-col-Backlog').className).toContain('shrink-0');
     const backlogBody = within(screen.getByTestId('board-col-Backlog')).getByRole('list');
     expect(backlogBody.className).toContain('overflow-y-auto');
     // An empty stage says nothing; its header still counts.

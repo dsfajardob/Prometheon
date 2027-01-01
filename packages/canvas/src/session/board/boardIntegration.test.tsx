@@ -1,0 +1,211 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type { ReactElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createPluginRegistry } from '@prometheon/contracts';
+import type { Session } from '@prometheon/contracts';
+import { useSessionStore } from '@prometheon/domain';
+import { makeCard, makeSession } from '@prometheon/domain/testing';
+import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
+import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
+import { forgetCardDetailTab } from '../CardDetailDrawer';
+import { forgetCardDrafts } from '../CardPanelAbout';
+import { resetCardPeek } from '../cardPeek';
+import { SessionWorkspace } from '../SessionWorkspace';
+import { boardSessionViewPlugin } from '../sessionViews';
+import { writeBoardFilters } from './boardView';
+import { BOARD_DISPLAY_KEY, NO_BOARD_FILTERS } from './types';
+
+/** The Board on the session page, with its side panel, its keys and its menus wired together (W8-BOARD §9). */
+const S = 'ses_board_together';
+const SESSION: Session = makeSession({
+  id: S,
+  status: 'Running',
+  cards: [
+    makeCard({ id: 'crd_1', session_id: S, code: 'K-1', title: 'Join form', column: 'Backlog', tags: ['web'] }),
+    makeCard({ id: 'crd_2', session_id: S, code: 'K-2', title: 'Price table', column: 'Backlog', tags: ['api'] }),
+    makeCard({ id: 'crd_3', session_id: S, code: 'K-3', title: 'Search box', column: 'InProgress', acceptance_criteria: 'Works offline' }),
+    makeCard({ id: 'crd_4', session_id: S, code: 'K-4', title: 'Footer links', column: 'InProgress' }),
+    makeCard({ id: 'crd_5', session_id: S, code: 'K-5', title: 'Logo', column: 'Done' }),
+  ],
+});
+const registry = createPluginRegistry(STARTER_NODE_PLUGINS, STARTER_INSPECTOR_PLUGINS, { sessionViews: [boardSessionViewPlugin] });
+
+function Page(): ReactElement | null {
+  const live = useSessionStore((state) => state.sessions.find((s) => s.id === S));
+  if (live === undefined) return null;
+  return (
+    <SessionWorkspace
+      session={live}
+      activeTab="board"
+      agents={[]}
+      flows={[]}
+      invocations={[]}
+      registry={registry}
+      onChangeTab={vi.fn()}
+      onBackToHome={vi.fn()}
+    />
+  );
+}
+
+const card = (code: string): HTMLElement => screen.getByTestId(`board-card-${code}`);
+const cursor = (): string | null => useSessionStore.getState().boardCardFocus[S] ?? null;
+const panel = (): HTMLElement | null => screen.queryByTestId('card-detail-drawer');
+const press = (key: string, on?: Element | null): void => { fireEvent.keyDown(on ?? document.activeElement ?? document.body, { key }); };
+const itemTexts = (root: HTMLElement): string[] => Array.from(root.querySelectorAll('[role="menuitem"]'), (item) => item.textContent ?? '');
+
+async function mountBoard(): Promise<void> {
+  render(<Page />);
+  await screen.findByTestId('session-view-board');
+}
+
+/** Puts the Board's cursor on a card, as a click on it would without opening it. */
+function cursorOn(code: string): void {
+  act(() => { card(code).focus(); });
+  expect(cursor()).toBe(code);
+}
+
+beforeEach(() => {
+  window.innerWidth = 1440;
+  window.innerHeight = 900;
+  vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))));
+  useSessionStore.setState({ sessions: [SESSION], gates: [] });
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  useSessionStore.getState().reset();
+  resetCardPeek();
+  forgetCardDetailTab();
+  forgetCardDrafts();
+  writeBoardFilters(S, NO_BOARD_FILTERS);
+  window.localStorage.removeItem(BOARD_DISPLAY_KEY);
+});
+
+describe('the Board with its panel and its keys', () => {
+  it('J then Space peeks at the next card, Space again closes the peek; the panel lies over the lanes', async () => {
+    await mountBoard();
+    cursorOn('K-1');
+    press('j');
+    expect(cursor()).toBe('K-2');
+    expect(document.activeElement).toBe(card('K-2'));
+    press(' ');
+    const open = panel();
+    expect(open).not.toBeNull();
+    expect(within(open ?? document.body).getByTestId('card-panel-column').textContent).toBe('Backlog');
+    expect(screen.getByTestId('card-detail-drawer').textContent).toContain('Price table');
+    // The open card is the selected one on the Board, and the focus stayed there.
+    expect(card('K-2').getAttribute('aria-current')).toBe('true');
+    expect(document.activeElement).toBe(card('K-2'));
+    // On the Board the panel overlays the lanes at every width (§12.1).
+    expect(screen.getByTestId('session-drawer-host').className.split(/\s+/)).toContain('absolute');
+    press(' ');
+    expect(panel()).toBeNull();
+    expect(card('K-2').hasAttribute('aria-current')).toBe(false);
+  });
+
+  it('Enter moves the focus into the panel; Esc gives it back to the card', async () => {
+    await mountBoard();
+    cursorOn('K-3');
+    press('Enter');
+    const open = panel();
+    expect(open).not.toBeNull();
+    expect(open?.contains(document.activeElement)).toBe(true);
+    press('Escape');
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(card('K-3'));
+    expect(cursor()).toBe('K-3');
+  });
+
+  it('with the panel open, J shows the next card and keeps the tab that was chosen', async () => {
+    await mountBoard();
+    cursorOn('K-3');
+    press(' ');
+    fireEvent.click(within(panel() ?? document.body).getByTestId('card-detail-tab-review'));
+    // The keys are the Board's again once the focus is back on a card.
+    press('j', card('K-3'));
+    expect(cursor()).toBe('K-4');
+    await waitFor(() => { expect(panel()?.textContent).toContain('Footer links'); });
+    expect(within(panel() ?? document.body).getByTestId('card-detail-tab-review').getAttribute('aria-selected')).toBe('true');
+    expect(card('K-4').getAttribute('aria-current')).toBe('true');
+  });
+
+  it('a right-click lists the same items as the … button, each with its key', async () => {
+    await mountBoard();
+    fireEvent.contextMenu(card('K-3'), { clientX: 40, clientY: 60 });
+    const atPoint = itemTexts(await screen.findByTestId('board-card-context-K-3'));
+    expect(atPoint).toContain('Return to the Backlog…B');
+    expect(panel()).toBeNull();
+    press('Escape');
+    await waitFor(() => { expect(screen.queryByTestId('board-card-context-K-3')).toBeNull(); });
+    fireEvent.click(screen.getByTestId('board-card-menu-K-3'));
+    expect(itemTexts(screen.getByTestId('board-card-menu-K-3-list'))).toEqual(atPoint);
+    // Opening the menu neither opens the card nor leaves the menu behind other cards' menus.
+    expect(panel()).toBeNull();
+    expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1);
+  });
+
+  it('B on an In progress card asks why it goes back; on a Backlog card it does nothing', async () => {
+    await mountBoard();
+    cursorOn('K-1');
+    press('b');
+    expect(screen.queryByTestId('board-return-dialog')).toBeNull();
+    cursorOn('K-3');
+    press('b');
+    expect(await screen.findByTestId('board-return-dialog')).toBeTruthy();
+  });
+
+  it('a filter hides the cards that do not match and the column counts follow', async () => {
+    await mountBoard();
+    expect(screen.getByTestId('board-col-count-Backlog').textContent).toBe('2');
+    fireEvent.click(screen.getByTestId('board-filter-button'));
+    fireEvent.click(screen.getByTestId('board-filter-prop-tag'));
+    fireEvent.click(screen.getByTestId('board-filter-option-tag-web'));
+    expect(await screen.findByTestId('board-filter-chip-tag')).toBeTruthy();
+    expect(screen.queryByTestId('board-card-K-2')).toBeNull();
+    expect(screen.getByTestId('board-card-K-1')).toBeTruthy();
+    expect(screen.getByTestId('board-col-count-Backlog').textContent).toBe('1');
+    expect(screen.getByTestId('board-col-count-Backlog').title).toBe('1 of 2 cards');
+    expect(screen.getByTestId('board-col-count-InProgress').textContent).toBe('0');
+    fireEvent.click(screen.getByTestId('board-filter-chip-tag-remove'));
+    expect(screen.getByTestId('board-card-K-2')).toBeTruthy();
+  });
+
+  it('Display: the criteria off takes the chip away, and stays off after a remount', async () => {
+    await mountBoard();
+    expect(screen.getByTestId('board-card-criteria-K-3')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('board-display-button'));
+    fireEvent.click(screen.getByTestId('board-display-prop-criteria'));
+    expect(screen.queryByTestId('board-card-criteria-K-3')).toBeNull();
+    cleanup();
+    await mountBoard();
+    expect(screen.getByTestId('board-card-K-3')).toBeTruthy();
+    expect(screen.queryByTestId('board-card-criteria-K-3')).toBeNull();
+  });
+
+  it('hiding Done puts it in the tray at the end; a click on it brings it back', async () => {
+    await mountBoard();
+    fireEvent.click(screen.getByTestId('board-col-menu-Done'));
+    fireEvent.click(screen.getByTestId('board-col-hide-Done'));
+    expect(screen.queryByTestId('board-col-Done')).toBeNull();
+    const tray = screen.getByTestId('board-hidden-stages');
+    expect(screen.getByTestId('board-lanes').contains(tray)).toBe(true);
+    fireEvent.click(within(tray).getByTestId('board-hidden-stage-Done'));
+    expect(screen.getByTestId('board-col-Done')).toBeTruthy();
+    expect(screen.queryByTestId('board-hidden-stages')).toBeNull();
+  });
+
+  it('typing in the search never moves the cursor: J is a letter there', async () => {
+    await mountBoard();
+    cursorOn('K-1');
+    const search = screen.getByTestId('board-search');
+    act(() => { search.focus(); });
+    press('j', search);
+    fireEvent.change(search, { target: { value: 'j' } });
+    expect(cursor()).toBe('K-1');
+    expect(search).toHaveProperty('value', 'j');
+    expect(document.activeElement).toBe(search);
+    // The search is a filter like the others: "j" keeps the one card whose title has it.
+    expect(screen.getByTestId('board-card-K-1')).toBeTruthy();
+    expect(screen.queryByTestId('board-card-K-2')).toBeNull();
+  });
+});

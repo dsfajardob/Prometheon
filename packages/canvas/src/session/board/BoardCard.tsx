@@ -1,17 +1,13 @@
-import { Fragment, memo, useState } from 'react';
-import type { DragEvent, NamedExoticComponent, ReactElement, ReactNode } from 'react';
+import { memo, useState } from 'react';
+import type { DragEvent, MouseEvent, NamedExoticComponent, ReactElement } from 'react';
 import type { AgentProfile, BoardColumn, CardId, SessionId } from '@prometheon/contracts';
 import type { CardMove } from '@prometheon/domain';
 import {
-  ActionMenu,
   Badge,
   Button,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   FIELD_CLASS,
   FailureReasonLine,
   Icon,
-  Kbd,
   Popover,
   PopoverContent,
   cn,
@@ -29,15 +25,22 @@ import { tonePresentation } from '../timelineTone';
 import type { CardChip, CardChipLook } from './cardChips';
 import type { CardFace } from './cardFace';
 import type { CardSignal } from './cardSignal';
+import { CardMenu } from './CardMenu';
 import { StageGlyph } from './StageGlyph';
+import { BOARD_CARD_ID_ATTR } from './useBoardKeys';
 import type { CardActionId } from './types';
 
 /** What a card asks of its Board; one stable object for every card, so a card re-renders only when its face changes. */
 export interface BoardCardHandlers {
   /** `null` where no panel can open a card (a Board mounted alone). */
   readonly open: ((cardId: CardId) => void) | null;
+  /** The card was clicked or took the focus: it becomes the Board's cursor. */
   readonly focus: (code: string) => void;
   readonly action: (id: CardActionId, cardId: CardId) => void;
+  /** The card's menu opens on its `…` button or closes. */
+  readonly menu: (cardId: CardId, open: boolean) => void;
+  /** A right-click opens the card's menu at the pointer. */
+  readonly contextMenu: (event: MouseEvent<HTMLDivElement>, cardId: CardId) => void;
   readonly tick: (cardId: CardId) => void;
   readonly dragStart: (event: DragEvent<HTMLDivElement>, cardId: CardId) => void;
   readonly dragEnd: () => void;
@@ -70,6 +73,9 @@ function slideIn(el: HTMLElement | null, move: CardMove | null, column: BoardCol
   if (move.from === move.to || Date.now() - move.atUtcMs > FRESH_MOVE_MS || typeof el.animate !== 'function' || duration === 0) return;
   el.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration, easing: 'ease-out' });
 }
+
+/** The card's own menu and popovers, drawn in portals: their events bubble to the card in React. */
+const OWN_LAYER = '[role="menu"], [data-part="popover"], [data-part="menu"]';
 
 let renderProbe: ((code: string) => void) | null = null;
 /** Tests count card renders with this; `null` stops counting. */
@@ -228,22 +234,6 @@ function SignalLine(props: { readonly face: CardFace; readonly sessionId: Sessio
   );
 }
 
-function CardMenuItems(props: { readonly face: CardFace; readonly handlers: BoardCardHandlers }): ReactNode {
-  const { face, handlers } = props;
-  return face.menu.map((item, index) => {
-    const previous = face.menu[index - 1];
-    return (
-      <Fragment key={`${item.id}-${item.testId}`}>
-        {previous !== undefined && previous.group !== item.group ? <DropdownMenuSeparator /> : null}
-        <DropdownMenuItem testId={item.testId} destructive={item.destructive === true} disabled={item.disabled === true} onSelect={() => { handlers.action(item.id, face.id); }}>
-          <span className="min-w-0 flex-1 truncate">{item.label}</span>
-          {item.keys !== undefined ? <span className="flex shrink-0 gap-0.5">{item.keys.map((key) => <Kbd key={key}>{key}</Kbd>)}</span> : null}
-        </DropdownMenuItem>
-      </Fragment>
-    );
-  });
-}
-
 function BoardCardView(props: BoardCardProps): ReactElement {
   const { face, sessionId, agents, handlers } = props;
   const { t } = useI18n();
@@ -257,6 +247,7 @@ function BoardCardView(props: BoardCardProps): ReactElement {
       role="listitem"
       aria-label={face.ariaLabel}
       {...(face.selected ? { 'aria-current': 'true' as const } : {})}
+      {...{ [BOARD_CARD_ID_ATTR]: face.id }}
       tabIndex={face.tabStop ? 0 : -1}
       data-testid={`board-card-${code}`}
       data-hover={mark ?? undefined}
@@ -264,10 +255,17 @@ function BoardCardView(props: BoardCardProps): ReactElement {
       draggable={face.draggable}
       onDragStart={(e) => { handlers.dragStart(e, face.id); }}
       onDragEnd={handlers.dragEnd}
+      onFocus={() => { if (!face.cursor) handlers.focus(code); }}
+      onContextMenu={(e) => {
+        // Events reach the card through the portals of its own menu and popovers: those keep them.
+        if (e.target instanceof Element && e.target.closest(OWN_LAYER) !== null) return;
+        handlers.contextMenu(e, face.id);
+      }}
       onClick={(e) => {
+        if (e.target instanceof Element && e.target.closest(OWN_LAYER) !== null) return;
         handlers.focus(code);
         // A click on one of the card's own controls stays with that control.
-        const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details,[role="menu"]') : null;
+        const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
         if (control === null || control === e.currentTarget) handlers.open?.(face.id);
       }}
       // The card owns the ink (a theme may set the part's `color`): its texts inherit it, the
@@ -312,20 +310,24 @@ function BoardCardView(props: BoardCardProps): ReactElement {
               <span
                 data-testid={`board-card-line-${code}`}
                 title={face.age.title}
-                className="text-2xs tabular-nums text-muted-foreground transition-opacity duration-100 group-hover/card:opacity-0 group-focus-within/card:opacity-0"
+                className={cn('text-2xs tabular-nums text-muted-foreground transition-opacity duration-100 group-hover/card:opacity-0 group-focus-within/card:opacity-0', (face.cursor || face.menuOpen) && 'opacity-0')}
               >
                 <span aria-hidden="true">{face.age.text}</span>
                 <span className="sr-only">{face.age.sentence}</span>
               </span>
             ) : null}
             {face.menu.length > 0 ? (
-              <ActionMenu
-                ariaLabel={t('board.moreActions', { code })}
-                testId={`board-card-menu-${code}`}
-                className="absolute top-1/2 right-0 -translate-y-1/2 opacity-0 transition-opacity duration-100 group-hover/card:opacity-100 group-focus-within/card:opacity-100 has-[[aria-expanded=true]]:opacity-100 [@media(hover:none)]:opacity-100"
-              >
-                <CardMenuItems face={face} handlers={handlers} />
-              </ActionMenu>
+              // The `…` fades in over the time on hover, on focus and on the cursor card.
+              <span className={cn('absolute top-1/2 right-0 flex -translate-y-1/2 opacity-0 transition-opacity duration-100 group-hover/card:opacity-100 group-focus-within/card:opacity-100 has-[[aria-expanded=true]]:opacity-100 pointer-coarse:opacity-100', (face.cursor || face.menuOpen) && 'opacity-100')}>
+                <CardMenu
+                  code={code}
+                  items={face.menu}
+                  onAction={(id) => { handlers.action(id, face.id); }}
+                  point={face.menuPoint}
+                  open={face.menuOpen}
+                  onOpenChange={(open) => { handlers.menu(face.id, open); }}
+                />
+              </span>
             ) : null}
           </span>
           {face.agent !== null ? (
