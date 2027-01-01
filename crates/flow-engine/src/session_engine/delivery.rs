@@ -11,9 +11,9 @@
 use std::{collections::BTreeSet, num::NonZeroU32};
 
 use flow_contracts::{
-    APP_BRANCH_PREFIX, BoardColumn, CardId, CardKind, DeliveryOutcome, DeliveryPolicy, GateKind,
-    MergeOutcome, SessionEvent, SessionId, SessionStatus, TurnId, card_branch_name,
-    session_branch_name, session_runtime::GateDecision,
+    APP_BRANCH_PREFIX, BoardColumn, CardId, CardKind, DeliveryOutcome, DeliveryPolicy,
+    DeliveryRecord, GateKind, MergeOutcome, Session, SessionEvent, SessionId, SessionStatus,
+    TurnId, card_branch_name, session_branch_name, session_runtime::GateDecision,
 };
 
 use super::{
@@ -260,6 +260,38 @@ pub fn delivery_status(view: &DeliveryView) -> DeliveryStatus {
         delivered: delivered.into_iter().map(|c| c.id.clone()).collect(),
         undelivered: undelivered.into_iter().map(|c| c.id.clone()).collect(),
     }
+}
+
+/// The latest round whose work a delivery of `session` that was not taken back brought into a
+/// target branch: for each such record, the latest round of the cards it brought, or, when it
+/// brought none (a step's change sets only), the round the session was in when it was made.
+/// Read from the records alone, so a session delivered before the stored field was kept reads
+/// right without a write. `None` while the session has no delivery record at all (the stored
+/// value stands); `Some(0)` once every delivery was taken back.
+#[must_use]
+pub fn delivered_round(session: &Session, records: &[DeliveryRecord]) -> Option<u32> {
+    let own = |r: &&DeliveryRecord| r.session_id.as_ref().is_none_or(|id| id == &session.id);
+    let mut records = records.iter().filter(own).peekable();
+    records.peek()?;
+    let card_round = |id: &CardId| session.cards.iter().find(|c| &c.id == id).map(|c| c.round);
+    let round_at = |at: i64| {
+        (session.turns.iter())
+            .filter(|t| t.started_at_utc_ms.is_some_and(|started| started <= at))
+            .map(|t| t.round)
+            .max()
+    };
+    let round_of = |r: &DeliveryRecord| {
+        (r.cards.iter().flatten().filter_map(card_round).max())
+            .or_else(|| round_at(r.delivered_at_utc_ms))
+            .unwrap_or(0)
+    };
+    Some(
+        records
+            .filter(|r| r.taken_back.is_none())
+            .map(round_of)
+            .max()
+            .unwrap_or(0),
+    )
 }
 
 /// What follows bringing the target branch into the session branch.
@@ -1470,6 +1502,61 @@ mod tests {
         let missing_both = pass(setup()?, &key("int", None, 1)?)?;
         assert!(!round_integration_clean(&missing_both));
         assert_eq!(check(&missing_both, true), DeliveryDecision::Wait);
+        Ok(())
+    }
+
+    /// A squash delivery at the end of round 1 reads as round 1 delivered from its record alone,
+    /// whatever the session stored; a session without a record keeps its stored value, and one
+    /// whose every delivery was taken back reads 0.
+    #[test]
+    fn the_delivered_round_is_read_from_the_records() -> Result<(), serde_json::Error> {
+        let session: Session = serde_json::from_value(json!({
+            "id": "ses_1", "project_id": null, "project_name": "p", "title": "t", "brief": "",
+            "status": "Completed", "yolo_enabled": false, "delivered_round": 0, "current_round": 2,
+            "delivery_policy": "AfterEachRoundIntegration", "commit_author_mode": "KeepAgentName",
+            "active_turn_id": null, "linked_run_id": null,
+            "turns": [
+                { "id": "trn_1", "session_id": "ses_1", "order_index": 0, "round": 1, "title": "Build",
+                  "requires": "", "output_spec": { "requirement": "None", "expected_kind": null, "description": "" }, "human_gate": false,
+                  "status": "Done", "started_at_utc_ms": 10, "ended_at_utc_ms": null, "duration_ms": 0,
+                  "tokens": { "input_tokens": 0, "output_tokens": 0 }, "agents": [], "outputs": [],
+                  "conversation": [], "activity": [] },
+                { "id": "trn_2", "session_id": "ses_1", "order_index": 0, "round": 2, "title": "Build",
+                  "requires": "", "output_spec": { "requirement": "None", "expected_kind": null, "description": "" }, "human_gate": false,
+                  "status": "Done", "started_at_utc_ms": 50, "ended_at_utc_ms": null, "duration_ms": 0,
+                  "tokens": { "input_tokens": 0, "output_tokens": 0 }, "agents": [], "outputs": [],
+                  "conversation": [], "activity": [] },
+            ],
+            "cards": [], "timeline": [], "assets": [], "created_at_utc_ms": 0, "updated_at_utc_ms": 0,
+        }))?;
+        let record =
+            |id: &str, at: i64, taken_back: bool| -> Result<DeliveryRecord, serde_json::Error> {
+                let mut value = json!({ "delivery_id": id, "repo": "/r", "target_branch": "main",
+                "previous_head": "a", "delivered_head": "b", "delivered_at_utc_ms": at,
+                "session_id": "ses_1", "folder_id": "fld_1" });
+                if taken_back {
+                    value["taken_back"] =
+                        json!({ "revert_commit": "c", "taken_back_at_utc_ms": at + 1 });
+                }
+                serde_json::from_value(value)
+            };
+        assert_eq!(delivered_round(&session, &[]), None);
+        let round_one = record("dlv_1", 40, false)?;
+        assert_eq!(
+            delivered_round(&session, std::slice::from_ref(&round_one)),
+            Some(1)
+        );
+        let round_two = record("dlv_2", 90, false)?;
+        assert_eq!(
+            delivered_round(&session, &[round_one.clone(), round_two]),
+            Some(2)
+        );
+        let gone = record("dlv_2", 90, true)?;
+        assert_eq!(
+            delivered_round(&session, &[round_one, gone.clone()]),
+            Some(1)
+        );
+        assert_eq!(delivered_round(&session, &[gone]), Some(0));
         Ok(())
     }
 }
