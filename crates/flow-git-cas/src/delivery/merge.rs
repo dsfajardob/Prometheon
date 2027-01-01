@@ -86,26 +86,32 @@ pub(super) async fn merge_tree_on(
 const MAX_MESSAGE_LINE_CHARS: usize = 1_000;
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 
+/// The text of Git's cut line, after its comment character: from it on, Git reads no message.
+const CUT_LINE: &str = "------------------------ >8 ------------------------";
+
 /// What the repository's Git reads as a comment line's start besides `#` and `;`: its
-/// `core.commentString` or `core.commentChar`, unless `auto`. Read-only.
-pub(crate) async fn comment_mark(repo: &Path) -> Option<String> {
+/// `core.commentString` and `core.commentChar` (Git takes whichever is set last, so both
+/// count), unless `auto`. Read-only.
+pub(crate) async fn comment_marks(repo: &Path) -> Vec<String> {
+    let mut marks = Vec::new();
     for key in ["core.commentString", "core.commentChar"] {
         let read = read_only_git(repo, &["config", "--get", key], 256).await;
         let mark = read
             .ok()
             .map(|b| String::from_utf8_lossy(&b).trim().to_owned());
-        if let Some(mark) = mark.filter(|m| !m.is_empty()) {
-            return (mark != "auto").then_some(mark);
+        if let Some(mark) = mark.filter(|m| !m.is_empty() && m != "auto") {
+            marks.push(mark);
         }
     }
-    None
+    marks
 }
 
 /// A message worded from people's and agents' text made safe to commit above trailers: control
 /// characters dropped (newlines and tabs kept), each line and the whole capped, and a line Git
-/// would read as a comment or a patch divider (`#`, `;` or the repository's `mark` first, or
-/// `---`) indented, so a scissors line or a forged trailer above it never hides the real trailers.
-pub(crate) fn clean_message(text: &str, mark: Option<&str>) -> String {
+/// would read as a comment, a patch divider or a cut line (`#`, `;` or one of the repository's
+/// `marks` first, `---` first, or the cut line's text last) indented, so no such line hides the
+/// real trailers or lets forged ones above it count.
+pub(crate) fn clean_message(text: &str, marks: &[String]) -> String {
     let mut out = String::new();
     for line in text.lines() {
         let line: String = line
@@ -120,8 +126,12 @@ pub(crate) fn clean_message(text: &str, mark: Option<&str>) -> String {
                 .collect::<String>()
                 + "…";
         }
-        let commented = mark.is_some_and(|m| line.starts_with(m));
-        if commented || line.starts_with(['#', ';']) || line.starts_with("---") {
+        let commented = marks.iter().any(|m| line.starts_with(m.as_str()));
+        if commented
+            || line.starts_with(['#', ';'])
+            || line.starts_with("---")
+            || line.ends_with(CUT_LINE)
+        {
             line.insert_str(0, "  ");
         }
         if out.len() + line.len() + 1 > MAX_MESSAGE_BYTES {
@@ -133,7 +143,8 @@ pub(crate) fn clean_message(text: &str, mark: Option<&str>) -> String {
         }
         out.push_str(&line);
     }
-    let out = out.trim().to_owned();
+    // Trailing space only: the first line keeps the indent it was given.
+    let out = out.trim_end().to_owned();
     if out.is_empty() {
         "Prometheon".to_owned()
     } else {
@@ -158,7 +169,12 @@ pub(super) async fn commit_tree(
         args.extend(["-p", parent]);
     }
     args.extend(["-F", "-"]);
-    let made = git_raw_env_input(repo, &args, &env.vars(), message.as_bytes()).await?;
+    // A message read from a file is taken as it is: it ends with a newline, as `-m` gives.
+    let mut text = message.to_owned();
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let made = git_raw_env_input(repo, &args, &env.vars(), text.as_bytes()).await?;
     if made.code == Some(0) {
         return Ok(made.stdout);
     }
@@ -246,13 +262,13 @@ pub async fn squashed_card_head(
 }
 
 /// The message of a delivery's squash commit: the request's message, then its trailers.
-fn squash_message(req: &DeliverRequest, session_head: &str, mark: Option<&str>) -> String {
+fn squash_message(req: &DeliverRequest, session_head: &str, marks: &[String]) -> String {
     let session = (req.session_id.as_ref()).map_or_else(String::new, |id| {
         format!("{SESSION_TRAILER}: {}\n", id.as_str())
     });
     format!(
         "{}\n\n{session}{SESSION_HEAD_TRAILER}: {session_head}",
-        clean_message(&req.message, mark)
+        clean_message(&req.message, marks)
     )
 }
 
@@ -498,8 +514,7 @@ impl GitDeliveryDriver {
             Merged::Unchanged => return Ok(MergeOutcome::NothingToMerge),
             Merged::Tree(tree) => tree,
         };
-        let mark = comment_mark(repo).await;
-        let text = clean_message(&req.message, mark.as_deref());
+        let text = clean_message(&req.message, &comment_marks(repo).await);
         let message = match req.author_mode {
             CommitAuthorMode::KeepAgentName => text,
             CommitAuthorMode::UseGitConfig => format!(
@@ -563,8 +578,8 @@ impl GitDeliveryDriver {
                 Merged::Tree(tree) => tree,
             }
         };
-        let mark = comment_mark(repo).await;
-        let message = squash_message(req, &session_head, mark.as_deref());
+        let marks = comment_marks(repo).await;
+        let message = squash_message(req, &session_head, &marks);
         let new = self.commit_tree(repo, &tree, &[&old], &message).await?;
 
         Ok(
@@ -676,5 +691,24 @@ impl GitDeliveryDriver {
         )
         .await?;
         Ok(MergeOutcome::Merged { commit })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::clean_message;
+
+    /// A line Git could take for a comment, a patch divider or a cut line is indented, the first
+    /// line too (its indent kept); other lines, and blank lines between them, stay as written.
+    #[test]
+    fn a_line_git_could_take_for_a_comment_or_cut_line_is_indented() {
+        let marks = ["&".to_owned(), "%".to_owned()];
+        let cut = "------------------------ >8 ------------------------";
+        let text = format!("# Title\n\n& one\n% two\n@ {cut}\n--- three\n; four\nplain  \n\n\n");
+        assert_eq!(
+            clean_message(&text, &marks),
+            format!("  # Title\n\n  & one\n  % two\n  @ {cut}\n  --- three\n  ; four\nplain")
+        );
+        assert_eq!(clean_message("\n \n", &[]), "Prometheon");
     }
 }

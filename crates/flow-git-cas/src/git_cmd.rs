@@ -203,12 +203,20 @@ where
     #[cfg(not(unix))]
     let _ = own_group;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
-    // What git reads on stdin, written whole, then stdin closed.
+    // What git reads on stdin, written whole, then stdin closed. A git that stopped reading
+    // (it failed early) closes the pipe: its exit status and stderr then say why.
     let stdin = child.stdin.take();
     let feed = async move {
         if let (Some(mut pipe), Some(bytes)) = (stdin, input) {
-            pipe.write_all(bytes).await?;
-            pipe.shutdown().await?;
+            let written = match pipe.write_all(bytes).await {
+                Ok(()) => pipe.shutdown().await,
+                Err(err) => Err(err),
+            };
+            if let Err(err) = written
+                && err.kind() != std::io::ErrorKind::BrokenPipe
+            {
+                return Err(err);
+            }
         }
         Ok::<(), std::io::Error>(())
     };
