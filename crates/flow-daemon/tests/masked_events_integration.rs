@@ -15,23 +15,23 @@ use std::{
 };
 
 use axum::{
-    body::{to_bytes, Body},
-    http::{header, Method, Request, StatusCode},
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    default_ports_for_kind, ports, AssetStore, Blake3Hash, CodeLanguage, EdgeKind, EphemeralEvent,
-    EphemeralPayload, EventFilter, EventPayload, EventStore, FlowEdge, FlowGraph, FlowId, FlowNode,
-    FlowValue, InvocationProgressEvent, LiveToolCall, LiveWorkerState, LogStream, NewEvent, NodeId,
-    NodeKind, NodePosition, OutputKind, PortId, Project, RunEvent, RunId, Session, SessionEvent,
-    SessionId, StartRunResponse, StepId, StoredEvent, TurnId, WorkspacePaths,
+    AssetStore, Blake3Hash, CodeLanguage, EdgeKind, EphemeralEvent, EphemeralPayload, EventFilter,
+    EventPayload, EventStore, FlowEdge, FlowGraph, FlowId, FlowNode, FlowValue,
+    InvocationProgressEvent, LiveToolCall, LiveWorkerState, LogStream, NewEvent, NodeId, NodeKind,
+    NodePosition, OutputKind, PortId, Project, RunEvent, RunId, Session, SessionEvent, SessionId,
+    StartRunResponse, StepId, StoredEvent, TurnId, WorkspacePaths, default_ports_for_kind, ports,
 };
 use flow_daemon::{
-    event_store::EventRecvOutcome, live_progress::clean_line, DaemonConfig, RunningDaemon,
-    WorkspaceDb, LOCK_FILE_NAME,
+    DaemonConfig, LOCK_FILE_NAME, RunningDaemon, WorkspaceDb, event_store::EventRecvOutcome,
+    live_progress::clean_line,
 };
-use flow_engine::{collect_secret_pattern_hits, mask_secrets, SECRET_REMOVED_MARK};
+use flow_engine::{SECRET_REMOVED_MARK, collect_secret_pattern_hits, mask_secrets};
 use flow_git_cas::FsAssetStore;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -263,8 +263,8 @@ async fn appended_events_and_previews_mask_runtime_keys_and_match_subscriber_fra
 }
 
 #[tokio::test]
-async fn ephemeral_split_answer_reasoning_and_log_keys_never_leak_live_catchup_or_finished(
-) -> TestResult {
+async fn ephemeral_split_answer_reasoning_and_log_keys_never_leak_live_catchup_or_finished()
+-> TestResult {
     let secrets = build_runtime_secrets()?;
     let tmp = TempDir::new()?;
     let paths = WorkspacePaths::of(tmp.path());
@@ -525,8 +525,8 @@ async fn send_json_ok<T: serde::de::DeserializeOwned>(
 
 #[cfg(unix)]
 #[tokio::test]
-async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_next_node(
-) -> TestResult {
+async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_next_node()
+-> TestResult {
     let secrets = build_runtime_secrets()?;
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");
@@ -803,8 +803,8 @@ async fn read_ws_frame(stream: &mut TcpStream) -> TestResult<Value> {
 }
 
 #[tokio::test]
-async fn key_free_events_stay_byte_for_byte_and_get_session_replay_leaves_store_db_unchanged(
-) -> TestResult {
+async fn key_free_events_stay_byte_for_byte_and_get_session_replay_leaves_store_db_unchanged()
+-> TestResult {
     let secrets = build_runtime_secrets()?;
     let tmp = TempDir::new()?;
     let data_dir = tmp.path().join("data");

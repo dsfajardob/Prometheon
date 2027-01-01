@@ -18,8 +18,8 @@ use std::{os::unix::fs::PermissionsExt, path::Path, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use axum::{
-    body::{to_bytes, Body},
-    http::{header, Method, Request, StatusCode},
+    body::{Body, to_bytes},
+    http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
     AgentConfigFile, AgentId, AppetiteChoice, CardExecutionState, CliProviderDetector,
@@ -27,11 +27,12 @@ use flow_contracts::{
     Session, SessionCheckpoint, SessionStatus,
 };
 use flow_daemon::{
+    DaemonConfig, RunningDaemon, WorkspaceLookup,
     session_driver::{node_is_disabled, step_value_node},
-    start_daemon_with_detector, DaemonConfig, RunningDaemon, WorkspaceLookup,
+    start_daemon_with_detector,
 };
 use flow_engine::TurnRoundFlowEngine;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
@@ -317,8 +318,8 @@ async fn a_checker_verdict_is_read_from_its_answer() -> TestResult {
 }
 
 #[test]
-fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are_listed(
-) -> TestResult {
+fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are_listed()
+-> TestResult {
     let defs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../definitions");
     let mut agents = std::collections::BTreeMap::<AgentId, OutputContract>::new();
     for entry in std::fs::read_dir(defs.join("agents"))? {
@@ -484,8 +485,8 @@ async fn run_to_end(d: &RunningDaemon, root: &Path, req: Value) -> TestResult<Se
 }
 
 #[tokio::test]
-async fn a_shipped_flow_ending_a_step_in_two_agents_hands_the_next_step_and_summary_the_right_ones_value(
-) -> TestResult {
+async fn a_shipped_flow_ending_a_step_in_two_agents_hands_the_next_step_and_summary_the_right_ones_value()
+-> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let (ws, cli, dir) = (root.join("ws"), root.join("claude"), root.display());
