@@ -40,7 +40,7 @@ import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { LiveAnnouncer } from '@prometheon/ui';
 import { FlowWorkbench, ShellAnnouncements } from '../../FlowWorkbench';
 import { LibraryPage } from '../../library/LibraryPage';
-import { WatchWallPage } from '../../pages/WatchWallPage';
+import { SessionsPage } from '../../pages/SessionsPage';
 import { AgentPluginsSection } from '../../plugins/AgentPluginsSection';
 import { findProjectById } from '../../projectLookup';
 import { createDefaultPluginRegistry } from '../../registry';
@@ -386,7 +386,7 @@ describe('PERF-010: Whole-store replacement & non-session selector isolation', (
     expect(pluginsRender.mock.calls.length).toBe(pluginsAfterMount + 1);
   });
 
-  it('WatchWallPage ignores high-frequency live/tails frames when tiles, overflow, and inside are unchanged', async () => {
+  it('SessionsPage ignores high-frequency live/tails frames when tiles, overflow, and inside are unchanged', async () => {
     const onRender = vi.fn();
     const reader: WatchWallReader = {
       getWatchActive: vi.fn(async () => ({ invocations: [] })),
@@ -398,12 +398,12 @@ describe('PERF-010: Whole-store replacement & non-session selector isolation', (
 
     render(
       <Profiler id="watch-wall" onRender={onRender}>
-        <WatchWallPage
+        <SessionsPage
+          sessions={[]}
           apiBaseUrl="http://127.0.0.1:8421"
           reader={reader}
           stream={stream}
-          secondScreen={false}
-          onSecondScreenChange={vi.fn()}
+          onOpenSession={vi.fn()}
         />
       </Profiler>,
     );

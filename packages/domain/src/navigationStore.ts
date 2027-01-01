@@ -10,7 +10,8 @@ export type AppPage =
   | 'projects'
   | 'search'
   | 'dashboard'
-  | 'watch'
+  /** Every session across projects: running, needing you and finished; it took Watch's place. */
+  | 'sessions'
   | 'agents'
   | 'library'
   | 'flows'
@@ -30,7 +31,7 @@ export const APP_PAGES: readonly AppPage[] = [
   'projects',
   'search',
   'dashboard',
-  'watch',
+  'sessions',
   'agents',
   'library',
   'flows',

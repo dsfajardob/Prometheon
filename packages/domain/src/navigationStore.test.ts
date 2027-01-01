@@ -47,7 +47,7 @@ describe('useNavigationStore', () => {
       'projects',
       'search',
       'dashboard',
-      'watch',
+      'sessions',
       'agents',
       'library',
       'flows',

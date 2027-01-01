@@ -4,28 +4,24 @@ import {
   APP_PAGES,
   selectAttentionCount,
   useAttentionStore,
-  useNavigationStore,
-  useRunTelemetryStore,
 } from '@prometheon/domain';
 import { part, useI18n } from '@prometheon/ui';
 import { preloadForAppPage } from '../../lazyRoutes';
-import { getNavPageMeta, goToNavPage, navItemClassName, resolveNavLabelPlacement } from './navPageMeta';
+import { getNavPageMeta, goToNavPage, navItemClassName, resolveNavLabelPlacement, useNavSection, useWorkGoesOn } from './navPageMeta';
 import type { NavLabelPlacement, NavSectionProps } from './navPageMeta';
 
-// Isolated subscriber so 30 Hz run telemetry never re-renders the sidebar navigation shell.
-function WatchLiveIndicator(props: {
+// Isolated subscriber so run telemetry and session updates never re-render the sidebar navigation shell.
+function SessionsLiveIndicator(props: {
   readonly placement: NavLabelPlacement;
 }): ReactElement | null {
-  const isRunning = useRunTelemetryStore(
-    (state) => state.runStatus === 'Running',
-  );
+  const isRunning = useWorkGoesOn();
   const { t } = useI18n();
   if (!isRunning) {
     return null;
   }
   return (
     <span
-      data-testid="nav-watch-live-dot"
+      data-testid="nav-sessions-live-dot"
       aria-label={t('shell.sidebar.runActive')}
       className={
         props.placement !== 'beside'
@@ -45,11 +41,11 @@ export interface NavPrimaryItemsProps extends NavSectionProps {
   readonly focusTarget?: boolean | undefined;
 }
 
-/** Every page of `APP_PAGES`, with Home's count of what needs you and Watch's live dot. */
+/** Every page of `APP_PAGES`, with Home's count of what needs you and Sessions' live dot; the section of the page shown is current. */
 export function NavPrimaryItems(props: NavPrimaryItemsProps): ReactElement {
   const { onOpenProject, itemVariant = 'sidebar', focusTarget = false } = props;
   const { t } = useI18n();
-  const activePage = useNavigationStore((state) => state.activePage);
+  const section = useNavSection();
   const attentionCount = useAttentionStore(selectAttentionCount);
   const placement = resolveNavLabelPlacement(props);
   const showLabel = placement !== 'none';
@@ -59,7 +55,7 @@ export function NavPrimaryItems(props: NavPrimaryItemsProps): ReactElement {
       {APP_PAGES.map((page) => {
         const meta = getNavPageMeta(page);
         const label = t(meta.label);
-        const isActive = activePage === page;
+        const isActive = section === page;
         const hasAttention = page === 'home' && attentionCount > 0;
 
         return (
@@ -105,8 +101,8 @@ export function NavPrimaryItems(props: NavPrimaryItemsProps): ReactElement {
                 </span>
               )
             ) : null}
-            {page === 'watch' ? (
-              <WatchLiveIndicator placement={placement} />
+            {page === 'sessions' ? (
+              <SessionsLiveIndicator placement={placement} />
             ) : null}
           </button>
         );

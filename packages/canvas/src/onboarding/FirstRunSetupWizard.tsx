@@ -16,6 +16,7 @@ import {
   defaultCliModelOptions,
   defaultCliOptions,
   getModelsForProvider,
+  startPageToAppPage,
   useAgentRosterStore,
   useAppSettingsStore,
   useLanguagesStore,
@@ -803,7 +804,7 @@ function WizardFinishStep(props: WizardFinishStepProps): ReactElement {
                     : 'text-muted-foreground hover:text-foreground',
                 )}
               >
-                {t(`shell.page.${page}`)}
+                {t(`shell.page.${startPageToAppPage(page)}`)}
               </button>
             );
           })}

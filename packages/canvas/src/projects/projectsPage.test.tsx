@@ -357,7 +357,7 @@ describe('ProjectsPage directory mode', () => {
     render(
       <ProjectsPage
         spec002Client={spec002}
-        onOpenWatch={vi.fn()}
+        onOpenSessions={vi.fn()}
         onSelectProject={vi.fn()}
         onBackToDirectory={vi.fn()}
         onAddProject={onAddProject}
@@ -400,7 +400,7 @@ describe('ProjectsPage directory mode', () => {
     render(
       <ProjectsPage
         spec002Client={spec002}
-        onOpenWatch={vi.fn()}
+        onOpenSessions={vi.fn()}
         onSelectProject={onSelectProject}
         onBackToDirectory={vi.fn()}
         onAddProject={vi.fn()}
@@ -581,7 +581,7 @@ describe('ProjectsPage active project center panel & ProjectOverviewTab', () => 
     render(
       <ProjectsPage
         spec002Client={spec002}
-        onOpenWatch={vi.fn()}
+        onOpenSessions={vi.fn()}
         onSelectProject={onSelectProject}
         onBackToDirectory={onBackToDirectory}
         onAddProject={onAddProject}

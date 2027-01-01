@@ -10,7 +10,7 @@ import type { LibraryPageProps } from './library/LibraryPage';
 import type { FirstRunSetupWizardProps } from './onboarding/FirstRunSetupWizard';
 import type { DiagnosticsPageProps } from './pages/DiagnosticsPage';
 import type { SessionComparePageProps } from './pages/SessionComparePage';
-import type { WatchWallPageProps } from './pages/WatchWallPage';
+import type { SessionsPageProps } from './pages/SessionsPage';
 import type { PlansPageProps } from './plans/PlansPage';
 import type { ProjectsPageProps } from './projects/ProjectsPage';
 import type { GlobalCommandPaletteProps } from './search/GlobalCommandPalette';
@@ -68,8 +68,8 @@ const loadSearchPage = cachedLoader(() =>
 const loadDashboardPage = cachedLoader(() =>
   import('./dashboard/DashboardPage').then((m) => ({ default: m.DashboardPage })),
 );
-const loadWatchWallPage = cachedLoader(() =>
-  import('./pages/WatchWallPage').then((m) => ({ default: m.WatchWallPage })),
+const loadSessionsPage = cachedLoader(() =>
+  import('./pages/SessionsPage').then((m) => ({ default: m.SessionsPage })),
 );
 const loadLibraryPage = cachedLoader(() =>
   import('./library/LibraryPage').then((m) => ({ default: m.LibraryPage })),
@@ -106,7 +106,7 @@ export const LazyAgentsTab: LazyExoticComponent<ComponentType<AgentsTabProps>> =
 export const LazyHarnessesPage: LazyExoticComponent<ComponentType<HarnessesPageProps>> = lazy(loadHarnessesPage);
 export const LazySearchPage: LazyExoticComponent<ComponentType<SearchPageProps>> = lazy(loadSearchPage);
 export const LazyDashboardPage: LazyExoticComponent<ComponentType<DashboardPageProps>> = lazy(loadDashboardPage);
-export const LazyWatchWallPage: LazyExoticComponent<ComponentType<WatchWallPageProps>> = lazy(loadWatchWallPage);
+export const LazySessionsPage: LazyExoticComponent<ComponentType<SessionsPageProps>> = lazy(loadSessionsPage);
 export const LazyLibraryPage: LazyExoticComponent<ComponentType<LibraryPageProps>> = lazy(loadLibraryPage);
 export const LazyBuilderPage: LazyExoticComponent<ComponentType<BuilderPageProps>> = lazy(loadBuilderPage);
 export const LazySettingsPage: LazyExoticComponent<ComponentType<SettingsPageProps>> = lazy(loadSettingsPage);
@@ -173,8 +173,8 @@ export function preloadForAppPage(page: AppPage): void {
     case 'dashboard':
       prefetch(loadDashboardPage);
       return;
-    case 'watch':
-      prefetch(loadWatchWallPage);
+    case 'sessions':
+      prefetch(loadSessionsPage);
       return;
     case 'search':
       prefetch(loadSearchPage);

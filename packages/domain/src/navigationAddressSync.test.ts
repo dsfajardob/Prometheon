@@ -134,12 +134,13 @@ describe('the address follows the place (R7)', () => {
 
   it('follows an edited hash, ignores an in-page link, and stops when told', async () => {
     start();
+    // An old Watch address lands on Sessions, and the address says so.
     window.location.hash = '#/watch';
     await settle();
-    expect(nav().activePage).toBe('watch');
+    expect([nav().activePage, at()]).toEqual(['sessions', '#/sessions']);
     window.location.hash = '#main-content';
     await settle();
-    expect(nav().activePage).toBe('watch');
+    expect(nav().activePage).toBe('sessions');
     stop?.();
     stop = null;
     nav().setActivePage('flows');

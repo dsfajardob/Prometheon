@@ -7,7 +7,7 @@ import {
 import type { AppPage } from './navigationStore';
 
 const ALL_PAGES: readonly AppPage[] = [
-  'home', 'projects', 'search', 'dashboard', 'watch', 'agents', 'library', 'flows', 'builder', 'settings',
+  'home', 'projects', 'search', 'dashboard', 'sessions', 'agents', 'library', 'flows', 'builder', 'settings',
   'glossary', 'compare', 'plans', 'diagnostics',
 ];
 
@@ -52,6 +52,8 @@ describe('navigation addresses (R7)', () => {
     expect(parseNavigationAddress('#/session/ses_1/retrospective')).toEqual({ kind: 'session', sessionId: 'ses_1', tab: 'summary' });
     expect(parseNavigationAddress('#/session/ses_1')).toEqual({ kind: 'session', sessionId: 'ses_1', tab: 'summary' });
     expect(parseNavigationAddress('#/agents')).toEqual({ kind: 'page', page: 'agents' });
+    // Watch became Sessions: an old link lands there.
+    expect(parseNavigationAddress('#/watch')).toEqual({ kind: 'page', page: 'sessions' });
     expect(parseNavigationAddress('#/settings/')).toEqual({ kind: 'page', page: 'settings' });
     expect(parseNavigationAddress('#main-content')).toBeNull();
     expect(parseNavigationAddress('#specimen')).toBeNull();

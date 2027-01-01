@@ -26,7 +26,7 @@ describe('opening an archived session (1440x900)', () => {
     render(
       <WorkspacePages
         activePage="home" activeProject={undefined} savedFlows={[]} spec002Client={createSpec002ApiClient('http://127.0.0.1:1')}
-        spec003Client={spec003Client} registry={createDefaultPluginRegistry()} onOpenFlows={vi.fn()} onOpenWatch={vi.fn()}
+        spec003Client={spec003Client} registry={createDefaultPluginRegistry()} onOpenFlows={vi.fn()} onOpenSessions={vi.fn()}
         onSelectFlow={vi.fn()} onSelectWorkspaceProject={vi.fn()} onRunSingleAgentFlow={vi.fn()}
         renderSessionWorkspace={(session) => <p data-testid="session-shown">{session.title}</p>}
       />,

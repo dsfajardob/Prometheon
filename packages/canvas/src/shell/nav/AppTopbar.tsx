@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import type { ProjectId } from '@prometheon/contracts';
 import {
   APP_PAGES, selectAttentionCount, useAttentionStore, useNavigationStore,
-  useProjectStore, useRunTelemetryStore,
+  useProjectStore,
 } from '@prometheon/domain';
 import type { PlanMeterClient } from '@prometheon/domain';
 import {
@@ -18,7 +18,8 @@ import { NavAgentLibrary, NavFlows, NavShowArchived } from './NavFlows';
 import { NavFooterActions } from './NavFooterActions';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { NavProjects, useOpenProject, useProjectTriggers } from './NavProjects';
-import { getNavPageMeta, goToNavPage } from './navPageMeta';
+import { OpenSessionHeading, useOpenSession } from './OpenSessionHeading';
+import { getNavPageMeta, goToNavPage, useNavSection, useWorkGoesOn } from './navPageMeta';
 import { moveRovingFocus } from './rovingFocus';
 import { usePluginPageDialog } from './usePluginPageDialog';
 import { useStopEverything } from './useStopEverything';
@@ -68,14 +69,14 @@ function measureWidth(el: HTMLElement): number {
   return w > 0 ? Math.ceil(w) : el.offsetWidth;
 }
 
-// Isolated subscriber so 30 Hz run telemetry never re-renders the top bar shell.
-function TopbarWatchLiveDot(): ReactElement | null {
-  const isRunning = useRunTelemetryStore((s) => s.runStatus === 'Running');
+// Isolated subscriber so run telemetry and session updates never re-render the top bar shell.
+function TopbarSessionsLiveDot(): ReactElement | null {
+  const isRunning = useWorkGoesOn();
   const { t } = useI18n();
   if (!isRunning) return null;
   return (
     <span
-      data-testid="nav-watch-live-dot"
+      data-testid="nav-sessions-live-dot"
       aria-label={t('shell.sidebar.runActive')}
       className="h-2 w-2 shrink-0 rounded-full bg-status-success animate-pulse"
     />
@@ -90,14 +91,14 @@ interface TopbarPlace {
   readonly icon: ReactElement;
   readonly isActive: boolean;
   readonly attentionCount: number;
-  readonly isWatch: boolean;
+  readonly isSessions: boolean;
   readonly onSelect: () => void;
 }
 
 /**
  * The `topbar` navigation (`nav.model: topbar`, spec §3.4): brand mark, primary and plugin pages
- * as tabs with a measured "More" overflow menu, the project/flows/library popover, the compact
- * plan meter, Stop everything and the footer actions.
+ * as tabs with a measured "More" overflow menu, the open session (dot, name, live duration), the
+ * project/flows/library popover, the compact plan meter, Stop everything and the footer actions.
  */
 export function AppTopbar(props: AppSidebarProps): ReactElement {
   const {
@@ -106,10 +107,12 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
   } = props;
   const { t } = useI18n();
   const activePage = useNavigationStore((s) => s.activePage);
+  const section = useNavSection();
   const activeSessionId = useNavigationStore((s) => s.activeSessionId);
   const attentionCount = useAttentionStore(selectAttentionCount);
   const projects = useProjectStore((s) => s.projects);
   const activeProjectId = useProjectStore((s) => s.activeProjectId);
+  const openSession = useOpenSession();
 
   const planMeterClient = useMemo<PlanMeterClient | null>(
     () => resolveNavPlanMeterClient(props.planMeterClient, spec002Client),
@@ -137,8 +140,8 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
       const meta = getNavPageMeta(page);
       return {
         key: `page:${page}`, kind: 'page', label: t(meta.label), testId: meta.testId,
-        icon: meta.icon, isActive: activePage === page, attentionCount: page === 'home' ? attentionCount : 0,
-        isWatch: page === 'watch',
+        icon: meta.icon, isActive: section === page, attentionCount: page === 'home' ? attentionCount : 0,
+        isSessions: page === 'sessions',
         onSelect: (): void => { goToNavPage(page, openProject); },
       };
     }),
@@ -147,10 +150,10 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
       testId: `nav-item-plugin-${entry.manifest.plugin_id}-${surface.id}`,
       icon: <Icon name="puzzle" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       isActive: pluginPages.shown?.entry.manifest.plugin_id === entry.manifest.plugin_id && pluginPages.shown.surface.id === surface.id,
-      attentionCount: 0, isWatch: false,
+      attentionCount: 0, isSessions: false,
       onSelect: (): void => { pluginPages.open(entry.manifest.plugin_id, surface.id); },
     })),
-  ], [activePage, attentionCount, openProject, pluginPages, t]);
+  ], [section, attentionCount, openProject, pluginPages, t]);
 
   const navRef = useRef<HTMLElement>(null);
   const measureRowRef = useRef<HTMLDivElement>(null);
@@ -239,7 +242,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
           {String(place.attentionCount)}
         </span>
       ) : null}
-      {place.isWatch ? <TopbarWatchLiveDot /> : null}
+      {place.isSessions ? <TopbarSessionsLiveDot /> : null}
     </button>
   );
 
@@ -297,7 +300,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
                   {String(place.attentionCount)}
                 </span>
               ) : null}
-              {place.isWatch ? <TopbarWatchLiveDot /> : null}
+              {place.isSessions ? <TopbarSessionsLiveDot /> : null}
             </button>
           ))}
 
@@ -342,6 +345,10 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
             </DropdownMenu>
           ) : null}
         </nav>
+
+        {openSession !== null ? (
+          <OpenSessionHeading session={openSession} testIdPrefix="topbar" className="max-w-64 shrink text-mid font-medium" />
+        ) : null}
 
         <Popover open={projectPanelOpen} onOpenChange={setProjectPanelOpen} className="shrink-0">
           <PopoverTrigger variant="secondary" testId="topbar-project-trigger" ariaLabel={projectTitle} className="max-w-44 shrink-0">

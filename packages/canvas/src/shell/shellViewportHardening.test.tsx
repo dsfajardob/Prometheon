@@ -90,9 +90,11 @@ describe('Phase 13 Shell, Home, Settings, Dashboard & Agents viewport hardening'
     expect(bar.className).toContain('gap-1.5');
     expect(bar.className).toContain('min-[860px]:gap-2');
 
-    const title = screen.getByTestId('context-bar-title');
-    expect(title.className).toContain('min-w-16');
-    expect(title.className).toContain('flex-1');
+    // The heading (an open session's dot, name and duration, else the page's name) keeps its floor; the name truncates inside it.
+    const heading = screen.getByTestId('context-bar-heading');
+    expect(heading.className).toContain('min-w-16');
+    expect(heading.className).toContain('flex-1');
+    expect(screen.getByTestId('context-bar-title').className).toContain('truncate');
 
     expect(screen.queryByTestId('context-bar-project-trigger')).toBeNull();
     expect(screen.queryByTestId('context-bar-flows-trigger')).toBeNull();

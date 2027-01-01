@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { useNavigationStore } from '@prometheon/domain';
+import { selectNavSection, sessionsGroupOf, useNavigationStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
 import type { AppPage } from '@prometheon/domain';
 import { Icon } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -15,6 +15,21 @@ export function goToNavPage(page: AppPage, openProject: (projectId: null) => voi
   if (useNavigationStore.getState().activePage !== page) return;
   if (wasOn) useNavigationStore.getState().reselectPage();
   if (page === 'home' || (page === 'projects' && wasOn)) openProject(null);
+}
+
+/** The navigation item of the page shown: a session lights Sessions, wherever it was opened from. */
+export function useNavSection(): AppPage {
+  return useNavigationStore(selectNavSection);
+}
+
+/**
+ * Whether work goes on now: a session runs, or a flow run does. Sessions' live dot reads it; each
+ * read is a boolean, so a session's update re-renders the dot only when this answer changes.
+ */
+export function useWorkGoesOn(): boolean {
+  const runRuns = useRunTelemetryStore((state) => state.runStatus === 'Running');
+  const sessionRuns = useSessionStore((state) => state.sessions.some((session) => session.child_of == null && sessionsGroupOf(session.status) === 'running'));
+  return runRuns || sessionRuns;
 }
 
 /** How a navigation lays out its sections: a column (sidebar, rail) or a bar (top bar, dock). */
@@ -75,11 +90,11 @@ export function getNavPageMeta(page: AppPage): NavPageMeta {
           <Icon name="layout-dashboard" className="h-4 w-4 shrink-0" aria-hidden="true" />
         ),
       };
-    case 'watch':
+    case 'sessions':
       return {
-        label: 'shell.page.watch',
-        testId: 'nav-item-watch',
-        icon: <Icon name="eye" className="h-4 w-4 shrink-0" aria-hidden="true" />,
+        label: 'shell.page.sessions',
+        testId: 'nav-item-sessions',
+        icon: <Icon name="activity" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       };
     case 'agents':
       return {

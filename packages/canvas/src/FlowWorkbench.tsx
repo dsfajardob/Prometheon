@@ -851,9 +851,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
   const [edgeInteraction, setEdgeInteraction] =
     useState<EdgeInteraction>('OutputHandoff');
   const [hideTalkLines, setHideTalkLines] = useState<boolean>(false);
-  // The Watch wall's second-screen mode: no sidebar while it is on the Watch page.
-  const [watchSecondScreen, setWatchSecondScreen] = useState<boolean>(false);
-  const chromeless = watchSecondScreen && activePage === 'watch';
   const [activeTurnFilter, setActiveTurnFilter] = useState<string | null>(null);
   const [createdFlows, setCreatedFlows] = useState<readonly FlowGraph[]>([]);
   const [deletedFlowIds, setDeletedFlowIds] = useState<ReadonlySet<FlowId>>(
@@ -1504,8 +1501,8 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
     handleOpenFlows();
   }, [handleOpenFlows]);
 
-  const handleOpenWatch = useCallback((): void => {
-    setActivePage('watch');
+  const handleOpenSessions = useCallback((): void => {
+    setActivePage('sessions');
   }, [setActivePage]);
 
   const handleOpenAgentLibrary = useCallback((): void => {
@@ -1875,7 +1872,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
 
   const effectiveRenderSessionWorkspace =
     renderSessionWorkspace ?? defaultRenderSessionWorkspace;
-  const navRegions = useAppNavRegions(chromeless, {
+  const navRegions = useAppNavRegions(false, {
     savedFlows,
     activeFlowId: flowId,
     onSelectFlow: handleSelectSavedFlow,
@@ -2000,7 +1997,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 registry={resolvedRegistry}
                 onOpenFlows={handleOpenFlows}
                 onOpenFlowsWith={handleOpenFlowsWith}
-                onOpenWatch={handleOpenWatch}
+                onOpenSessions={handleOpenSessions}
                 onSelectFlow={handleSelectSavedFlow}
                 onSelectWorkspaceProject={handleSelectWorkspaceProject}
                 onBackToProjectsDirectory={handleBackToProjectsDirectory}
@@ -2012,8 +2009,6 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 renderSessionWorkspace={effectiveRenderSessionWorkspace}
                 onOpenNewSessionModal={effectiveOpenNewSessionModal}
                 createAgentRequestSeq={createAgentRequestSeq}
-                watchSecondScreen={chromeless}
-                onWatchSecondScreenChange={setWatchSecondScreen}
               />
             )}
             </Suspense>

@@ -377,7 +377,7 @@ describe('FlowsTab & BaseFlowCanvas', () => {
     cleanup();
   });
 
-  it('renders both Base Flows, runs Single Agent Flow with brief + active non-archived spec only, and exposes Watch link', async () => {
+  it('renders both Base Flows, runs Single Agent Flow with brief + active non-archived spec only, and exposes the Sessions link', async () => {
     const project = makeProject();
     const harnesses = makeHarnesses();
     const workerAgent = makeAgent();

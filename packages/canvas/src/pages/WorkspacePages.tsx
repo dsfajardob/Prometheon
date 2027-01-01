@@ -45,7 +45,7 @@ import {
 } from '@prometheon/domain';
 import { loadOfflineBundledAgents } from '../offlineDefinitions';
 import { resolveApiBaseUrl } from '../origin';
-import { formatBreakReasonText, formatSessionStand, getSessionStatusTone } from '../session/sessionFormatters';
+import { getSessionStatusTone } from '../session/sessionFormatters';
 import type {
   AppPage,
   AttentionResolutionDecision,
@@ -73,8 +73,6 @@ import {
   DropdownMenuItem,
   ErrorBoundary,
   Icon,
-  NodeStatusBadge,
-  PageContainer,
   PageHeader,
   RunStatusBadge,
   SectionHeading,
@@ -102,7 +100,7 @@ import {
   LazySearchPage,
   LazySessionComparePage,
   LazySettingsPage,
-  LazyWatchWallPage,
+  LazySessionsPage,
 } from '../lazyRoutes';
 import { describeSessionRounds } from '../session/describeSessionRounds';
 import { DashboardClientContext } from '../dashboard/dashboardClientContext';
@@ -127,7 +125,8 @@ export interface WorkspacePagesProps {
   readonly onOpenFlows: () => void;
   /** Opens Flows with its New flow or Import JSON dialog, as Home's actions ask. */
   readonly onOpenFlowsWith?: ((startWith: FlowsStartWith) => void) | undefined;
-  readonly onOpenWatch: () => void;
+  /** Opens Sessions, where the agents at work show. */
+  readonly onOpenSessions: () => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
   readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
   /** Leaves the active project while staying on the dedicated Projects directory. */
@@ -161,9 +160,6 @@ export interface WorkspacePagesProps {
   readonly onOpenNewSessionModal?: (() => void) | undefined;
   /** Monotonic one-shot trigger opening the Agents page directly into the create-agent editor. */
   readonly createAgentRequestSeq?: number | undefined;
-  /** The Watch wall's second-screen mode, held by the workbench, which hides its sidebar. */
-  readonly watchSecondScreen?: boolean | undefined;
-  readonly onWatchSecondScreenChange?: ((on: boolean) => void) | undefined;
   /** Goes where a search hit is, as the Cmd-K palette does. */
   readonly onOpenSearchHit?: ((hit: SearchHit) => void) | undefined;
   /** True when the caller already wraps this switch in a persistent outer `<Suspense>` boundary. */
@@ -398,25 +394,33 @@ function DashboardActiveRunCard(props: {
   );
 }
 
-/** The Watch wall over the daemon's cross-session feed; the reader and stream are kept stable. */
-function WatchWallRoute(props: {
-  readonly stream: EventStreamClient;
-  readonly getWatchActive: NonNullable<Spec003ApiClient['getWatchActive']>;
+/**
+ * Sessions: every session the app holds, with the agents at work read from the daemon's
+ * cross-session feed when it serves one; the reader is kept stable.
+ */
+function SessionsRoute(props: {
+  readonly stream: EventStreamClient | undefined;
+  readonly getWatchActive: Spec003ApiClient['getWatchActive'];
   readonly spec003Client?: Spec003ApiClient | undefined;
-  readonly secondScreen: boolean;
-  readonly onSecondScreenChange?: ((on: boolean) => void) | undefined;
+  readonly onNewSession?: (() => void) | undefined;
+  readonly onOpenFlows: () => void;
 }): ReactElement {
-  const { getWatchActive, onSecondScreenChange } = props;
-  const reader = useMemo(() => ({ getWatchActive }), [getWatchActive]);
+  const { getWatchActive, stream } = props;
+  const sessions = useSessionStore((state) => state.sessions);
+  const loading = useSessionStore((state) => state.loading);
+  const reader = useMemo(() => (getWatchActive === undefined ? undefined : { getWatchActive }), [getWatchActive]);
   const apiBaseUrl = useMemo(() => resolveApiBaseUrl(), []);
   return (
-    <LazyWatchWallPage
+    <LazySessionsPage
+      sessions={sessions}
+      loading={loading}
       reader={reader}
-      stream={props.stream}
+      stream={reader === undefined ? undefined : stream}
       apiBaseUrl={apiBaseUrl}
       loadInvocationDetail={props.spec003Client?.getInvocationDetail}
-      secondScreen={props.secondScreen}
-      onSecondScreenChange={(on): void => { onSecondScreenChange?.(on); }}
+      onOpenSession={(id, tab): void => { useNavigationStore.getState().openSession(id, tab); }}
+      onNewSession={props.onNewSession}
+      onOpenFlows={props.onOpenFlows}
     />
   );
 }
@@ -457,7 +461,7 @@ function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactEleme
     <div data-testid="page-dashboard" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
       <LazyDashboardPage
         client={client}
-        onWatch={(): void => { useNavigationStore.getState().setActivePage('watch'); }}
+        onWatch={(): void => { useNavigationStore.getState().setActivePage('sessions'); }}
         actions={(
           <ActionMenu ariaLabel={t('workspacePages.dashboardMenu')} testId="dashboard-menu">
             <DropdownMenuItem testId="dashboard-open-compare" onSelect={(): void => { useNavigationStore.getState().setActivePage('compare'); }}>
@@ -584,234 +588,6 @@ function DashboardSessions(props: { readonly onOpenFlows: () => void }): ReactEl
             </div>
           )}
         </section>
-    </div>
-  );
-}
-
-function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
-  const activeRunId = useRunTelemetryStore((state) => state.activeRunId);
-  const runStatus = useRunTelemetryStore((state) => state.runStatus);
-  const totalTokens = useRunTelemetryStore((state) => state.totalTokens);
-  const nodesById = useRunTelemetryStore((state) => state.nodesById);
-  const logsByNodeId = useRunTelemetryStore((state) => state.logsByNodeId);
-  const wsState = useRunTelemetryStore((state) => state.wsState);
-  const sessions = useSessionStore((state) => state.sessions);
-  const liveSessions = sessions.filter(
-    (s) => isTopSession(s) && (s.status === 'Running' || s.status === 'NeedsYou'),
-  );
-  const sessionsInside = useSessionsInside(sessions);
-  const [openTrees, toggleTree] = useOpenTrees();
-
-  const nodeSnapshots = Object.values(nodesById);
-  const logEntries = Object.entries(logsByNodeId).flatMap(([nodeId, lines]) =>
-    lines.map((line, index) => ({
-      key: `${nodeId}-${String(line.timestampUnixMs)}-${String(index)}`,
-      nodeId,
-      stream: line.stream,
-      text: line.text,
-    })),
-  );
-  const isLive = activeRunId !== null;
-  const { t } = useI18n();
-
-  return (
-    <div
-      data-testid="page-watch"
-      className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground"
-    >
-      <PageContainer>
-        <PageHeader
-          title={t('workspacePages.watch')}
-          meta={
-            <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-              <span
-                aria-hidden="true"
-                className={
-                  isLive
-                    ? 'size-2 animate-pulse rounded-full bg-status-running'
-                    : 'size-2 rounded-full bg-status-idle'
-                }
-              />
-              <span>{isLive ? t('workspacePages.liveRun') : t('flowGraph.toolbar.idle')}</span>
-            </span>
-          }
-          {...(isLive
-            ? {
-                actions: (
-                  <Button variant="primary" onClick={props.onOpenFlows}>
-                    <span>{t('workspacePages.inspectInFlows')}</span>
-                    <Icon name="arrow-right" aria-hidden="true" />
-                  </Button>
-                ),
-              }
-            : {})}
-        />
-
-        {activeRunId !== null ? (
-          <>
-            <section
-              {...part('card')}
-              data-testid="watch-active-run"
-              aria-label={t('workspacePages.activeRun')}
-              className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
-            >
-              <Icon name="activity"
-                className="size-4 shrink-0 text-status-running"
-                aria-hidden="true"
-              />
-              <span
-                title={activeRunId}
-                className="min-w-0 truncate font-mono text-xs text-foreground"
-              >
-                {activeRunId}
-              </span>
-              {runStatus !== null ? <RunStatusBadge status={runStatus} /> : null}
-              <span className="font-mono text-2xs text-muted-foreground">
-                {`WS: ${wsState}`}
-              </span>
-              <TokenChip
-                inputTokens={totalTokens.input_tokens}
-                outputTokens={totalTokens.output_tokens}
-              />
-            </section>
-
-            <section aria-label={t('flowGraph.toolbar.nodes')} className="space-y-2">
-              <SectionHeading
-                title={t('flowGraph.toolbar.nodes')}
-                count={nodeSnapshots.length > 0 ? nodeSnapshots.length : undefined}
-              />
-              {nodeSnapshots.length === 0 ? (
-                <p className="text-mid text-muted-foreground">
-                  {t('workspacePages.waitingFirstNode')}
-                </p>
-              ) : (
-                <div {...part('card')} className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr>
-                        <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.node')}</th>
-                        <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.status')}</th>
-                        <th className={`${TABLE_HEAD_CELL} text-right`}>{t('workspacePages.col.round')}</th>
-                        <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.tokens')}</th>
-                        <th className="pb-2 text-2xs font-medium text-muted-foreground">
-                          {t('workspacePages.col.stoppedBecause')}
-                        </th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {nodeSnapshots.map((snapshot) => (
-                        <tr key={snapshot.nodeId} className="border-t border-border">
-                          <td className="py-2 pr-4 font-mono text-2xs text-foreground">
-                            {snapshot.nodeId}
-                          </td>
-                          <td className="py-2 pr-4">
-                            <NodeStatusBadge status={snapshot.status} />
-                          </td>
-                          <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
-                            {String(snapshot.iteration)}
-                          </td>
-                          <td className="py-2 pr-4">
-                            <TokenChip
-                              inputTokens={snapshot.tokenUsage.input_tokens}
-                              outputTokens={snapshot.tokenUsage.output_tokens}
-                              compact
-                            />
-                          </td>
-                          <td className="py-2 text-muted-foreground">
-                            {snapshot.breakReason !== null
-                              ? formatBreakReasonText(snapshot.breakReason)
-                              : '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </section>
-
-            {logEntries.length > 0 ? (
-              <section
-                data-testid="watch-live-logs"
-                aria-label={t('workspacePages.liveLogs')}
-                className="space-y-2"
-              >
-                <SectionHeading title={t('workspacePages.liveLogs')} />
-                <div {...part('code')} className="max-h-72 space-y-1 overflow-y-auto rounded-lg bg-muted p-3 font-mono text-2xs leading-relaxed text-foreground">
-                  {logEntries.map((entry) => (
-                    <div key={entry.key} className="flex items-start gap-2">
-                      <span className="shrink-0 text-muted-foreground">
-                        {`[${entry.nodeId}]`}
-                      </span>
-                      <span
-                        className={
-                          entry.stream === 'Stderr'
-                            ? 'text-status-warning'
-                            : 'text-foreground'
-                        }
-                      >
-                        {entry.text}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            ) : null}
-          </>
-        ) : (
-          <div data-testid="watch-idle-placeholder" className="space-y-6">
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-              <p className="text-mid text-muted-foreground">
-                {t('workspacePages.noRun')}
-              </p>
-              <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
-                <span>{t('workspacePages.goToFlows')}</span>
-                <Icon name="arrow-right" aria-hidden="true" />
-              </Button>
-            </div>
-
-            {liveSessions.length > 0 ? (
-              <section aria-label={t('workspacePages.activeSessions')} className="space-y-2">
-                <SectionHeading
-                  title={t('workspacePages.activeSessions')}
-                  count={liveSessions.length}
-                />
-                <ul {...part('card')} className="divide-y divide-border rounded-lg border border-border bg-card shadow-card">
-                  {withRowsInside(liveSessions, sessionsInside, openTrees).map((session) => (
-                    <li
-                      key={session.id}
-                      data-testid={`watch-session-row-${session.id}`}
-                      className={`flex items-center gap-3 py-3 pr-4 ${insideIndent(session)}${isTopSession(session) ? '' : ' bg-muted/50'}`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <p className="flex min-w-0 items-center gap-2 text-mid font-medium text-foreground">
-                          <span className="truncate">{session.title}</span>
-                          <SessionsInsideCount inside={sessionsInside.get(session.id)} open={openTrees.has(session.id)} onToggle={(): void => { toggleTree(session.id); }} testId={`watch-session-inside-${session.id}`} />
-                        </p>
-                        <p className="truncate text-xs text-muted-foreground">
-                          {formatSessionStand(session)}
-                        </p>
-                      </div>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={(): void => {
-                          useNavigationStore
-                            .getState()
-                            .openSession(session.id, 'graph');
-                        }}
-                      >
-                        <span>{t('workspacePages.openGraph')}</span>
-                        <Icon name="arrow-right" aria-hidden="true" />
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
-          </div>
-        )}
-      </PageContainer>
     </div>
   );
 }
@@ -977,7 +753,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
     storageClient,
     registry,
     onOpenFlows,
-    onOpenWatch,
+    onOpenSessions,
     onSelectWorkspaceProject,
     onAddProject,
     onRunSingleAgentFlow,
@@ -1027,7 +803,7 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
           estimateClient={estimateClient}
           harnessClient={harnessClient}
           flows={props.flowTemplates}
-          onOpenWatch={onOpenWatch}
+          onOpenSessions={onOpenSessions}
           onSelectProject={onSelectWorkspaceProject}
           onBackToDirectory={
             props.onBackToProjectsDirectory ??
@@ -1048,21 +824,17 @@ function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
       return <SearchRoute onOpenHit={props.onOpenSearchHit ?? ((): void => {})} />;
     case 'dashboard':
       return <DashboardRoute onOpenFlows={onOpenFlows} />;
-    case 'watch': {
-      const stream = apiClient?.eventStreamClient?.();
-      const getWatchActive = spec003Client?.getWatchActive;
-      // Without a daemon that serves the wall (tests, an older daemon) the run view stays.
-      if (stream === undefined || getWatchActive === undefined) return <WatchPage onOpenFlows={onOpenFlows} />;
+    case 'sessions':
+      // Without a daemon that serves the agents at work (tests, an older daemon) it lists the sessions only.
       return (
-        <WatchWallRoute
-          stream={stream}
-          getWatchActive={getWatchActive}
+        <SessionsRoute
+          stream={apiClient?.eventStreamClient?.()}
+          getWatchActive={spec003Client?.getWatchActive}
           spec003Client={spec003Client}
-          secondScreen={props.watchSecondScreen === true}
-          onSecondScreenChange={props.onWatchSecondScreenChange}
+          onNewSession={onOpenNewSessionModal}
+          onOpenFlows={onOpenFlows}
         />
       );
-    }
     case 'agents':
       return (
         <AgentsPage
