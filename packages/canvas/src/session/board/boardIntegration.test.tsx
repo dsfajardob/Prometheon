@@ -144,6 +144,24 @@ describe('the Board with its panel and its keys', () => {
     expect(document.querySelectorAll('[role="menu"]')).toHaveLength(1);
   });
 
+  it('M opens the card menu with the focus on its first item; the arrows then leave the cursor alone', async () => {
+    await mountBoard();
+    cursorOn('K-3');
+    press('m');
+    const menu = await screen.findByTestId('board-card-context-K-3');
+    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement?.getAttribute('role')).toBe('menuitem');
+    // Even a key that reaches the Board from the card does not move the cursor behind the open menu.
+    press('ArrowDown', card('K-3'));
+    press('j', card('K-3'));
+    expect(cursor()).toBe('K-3');
+    press('Escape');
+    await waitFor(() => { expect(screen.queryByTestId('board-card-context-K-3')).toBeNull(); });
+    expect(document.activeElement).toBe(card('K-3'));
+    press('j');
+    expect(cursor()).toBe('K-4');
+  });
+
   it('B on an In progress card asks why it goes back; on a Backlog card it does nothing', async () => {
     await mountBoard();
     cursorOn('K-1');
