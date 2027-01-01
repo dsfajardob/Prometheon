@@ -12,10 +12,10 @@ interface DefaultFaviconSpec {
 }
 
 const DEFAULT_FAVICONS: readonly DefaultFaviconSpec[] = [
-  { href: '/favicon.svg?v=3', type: 'image/svg+xml' },
-  { href: '/favicon-32x32.png?v=3', type: 'image/png', sizes: '32x32' },
-  { href: '/favicon-16x16.png?v=3', type: 'image/png', sizes: '16x16' },
-  { href: '/favicon.ico?v=3', sizes: 'any' },
+  { href: '/favicon.svg?v=4', type: 'image/svg+xml' },
+  { href: '/favicon-32x32.png?v=4', type: 'image/png', sizes: '32x32' },
+  { href: '/favicon-16x16.png?v=4', type: 'image/png', sizes: '16x16' },
+  { href: '/favicon.ico?v=4', sizes: 'any' },
 ];
 
 /** Returns `true` when `iconPath` is a safe served theme asset path or PNG base64 data URI. */

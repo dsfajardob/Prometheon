@@ -101,7 +101,7 @@ describe('syncThemeFavicon', () => {
   it('replaces default favicons with a single active theme favicon link, stays idempotent, and restores defaults on clear', () => {
     const defaultLink = document.createElement('link');
     defaultLink.rel = 'icon';
-    defaultLink.href = '/favicon.ico?v=3';
+    defaultLink.href = '/favicon.ico?v=4';
     defaultLink.dataset['defaultFavicon'] = 'true';
     document.head.append(defaultLink);
 
@@ -148,7 +148,7 @@ describe('syncThemeFavicon', () => {
     const restoredDefaults = document.head.querySelectorAll('link[data-default-favicon="true"]');
     expect(restoredDefaults.length).toBeGreaterThanOrEqual(4);
     expect(restoredDefaults[0]?.getAttribute('type')).toBe('image/svg+xml');
-    expect(restoredDefaults[0]?.getAttribute('href')).toBe('/favicon.svg?v=3');
+    expect(restoredDefaults[0]?.getAttribute('href')).toBe('/favicon.svg?v=4');
   });
 
   it('accepts base64 PNG data URIs directly even when resolveAsset rejects non-API paths', () => {
@@ -287,7 +287,7 @@ describe('index.html first-paint favicon sync', () => {
   it('sets <link rel="icon" data-theme-favicon> as the sole active icon on first paint with daemon origin resolution', () => {
     const initialDefault = document.createElement('link');
     initialDefault.rel = 'icon';
-    initialDefault.href = '/favicon.svg?v=3';
+    initialDefault.href = '/favicon.svg?v=4';
     initialDefault.dataset['defaultFavicon'] = 'true';
     document.head.append(initialDefault);
     Reflect.set(window, '__PROMETHEON_DAEMON_ORIGIN__', 'http://127.0.0.1:41234/');
@@ -320,7 +320,7 @@ describe('index.html first-paint favicon sync', () => {
     localStorage.setItem(THEME_PACK_STORAGE_KEY, JSON.stringify(makePackWithIcon()));
     runBootScript();
     expect(document.head.querySelector('link[data-theme-favicon]')).toBeNull();
-    expect(document.head.querySelector('link[data-default-favicon="true"]')?.getAttribute('href')).toBe('/favicon.svg?v=3');
+    expect(document.head.querySelector('link[data-default-favicon="true"]')?.getAttribute('href')).toBe('/favicon.svg?v=4');
 
     // Base (empty storage) clears stale favicon and restores default icon links.
     window.history.replaceState(null, '', '/');
@@ -328,7 +328,7 @@ describe('index.html first-paint favicon sync', () => {
     injectStale();
     runBootScript();
     expect(document.head.querySelector('link[data-theme-favicon]')).toBeNull();
-    expect(document.head.querySelector('link[data-default-favicon="true"]')?.getAttribute('href')).toBe('/favicon.svg?v=3');
+    expect(document.head.querySelector('link[data-default-favicon="true"]')?.getAttribute('href')).toBe('/favicon.svg?v=4');
 
     // Unsafe app_icon_path is ignored, clears any stale favicon, and restores defaults.
     injectStale();
@@ -338,14 +338,14 @@ describe('index.html first-paint favicon sync', () => {
     );
     runBootScript();
     expect(document.head.querySelector('link[data-theme-favicon]')).toBeNull();
-    expect(document.head.querySelector('link[data-default-favicon="true"]')?.getAttribute('href')).toBe('/favicon.svg?v=3');
+    expect(document.head.querySelector('link[data-default-favicon="true"]')?.getAttribute('href')).toBe('/favicon.svg?v=4');
   });
 
   it('declares full-bleed SVG/PNG/ICO default favicon assets in index.html backed by packages/canvas/public/', () => {
-    expect(indexHtml).toContain('type="image/svg+xml" href="/favicon.svg?v=3" data-default-favicon="true"');
-    expect(indexHtml).toContain('href="/favicon-32x32.png?v=3" data-default-favicon="true"');
-    expect(indexHtml).toContain('href="/favicon-16x16.png?v=3" data-default-favicon="true"');
-    expect(indexHtml).toContain('href="/favicon.ico?v=3" sizes="any" data-default-favicon="true"');
+    expect(indexHtml).toContain('type="image/svg+xml" href="/favicon.svg?v=4" data-default-favicon="true"');
+    expect(indexHtml).toContain('href="/favicon-32x32.png?v=4" data-default-favicon="true"');
+    expect(indexHtml).toContain('href="/favicon-16x16.png?v=4" data-default-favicon="true"');
+    expect(indexHtml).toContain('href="/favicon.ico?v=4" sizes="any" data-default-favicon="true"');
     expect(indexHtml).toContain('href="/apple-touch-icon.png"');
 
     const publicDir = resolve(process.cwd(), 'packages/canvas/public');
