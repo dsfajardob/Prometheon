@@ -4018,7 +4018,7 @@ export const en = {
   'deliveryBar.and': ' and ',
   'deliveryBar.andMore': '{shown} and {n} more',
   'deliveryBar.bringTarget': 'Bring target into session',
-  'deliveryBar.checkOffer': 'README says tests run with `{command}`. Use it as this folder’s check?',
+  'deliveryBar.checkOffer': 'README says tests run with this command. Use it as this folder’s check?',
   'deliveryBar.checkOfferFailed': 'The check command was not saved: {why}',
   'deliveryBar.checkOfferUse': 'Use it',
   'deliveryBar.conflict.one': 'conflicts with the target on {n} file',

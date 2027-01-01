@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { DeliveryWaitInfo, FolderDeliveryStatus, LinkedFolder, Session } from '@prometheon/contracts';
 import { createSpec002ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
@@ -65,13 +65,24 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
     void useSessionStore.getState().loadDeliveryStatus(session.id, client);
     return useSessionStore.getState().watchSession(session.id);
   }, [session.id, client, deliverable]);
+  // A folder's check command set or cleared elsewhere (its settings, say) changes what is offered:
+  // read the bar again then, not only on the session's delivery events.
+  const checks = folders.map((f) => `${f.id}=${f.check_command ?? ''}`).join('\n');
+  const readChecks = useRef(checks);
+  useEffect(() => {
+    if (checks === readChecks.current) return;
+    readChecks.current = checks;
+    if (deliverable) void useSessionStore.getState().loadDeliveryStatus(session.id, client);
+  }, [checks, deliverable, session.id, client]);
 
   const statuses = delivery?.folders ?? [];
   // Drawn only while work waits or is held, a read or an action failed, or an action has news: what
   // was delivered stays in the header's Delivery menu.
   const waits = statuses.some((s) => s.undelivered.length + (s.undelivered_change_sets?.length ?? 0) > 0 || (s.unverified_by_integration && session.delivery_policy === 'AfterEachCard'));
-  // A folder with no check command whose README names its tests: offered, never run before it is taken.
-  const offers = statuses.filter((s) => (s.check_offer ?? null) !== null);
+  // A folder with no check command whose README names its tests: offered, never run before it is
+  // taken, and gone as soon as the folder has a check command of its own.
+  const hasCheck = (id: string): boolean => (folders.find((f) => f.id === id)?.check_command ?? '').trim().length > 0;
+  const offers = statuses.filter((s) => (s.check_offer ?? null) !== null && !hasCheck(s.folder_id));
   if (delivery === undefined || (!waits && offers.length === 0 && delivery.error === null && delivery.notice === null)) return null;
   const busy = delivery.busy;
   const labelOf = (id: string): string => folders.find((f) => f.id === id)?.label ?? id;
@@ -166,15 +177,19 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
     if (command === null) return null;
     const id = status.folder_id;
     const folder = folders.find((f) => f.id === id);
-    const text = tr('deliveryBar.checkOffer', { command });
+    // The command is shown whole, on its own and wrapped, never cut: what the person reads is all
+    // that the click makes the folder's check.
     return (
-      <p key={`offer-${id}`} data-testid={`delivery-check-offer-${id}`} className="flex min-w-0 items-center gap-2 px-1 text-muted-foreground">
-        <Icon name="flask-conical" className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className="min-w-0 truncate" title={text}>{text}</span>
-        <Button type="button" variant="secondary" size="xs" testId={`delivery-check-offer-use-${id}`} disabled={folder === undefined || saving !== null} onClick={() => { if (folder !== undefined) void takeOffer(folder, command); }}>
-          {tr('deliveryBar.checkOfferUse')}
-        </Button>
-      </p>
+      <div key={`offer-${id}`} data-testid={`delivery-check-offer-${id}`} className="flex min-w-0 flex-col gap-1 px-1 text-muted-foreground">
+        <p className="flex min-w-0 items-center gap-2">
+          <Icon name="flask-conical" className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1">{tr('deliveryBar.checkOffer')}</span>
+          <Button type="button" variant="secondary" size="xs" testId={`delivery-check-offer-use-${id}`} disabled={folder === undefined || saving !== null} onClick={() => { if (folder !== undefined) void takeOffer(folder, command); }}>
+            {tr('deliveryBar.checkOfferUse')}
+          </Button>
+        </p>
+        <code {...part('code')} data-testid={`delivery-check-offer-command-${id}`} className="ml-5.5 block whitespace-pre-wrap break-all rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground">{command}</code>
+      </div>
     );
   };
 
