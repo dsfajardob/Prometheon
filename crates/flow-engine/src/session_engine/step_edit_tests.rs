@@ -177,7 +177,7 @@ fn output_and_talking_turns_change_the_flow_and_the_turn() -> TestResult {
         .err()
         .ok_or("accepted")?;
     assert_eq!(codes(&err), ["duplicate_output_name", "out_of_range"]);
-    // A name is kept as the flow editor keeps it; one with nothing left is refused.
+    // A name is kept as the flow editor keeps it; with nothing left the output has no name.
     let spaced = UpdateSessionStepRequest {
         output_name: Some(" two words!".to_owned()),
         ..Default::default()
@@ -186,14 +186,16 @@ fn output_and_talking_turns_change_the_flow_and_the_turn() -> TestResult {
     let snap = edit.session.launch_snapshot.as_ref().ok_or("no snapshot")?;
     let name = snap.flow.turns.get(1).and_then(|t| t.output_name.clone());
     assert_eq!(name.as_deref(), Some("two_words"));
-    let bad = UpdateSessionStepRequest {
+    let blank = UpdateSessionStepRequest {
         output_name: Some(" !? ".to_owned()),
         ..Default::default()
     };
-    let err = edit_session_step(&s, &step("s2"), &bad)
-        .err()
-        .ok_or("accepted")?;
-    assert_eq!(codes(&err), ["invalid_output_name"]);
+    let edit = edit_session_step(&s, &step("s2"), &blank).map_err(|e| format!("{e:?}"))?;
+    let snap = edit.session.launch_snapshot.as_ref().ok_or("no snapshot")?;
+    assert_eq!(
+        snap.flow.turns.get(1).map(|t| t.output_name.clone()),
+        Some(None)
+    );
     Ok(())
 }
 

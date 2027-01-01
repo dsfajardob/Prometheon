@@ -80,10 +80,9 @@ pub fn step_lock(session: &Session, turn: &SessionTurn) -> Option<StepLock> {
         TurnStatus::Skipped => Some(StepLock::Skipped),
         TurnStatus::Running => Some(StepLock::Running),
         TurnStatus::WaitingForYou => Some(StepLock::WaitsForYou),
-        TurnStatus::Done => Some(StepLock::Finished),
         // An attempt that failed before any of its runs got going may still change.
         TurnStatus::Failed if never_ran(turn) => earlier,
-        TurnStatus::Failed => Some(StepLock::Finished),
+        TurnStatus::Done | TurnStatus::Failed => Some(StepLock::Finished),
         TurnStatus::Pending => {
             earlier.or_else(|| turn.started_at_utc_ms.map(|_| StepLock::Started))
         }
@@ -153,12 +152,10 @@ fn is_data_link(c: &FlowConnectionDef) -> bool {
 /// Whether `node` is an input that hands over a workspace.
 fn hands_workspace(node: &FlowNode) -> bool {
     let media = node.ui_meta.as_ref().and_then(|m| m.input_media_kind);
-    match &node.kind {
-        NodeKind::Input { value } => {
-            matches!(value, FlowValue::Workspace(_)) || media == Some(FlowInputMediaKind::Workspace)
-        }
-        _ => false,
-    }
+    let NodeKind::Input { value } = &node.kind else {
+        return false;
+    };
+    matches!(value, FlowValue::Workspace(_)) || media == Some(FlowInputMediaKind::Workspace)
 }
 
 /// The ports a new handoff from `from` to `to` joins, ranked as the flow editor ranks them
@@ -397,8 +394,9 @@ pub fn new_launch_problems(
     let errors = |s: &Session| -> Vec<ValidationDiagnostic> {
         (s.launch_snapshot.as_ref())
             .and_then(|snap| session_run_graph(snap).ok())
-            .map(|graph| validate_flow_diagnostics(&graph, ctx).errors)
-            .unwrap_or_default()
+            .map_or_else(Vec::new, |graph| {
+                validate_flow_diagnostics(&graph, ctx).errors
+            })
     };
     let key = |d: &ValidationDiagnostic| {
         let at = (d.node_id.clone(), d.edge_id.clone(), d.turn_id.clone());
@@ -425,25 +423,25 @@ fn edit_output(
     changed: &mut Vec<&'static str>,
 ) {
     if let Some(raw) = &req.output_name {
+        // As the flow editor keeps it: cleaned, and no name when nothing is left.
         let cleaned = clean_output_name(raw);
-        let name = cleaned.as_str();
+        let name = (!cleaned.is_empty()).then_some(cleaned.as_str());
         let old = reach.step.output_name.as_deref();
-        if name.is_empty() {
-            errors.push(field(
-                "output_name",
-                "invalid_output_name",
-                "An output needs a name: letters, digits, _, . or -",
-            ));
-        } else if old != Some(name) {
+        if old != name {
             let others = reach.steps.iter().filter(|s| s.id != reach.step.id);
-            if let Some(twin) = others
-                .clone()
-                .find(|s| s.output_name.as_deref() == Some(name))
-            {
+            if let Some(twin) = name.and_then(|name| {
+                others
+                    .clone()
+                    .find(|s| s.output_name.as_deref() == Some(name))
+            }) {
                 errors.push(field(
                     "output_name",
                     "duplicate_output_name",
-                    format!("Step '{}' already names its output '{name}'", twin.title),
+                    format!(
+                        "Step '{}' already names its output '{}'",
+                        twin.title,
+                        name.unwrap_or_default()
+                    ),
                 ));
             }
             let waits = |s: &&FlowTurnDef| {
@@ -461,9 +459,9 @@ fn edit_output(
                     ),
                 ));
             }
-            next.output_name = Some(name.to_owned());
+            next.output_name = name.map(str::to_owned);
+            changed.push("output");
         }
-        changed.push("output");
     }
     if let Some(kind) = req.output_kind {
         next.output_kind = Some(kind);
