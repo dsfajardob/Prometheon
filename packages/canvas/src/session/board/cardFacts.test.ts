@@ -113,10 +113,13 @@ describe('the State facts', () => {
     expect(cardIsRunning(makeCard({ column: 'Done' }), ctx())).toBe(false);
   });
 
-  it('checks failed reads the QA flag; taken back is a Done card whose delivery was taken back', () => {
+  it('checks failed reads the QA flag and a failed re-test; taken back is a Done card whose delivery was taken back', () => {
     expect(cardChecksFailed(makeCard({ qa_not_passed_flag: true }))).toBe(true);
     expect(cardChecksFailed(makeCard({ qa_not_passed_flag: null }))).toBe(false);
     expect(cardChecksFailed(makeCard())).toBe(false);
+    // A failed re-test with what landed meanwhile is a failed check; one that still runs is not.
+    expect(cardChecksFailed(makeCard({ column: 'InProgress', retest: { state: 'Failed', with_cards: ['K-2'], folder_id: 'fld_1', summary: '2 tests failed', at_utc_ms: 1 } }))).toBe(true);
+    expect(cardChecksFailed(makeCard({ column: 'ToTest', retest: { state: 'Running', with_cards: ['K-2'], folder_id: 'fld_1', at_utc_ms: 1 } }))).toBe(false);
     expect(cardTakenBack(makeCard({ column: 'Done', taken_back_delivery_id: 'dlv_1' }))).toBe(true);
     expect(cardTakenBack(makeCard({ column: 'Done' }))).toBe(false);
     expect(cardTakenBack(makeCard({ column: 'Backlog', taken_back_delivery_id: 'dlv_1' }))).toBe(false);

@@ -78,9 +78,12 @@ describe('BoardView card kind badges', () => {
     render(<BoardView {...boardProps(session)} />);
 
     expect(screen.getByTestId('board-card-I-1').getAttribute('draggable')).toBe('false');
-    expect(screen.queryByTestId('board-card-menu-I-1')).toBeNull();
+    fireEvent.click(screen.getByTestId('board-card-menu-I-1'));
+    expect(screen.queryByTestId('board-return-I-1')).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     expect(screen.getByTestId('board-card-W-1').getAttribute('draggable')).toBe('true');
-    expect(screen.getByTestId('board-card-menu-W-1')).toBeTruthy();
+    fireEvent.click(screen.getByTestId('board-card-menu-W-1'));
+    expect(screen.getByTestId('board-return-W-1')).toBeTruthy();
   });
 });
 

@@ -697,18 +697,18 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
     expect(screen.getByTestId('board-card-wave-C-1').textContent).toBe(
       'Wave 1',
     );
-    expect(screen.getByTestId('board-card-ac-C-1').textContent).toContain(
-      'Updated backend AC passes',
-    );
+    // The criteria are a count on the card and the text in its panel.
+    expect(screen.getByTestId('board-card-criteria-C-1').textContent).toBe('1');
     expect(screen.getByTestId('board-card-wave-C-2').textContent).toBe(
       'Wave 2',
     );
-    expect(screen.getByTestId('board-card-blocked-deps-C-2').textContent).toBe(
-      'Waiting on C-1',
-    );
-    expect(screen.getByTestId('board-card-ac-C-2').textContent).toContain(
-      'Pass integration suite',
-    );
+    expect(screen.getByTestId('board-card-blocked-deps-C-2').textContent).toBe('C-1');
+    expect(screen.getByTestId('board-card-blocked-deps-C-2').title).toBe('Waiting on C-1');
+    expect(screen.getByTestId('board-card-criteria-C-2').textContent).toBe('1');
+    fireEvent.click(screen.getByTestId('board-card-open-C-1'));
+    expect((await screen.findByTestId('card-panel-criteria')).textContent).toContain('Updated backend AC passes');
+    fireEvent.click(screen.getByTestId('board-card-open-C-2'));
+    await waitFor(() => { expect(screen.getByTestId('card-panel-criteria').textContent).toContain('Pass integration suite'); });
 
     // No free move is offered: no stage menu and no wave to promote.
     expect(screen.queryByLabelText('Move C-2 stage')).toBeNull();
@@ -733,13 +733,12 @@ describe('Conditional Kanban Board, Structured Card Sync & Declarative Session T
     });
     fireEvent.click(screen.getByRole('button', { name: 'Create' }));
     await waitFor(() => {
-      expect(screen.getByTestId('board-card-ac-C-3').textContent).toContain(
-        'Manual AC verified',
-      );
-      expect(
-        screen.getByTestId('board-card-blocked-deps-C-3').textContent,
-      ).toBe('Waiting on C-2');
+      expect(screen.getByTestId('board-card-criteria-C-3').textContent).toBe('1');
+      expect(screen.getByTestId('board-card-blocked-deps-C-3').textContent).toBe('C-2');
     });
+    expect(screen.getByTestId('board-card-blocked-deps-C-3').title).toBe('Waiting on C-2');
+    fireEvent.click(screen.getByTestId('board-card-open-C-3'));
+    await waitFor(() => { expect(screen.getByTestId('card-panel-criteria').textContent).toContain('Manual AC verified'); });
     expect(screen.getByTestId('board-col-Backlog').textContent).toContain('Manual follow-up check');
   });
 
@@ -1034,14 +1033,24 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
   beforeEach(() => { useSessionStore.getState().reset(); vi.clearAllMocks(); clearToasts(); });
   afterEach(() => { cleanup(); clearToasts(); vi.useRealTimers(); useSessionStore.getState().reset(); });
 
-  it('returns a card dropped on the Backlog with its comment, refuses any other drop with a toast, and offers Delete only on the Backlog', async () => {
+  it('returns a card dropped on the Backlog with its comment, takes no drop anywhere else, and offers Delete only on the Backlog', async () => {
     show([card('C-1', 'InProgress'), card('C-2', 'Done'), card('C-3', 'Backlog')]);
     drag('C-1', 'InProgress');
     expect(screen.queryByTestId('prometheon-toaster')).toBeNull();
-    drag('C-1', 'ToTest');
-    expect((await screen.findByTestId('prometheon-toaster')).textContent).toContain('Only the Backlog takes a card');
+    // While a card is held the Backlog shows where it goes; every other stage says the run moves cards there.
+    fireEvent.dragStart(screen.getByTestId('board-card-C-1'), { dataTransfer: { setData: vi.fn() } });
+    expect(screen.getByTestId('board-drop-slot').textContent).toBe('Return C-1 to the Backlog');
+    fireEvent.dragOver(screen.getByTestId('board-col-ToTest'));
+    expect(screen.getByTestId('board-run-moves-ToTest').textContent).toBe('The run moves cards here');
+    expect(screen.getByTestId('board-col-ToTest').className).toContain('opacity-60');
+    expect(screen.getByTestId('board-col-Backlog').className).not.toContain('opacity-60');
+    fireEvent.drop(screen.getByTestId('board-col-ToTest'));
+    expect(screen.queryByTestId('board-drop-slot')).toBeNull();
+    expect(screen.queryByTestId('board-return-dialog')).toBeNull();
+    expect(screen.queryByTestId('prometheon-toaster')).toBeNull();
     fireEvent.dragStart(screen.getByTestId('board-card-C-2'), { dataTransfer: { setData: vi.fn() } });
-    expect(screen.getByTestId('prometheon-toaster').textContent).toContain('A Done card stays Done');
+    expect((await screen.findByTestId('prometheon-toaster')).textContent).toContain('A Done card stays Done');
+    expect(screen.queryByTestId('board-drop-slot')).toBeNull();
     drag('C-1', 'Backlog');
     fireEvent.change(screen.getByTestId('board-return-comment'), { target: { value: 'Not ready yet' } });
     fireEvent.click(screen.getByTestId('board-return-submit'));
@@ -1049,7 +1058,10 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     fireEvent.click(screen.getByTestId('board-card-menu-C-1'));
     expect(screen.getByTestId('board-return-C-1')).toBeDefined();
     expect(screen.queryByTestId('board-delete-C-1')).toBeNull();
-    expect(screen.queryByTestId('board-card-menu-C-2')).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+    fireEvent.click(screen.getByTestId('board-card-menu-C-2'));
+    expect(['board-return-C-2', 'board-edit-C-2', 'board-delete-C-2'].map((id) => screen.queryByTestId(id))).toEqual([null, null, null]);
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     fireEvent.click(screen.getByTestId('board-card-menu-C-3'));
     expect(screen.getByTestId('board-delete-C-3')).toBeDefined();
   });
@@ -1096,20 +1108,22 @@ describe('The Board offers only what the daemon will do (BOARD-03)', () => {
     show([card('C-6', 'InProgress')], 'Paused');
     const light = screen.getByTestId('board-card-light-C-6');
     expect(light.dataset['tone']).toBe('idle');
-    expect(light.className).not.toContain('animate-pulse');
+    expect(light.dataset['live']).toBeUndefined();
     cleanup();
     vi.useFakeTimers({ now: NOW_MS });
     show([card('C-5', 'InProgress', { column_entered_at_utc_ms: NOW_MS, total_tokens: 12_300 })]);
-    expect(screen.getByTestId('board-card-light-C-5').className).toContain('animate-pulse');
-    // The column is the heading: the line shows the loop and the time alone; its title adds the tokens.
+    expect(screen.getByTestId('board-card-light-C-5').dataset['live']).toBe('true');
+    // The loop is a chip of its own.
+    expect([screen.getByTestId('board-card-loop-C-5').textContent, screen.getByTestId('board-card-loop-C-5').title]).toEqual(['1/3', 'Loop 1/3']);
+    // The column is the heading: the line shows the time alone; its title adds the tokens.
     const line = (): readonly [string, string, string] => {
       const el = screen.getByTestId('board-card-line-C-5');
       const shown = Array.from(el.childNodes).filter((n) => !(n instanceof HTMLElement && n.classList.contains('sr-only')));
       return [shown.map((n) => n.textContent).join(''), el.querySelector('.sr-only')?.textContent ?? '', el.title];
     };
-    expect(line()).toEqual(['Loop 1/3 · under 1m', 'In progress for under 1m', 'In progress for under 1m · 12.3k tok']);
+    expect(line()).toEqual(['under 1m', 'In progress for under 1m', 'In progress for under 1m · 12.3k tok']);
     act(() => { vi.advanceTimersByTime(120_000); });
-    expect(line()).toEqual(['Loop 1/3 · 2m', 'In progress for 2m', 'In progress for 2m · 12.3k tok']);
+    expect(line()).toEqual(['2m', 'In progress for 2m', 'In progress for 2m · 12.3k tok']);
   });
 
   it('says why a merge blocked a card and tries the merge again through its route', async () => {

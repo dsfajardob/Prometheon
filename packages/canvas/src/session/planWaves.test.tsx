@@ -108,13 +108,21 @@ describe('Plan view', () => {
     expect(cardEl('C-5').className).toContain('var(--status-error)');
     expect(screen.getByTestId('plan-card-running-C-6').className).toContain('animate-pulse');
     expect(screen.queryByTestId('plan-card-running-C-2')).toBeNull();
+    // Plan: hovering a card. Board: hovering a card marks nothing; pointing at a "waits on" chip
+    // does (C-3 waits on C-2, which waits on the Done C-1: the same chain).
     for (const [view, prefix] of [[false, 'plan-card-'], [true, 'board-card-']] as const) {
       cleanup();
       render(<Live board={view} />);
-      fireEvent.mouseEnter(await screen.findByTestId(`${prefix}C-2`));
+      const hovered = await screen.findByTestId(`${prefix}C-2`);
+      fireEvent.mouseEnter(hovered);
+      if (view) {
+        expect(screen.getByTestId(`${prefix}C-5`).getAttribute('data-hover')).toBeNull();
+        fireEvent.pointerEnter(screen.getByTestId('board-card-blocked-deps-C-3'));
+      }
       const marks = ['C-1', 'C-2', 'C-3', 'C-5'].map((code) => screen.getByTestId(`${prefix}${code}`).getAttribute('data-hover'));
       expect(marks).toEqual(['related', 'related', 'related', 'dimmed']);
-      fireEvent.mouseLeave(screen.getByTestId(`${prefix}C-2`));
+      if (view) fireEvent.pointerLeave(screen.getByTestId('board-card-blocked-deps-C-3'));
+      else fireEvent.mouseLeave(hovered);
       expect(screen.getByTestId(`${prefix}C-5`).getAttribute('data-hover')).toBeNull();
     }
   });

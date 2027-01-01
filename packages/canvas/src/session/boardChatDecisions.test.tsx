@@ -245,7 +245,8 @@ describe('BoardView chat draft acceptance and running-card return confirmation (
       expect(screen.queryByTestId('board-return-dialog')).toBeNull();
     });
 
-    // Clicking "Keep running" sends `{ dismiss_chat_return: true }` and clears the prompt.
+    // Clicking "Keep running" (in the card's menu) sends `{ dismiss_chat_return: true }` and clears the prompt.
+    fireEvent.click(screen.getByTestId('board-card-menu-C-3'));
     fireEvent.click(screen.getByTestId('board-dismiss-chat-return-C-3'));
     await waitFor(() => {
       expect(requests).toContainEqual({

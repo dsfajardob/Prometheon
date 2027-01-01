@@ -229,23 +229,18 @@ export function AllBoardsView(props: { readonly nested: NestedBoards }): ReactEl
   );
 }
 
-/** The sessions inside that worked a card, opened on the card the Board or a graph frame picked. */
-export function CardChildHistory(props: { readonly code: string; readonly runs: readonly SessionPipelineNodeSummary[] | undefined; readonly open: boolean }): ReactElement | null {
-  const { code, runs, open } = props;
+/** The sessions inside that worked a card, one row each, as the Board card's "inside" chip lists them. */
+export function CardChildRuns(props: { readonly runs: readonly SessionPipelineNodeSummary[] }): ReactElement {
   const client = useSessionStore((state) => state.client);
-  if (runs === undefined || runs.length === 0) return null;
   return (
-    <details data-testid={`board-card-inside-${code}`} open={open} className="mt-1.5 text-2xs leading-snug text-muted-foreground">
-      <summary {...part('button', { variant: 'ghost', size: 'xs' })} className="cursor-pointer tabular-nums">{tr(runs.length === 1 ? 'handover.workedInside.one' : 'handover.workedInside.other', { n: runs.length })}</summary>
-      <ul className="mt-1 space-y-1">
-        {runs.map(({ session: row, summary }) => (
-          <li key={row.session_id} data-testid={`board-card-inside-run-${row.session_id}`} className="flex items-center gap-1.5">
-            <StatusDot status={row.status} />
-            <span className="min-w-0 flex-1 truncate tabular-nums" title={summary}>{`${row.round != null ? `${tr('session.round', { round: row.round })} · ` : ''}${tr('handover.attempt', { n: row.attempt ?? 1 })} · ${summary}`}</span>
-            <Button variant="ghost" size="xs" testId={`board-card-inside-open-${row.session_id}`} onClick={() => { openTreeSession(client, row.session_id); }}>{tr('flows.open')}</Button>
-          </li>
-        ))}
-      </ul>
-    </details>
+    <ul className="space-y-1 text-2xs leading-snug text-muted-foreground">
+      {props.runs.map(({ session: row, summary }) => (
+        <li key={row.session_id} data-testid={`board-card-inside-run-${row.session_id}`} className="flex items-center gap-1.5">
+          <StatusDot status={row.status} />
+          <span className="min-w-0 flex-1 truncate tabular-nums" title={summary}>{`${row.round != null ? `${tr('session.round', { round: row.round })} · ` : ''}${tr('handover.attempt', { n: row.attempt ?? 1 })} · ${summary}`}</span>
+          <Button variant="ghost" size="xs" testId={`board-card-inside-open-${row.session_id}`} onClick={() => { openTreeSession(client, row.session_id); }}>{tr('flows.open')}</Button>
+        </li>
+      ))}
+    </ul>
   );
 }

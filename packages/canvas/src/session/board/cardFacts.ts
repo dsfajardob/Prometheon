@@ -55,9 +55,12 @@ export function cardIsRunning(card: SessionCard, ctx: BoardFactsContext): boolea
   return cardLight(card, ctx.sessionStatus, ctx.workedNow).tone === 'running';
 }
 
-/** Whether the card's checks did not pass (the "QA not passed" flag the card carries). */
+/**
+ * Whether the card's checks did not pass: the "QA not passed" flag it carries, or a re-test of
+ * its work with what landed meanwhile that failed (to the person that is a failed check too).
+ */
 export function cardChecksFailed(card: SessionCard): boolean {
-  return card.qa_not_passed_flag === true;
+  return card.qa_not_passed_flag === true || card.retest?.state === 'Failed';
 }
 
 /** Whether a Done card's delivery was taken back. */
