@@ -13,10 +13,10 @@ use axum::{
     routing::{get, post},
 };
 use flow_contracts::{
-    APP_BRANCH_PREFIX, DeliverResponse, DeliveryDriver as _, DeliveryId, DeliveryRecord,
-    DeliveryWaitInfo, FieldValidationError, FolderAccessMode, FolderDeliveryStatus, MergeOutcome,
-    ProjectId, Session, SessionCommand, SessionDocumentItem, SessionId, TakeBackPreview,
-    TakeBackRequest, WorkspacePaths, generate_prefixed_ulid,
+    APP_BRANCH_PREFIX, DeliverResponse, DeliveredCardHead, DeliveryDriver as _, DeliveryId,
+    DeliveryRecord, DeliveryWaitInfo, FieldValidationError, FolderAccessMode, FolderDeliveryStatus,
+    FolderLastDelivery, MergeOutcome, ProjectId, Session, SessionCommand, SessionDocumentItem,
+    SessionId, TakeBackPreview, TakeBackRequest, WorkspacePaths, generate_prefixed_ulid,
 };
 use flow_engine::session_engine::delivery::DeliveryWait;
 
@@ -358,6 +358,31 @@ async fn delivery_status(
                     let s = flow_engine::session_engine::delivery::delivery_status(&view);
                     let changes = undelivered_change_sets(&steps.0, &records, &folder.id);
                     let brought = delivered_change_sets(&steps.0, &records, &folder.id);
+                    let kept = || {
+                        (records.iter()).filter(|r| {
+                            r.folder_id.as_deref() == Some(folder.id.as_str())
+                                && r.taken_back.is_none()
+                        })
+                    };
+                    let card_heads: Vec<DeliveredCardHead> = (s.delivered.iter())
+                        .filter_map(|id| {
+                            let brought =
+                                kept().filter(|r| r.cards.iter().flatten().any(|c| c == id));
+                            let record = brought.max_by_key(|r| r.delivered_at_utc_ms)?;
+                            Some(DeliveredCardHead {
+                                card_id: id.clone(),
+                                delivered_head: record.delivered_head.clone(),
+                            })
+                        })
+                        .collect();
+                    let last_delivery =
+                        kept()
+                            .max_by_key(|r| r.delivered_at_utc_ms)
+                            .map(|r| FolderLastDelivery {
+                                target_branch: r.target_branch.clone(),
+                                delivered_head: r.delivered_head.clone(),
+                                delivered_at_utc_ms: r.delivered_at_utc_ms,
+                            });
                     FolderDeliveryStatus {
                         folder_id: folder.id,
                         delivered: s.delivered,
@@ -380,6 +405,8 @@ async fn delivery_status(
                             }
                         }),
                         unverified_by_integration: s.unverified_by_integration,
+                        last_delivery,
+                        card_heads: (!card_heads.is_empty()).then_some(card_heads),
                     }
                 });
                 Ok(Some(status.collect::<Vec<_>>()))

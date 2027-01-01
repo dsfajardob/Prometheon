@@ -6,6 +6,7 @@ import { Button, FIELD_CLASS, Icon, cn, getLocale, part, translate, useI18n } fr
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatBoardColumnLabel } from './sessionFormatters';
 import { CardEstimateCompare, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
+import { cardLanding, useDeliveryFolders } from './cardLanding';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -123,13 +124,16 @@ export function laterReason(card: SessionCard, laterCodes: ReadonlySet<string> |
   return waitsOn.length === 0 ? tr('plan.later.putOff') : tr('plan.later.waitsFor', { codes: waitsOn.join(', ') });
 }
 
-/** The line under the panel's title: the card's column, its owner and its size. */
-export function CardPanelMeta(props: { readonly card: SessionCard }): ReactElement {
-  const { card } = props;
+/** The line under the panel's title: the card's column (and, once Done, where its work lands), its owner and its size. */
+export function CardPanelMeta(props: { readonly session: Session; readonly card: SessionCard }): ReactElement {
+  const { session, card } = props;
   const { t } = useI18n();
+  const landing = cardLanding(session, card, useDeliveryFolders(session.id));
   return (
     <>
       <span data-testid="card-panel-column" className={`rounded-sm px-1.5 py-0.5 text-2xs font-medium ${cardColumnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
+      {landing !== null ? <span data-testid="card-panel-landing" data-landing={landing.state} className={landing.state === 'held' ? 'text-status-warning' : undefined}>{landing.text}</span> : null}
+      {landing !== null ? <span aria-hidden="true">·</span> : null}
       <span>{card.assigned_agent_name ?? t('plan.noOwner')}</span>
       <span aria-hidden="true">·</span>
       <span>{t('plan.size', { size: card.size })}</span>

@@ -97,6 +97,21 @@ describe('spec003ApiClient running invocations', () => {
   });
 });
 
+describe('spec003ApiClient delivery status', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('keeps where the last delivery went, the commit each card landed in, and leaves them out before the first', async () => {
+    const base = { folder_id: 'fld_1', delivered: ['crd_1'], undelivered: [], unverified_by_integration: false };
+    const last = { target_branch: 'main', delivered_head: '8c228198089651d8f401fbdce66164981a231a07', delivered_at_utc_ms: 9 };
+    const heads = [{ card_id: 'crd_1', delivered_head: last.delivered_head }];
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(JSON.stringify([{ ...base, last_delivery: last, card_heads: heads }, { ...base, folder_id: 'fld_2' }])))));
+    const read = await createSpec003ApiClient('http://127.0.0.1:4321').getDeliveryStatus?.('ses_1');
+    expect(read?.[0]?.last_delivery).toEqual(last);
+    expect(read?.[0]?.card_heads).toEqual(heads);
+    expect(read !== undefined && 'last_delivery' in (read[1] ?? {})).toBe(false);
+  });
+});
+
 describe('spec003ApiClient session socket', () => {
   afterEach(() => { vi.useRealTimers(); });
 

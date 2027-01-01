@@ -68,6 +68,7 @@ import type {
   DashboardPointRecord,
   DashboardValueKind,
   DeliverResponse,
+  DeliveredCardHead,
   DeliveryOutcome,
   DeliveryWaitInfo,
   DiffHunk,
@@ -76,6 +77,7 @@ import type {
   EmergencyStopReport,
   FolderDeliveryStatus,
   FolderIdentity,
+  FolderLastDelivery,
   FrozenTreeFlow,
   FsDirectoryEntry,
   FsShortcut,
@@ -1607,6 +1609,8 @@ function parseFolderDeliveryStatus(value: unknown, field: string = 'FolderDelive
   const waiting = rec['waiting'];
   const changes = rec['undelivered_change_sets'];
   const brought = rec['delivered_change_sets'];
+  const last = rec['last_delivery'];
+  const heads = rec['card_heads'];
   return {
     folder_id: expectString(rec['folder_id'], `${field}.folder_id`),
     delivered: expectStringArray(rec['delivered'], `${field}.delivered`),
@@ -1615,6 +1619,25 @@ function parseFolderDeliveryStatus(value: unknown, field: string = 'FolderDelive
     ...(brought !== undefined && brought !== null ? { delivered_change_sets: expectStringArray(brought, `${field}.delivered_change_sets`) } : {}),
     ...(waiting !== undefined && waiting !== null ? { waiting: parseDeliveryWaitInfo(waiting, `${field}.waiting`) } : {}),
     unverified_by_integration: expectBoolean(rec['unverified_by_integration'], `${field}.unverified_by_integration`),
+    ...(last !== undefined && last !== null ? { last_delivery: parseFolderLastDelivery(last, `${field}.last_delivery`) } : {}),
+    ...(heads !== undefined && heads !== null ? { card_heads: expectArray(heads, `${field}.card_heads`).map((h, i) => parseDeliveredCardHead(h, `${field}.card_heads[${String(i)}]`)) } : {}),
+  };
+}
+
+function parseDeliveredCardHead(value: unknown, field: string): DeliveredCardHead {
+  const rec = expectRecord(value, field);
+  return {
+    card_id: expectString(rec['card_id'], `${field}.card_id`),
+    delivered_head: expectString(rec['delivered_head'], `${field}.delivered_head`),
+  };
+}
+
+function parseFolderLastDelivery(value: unknown, field: string): FolderLastDelivery {
+  const rec = expectRecord(value, field);
+  return {
+    target_branch: expectString(rec['target_branch'], `${field}.target_branch`),
+    delivered_head: expectString(rec['delivered_head'], `${field}.delivered_head`),
+    delivered_at_utc_ms: expectNumber(rec['delivered_at_utc_ms'], `${field}.delivered_at_utc_ms`),
   };
 }
 

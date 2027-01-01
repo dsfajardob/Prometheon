@@ -262,6 +262,7 @@ pub fn project_card_timeline(
             | SessionEvent::BranchesTidied { .. }
             | SessionEvent::CardGitUpdated { .. }
             | SessionEvent::FirstVersionDelivered { .. }
+            | SessionEvent::DeliveryRecorded { .. }
             | SessionEvent::PlanEstimated { .. }
             | SessionEvent::AppetiteExceeded { .. }
             | SessionEvent::GitIdentityChanged { .. }

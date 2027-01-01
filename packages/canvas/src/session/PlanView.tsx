@@ -7,6 +7,7 @@ import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { CardDetailContext } from './cardDetailContext';
 import { cardColumnPillClass, laterReason as laterReasonOf } from './CardPanelAbout';
 import { CardsAtOnceStepper } from './CardsAtOnceStepper';
+import { cardStatusWords, useDeliveryFolders } from './cardLanding';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 import { CardEstimateLine, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
 import { partialLabel, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, heldSize, isPartial, selectedTotal } from './estimateFormat';
@@ -43,6 +44,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
   // The card panel Board and Plan share, opened by the session page.
   const openDetail = useContext(CardDetailContext);
   const plan = useSessionStore((state) => state.plans[session.id]) ?? null;
+  const deliveryFolders = useDeliveryFolders(session.id);
   const gates = useSessionStore((state) => state.gates);
   const ownerRoutes = useSessionStore((state) => state.ownerRoutes);
   // Unknown until the routes are read; not checked: a card may go to any agent of the session.
@@ -298,7 +300,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
             <input {...part('checkbox', { state: { checked: selected.has(card.id) && selectable(card), disabled: gateId === null || !selectable(card) } })} type="checkbox" aria-label={t('plan.select', { code: card.code })} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
               className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
             <span className="font-mono text-2xs text-muted-foreground">{card.code}</span>
-            <span className={`rounded-sm px-1.5 py-0.5 text-2xs ${cardColumnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
+            <span className={`rounded-sm px-1.5 py-0.5 text-2xs ${cardColumnPillClass(card)}`} title={cardStatusWords(session, card, deliveryFolders)}>{formatBoardColumnLabel(card.column)}</span>
           </div>
           {state === 'running' ? <span data-testid={`plan-card-running-${card.code}`} className="size-2 animate-pulse rounded-full bg-status-running" />
             : card.column === 'Done' ? <Icon name="check-circle-2" className="size-3.5 text-status-success" />

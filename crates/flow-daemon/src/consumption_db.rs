@@ -7,7 +7,7 @@ use flow_contracts::{DashboardCut, DashboardLevel, DashboardQueryParams, MoneyBr
 use flow_engine::consumption::ROWS_SHOWN;
 use sqlx::{Row, SqlitePool, sqlite::SqliteRow};
 
-use crate::usage_db::{MONEY_SUMS, count, money_of, tokens};
+use crate::usage_db::{MONEY_SUMS, SPANS_BY_AGENT, count, money_of, spans_of, tokens};
 
 /// The key of the Shared work row (a session's runs in the project folder itself).
 pub const SHARED_WORK: &str = "shared";
@@ -249,6 +249,21 @@ pub async fn first_output_waits(
     Ok((joined.unwrap_or_default().split(','))
         .filter_map(|w| w.parse().ok())
         .collect())
+}
+
+/// The period's finished records as spans of time, for the time figures.
+pub async fn run_spans(
+    pool: &SqlitePool,
+    q: &StoreQuery<'_>,
+) -> Result<Vec<flow_engine::time_figures::RunSpan>, sqlx::Error> {
+    let (where_more, binds) = filters(q.params, false);
+    let sql = format!(
+        "SELECT {SPANS_BY_AGENT} FROM usage_records
+         WHERE is_demo = 0 AND started_at_utc_ms >= {} AND started_at_utc_ms < {}{where_more}
+         GROUP BY agent_id",
+        q.range_ms.0, q.range_ms.1
+    );
+    spans_of(&fetch(pool, sql, &binds).await?)
 }
 
 /// One number averaged over the records (or sessions) that reported it: `(label, mean, unit, n)`.

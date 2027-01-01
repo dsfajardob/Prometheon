@@ -203,8 +203,11 @@ describe('The card panel Board and Plan share', () => {
   });
 
   it('keeps a Done card read-only and says in one line what its checks said', () => {
+    // Where its work lands, beside its column, as the Board says it.
+    act(() => { useSessionStore.setState({ deliveries: { [S]: { folders: [{ folder_id: 'fld_app', delivered: [], undelivered: ['crd_3'], waiting: { wait: 'you' }, unverified_by_integration: false }], error: null, notice: null, busy: false } } }); });
     render(<Host view="board" />);
     fireEvent.click(screen.getByTestId('board-card-open-A-3'));
+    expect(within(panel()).getByTestId('card-panel-landing').textContent).toMatch(/^lands on .+ when you deliver$/u);
     expect(screen.queryByTestId('card-panel-edit')).toBeNull();
     expect(criteriaOf()).toEqual(['Shows the logo']);
     expect(within(panel()).getByTestId('card-panel-checks').textContent).toBe('Checks passed');

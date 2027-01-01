@@ -948,7 +948,9 @@ export function computeSessionUsage(
     earliestStartMs !== null && latestEndMs !== null && latestEndMs > earliestStartMs
       ? latestEndMs - earliestStartMs
       : 0;
-  const wallTimeMs = Math.max(sumTurnDurationMs, spanWindowMs);
+  // From the first start to the last end: steps that overlap (a review beside the build) count
+  // once. Only with no times at all is it the steps' durations added up.
+  const wallTimeMs = spanWindowMs > 0 ? spanWindowMs : sumTurnDurationMs;
 
   let cardsDone = 0;
   let passedQaAtOnce = 0;
