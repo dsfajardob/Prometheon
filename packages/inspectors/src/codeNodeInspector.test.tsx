@@ -12,6 +12,7 @@ import type {
   NodeRuntimeState,
 } from '@prometheon/contracts';
 import { CodeNodeInspector } from './CodeNodeInspector';
+import { codeValueLines } from './CodeRunOutput';
 import {
   STARTER_INSPECTOR_PLUGINS,
   codeNodeInspectorPlugin,
@@ -482,9 +483,12 @@ describe('CodeNodeInspector: the program a Code node runs', () => {
     fireEvent.change(screen.getByTestId('code-node-input-value-0'), { target: { value: 'pikachu' } });
     expect(programOf(latest)).toEqual({ inputs: [{ name: 'wanted', value: 'pikachu', required: false }] });
 
-    fireEvent.change(screen.getByTestId('code-node-input-name-0'), { target: { value: '9lives' } });
-    expect(screen.getByTestId('code-node-input-name-0').getAttribute('aria-invalid')).toBe('true');
-    expect(screen.getByTestId('code-node-input-error').textContent).toContain("'9lives'");
+    // Input names are field-shaped: small letters, digits and '_' (the rule of `codeProgramRules`).
+    for (const bad of ['9lives', 'Wanted']) {
+      fireEvent.change(screen.getByTestId('code-node-input-name-0'), { target: { value: bad } });
+      expect(screen.getByTestId('code-node-input-name-0').getAttribute('aria-invalid')).toBe('true');
+      expect(screen.getByTestId('code-node-input-error').textContent).toContain(`the input name '${bad}' must start with a small letter`);
+    }
 
     fireEvent.click(screen.getByTestId('code-node-input-remove-0'));
     expect(programOf(latest)).toEqual({});
@@ -526,6 +530,14 @@ describe('CodeNodeInspector: the program a Code node runs', () => {
     expect(screen.getByTestId('code-node-last-run-output-value-step').textContent).toBe('stepsix');
     expect(screen.getByTestId('code-node-last-run-output-value-fetched').textContent).toBe('fetched3');
     expect(screen.getByTestId('code-node-last-run-output-error').textContent).toBe("Field 'step' must be a number.");
+  });
+
+  it('marks the lines that gave values as the stdout reader reads them, an object over several lines included', () => {
+    const line = (text: string): { readonly stream: 'Stdout'; readonly text: string } => ({ stream: 'Stdout', text });
+    expect(codeValueLines([line('fetching'), line('{'), line("  'step': 2,"), line('  "done": False'), line('}'), line('step = 3'), { stream: 'Stderr', text: 'step: 4' }], ['step']))
+      .toEqual([false, true, true, true, true, true, false]);
+    // A stdout that is one JSON document as a whole gives values on every line.
+    expect(codeValueLines([line('['), line('  1'), line(']')], [])).toEqual([true, true, true]);
   });
 
   it('test-runs the project file from the project folder', async () => {
