@@ -96,6 +96,7 @@ import {
   TooltipProvider, glossaryTerms, translate, useAnnounceTransition, useI18n, useThemeSlot,
 } from '@prometheon/ui';
 import type { CreateFolderOptions, GlossaryTermId } from '@prometheon/ui';
+import { TryExampleHost } from './examples/TryExampleHost';
 import { ConnectionStatusStrip, readBuildVersion } from './ConnectionStatusStrip';
 import { NotificationPrompt } from './NotificationPrompt';
 import { connectionErrorText } from './connectionErrorText';
@@ -2040,6 +2041,7 @@ export function FlowWorkbench(props: FlowWorkbenchProps): ReactElement {
                 onCheckDirectory={handleCheckDirectory}
                 onCreateDirectory={handleCreateDirectory}
               />
+              <TryExampleHost apiBaseUrl={resolvedApiBaseUrl} spec002Client={resolvedSpec002Client} onBrowseDirectory={handleBrowseDirectory} onCheckDirectory={handleCheckDirectory} onCreateDirectory={handleCreateDirectory} onOpenNewSession={effectiveOpenNewSessionModal} />
               <ConnectedNewSessionModal
             isOpen={isNewSessionModalOpen}
             defaultProjectId={activeBackendProjectId}

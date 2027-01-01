@@ -460,7 +460,8 @@ function isRagFallbackError(err: unknown): boolean {
   return err instanceof Spec002ApiError ? err.status === 404 : err instanceof Error;
 }
 
-function parseProject(value: unknown, field: string): Project {
+/** Reads a `Project` as the daemon answers it. */
+export function parseProject(value: unknown, field: string): Project {
   const rec = expectRecord(value, field);
   return {
     id: expectString(rec['id'], `${field}.id`),

@@ -9,6 +9,7 @@ import { ProjectRemoveDialog } from '../workspace/ProjectRemoveDialog';
 import { getPrimaryFolder } from '../workspace/shared';
 import { ProjectIdentityNote } from './CommitIdentityChip';
 import { findLatestSessionForProject } from './homeFormat';
+import { openTryExample, useCanTryExample } from '../examples/tryExampleRequest';
 
 export interface ProjectRowProps {
   readonly project: Project;
@@ -143,10 +144,32 @@ export interface ProjectsSectionProps {
   readonly retentionClient?: RetentionApiClient | null | undefined;
 }
 
+/** The empty line with "try an example" as a link inside it (W8-EXAMPLES). */
+function EmptyWithExample(): ReactElement {
+  const { t } = useI18n();
+  const [before, after = ''] = t('home.projects.emptyWithExample').split('{link}');
+  return (
+    <>
+      {before}
+      <button
+        {...part('link')}
+        type="button"
+        data-testid="projects-try-example"
+        onClick={openTryExample}
+        className="cursor-pointer rounded-sm text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+      >
+        {t('examples.tryLink')}
+      </button>
+      {after}
+    </>
+  );
+}
+
 /** "Projects": "Open project", then the projects, or a quiet line while there are none. */
 export function ProjectsSection(props: ProjectsSectionProps): ReactElement {
   const { projects, sessions, activeProjectId, loading, identityByProject, onAddProject, onOpenProject, onDeleteProject, retentionClient } = props;
   const { t } = useI18n();
+  const canTryExample = useCanTryExample();
   const [removing, setRemoving] = useState<Project | null>(null);
   return (
     <section
@@ -185,7 +208,7 @@ export function ProjectsSection(props: ProjectsSectionProps): ReactElement {
           data-testid="projects-empty-state"
           className="text-mid text-muted-foreground"
         >
-          {t('home.projects.empty')}
+          {canTryExample ? <EmptyWithExample /> : t('home.projects.empty')}
         </p>
       ) : (
         <div data-testid="projects-list">
