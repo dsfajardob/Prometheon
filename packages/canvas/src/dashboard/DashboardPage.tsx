@@ -12,6 +12,7 @@ import {
 import type { MessageKey } from '@prometheon/ui';
 import { BigNumbers, ConsumptionChart, Disclosures, KpiRow } from './DashboardChartsAndKpis';
 import { DashboardTable } from './DashboardTable';
+import { DashboardTimes } from '../session/UsageTimes';
 import { saveFile } from '../workspace/ProjectDashboardTab';
 
 const PRESETS: readonly { readonly value: DashboardTimePreset; readonly label: MessageKey }[] = [
@@ -182,6 +183,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
             <BigNumbers response={response} allTime={params.preset === 'all_time'} />
             <Disclosures omitted={response.omitted} onOpenRun={props.onOpenRun} />
             <KpiRow kpis={response.kpis} />
+            <DashboardTimes figures={response.times} />
             <ConsumptionChart response={response} metric={params.metric ?? 'tokens'} onMetric={(metric) => { set({ metric }); }} />
             <DashboardTable
               level={level} rows={response.rows} truncated={response.truncated === true} cut={params.cut ?? null}

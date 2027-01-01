@@ -1,5 +1,6 @@
 import type {
-  BoardColumn, ColumnDuration, ConsultCell, GateWaitTime, InvocationRecord, ReportedTokens, SessionUsageReport, UsageTotals,
+  AgentTime, BoardColumn, ColumnDuration, ConsultCell, GateWaitTime, InvocationRecord, ReportedTokens, SessionUsageReport, StepTime,
+  TimeFigures, UsageTotals,
 } from '@prometheon/contracts';
 import {
   expectArray, expectBoolean, expectNullableNumber, expectNullableString, expectNumber, expectRecord, expectString,
@@ -123,6 +124,44 @@ function parseGate(value: unknown, field: string): GateWaitTime {
   };
 }
 
+function parseAgentTime(value: unknown, field: string): AgentTime {
+  const rec = expectRecord(value, field);
+  return {
+    agent_id: expectString(rec['agent_id'], `${field}.agent_id`),
+    label: expectNullableString(rec['label'], `${field}.label`),
+    ms: expectNumber(rec['ms'], `${field}.ms`),
+    runs: expectNumber(rec['runs'], `${field}.runs`),
+    running: expectNumber(rec['running'], `${field}.running`),
+  };
+}
+
+function parseStepTime(value: unknown, field: string): StepTime {
+  const rec = expectRecord(value, field);
+  return {
+    key: expectString(rec['key'], `${field}.key`),
+    label: expectString(rec['label'], `${field}.label`),
+    ms: expectNumber(rec['ms'], `${field}.ms`),
+    running: expectBoolean(rec['running'], `${field}.running`),
+  };
+}
+
+/** Where some runs' time went; `null` from an older daemon, which sends none. */
+export function parseTimeFigures(value: unknown, field: string): TimeFigures | null {
+  if (value == null) return null;
+  const rec = expectRecord(value, field);
+  const n = (key: string): number => expectNumber(rec[key], `${field}.${key}`);
+  return {
+    at_utc_ms: n('at_utc_ms'),
+    wall_ms: expectNullableNumber(rec['wall_ms'], `${field}.wall_ms`),
+    open: expectBoolean(rec['open'], `${field}.open`),
+    worked_ms: n('worked_ms'),
+    agent_ms: n('agent_ms'),
+    running: n('running'),
+    agents: expectArray(rec['agents'], `${field}.agents`).map((v, i) => parseAgentTime(v, `${field}.agents[${String(i)}]`)),
+    steps: expectArray(rec['steps'], `${field}.steps`).map((v, i) => parseStepTime(v, `${field}.steps[${String(i)}]`)),
+  };
+}
+
 export function parseSessionUsageReport(raw: unknown, field = 'SessionUsageReport'): SessionUsageReport {
   const rec = expectRecord(raw, field);
   const list = <T,>(key: string, parse: (v: unknown, f: string) => T): T[] =>
@@ -139,6 +178,7 @@ export function parseSessionUsageReport(raw: unknown, field = 'SessionUsageRepor
     consults: list('consults', parseConsult),
     column_durations: list('column_durations', parseColumn),
     gate_waits: list('gate_waits', parseGate),
+    times: parseTimeFigures(rec['times'], `${field}.times`),
   };
 }
 

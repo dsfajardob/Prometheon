@@ -28,6 +28,7 @@ import {
   formatUsd,
 } from './sessionFormatters';
 import { SessionInvocationContext } from './sessionInvocationContext';
+import { SessionTimes, timesToDraw } from './UsageTimes';
 import { childSessionState, openTreeSession, rowsInside, useSessionTree } from './SessionTreeBreadcrumb';
 import { resolveApiBaseUrl } from '../origin';
 import { openDashboard } from '../dashboard/dashboardLinks';
@@ -365,10 +366,6 @@ export function UsageView(props: UsageViewProps): ReactElement {
       hint: tokensHint.length > 0 ? tokensHint : undefined, valueTestId: 'usage-total-tokens',
     },
     {
-      key: 'time', label: tr('usage.wallTime'), figure: countFigure(usage.wallTimeMs + sum.ms), value: formatDurationCompact(usage.wallTimeMs + sum.ms),
-      hint: inside.length > 0 ? tr('home.inside.count', { count: formatDurationCompact(sum.ms) }) : undefined, valueTestId: 'usage-total-time',
-    },
-    {
       // A session with no cards of its own has no share of cards to tell, unless the sessions inside have some.
       key: 'cards', label: tr('home.cardsDone'),
       figure: ownCards ? ratioFigure(usage.cardsDone, usage.cardsTotal) : sum.cards > 0 ? countFigure(sum.cards) : UNKNOWN_FIGURE,
@@ -393,8 +390,12 @@ export function UsageView(props: UsageViewProps): ReactElement {
     },
   ], ran);
   const moneyDrawn = tiles.some((tile) => tile.key === 'billed' || tile.key === 'apiEquivalent');
+  // The times: the daemon's once read (ticking while the session runs), else the wall time the
+  // session tells with the sessions inside it.
+  const fallbackWallMs = usage.wallTimeMs + sum.ms;
+  const timesDrawn = timesToDraw(report?.times, fallbackWallMs);
   // With no figure to draw, the totals are one sentence, said once on the view.
-  const quiet = tiles.length === 0;
+  const quiet = tiles.length === 0 && !timesDrawn;
   const quietSentence = tr(running ? 'usage.agentsRunning' : 'usage.nothingRan');
 
   return (
@@ -420,7 +421,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
         />
         {quiet ? (
           <p data-testid="usage-totals-quiet" className="text-mid text-muted-foreground">{quietSentence}</p>
-        ) : (
+        ) : tiles.length === 0 ? null : (
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {tiles.map((tile) => (
               <StatTile key={tile.key} label={tile.label} value={tile.value} hint={tile.hint} valueTestId={tile.valueTestId} />
@@ -448,6 +449,11 @@ export function UsageView(props: UsageViewProps): ReactElement {
           </p>
         </div>
       ) : null}
+
+      <SessionTimes
+        figures={report?.times} fallbackWallMs={fallbackWallMs}
+        agentName={(agent) => agent.label ?? agentName(agent.agent_id)}
+      />
 
       {inside.length > 0 ? (
         <section className="space-y-1" data-testid="usage-sessions-inside">
