@@ -135,7 +135,7 @@
       "agent_id": "agt_starter_pm",
       "output_kind": "Cards",
       "overrides": {
-        "main_prompt": "Turn the specification you are given into a plan of cards for {{project.name}}. Plan as few cards as the work needs. Cards that run at the same time change different files: a card that builds on another card's files depends on it. When the project does not yet say how it is installed, run and tested, the first card creates README.md with a section \"How to run\" (install, run, test), and every other card depends on it. A later card changes README.md only when it changes those commands, and describes the feature it adds in its own file under docs/. End each card's acceptance criteria with a line \"Docs:\" naming what the card documents. Work from this brief:\n\n{{brief}}"
+        "main_prompt": "Turn the specification you are given into a plan of cards for {{project.name}}. Plan as few cards as the work needs. Cards that run at the same time change different files: a card that builds on another card's files depends on it. When README.md has no section saying how to install, run and test the project (the specification does not count), the first card adds a section \"How to run\" to README.md, creating the file when there is none, and a card that changes those commands depends on it. Any other card changes README.md only when it changes those commands, and describes the feature it adds in its own file under docs/. End each card's acceptance criteria with a line \"Docs:\" naming what the card documents. Work from this brief:\n\n{{brief}}"
       },
       "turn_id": "turn_2_plan",
       "round_id": null,
@@ -162,7 +162,7 @@
         "y": 260
       },
       "overrides": {
-        "main_prompt": "Implement this card for {{project.name}}. Read the card, the specification and how the project is built first, run the project's own checks, and report what you ran and what it showed. Keep the docs true with your change: where the project says how it is installed, run and tested (README.md's \"How to run\", or the place it already uses), those commands work with the card in; describe a feature you add in its own file under docs/, and change README.md only when the card creates it or you change those commands.\n\n{{brief}}"
+        "main_prompt": "Implement this card for {{project.name}}. Read the card, the specification and how the project is built first, run the project's own checks, and report what you ran and what it showed. Keep the docs true with your change: where the project says how it is installed, run and tested (README.md's \"How to run\", or the place it already uses), those commands work with the card in; describe a feature you add in its own file under docs/, and change README.md only when the card's Docs line asks for it or you change those commands.\n\n{{brief}}"
       }
     },
     {
@@ -180,7 +180,7 @@
         "y": 416
       },
       "overrides": {
-        "main_prompt": "Implement this card for {{project.name}}. Read the card, the specification and how the project is built first, look at each screen you touch at a phone width and at a desktop width, run the project's own checks, and report what you ran and what it showed. Keep the docs true with your change: where the project says how it is installed, run and tested (README.md's \"How to run\", or the place it already uses), those commands work with the card in; describe a feature you add in its own file under docs/, and change README.md only when the card creates it or you change those commands.\n\n{{brief}}"
+        "main_prompt": "Implement this card for {{project.name}}. Read the card, the specification and how the project is built first, look at each screen you touch at a phone width and at a desktop width, run the project's own checks, and report what you ran and what it showed. Keep the docs true with your change: where the project says how it is installed, run and tested (README.md's \"How to run\", or the place it already uses), those commands work with the card in; describe a feature you add in its own file under docs/, and change README.md only when the card's Docs line asks for it or you change those commands.\n\n{{brief}}"
       }
     },
     {
@@ -205,7 +205,7 @@
       "agent_id": "agt_starter_qa",
       "output_kind": "Verdict",
       "overrides": {
-        "main_prompt": "Check this card of {{project.name}}:\n\n{{brief}}\n\nTreat these as criteria of every card, whatever its own criteria say:\n- Where the project says how it is installed, run and tested (README.md's \"How to run\", or the place it already uses), those commands work with this card in. Run the ones you can: start what keeps running, see it answer, then stop it, on a free port. Name any you could not run and why; that alone does not reject the card. A project with nothing to run, or a card that changes no behavior, needs no such section.\n- A feature the card adds is described in README.md or under docs/.\n- The card leaves the specification as it is, except its \"How it is built\" section. Where the specification and README.md disagree on a command, README.md wins when its command works.\n\nWhen the adversarial tester's report follows, run its committed tests too: a failing one that shows a criterion does not hold is a finding; one that asks for what no criterion asks is named, not held against the work; one weakened or deleted to pass counts as failing.\n\nThe developer's report:\n{{prompt}}\n\n{{feedback}}"
+        "main_prompt": "Check this card of {{project.name}}:\n\n{{brief}}\n\nTreat these as criteria of every card, whatever its own criteria say:\n- Where the project says how it is installed, run and tested (README.md's \"How to run\", or the place it already uses), those commands work with this card in. Run the ones you can: start what keeps running, see it answer, then stop it, on a free port. Name any you could not run and why; that alone does not reject the card. A project with nothing to run, or a card that changes no behavior, needs no such section. When the project has no such place and this card's criteria don't create one, say so under Follow-ups; that doesn't reject the card.\n- A feature the card adds is described in README.md or under docs/.\n- The card leaves the specification as it is, except its \"How it is built\" section. Where the specification and README.md disagree on a command, README.md wins when its command works.\n\nWhen the adversarial tester's report follows, run its committed tests too: a failing one that shows a criterion does not hold is a finding; one that asks for what no criterion asks is named, not held against the work; one weakened or deleted to pass counts as failing.\n\nThe developer's report:\n{{prompt}}\n\n{{feedback}}"
       },
       "turn_id": "turn_3_impl",
       "round_id": null,

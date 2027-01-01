@@ -289,9 +289,10 @@ async function play(prompt) {
   if (prompt.includes('into a plan of cards')) {
     const quote = briefProse(prompt);
     const later = refusedCodes(prompt);
-    // Asked for docs, the first card creates README.md's "How to run" and the others, which
-    // depend on it, document their feature under docs/ (which this fake leaves to the criteria).
-    const docs = prompt.includes('the first card creates README.md');
+    // Asked for docs, the first card adds README.md's "How to run" and the others document their
+    // feature under docs/ (which this fake leaves to the criteria); here each card depends on the
+    // one before it for its files.
+    const docs = prompt.includes('the first card adds a section');
     const cards = [
       card('K-1', 'Save a note', 'backend', 'M', [], later.includes('K-1'), quote, docs ? DOCS_CRITERION : ''),
       card('K-2', 'Show the saved note', 'frontend', 'M', ['K-1'], later.includes('K-2'), '', docs ? FEATURE_DOCS : ''),
