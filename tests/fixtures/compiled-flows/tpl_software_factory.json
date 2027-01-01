@@ -3,20 +3,9 @@
   "step_ids": [
     "turn_1_spec",
     "turn_2_plan",
-    "turn_3_impl",
-    "turn_4_assets",
-    "turn_5_ship"
+    "turn_3_impl"
   ],
   "nodes": [
-    {
-      "id": "agent-architect",
-      "kind": "Agent",
-      "agent_id": "agt_starter_architect",
-      "required_output": "Text",
-      "step_id": "turn_1_spec",
-      "parent_loop_id": null,
-      "loop_member_ids": []
-    },
     {
       "id": "agent-backend-dev",
       "kind": "Agent",
@@ -24,15 +13,6 @@
       "required_output": "Code",
       "step_id": "turn_3_impl",
       "parent_loop_id": "dev-loop",
-      "loop_member_ids": []
-    },
-    {
-      "id": "agent-backend-int",
-      "kind": "Agent",
-      "agent_id": "agt_starter_backend",
-      "required_output": "Code",
-      "step_id": "turn_5_ship",
-      "parent_loop_id": "int-loop",
       "loop_member_ids": []
     },
     {
@@ -51,15 +31,6 @@
       "required_output": "Code",
       "step_id": "turn_3_impl",
       "parent_loop_id": "dev-loop",
-      "loop_member_ids": []
-    },
-    {
-      "id": "agent-frontend-int",
-      "kind": "Agent",
-      "agent_id": "agt_starter_frontend",
-      "required_output": "Code",
-      "step_id": "turn_5_ship",
-      "parent_loop_id": "int-loop",
       "loop_member_ids": []
     },
     {
@@ -87,33 +58,6 @@
       "required_output": "Verdict",
       "step_id": "turn_3_impl",
       "parent_loop_id": "dev-loop",
-      "loop_member_ids": []
-    },
-    {
-      "id": "agent-qa-int",
-      "kind": "Agent",
-      "agent_id": "agt_starter_qa",
-      "required_output": "Verdict",
-      "step_id": "turn_5_ship",
-      "parent_loop_id": "int-loop",
-      "loop_member_ids": []
-    },
-    {
-      "id": "agent-qa-spec",
-      "kind": "Agent",
-      "agent_id": "agt_starter_qa",
-      "required_output": "Verdict",
-      "step_id": "turn_1_spec",
-      "parent_loop_id": null,
-      "loop_member_ids": []
-    },
-    {
-      "id": "agent-review-gate",
-      "kind": "Agent",
-      "agent_id": "agt_starter_qa",
-      "required_output": "Verdict",
-      "step_id": "turn_4_assets",
-      "parent_loop_id": null,
       "loop_member_ids": []
     },
     {
@@ -158,19 +102,6 @@
       "loop_member_ids": []
     },
     {
-      "id": "int-loop",
-      "kind": "LoopController",
-      "agent_id": null,
-      "required_output": null,
-      "step_id": "turn_5_ship",
-      "parent_loop_id": null,
-      "loop_member_ids": [
-        "agent-backend-int",
-        "agent-frontend-int",
-        "agent-qa-int"
-      ]
-    },
-    {
       "id": "node-end",
       "kind": "End",
       "agent_id": null,
@@ -191,38 +122,6 @@
   ],
   "edges": [
     {
-      "source_node": "agent-architect",
-      "source_port": "text",
-      "target_node": "agent-pm",
-      "target_port": "prompt",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-architect",
-      "source_port": "text",
-      "target_node": "agent-qa-spec",
-      "target_port": "prompt",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-architect",
-      "source_port": "workspace",
-      "target_node": "agent-pm",
-      "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-architect",
-      "source_port": "workspace",
-      "target_node": "agent-qa-spec",
-      "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
       "source_node": "agent-backend-dev",
       "source_port": "text",
       "target_node": "agent-qa",
@@ -234,14 +133,6 @@
       "source_node": "agent-backend-dev",
       "source_port": "workspace",
       "target_node": "agent-breaker",
-      "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-backend-int",
-      "source_port": "workspace",
-      "target_node": "agent-frontend-int",
       "target_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
@@ -274,14 +165,6 @@
       "source_node": "agent-frontend-dev",
       "source_port": "workspace",
       "target_node": "agent-breaker",
-      "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-frontend-int",
-      "source_port": "workspace",
-      "target_node": "agent-qa-int",
       "target_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
@@ -321,23 +204,15 @@
     {
       "source_node": "agent-pm-spec",
       "source_port": "text",
-      "target_node": "agent-architect",
+      "target_node": "agent-pm",
       "target_port": "prompt",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },
     {
       "source_node": "agent-pm-spec",
-      "source_port": "text",
-      "target_node": "agent-pm",
-      "target_port": "feedback",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-pm-spec",
       "source_port": "workspace",
-      "target_node": "agent-architect",
+      "target_node": "agent-pm",
       "target_port": "workspace",
       "kind": "Forward",
       "interaction": "OutputHandoff"
@@ -348,38 +223,6 @@
       "target_node": "dev-loop",
       "target_port": "feedback",
       "kind": "LoopBack",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-qa",
-      "source_port": "workspace",
-      "target_node": "agent-review-gate",
-      "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-qa-int",
-      "source_port": "text",
-      "target_node": "int-loop",
-      "target_port": "feedback",
-      "kind": "LoopBack",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-review-gate",
-      "source_port": "result",
-      "target_node": "int-loop",
-      "target_port": "in",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "agent-review-gate",
-      "source_port": "workspace",
-      "target_node": "agent-backend-int",
-      "target_port": "workspace",
-      "kind": "Forward",
       "interaction": "OutputHandoff"
     },
     {
@@ -394,14 +237,6 @@
       "source_node": "dev-loop",
       "source_port": "continue",
       "target_node": "agent-frontend-dev",
-      "target_port": "feedback",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "dev-loop",
-      "source_port": "exit",
-      "target_node": "agent-review-gate",
       "target_port": "feedback",
       "kind": "Forward",
       "interaction": "OutputHandoff"
@@ -425,14 +260,6 @@
     {
       "source_node": "input-brief",
       "source_port": "out",
-      "target_node": "agent-architect",
-      "target_port": "prompt",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "input-brief",
-      "source_port": "out",
       "target_node": "agent-pm-spec",
       "target_port": "prompt",
       "kind": "Forward",
@@ -443,22 +270,6 @@
       "source_port": "out",
       "target_node": "agent-pm-spec",
       "target_port": "workspace",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "int-loop",
-      "source_port": "continue",
-      "target_node": "agent-backend-int",
-      "target_port": "feedback",
-      "kind": "Forward",
-      "interaction": "OutputHandoff"
-    },
-    {
-      "source_node": "int-loop",
-      "source_port": "continue",
-      "target_node": "agent-frontend-int",
-      "target_port": "feedback",
       "kind": "Forward",
       "interaction": "OutputHandoff"
     },

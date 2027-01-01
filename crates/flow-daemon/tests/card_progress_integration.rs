@@ -296,8 +296,8 @@ fn git(dir: &std::path::Path, args: &[&str]) -> TestResult {
 
 /// The shipped team over its fake CLI (`tests/fixtures/fake-standard-team.mjs`) in a Git
 /// workspace. A (passes), C (its developer cannot build it) and D (waits for A): C ends Blocked
-/// with a plain sentence and holds no step, so Implementation completes and Review runs and
-/// waits for the person at its gate; then A is returned to the Backlog while D waits, and D is
+/// with a plain sentence and holds no step, so Implementation waits for the person at A's own
+/// gate; then A is returned to the Backlog while D waits, and D is
 /// Blocked by the run naming A, and stays so. The next round takes A up; after it the session
 /// waits for the person naming C and D (never Completed), and C returned is tried again.
 #[tokio::test]
@@ -359,11 +359,12 @@ async fn blocked_cards(d: &RunningDaemon, ws: &std::path::Path) -> TestResult {
             .find(|t| t.title == title)
             .map(|t| t.status)
     };
-    // C failed and is Blocked; A waits in 4 Review while D waits in Backlog for A.
+    // C failed and is Blocked; A waits at its gate on 3 Implementation while D waits in Backlog
+    // for A.
     let s = wait_for(d, &store, &sid, |s| {
         column(s, "C") == Some(BoardColumn::Blocked)
             && column(s, "A") == Some(BoardColumn::HumanReview)
-            && turn(s, "4 Review") == Some(TurnStatus::WaitingForYou)
+            && turn(s, "3 Implementation") == Some(TurnStatus::WaitingForYou)
     })
     .await?;
     assert_eq!(
@@ -465,7 +466,7 @@ async fn blocked_cards(d: &RunningDaemon, ws: &std::path::Path) -> TestResult {
         s.status == SessionStatus::NeedsYou
             && column(s, "A") == Some(BoardColumn::Done)
             && (s.turns.iter()).any(|t| {
-                t.title == "4 Review"
+                t.title == "3 Implementation"
                     && t.status == TurnStatus::WaitingForYou
                     && (t.activity.iter()).any(|i| i.text.contains("cannot go on: C, D"))
             })

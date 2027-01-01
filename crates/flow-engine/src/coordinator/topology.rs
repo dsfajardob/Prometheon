@@ -335,12 +335,7 @@ mod tests {
             ),
             (
                 include_str!("../../../../definitions/flows/tpl_software_factory.json"),
-                &[
-                    "agent-breaker",
-                    "agent-frontend-int",
-                    "agent-qa",
-                    "agent-qa-int",
-                ][..],
+                &["agent-breaker", "agent-qa"][..],
             ),
         ];
         for (text, fed) in cases {

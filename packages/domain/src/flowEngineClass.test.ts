@@ -183,34 +183,32 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     expect(config.start_node.node_id).toBe('node-start');
     expect(config.end_node.node_id).toBe('node-end');
     expect(config.rounds).toHaveLength(0);
-    expect(config.turns).toHaveLength(5);
+    expect(config.turns).toHaveLength(3);
     expect(config.turns[0]?.output_name).toBe('spec');
     expect(config.turns[0]?.output_kind).toBe('Text');
-    expect(config.turns[0]?.check_by).toBe('agent-qa-spec');
-    expect(config.turns[0]?.max_check_retries).toBe(2);
-    expect(config.turns[0]?.protected_documents).toEqual([
-      'docs/product-spec.md',
-      'docs/architecture.md',
-    ]);
     expect(config.turns[1]?.output_name).toBe('cards');
     expect(config.turns[1]?.output_kind).toBe('Cards');
-    expect(config.loops).toHaveLength(2);
+    expect(config.loops).toHaveLength(1);
     expect(config.loops[0]?.node_id).toBe('dev-loop');
-    expect(config.loops[1]?.node_id).toBe('int-loop');
-    // The shipped flow talks along talk lines only, so a step's conversation turns are
-    // round-tripped on a copy whose Spec step declares four.
+    // The shipped flow talks along talk lines only and checks no step, so a step's conversation
+    // turns and its check are round-tripped on a copy whose Spec step declares them, checked by QA.
+    const specStep = {
+      conversation_turns: 4,
+      check_by: 'agent-qa',
+      max_check_retries: 2,
+      protected_documents: ['docs/product-spec.md'],
+      forbid_protected_doc_edits: true,
+    };
     const talking: FlowGraph = {
       ...sf,
       ui_meta: {
         ...sf.ui_meta!,
         turns: sf.ui_meta!.turns.map((t, i) =>
-          i === 0 ? { ...t, conversation_turns: 4 } : t,
+          i === 0 ? { ...t, ...specStep } : t,
         ),
       },
     };
-    expect(
-      turnRoundFlowEngine.extractConfigFile(talking).turns[0]?.conversation_turns,
-    ).toBe(4);
+    expect(turnRoundFlowEngine.extractConfigFile(talking).turns[0]).toMatchObject(specStep);
     expect(turnRoundFlowEngine.validateConfigFile(config)).toEqual([]);
 
     const tplDoc = turnRoundFlowEngine.buildConfigFileDocument(sf);
@@ -254,13 +252,11 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
       turnRoundFlowEngine
         .computeTurnGroupContainers(shipped)
         .map((c) => c.consultAgentNames),
-    ).toEqual([[], [], [], [], []]);
-    // Its developers consult the Architect and the PM by name on a copy, in both loop steps.
+    ).toEqual([[], [], []]);
+    // Its developers consult the Architect and the PM by name on a copy, in the loop step.
     const consulting = new Set([
       'agent-backend-dev',
       'agent-frontend-dev',
-      'agent-backend-int',
-      'agent-frontend-int',
     ]);
     const sf: FlowGraph = {
       ...shipped,
@@ -273,17 +269,13 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     const containers = turnRoundFlowEngine.computeTurnGroupContainers(sf);
     const plain = turnRoundFlowEngine.computeTurnGroupContainers(shipped);
 
-    expect(containers).toHaveLength(5);
+    expect(containers).toHaveLength(3);
     expect(containers.map((c) => c.turn.id)).toEqual([
       'turn_1_spec',
       'turn_2_plan',
       'turn_3_impl',
-      'turn_4_assets',
-      'turn_5_ship',
     ]);
     expect(containers.map((c) => c.tone)).toEqual([
-      'slate',
-      'violet',
       'slate',
       'violet',
       'slate',
@@ -292,31 +284,28 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
     const turn1 = containers[0]!;
     const turn2 = containers[1]!;
     const turn3 = containers[2]!;
-    const turn4 = containers[3]!;
-    const turn5 = containers[4]!;
 
     expect(turn1.consultAgentNames).toEqual([]);
     expect(turn2.consultAgentNames).toEqual([]);
     expect(turn3.consultAgentNames).toEqual(['Architect', 'PM']);
-    expect(turn4.consultAgentNames).toEqual([]);
-    expect(turn5.consultAgentNames).toEqual(['Architect', 'PM']);
 
     // Footer height adds TURN_GROUP_CONSULT_FOOTER_HEIGHT (48px) when consultAgentNames.length > 0
     // A step of one card is as tall as that card with the step's padding, or the step's least.
     const oneCard = Math.max(TURN_GROUP_MIN_HEIGHT, TURN_GROUP_PAD_TOP + ESTIMATED_NODE_CARD_HEIGHT + TURN_GROUP_PAD_BOTTOM);
+    expect(turn1.height).toBe(oneCard);
     expect(turn2.height).toBe(oneCard);
-    expect(turn4.height).toBe(oneCard);
-    // Integration is one row of loop members: the loop's header lane (80), a card and the
-    // loop's bottom padding (44), then the footer.
-    expect(turn5.height).toBe(
+    // Implementation reaches from its router, above the loop, to the lower row of loop members:
+    // that row's card and the loop's bottom padding (44), then the footer.
+    const router = sf.nodes.find((n) => n.id === 'impl-router')!;
+    const lowerRow = sf.nodes.find((n) => n.id === 'agent-qa')!;
+    expect(turn3.height).toBe(
       TURN_GROUP_PAD_TOP +
-        80 +
+        (lowerRow.position.y - router.position.y) +
         ESTIMATED_NODE_CARD_HEIGHT +
         44 +
         TURN_GROUP_PAD_BOTTOM +
         TURN_GROUP_CONSULT_FOOTER_HEIGHT,
     );
-    expect(turn5.height - plain[4]!.height).toBe(TURN_GROUP_CONSULT_FOOTER_HEIGHT);
     expect(turn3.height - plain[2]!.height).toBe(TURN_GROUP_CONSULT_FOOTER_HEIGHT);
 
     for (let i = 0; i < containers.length; i += 1) {
@@ -413,7 +402,7 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
 
     const laidOutContainers =
       turnRoundFlowEngine.computeTurnGroupContainers(laidOut);
-    expect(laidOutContainers).toHaveLength(5);
+    expect(laidOutContainers).toHaveLength(3);
     for (let i = 0; i < laidOutContainers.length; i += 1) {
       for (let j = i + 1; j < laidOutContainers.length; j += 1) {
         expect(
@@ -489,8 +478,6 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
       'spec · Text',
       'cards · Cards',
       'implementation · Code',
-      'review_verdict · Verdict',
-      'integration · Any',
     ]);
     expect(deriveDefaultStepOutputName('2 Planning & Cards', 2)).toBe(
       'planning_cards',
@@ -751,9 +738,9 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
     const beforeLoop = useFlowGraphStore
       .getState()
       .nodes.find((n) => n.id === 'dev-loop')!.position;
-    const beforeArchitect = useFlowGraphStore
+    const beforeSpecPm = useFlowGraphStore
       .getState()
-      .nodes.find((n) => n.id === 'agent-architect')!.position;
+      .nodes.find((n) => n.id === 'agent-pm-spec')!.position;
 
     useFlowGraphStore.getState().moveTurnNodes('turn_3_impl', 43, -19);
     const afterBackend = useFlowGraphStore
@@ -762,9 +749,9 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
     const afterLoop = useFlowGraphStore
       .getState()
       .nodes.find((n) => n.id === 'dev-loop')!.position;
-    const afterArchitect = useFlowGraphStore
+    const afterSpecPm = useFlowGraphStore
       .getState()
-      .nodes.find((n) => n.id === 'agent-architect')!.position;
+      .nodes.find((n) => n.id === 'agent-pm-spec')!.position;
 
     expect(afterLoop).toEqual({
       x: beforeLoop.x + 40,
@@ -774,7 +761,7 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
       x: beforeBackend.x + 40,
       y: beforeBackend.y - 20,
     });
-    expect(afterArchitect).toEqual(beforeArchitect);
+    expect(afterSpecPm).toEqual(beforeSpecPm);
 
     // 3. autoLayoutGraph resolves overlapping nodes cleanly
     const overlapped = sf.nodes.map((node) => ({
@@ -895,13 +882,13 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
 
     const fromHarness = useFlowGraphStore
       .getState()
-      .quickConnectNewAgent('agent-architect');
+      .quickConnectNewAgent('agent-pm-spec');
     expect(fromHarness).not.toBeNull();
     const harnessOutEdge = useFlowGraphStore
       .getState()
       .edges.find(
         (e) =>
-          e.source_node === 'agent-architect' &&
+          e.source_node === 'agent-pm-spec' &&
           e.target_node === fromHarness?.id,
       );
     expect(harnessOutEdge?.source_port).toBe(CANONICAL_PORTS.HARNESS_OUT_TEXT);
@@ -911,7 +898,7 @@ describe('useFlowGraphStore rounds, Start/End, and drag-drop agent actions', () 
         useFlowGraphStore.getState().nodes,
         useFlowGraphStore.getState().edges,
       ).map((g) => g.loopNodeId),
-    ).toEqual(['dev-loop', 'int-loop']);
+    ).toEqual(['dev-loop']);
     expect(validateFlowGraph(useFlowGraphStore.getState().toFlowGraph())).toEqual(
       [],
     );
@@ -1182,8 +1169,12 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
 
     // cloneTurnDef must preserve every Required<FlowTurnDef> field (step_mode, skippable_when, etc.).
     expect(cloneTurnDef(turn)).toEqual(turn);
-    const reviewGate = graph.nodes.find((n) => n.id === 'agent-review-gate');
-    expect(reviewGate !== undefined && mayCarryStopsYolo(graph, reviewGate)).toBe(true);
+    // So the shipped Implementation step still holds each card at approval: its QA checks the
+    // loop and advises nothing, while a second Verdict agent there is a review adviser.
+    const qa = graph.nodes.find((n) => n.id === 'agent-qa');
+    expect(qa !== undefined && mayCarryStopsYolo(graph, qa)).toBe(false);
+    const adviser = qa === undefined ? undefined : { ...qa, id: 'agent-review-adviser' };
+    expect(adviser !== undefined && mayCarryStopsYolo({ ...graph, nodes: [...graph.nodes, adviser] }, adviser)).toBe(true);
   });
 
   // Every nested value Required too, so a key the agent parser drops fails the deep equality.

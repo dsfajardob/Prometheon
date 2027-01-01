@@ -8,11 +8,12 @@
 
 //! The two shipped mixed templates (MIXED-05). "Research, then build" puts a Research step
 //! before the Standard product team and "Build, then release notes" a Release notes step after
-//! each of its rounds. Both keep the team's five steps as `tpl_software_factory.json` has them
+//! each of its rounds. Both keep the team's four steps as `tpl_software_factory.json` has them
 //! (a test fails on any drift) and compile in Rust to their golden files. Then each runs as a
 //! session for two rounds over fake CLIs, never real ones: `tests/fixtures/fake-standard-team.mjs`
-//! plays the team and `tests/fixtures/fake-mixed-team.mjs` the marked step. Integration QA
-//! rejects round 1, so the team builds again in round 2.
+//! plays the team and `tests/fixtures/fake-mixed-team.mjs` the marked step. Two cards are
+//! written; the person approves each at its gate but sends B to the next round once, so the team
+//! builds again in round 2.
 
 mod support;
 
@@ -182,7 +183,7 @@ fn both_templates_keep_the_standard_team_mark_one_step_and_match_their_golden_fi
     let drifts: [Drift; 5] = [
         ("a step", |f| f["turns"][3]["max_parallel_cards"] = json!(3)),
         ("an agent", |f| {
-            f["agents"][7]["agent_id"] = json!("agt_starter_reviewer");
+            f["agents"][6]["agent_id"] = json!("agt_starter_reviewer");
         }),
         ("a loop", |f| {
             f["loops"][0]["policy"]["max_iterations"] = json!(5);
@@ -311,6 +312,47 @@ fn git(ws: &Path, args: &[&str]) -> TestResult {
     }
 }
 
+/// Decides the open card gates of session `sid` as the person would: B is sent to the next round
+/// once, in round 1; every other card is approved. A gate already decided answers 409 and is
+/// read again on the next poll.
+async fn decide_card_gates(
+    d: &RunningDaemon,
+    sid: &str,
+    s: &Session,
+    sent_back: &mut bool,
+) -> TestResult {
+    let (_, items) = send(d, Method::GET, "/api/attention", Value::Null).await?;
+    let gates = (items["items"].as_array().into_iter().flatten())
+        .filter(|i| i["session_id"] == sid && i["gate"]["kind"] == "approve_card")
+        .map(|i| &i["gate"]);
+    for gate in gates {
+        let card = (s.cards.iter()).find(|c| gate["card_id"] == c.id.as_str());
+        if let Some(b) = card.filter(|c| c.code == "B" && s.current_round == 1 && !*sent_back) {
+            let id = &b.id;
+            send(
+                d,
+                Method::POST,
+                &format!("/api/sessions/{sid}/cards/{id}/return"),
+                json!({}),
+            )
+            .await?;
+            *sent_back = true;
+        } else {
+            let gate_id = gate["gate_id"].as_str().unwrap_or_default();
+            let approve =
+                json!({"expected_version": gate["version"], "decision": {"decision": "approve"}});
+            send(
+                d,
+                Method::POST,
+                &format!("/api/sessions/{sid}/gates/{gate_id}/decide"),
+                approve,
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 /// What a session of a template did: the session as its driver left it, the marked step's calls
 /// (`{role, round, prompt}`, by the fake of the marked step) and the team's prompts by round.
 struct Ran {
@@ -319,8 +361,9 @@ struct Ran {
     team: Vec<(u64, String)>,
 }
 
-/// Runs `template` in a temp Git repository on `main` with one card the person wrote, for at
-/// most two rounds. The agent of its marked step, `agent`, is the user's copy of the shipped one
+/// Runs `template` in a temp Git repository on `main` with two cards the person wrote, A and B,
+/// for at most two rounds: every gate resolves by itself except a card's, which the person
+/// approves, once sending B to the next round instead. The agent of its marked step, `agent`, is the user's copy of the shipped one
 /// (a user file wins by id) on the fake CLI, played by the fake mixed team as `role`.
 async fn run(template: &str, agent: &str, role: &str) -> TestResult<Ran> {
     let tmp = tempfile::TempDir::new()?;
@@ -371,28 +414,27 @@ async fn run(template: &str, agent: &str, role: &str) -> TestResult<Ran> {
     let d = start_daemon_with_detector(support::accepted(config), Arc::new(FakeTeam(bin))).await?;
     let req = json!({"name": "Notes", "description": "", "root_path": ws});
     let (_, project) = send(&d, Method::POST, "/api/projects", req).await?;
-    let yolo = json!({"auto_resolve_gates": ["approve_output", "select_items", "approve_card", "approve_fix",
+    let yolo = json!({"auto_resolve_gates": ["approve_output", "select_items", "approve_fix",
         "confirm_delivery", "limit_decision", "pre_turn_wait_for_me", "node_human_review"],
         "auto_answer_questions": true});
     let req = json!({"project_id": project["id"], "flow_id": template, "title": "Notes",
-        "brief": "Integration QA rejects round 1.", "yolo_enabled": true, "yolo": yolo, "turns": [],
-        "max_rounds": 2, "cards_by": "user", "delivery_policy": "AfterEachRoundIntegration"});
+        "brief": "Notes.", "yolo_enabled": true, "yolo": yolo, "turns": [],
+        "max_rounds": 2, "cards_by": "user", "delivery_policy": "AfterEachCard"});
     let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{template}: {body}");
     let sid = body["id"].as_str().ok_or("no session id")?.to_owned();
-    let card = json!({"code": "A", "title": "Card A", "brief": "Build it.", "acceptance_criteria": "It works.",
-        "column": "Backlog", "tags": ["backend"], "depends_on_codes": []});
-    let (status, body) = send(
-        &d,
-        Method::POST,
-        &format!("/api/sessions/{sid}/cards"),
-        card,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::CREATED, "{template}: {body}");
-    // The session once its driver is gone (at most 240 s): read before it, the driving flag
-    // says the session read after it holds the driver's last write.
-    let mut session = None;
+    for code in ["A", "B"] {
+        let card = json!({"code": code, "title": format!("Card {code}"), "brief": "Build it.",
+            "acceptance_criteria": "It works.", "column": "Backlog", "tags": ["backend"],
+            "depends_on_codes": []});
+        let uri = format!("/api/sessions/{sid}/cards");
+        let (status, body) = send(&d, Method::POST, &uri, card).await?;
+        assert_eq!(status, StatusCode::CREATED, "{template}: {body}");
+    }
+    // The session once it ended and its driver is gone (at most 240 s), the person deciding the
+    // card gates on the way: read before it, the driving flag says the session read after it
+    // holds the driver's last write.
+    let (mut session, mut sent_back) = (None, false);
     for _ in 0..12_000 {
         let driving = d
             .state()
@@ -408,14 +450,24 @@ async fn run(template: &str, agent: &str, role: &str) -> TestResult<Ran> {
             .await?
             .1,
         )?;
-        if !driving {
+        let ended = matches!(
+            s.status,
+            SessionStatus::Completed
+                | SessionStatus::Failed
+                | SessionStatus::Stopped
+                | SessionStatus::StoppedAtLimit
+        );
+        if !driving && ended {
             session = Some(s);
             break;
+        }
+        if s.status == SessionStatus::NeedsYou {
+            decide_card_gates(&d, &sid, &s, &mut sent_back).await?;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     d.shutdown().await;
-    let session = session.ok_or_else(|| format!("{template}: still driven after 240 s"))?;
+    let session = session.ok_or_else(|| format!("{template}: not ended after 240 s"))?;
     let text = std::fs::read_to_string(&log).unwrap_or_default();
     let calls = text
         .lines()
