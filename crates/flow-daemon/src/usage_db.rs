@@ -9,6 +9,7 @@ use flow_contracts::{
     session_runtime::{InvocationKind, InvocationPlan, InvocationResult},
 };
 use flow_engine::mask_secrets;
+use flow_engine::time_figures::RunSpan;
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 
 fn int(value: u64) -> i64 {
@@ -469,6 +470,82 @@ pub async fn groups(
         }
     }
     Ok(out)
+}
+
+/// The spans of time of the records a query groups by agent as `agent_id` and `spans`
+/// (`start:end` pairs joined with commas): read as one text per agent, so many runs cost few
+/// rows. A record that never finished counts no time.
+pub(crate) const SPANS_BY_AGENT: &str = "agent_id, group_concat(started_at_utc_ms || ':'
+    || COALESCE(finished_at_utc_ms, started_at_utc_ms)) AS spans";
+
+/// The runs of rows read with [`SPANS_BY_AGENT`] (and an `inside` column where the query has
+/// one: the runs of the sessions inside a session).
+pub(crate) fn spans_of(rows: &[SqliteRow]) -> Result<Vec<RunSpan>, sqlx::Error> {
+    let mut out = Vec::new();
+    for row in rows {
+        let agent = AgentId::new(row.try_get::<String, _>("agent_id")?);
+        let inside = row.try_get::<i64, _>("inside").is_ok_and(|n| n != 0);
+        let joined: Option<String> = row.try_get("spans")?;
+        for pair in joined.unwrap_or_default().split(',') {
+            let Some((start, end)) = pair.split_once(':') else {
+                continue;
+            };
+            if let (Ok(start), Ok(end)) = (start.parse(), end.parse()) {
+                out.push(RunSpan {
+                    agent_id: agent.clone(),
+                    start,
+                    end: Some(end),
+                    inside,
+                    held_ms: 0,
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The records of `session` and of the sessions inside it (`inside`) as spans of time, and
+/// which of `running` already have a record: read in one transaction, so a run that ends
+/// during the read is counted once, either by its record or as running.
+pub(crate) async fn session_spans(
+    pool: &SqlitePool,
+    session: &SessionId,
+    inside: &[SessionId],
+    running: &[&str],
+) -> Result<(Vec<RunSpan>, std::collections::HashSet<String>), sqlx::Error> {
+    let marks = |from: usize, n: usize| {
+        (from..from + n)
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let sql = format!(
+        "SELECT {SPANS_BY_AGENT}, session_id <> ?1 AS inside FROM usage_records
+         WHERE is_demo = 0 AND session_id IN (?1{}{})
+         GROUP BY session_id <> ?1, agent_id",
+        if inside.is_empty() { "" } else { ", " },
+        marks(2, inside.len())
+    );
+    let mut tx = pool.begin().await?;
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(session.as_str());
+    for id in inside {
+        query = query.bind(id.as_str());
+    }
+    let spans = spans_of(&query.fetch_all(&mut *tx).await?)?;
+    let mut recorded = std::collections::HashSet::new();
+    if !running.is_empty() {
+        let sql = format!(
+            "SELECT invocation_id FROM usage_records WHERE invocation_id IN ({})",
+            marks(1, running.len())
+        );
+        let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
+        for id in running {
+            query = query.bind(*id);
+        }
+        recorded.extend(query.fetch_all(&mut *tx).await?);
+    }
+    tx.commit().await?;
+    Ok((spans, recorded))
 }
 
 /// The agents of a session with a record whose input or output count was not reported, or

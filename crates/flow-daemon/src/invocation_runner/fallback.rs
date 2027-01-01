@@ -279,6 +279,9 @@ impl InvocationRunner {
             return HoldOutcome::Stop;
         };
         let waited = Instant::now();
+        // Held, the run does no work: its live time stops until it goes on, as its record's.
+        let live = store.db().event_store();
+        live.note_held(&req.plan.invocation_id, true, now_utc_ms());
         let resume = holds
             .wait(
                 store,
@@ -288,6 +291,9 @@ impl InvocationRunner {
                 &req.cancel,
             )
             .await;
+        live.note_held(&req.plan.invocation_id, false, now_utc_ms());
+        // The hold is never work, whether the run goes on or is cancelled while held.
+        *clock += waited.elapsed();
         match resume {
             None => {
                 return HoldOutcome::Cancelled("Cancelled while waiting for its CLI.".to_owned());
@@ -303,7 +309,6 @@ impl InvocationRunner {
                 self.switch_to(&mut req.plan, entry);
             }
         }
-        *clock += waited.elapsed();
         moves.keep_patch(cut_back(store, &req.plan).await);
         HoldOutcome::Continue
     }

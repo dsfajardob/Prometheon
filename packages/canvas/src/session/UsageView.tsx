@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type {
-  BoardColumn, InvocationRecord, PromptSourceBreakdownResponse, Session, SessionUsageReport, SubAgentShare, UsageTotals,
+  BoardColumn, InvocationRecord, PromptSourceBreakdownResponse, Session, SessionStatus, SessionUsageReport, SubAgentShare, TimeFigures, UsageTotals,
 } from '@prometheon/contracts';
 import {
   type PromptPartsClient,
@@ -28,6 +28,10 @@ import {
   formatUsd,
 } from './sessionFormatters';
 import { SessionInvocationContext } from './sessionInvocationContext';
+import { SessionTimes, TimeMarkText, stepMark, timesToDraw, useTimesNow } from './UsageTimes';
+import type { TimeMark } from './UsageTimes';
+import { useRunningInvocations } from './LiveActivityLine';
+import { useLiveClock } from './useLiveClock';
 import { childSessionState, openTreeSession, rowsInside, useSessionTree } from './SessionTreeBreadcrumb';
 import { resolveApiBaseUrl } from '../origin';
 import { openDashboard } from '../dashboard/dashboardLinks';
@@ -50,8 +54,17 @@ export interface UsageViewProps {
 /** How often at most the usage report is read again while the session changes. */
 export const USAGE_REREAD_MS = 3000;
 
+/**
+ * How often the report is read again while a run goes on, here or in a session inside: a run
+ * held on a CLI limit, or one inside starting or ending, changes nothing this view sees.
+ */
+export const USAGE_LIVE_REREAD_MS = 15_000;
+
+/** A session whose runs may go on: not paused, between rounds or ended. */
+const WORK_GOES_ON: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Running', 'NeedsYou', 'BlockedNeedsYou', 'Pausing']);
+
 /** `key`, changed at most once every `ms`: the latest change is taken when the wait is over. */
-function useThrottledKey(key: number, ms: number): number {
+function useThrottledKey<K extends string | number>(key: K, ms: number): K {
   const [shown, setShown] = useState(key);
   const lastRead = useRef(0);
   useEffect(() => {
@@ -66,17 +79,27 @@ function useThrottledKey(key: number, ms: number): number {
   return shown;
 }
 
-/** The daemon's SQL usage report of the session, read again as the session changes (at most every few seconds). */
-function useUsageReport(client: UsageApiClient | null, sessionId: string, changedAt: number): SessionUsageReport | null {
-  const refreshKey = useThrottledKey(changedAt, USAGE_REREAD_MS);
-  const [read, setRead] = useState<{ readonly refreshKey: number; readonly report: SessionUsageReport } | null>(null);
+/** A usage report and when it came, on this screen's clock: its live times count on from then. */
+interface UsageRead {
+  readonly report: SessionUsageReport;
+  readonly readAtMs: number;
+}
+
+/**
+ * The daemon's SQL usage report of the session, read again (at most every few seconds) as the
+ * session changes or a run of it starts or ends: a start saves no session, and its time must
+ * count from then.
+ */
+function useUsageReport(client: UsageApiClient | null, sessionId: string, changeKey: string): UsageRead | null {
+  const refreshKey = useThrottledKey(changeKey, USAGE_REREAD_MS);
+  const [read, setRead] = useState<(UsageRead & { readonly refreshKey: string }) | null>(null);
   useEffect(() => {
     if (client === null) return undefined;
     let live = true;
-    client.sessionUsage(sessionId).then((report) => { if (live) setRead({ refreshKey, report }); }, () => undefined);
+    client.sessionUsage(sessionId).then((report) => { if (live) setRead({ refreshKey, report, readAtMs: Date.now() }); }, () => undefined);
     return (): void => { live = false; };
   }, [client, sessionId, refreshKey]);
-  return read?.report.session_id === sessionId ? read.report : null;
+  return read?.report.session_id === sessionId ? read : null;
 }
 
 /** The session's prompt tokens by source, read again with the usage report; from its project's store when known. */
@@ -113,6 +136,8 @@ interface UsageTile {
 interface Cell {
   readonly figure: Figure;
   readonly text: string;
+  /** A time that still grows: marked beside it. */
+  readonly mark?: TimeMark | null | undefined;
 }
 
 /** A column of figures: drawn only when one of its cells says something (`columnsToDraw`). */
@@ -133,6 +158,41 @@ interface NameColumn<R> {
 const tokensCell = (value: number | null | undefined): Cell => ({ figure: countFigure(value), text: formatReported(value, formatTokensInteger) });
 const countCell = (value: number): Cell => ({ figure: countFigure(value), text: String(value) });
 const durationCell = (ms: number): Cell => ({ figure: countFigure(ms), text: formatDurationCompact(ms) });
+
+/** A time as it stands now, marked while it grows. */
+const liveTimeCell = (ms: number, mark: TimeMark | null): Cell => ({ figure: countFigure(ms), text: formatDurationCompact(ms), mark });
+
+/** A row with no record yet: an agent or turn whose time goes on before its first run ends. */
+const noRecords = (key: string): UsageTotals => ({
+  key, invocations: 0, tokens: {}, input_not_reported: 0, output_not_reported: 0, cached_not_reported: 0,
+  duration_ms: 0, checked_outputs: 0, valid_outputs: 0, limit_hits: 0,
+});
+
+/** `rows`, then a row for each of `keys` they have not. */
+function withRowsFor(rows: readonly UsageTotals[], keys: readonly string[]): readonly UsageTotals[] {
+  const have = new Set(rows.map((r) => r.key));
+  const more = keys.filter((k) => !have.has(k)).map(noRecords);
+  return more.length === 0 ? rows : [...rows, ...more];
+}
+
+/** The Agents and Turns tables' times, from the daemon's figures as they stand now. */
+function tableTimes(times: TimeFigures | null): {
+  readonly agentTime: ((row: UsageTotals) => Cell | undefined) | undefined;
+  readonly stepTime: (row: UsageTotals) => Cell;
+} {
+  const agents = new Map((times?.agents ?? []).map((a) => [a.agent_id, a]));
+  const steps = new Map((times?.steps ?? []).map((s) => [s.key, s]));
+  return {
+    agentTime: times === null ? undefined : (row) => {
+      const agent = row.key == null ? undefined : agents.get(row.key);
+      return agent === undefined ? undefined : liveTimeCell(agent.ms, agent.running > 0 ? 'running' : null);
+    },
+    stepTime: (row) => {
+      const step = row.key == null ? undefined : steps.get(row.key);
+      return step === undefined ? { figure: UNKNOWN_FIGURE, text: '' } : liveTimeCell(step.ms, stepMark(step.state));
+    },
+  };
+}
 const numCell = 'px-2.5 py-2 text-right';
 const numHead = 'px-2.5 py-2.5 text-right font-medium';
 
@@ -140,6 +200,7 @@ function FigureTd(props: { readonly cell: Cell; readonly muted?: boolean | undef
   const unknown = figureSignal(props.cell.figure) === 'unknown';
   return (
     <td className={`${numCell}${unknown || props.muted === true ? ' text-muted-foreground' : ''}`} title={unknown && props.cell.text.length > 0 ? props.cell.text : undefined}>
+      {props.cell.mark == null ? null : <TimeMarkText mark={props.cell.mark} />}
       {unknown ? '—' : props.cell.text}
     </td>
   );
@@ -187,13 +248,13 @@ function FigureTable<R>(props: FigureTableProps<R>): ReactElement | null {
 type Translate = (key: MessageKey, params?: MessageParams) => string;
 
 /** The columns of an SQL breakdown: runs, tokens, time, checked outputs, limit hits and, for agents, money. */
-function totalsColumns(t: Translate, locale: Locale, money: boolean): readonly FigureColumn<UsageTotals>[] {
+function totalsColumns(t: Translate, locale: Locale, money: boolean, timeOf?: (r: UsageTotals) => Cell | undefined): readonly FigureColumn<UsageTotals>[] {
   const columns: FigureColumn<UsageTotals>[] = [
     { key: 'runs', head: t('settings.storage.counts.runs'), cell: (r) => countCell(r.invocations) },
     { key: 'input', head: t('inspector.kind.Input'), cell: (r) => tokensCell(r.tokens.input_tokens) },
     { key: 'output', head: t('inspector.output'), cell: (r) => tokensCell(r.tokens.output_tokens) },
     { key: 'cached', head: t('usage.col.cached'), muted: true, cell: (r) => tokensCell(r.tokens.cached_tokens) },
-    { key: 'time', head: t('home.strip.time'), cell: (r) => durationCell(r.duration_ms) },
+    { key: 'time', head: t('home.strip.time'), cell: (r) => timeOf?.(r) ?? durationCell(r.duration_ms) },
     {
       key: 'valid', head: t('usage.col.validOutputs'),
       cell: (r) => ({ figure: ratioFigure(r.valid_outputs, r.checked_outputs), text: r.checked_outputs === 0 ? '' : t('usage.of', { n: r.valid_outputs, total: r.checked_outputs }) }),
@@ -220,6 +281,10 @@ interface TotalsTableProps {
   readonly label: (key: string | null | undefined) => string;
   /** Shows each group's billed and API-equivalent money, as the daemon priced its records. */
   readonly money?: boolean | undefined;
+  /** A row's time as it stands now (ticking, marked while it grows) in place of its records' sum. */
+  readonly timeOf?: ((row: UsageTotals) => Cell | undefined) | undefined;
+  /** One more column after the others (a turn's time from its start to its end). */
+  readonly more?: FigureColumn<UsageTotals> | undefined;
 }
 
 /** One SQL breakdown: a column nobody reported is left out; a valid-output share is never made up. */
@@ -230,7 +295,7 @@ function TotalsTable(props: TotalsTableProps): ReactElement | null {
     <FigureTable
       title={props.title} testId={props.testId} rows={props.rows} rowKey={(row) => row.key ?? ''}
       names={[{ key: 'name', head: t('agentForm.name'), render: (row) => label(row.key) }]}
-      columns={totalsColumns(t, locale, props.money === true)}
+      columns={props.more === undefined ? totalsColumns(t, locale, props.money === true, props.timeOf) : [...totalsColumns(t, locale, props.money === true, props.timeOf), props.more]}
     />
   );
 }
@@ -309,7 +374,23 @@ export function UsageView(props: UsageViewProps): ReactElement {
     () => props.usageClient ?? (storeClient == null ? null : createUsageApiClient(resolveApiBaseUrl())),
     [props.usageClient, storeClient],
   );
-  const report = useUsageReport(usageClient, session.id, session.updated_at_utc_ms);
+  // A record is kept when a run ends: while one runs, an empty report is not "nothing ran".
+  const running = session.turns.some((t) => t.status === 'Running' || t.agents.some((a) => a.status === 'Running'));
+  // Read again as the session changes and as its runs start or end (a start saves no session);
+  // while a run goes on, here or inside, every little while too: a hold on a CLI limit, or a run
+  // inside starting or ending, is unseen here.
+  const runningNow = useRunningInvocations(session.id);
+  const workGoes = runningNow.length > 0 || inside.some((row) => WORK_GOES_ON.has(row.status));
+  const beat = useLiveClock(workGoes);
+  const changeKey = [
+    String(session.updated_at_utc_ms),
+    runningNow.map((r) => r.invocationId).sort().join(','),
+    workGoes ? String(Math.floor(beat / USAGE_LIVE_REREAD_MS)) : '',
+  ].join('|');
+  const read = useUsageReport(usageClient, session.id, changeKey);
+  const report = read?.report ?? null;
+  // The times as they stand now, ticking on this screen's clock from the moment they came.
+  const times = useTimesNow(report?.times, read?.readAtMs ?? 0);
   const promptClient = useMemo(
     () => props.promptPartsClient ?? (storeClient == null ? null : createPromptPartsClient(resolveApiBaseUrl())),
     [props.promptPartsClient, storeClient],
@@ -319,8 +400,6 @@ export function UsageView(props: UsageViewProps): ReactElement {
   const subAgentCount = invocations.reduce((n, inv) => n + (inv.sub_agent_count ?? 0), 0);
   const insideHint = (inside.length === 0 ? '' : ` · ${tr('home.inside.count', { count: inside.length })}`)
     + subAgentHint(report?.sub_agents, subAgentCount, tr);
-  // A record is kept when a run ends: while one runs, an empty report is not "nothing ran".
-  const running = session.turns.some((t) => t.status === 'Running' || t.agents.some((a) => a.status === 'Running'));
   // The header: the daemon's SQL totals once read (a count not reported stays so), else the session's own.
   // A report of no runs holds no counts at all: nothing has run yet, which is not "not reported".
   const reported = report !== null && report.totals.invocations > 0 ? report.totals.tokens : undefined;
@@ -365,10 +444,6 @@ export function UsageView(props: UsageViewProps): ReactElement {
       hint: tokensHint.length > 0 ? tokensHint : undefined, valueTestId: 'usage-total-tokens',
     },
     {
-      key: 'time', label: tr('usage.wallTime'), figure: countFigure(usage.wallTimeMs + sum.ms), value: formatDurationCompact(usage.wallTimeMs + sum.ms),
-      hint: inside.length > 0 ? tr('home.inside.count', { count: formatDurationCompact(sum.ms) }) : undefined, valueTestId: 'usage-total-time',
-    },
-    {
       // A session with no cards of its own has no share of cards to tell, unless the sessions inside have some.
       key: 'cards', label: tr('home.cardsDone'),
       figure: ownCards ? ratioFigure(usage.cardsDone, usage.cardsTotal) : sum.cards > 0 ? countFigure(sum.cards) : UNKNOWN_FIGURE,
@@ -393,8 +468,14 @@ export function UsageView(props: UsageViewProps): ReactElement {
     },
   ], ran);
   const moneyDrawn = tiles.some((tile) => tile.key === 'billed' || tile.key === 'apiEquivalent');
+  // The times: the daemon's once read (ticking while the session runs), else the wall time the
+  // session tells with the sessions inside it.
+  const fallbackWallMs = usage.wallTimeMs + sum.ms;
+  const timesDrawn = timesToDraw(times, fallbackWallMs);
+  const { agentTime, stepTime } = tableTimes(times);
+  const stepsHead = tr(times?.steps_round == null ? 'usage.time.startToEnd' : 'usage.time.startToEndRound');
   // With no figure to draw, the totals are one sentence, said once on the view.
-  const quiet = tiles.length === 0;
+  const quiet = tiles.length === 0 && !timesDrawn;
   const quietSentence = tr(running ? 'usage.agentsRunning' : 'usage.nothingRan');
 
   return (
@@ -420,7 +501,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
         />
         {quiet ? (
           <p data-testid="usage-totals-quiet" className="text-mid text-muted-foreground">{quietSentence}</p>
-        ) : (
+        ) : tiles.length === 0 ? null : (
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             {tiles.map((tile) => (
               <StatTile key={tile.key} label={tile.label} value={tile.value} hint={tile.hint} valueTestId={tile.valueTestId} />
@@ -448,6 +529,11 @@ export function UsageView(props: UsageViewProps): ReactElement {
           </p>
         </div>
       ) : null}
+
+      <SessionTimes
+        times={times} fallbackWallMs={fallbackWallMs}
+        agentName={(agent) => agent.label ?? agentName(agent.agent_id)}
+      />
 
       {inside.length > 0 ? (
         <section className="space-y-1" data-testid="usage-sessions-inside">
@@ -500,11 +586,16 @@ export function UsageView(props: UsageViewProps): ReactElement {
             <p className="text-mid text-muted-foreground">{quietSentence}</p>
           ) : null}
           <TotalsTable
-            title={tr('shell.page.agents')} testId="usage-by-agent" rows={report.by_agent} label={agentName} money
+            title={tr('shell.page.agents')} testId="usage-by-agent" label={agentName} money timeOf={agentTime}
+            rows={withRowsFor(report.by_agent, (times?.agents ?? []).map((a) => a.agent_id))}
           />
           {promptSources !== null ? <PromptSourcesSummary breakdown={promptSources} /> : null}
           <TotalsTable title={tr('usage.clis')} testId="usage-by-cli" rows={report.by_harness} label={harnessName} />
-          <TotalsTable title={tr('workspacePages.col.turns')} testId="usage-by-turn" rows={report.by_turn} label={turnName} />
+          <TotalsTable
+            title={tr('workspacePages.col.turns')} testId="usage-by-turn" label={turnName}
+            rows={withRowsFor(report.by_turn, (times?.steps ?? []).map((s) => s.key))}
+            more={times === null || times.steps.length === 0 ? undefined : { key: 'startToEnd', head: stepsHead, cell: stepTime }}
+          />
           <TotalsTable title={tr('usage.rounds')} testId="usage-by-round" rows={report.by_round} label={roundName} />
           <TotalsTable title={tr('usage.topCards')} testId="usage-top-cards" rows={report.top_cards} label={cardName} />
           <FigureTable
