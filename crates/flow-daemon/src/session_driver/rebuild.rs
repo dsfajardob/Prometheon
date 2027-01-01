@@ -120,7 +120,11 @@ fn build_initial_state(
     let mut state = SessionState::new(planned, max_rounds);
     state.repeat = repeat.map(round_plan);
     state.set_integration_from_graph(graph);
-    state.cards_at_once = CardsAtOnce::of(session);
+    // The snapshot was taken out of `session` by the caller: read the launch default from it.
+    state.cards_at_once = CardsAtOnce {
+        chosen: session.max_parallel_cards,
+        launch_default: snap.default_max_parallel_cards,
+    };
     // The output of a step that no turn runs (skipped, or its turn removed) counts as
     // delivered (absent but satisfied): it never blocks a later step that requires it.
     let delivered: Vec<_> = steps
