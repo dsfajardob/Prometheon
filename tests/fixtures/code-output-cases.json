@@ -10,12 +10,21 @@
     { "name": "a JSON value after the key is read as JSON", "stdout": "pokemons: [{\"name\": \"eevee\"}]\nwanted: 7\n", "declared": ["pokemons", "wanted"], "values": { "pokemons": [{ "name": "eevee" }], "wanted": 7 } },
     { "name": "chatter alone gives no values", "stdout": "hello\nworld: 1\n{not an object\n{}\n", "declared": ["step"], "error": "The program printed no values" },
     { "name": "nothing printed gives no values", "stdout": "", "declared": ["step"], "error": "The program printed no values" },
-    { "name": "two documents on one line are chatter", "stdout": "{\"a\": 1} {\"b\": 2}\nstep: 1\n", "declared": ["step"], "values": { "step": 1 } }
+    { "name": "two documents on one line are chatter", "stdout": "{\"a\": 1} {\"b\": 2}\nstep: 1\n", "declared": ["step"], "values": { "step": 1 } },
+    { "name": "an object console.log wraps over lines is one object", "stdout": "starting\n{\n  name: 'pikachu',\n  fetched_pokemons: 3,\n  stats: {\n    hp: 35\n  }\n}\ndone\n", "declared": ["name", "fetched_pokemons"], "values": { "name": "pikachu", "fetched_pokemons": 3, "stats": { "hp": 35 } } },
+    { "name": "an object json.dumps indents is one object", "stdout": "fetching\r\n{\r\n  \"fetched_pokemons\": 2,\r\n  \"names\": [\r\n    \"eevee\",\r\n    \"mew\"\r\n  ]\r\n}\r\n", "declared": ["fetched_pokemons"], "values": { "fetched_pokemons": 2, "names": ["eevee", "mew"] } },
+    { "name": "an object over lines that does not read is chatter, never lines", "stdout": "{\n  step: 1,\n  oops\n}\nwanted: 2\n", "declared": ["step", "wanted"], "values": { "wanted": 2 } },
+    { "name": "a lone brace that no brace closes is chatter", "stdout": "{\nstep: 4\n  }\n", "declared": ["step"], "values": { "step": 4 } },
+    { "name": "a value after the key is read as Python prints it", "stdout": "done: True\nnames: ['pikachu', 'eevee']\nname='pikachu'\nleft: None\nsize: 5 apples\n", "declared": ["done", "names", "name", "left", "size"], "values": { "done": true, "names": ["pikachu", "eevee"], "name": "pikachu", "left": null, "size": "5 apples" } },
+    { "name": "a byte order mark at the start is left out", "stdout": "\ufeffstep: 2\n", "declared": ["step"], "values": { "step": 2 } },
+    { "name": "a byte order mark before one document is left out", "stdout": "\ufeff{\"step\": 1}\n", "declared": [], "values": { "step": 1 } },
+    { "name": "odd loose numbers, keys and escapes are refused", "stdout": "{1: 'a', -2: 'b', 'c': .5, 'd': 5., 'e': +1e2}\n{1.0: 'x'}\n{'x': ++5}\n{'x': +-5}\n{'x': '\\x+1'}\n{'t': '\\x41'}\n", "declared": [], "values": { "1": "a", "-2": "b", "c": 0.5, "d": 5.0, "e": 100.0, "t": "A" } }
   ],
   "contract_cases": [
     { "name": "a missing required field names it", "stdout": "{'other': 1}", "kind": "Data", "fields": [{ "name": "step", "field_type": "number" }], "error": "Required field 'step' is missing." },
     { "name": "a wrong type names the field", "stdout": "step: six\n", "kind": "Data", "fields": [{ "name": "step", "field_type": "number" }], "error": "Field 'step' must be a number." },
-    { "name": "fields beyond the list are kept", "stdout": "step: 6\n{'extra': 'kept'}\n", "kind": "Data", "fields": [{ "name": "step", "field_type": "number" }], "values": { "step": 6, "extra": "kept" } }
+    { "name": "fields beyond the list are kept", "stdout": "step: 6\n{'extra': 'kept'}\n", "kind": "Data", "fields": [{ "name": "step", "field_type": "number" }], "values": { "step": 6, "extra": "kept" } },
+    { "name": "a text field keeps the text printed", "stdout": "zip: 90210\nversion: 1.0\nanswer: true\nname: 'pikachu'\nstep: 3\n", "kind": "Data", "fields": [{ "name": "zip", "field_type": "text" }, { "name": "version", "field_type": "text" }, { "name": "answer", "field_type": "text" }, { "name": "name", "field_type": "text" }, { "name": "step", "field_type": "number" }], "values": { "zip": "90210", "version": "1.0", "answer": "true", "name": "pikachu", "step": 3 } }
   ],
   "program_cases": [
     { "label": "Fetch one", "script": "", "program": { "file": "scripts/fetch.py", "runner": "Python", "args": ["--rounds", "7"], "inputs": [{ "name": "names" }, { "name": "times_asked", "value": 0 }] }, "problems": [] },
@@ -23,7 +32,7 @@
     { "label": "Fetch one", "script": "", "program": { "file": "../outside.py" }, "problems": [{ "code": "code_program_path_invalid", "message": "Code node 'Fetch one': the program file '../outside.py' must be a relative path inside the project folder" }] },
     { "label": "Fetch one", "script": "", "program": { "file": "/abs/loop.py" }, "problems": [{ "code": "code_program_path_invalid", "message": "Code node 'Fetch one': the program file '/abs/loop.py' must be a relative path inside the project folder" }] },
     { "label": "Fetch one", "script": " ", "program": { "runner": "Direct" }, "problems": [{ "code": "code_program_empty", "message": "Code node 'Fetch one' has no program: pick a file or write its text" }, { "code": "code_runner_needs_file", "message": "Code node 'Fetch one' starts its program by itself, so it needs a file" }] },
-    { "label": "Fetch one", "script": "x", "program": { "inputs": [{ "name": "n" }, { "name": "N" }, { "name": "2nd" }] }, "problems": [{ "code": "code_input_invalid", "message": "Code node 'Fetch one' names the input 'N' twice" }, { "code": "code_input_invalid", "message": "Code node 'Fetch one': the input name '2nd' must start with a letter or '_' and hold only letters, digits and '_', at most 64" }] },
+    { "label": "Fetch one", "script": "x", "program": { "inputs": [{ "name": "n" }, { "name": "n" }, { "name": "Step" }, { "name": "2nd" }] }, "problems": [{ "code": "code_input_invalid", "message": "Code node 'Fetch one' names the input 'n' twice" }, { "code": "code_input_invalid", "message": "Code node 'Fetch one': the input name 'Step' must start with a small letter and hold only small letters, digits and '_', at most 64" }, { "code": "code_input_invalid", "message": "Code node 'Fetch one': the input name '2nd' must start with a small letter and hold only small letters, digits and '_', at most 64" }] },
     { "label": "Fetch one", "script": "x", "program": { "args": ["ok", "two\nlines"] }, "problems": [{ "code": "code_args_invalid", "message": "Code node 'Fetch one': fixed word 2 holds a line break" }] }
   ]
 }
