@@ -9,6 +9,7 @@ use flow_contracts::{
     session_runtime::{InvocationKind, InvocationPlan, InvocationResult},
 };
 use flow_engine::mask_secrets;
+use flow_engine::time_figures::RunSpan;
 use sqlx::{Row, SqliteConnection, SqlitePool, sqlite::SqliteRow};
 
 fn int(value: u64) -> i64 {
@@ -469,6 +470,67 @@ pub async fn groups(
         }
     }
     Ok(out)
+}
+
+/// The spans of time of the records a query groups by agent as `agent_id` and `spans`
+/// (`start:end` pairs joined with commas): read as one text per agent, so many runs cost few
+/// rows. A record that never finished counts no time.
+pub(crate) const SPANS_BY_AGENT: &str = "agent_id, group_concat(started_at_utc_ms || ':'
+    || COALESCE(finished_at_utc_ms, started_at_utc_ms)) AS spans";
+
+/// The runs of rows read with [`SPANS_BY_AGENT`].
+pub(crate) fn spans_of(rows: &[SqliteRow]) -> Result<Vec<RunSpan>, sqlx::Error> {
+    let mut out = Vec::new();
+    for row in rows {
+        let agent = AgentId::new(row.try_get::<String, _>("agent_id")?);
+        let joined: Option<String> = row.try_get("spans")?;
+        for pair in joined.unwrap_or_default().split(',') {
+            let Some((start, end)) = pair.split_once(':') else {
+                continue;
+            };
+            if let (Ok(start), Ok(end)) = (start.parse(), end.parse()) {
+                out.push(RunSpan {
+                    agent_id: agent.clone(),
+                    start,
+                    end: Some(end),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The runs `filter` matches as spans of time.
+pub(crate) async fn run_spans(
+    pool: &SqlitePool,
+    filter: &UsageFilter,
+) -> Result<Vec<RunSpan>, sqlx::Error> {
+    let (cond, args) = filter.sql();
+    let sql = format!("SELECT {SPANS_BY_AGENT} FROM usage_records WHERE {cond} GROUP BY agent_id");
+    let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), args)
+        .fetch_all(pool)
+        .await?;
+    spans_of(&rows)
+}
+
+/// Of `ids`, the invocations that have a record: a run that just finished may still be listed
+/// as running.
+pub(crate) async fn recorded(
+    pool: &SqlitePool,
+    ids: &[&str],
+) -> Result<std::collections::HashSet<String>, sqlx::Error> {
+    if ids.is_empty() {
+        return Ok(std::collections::HashSet::new());
+    }
+    let sql = format!(
+        "SELECT invocation_id FROM usage_records WHERE invocation_id IN ({})",
+        vec!["?"; ids.len()].join(", ")
+    );
+    let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
+    for id in ids {
+        query = query.bind(*id);
+    }
+    Ok(query.fetch_all(pool).await?.into_iter().collect())
 }
 
 /// The agents of a session with a record whose input or output count was not reported, or

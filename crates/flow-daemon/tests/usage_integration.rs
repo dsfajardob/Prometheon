@@ -504,3 +504,88 @@ async fn usage_filters_to_a_single_project_when_project_id_is_given() -> TestRes
     assert!(missing.groups.is_empty());
     Ok(())
 }
+
+/// The session's times: overlapping runs count once in the worked time and fully in the agent
+/// time, each agent ranked by its own; demos and other sessions' runs are left out. The
+/// dashboard reads the same figures across sessions, without a wall time.
+#[tokio::test]
+async fn times_count_overlapping_runs_once_and_rank_the_agents() -> TestResult {
+    let (data, ws) = (TempDir::new()?, TempDir::new()?);
+    let config = DaemonConfig {
+        data_dir: data.path().to_path_buf(),
+        port: 0,
+        ..DaemonConfig::default()
+    };
+    let d = support::start_daemon_without_clis(support::accepted(config)).await?;
+    let project = json!({"name": "Shop", "description": "", "root_path": ws.path()});
+    let (status, project) = send(&d, Method::POST, "/api/projects", project).await?;
+    assert_eq!(status, StatusCode::CREATED, "{project}");
+    let turn = json!({"title": "Plan", "round": 1, "requires": "A plan", "output_spec": {"requirement": "Optional", "expected_kind": null, "description": ""},
+        "human_gate": false, "loop_label": null, "agent_names": []});
+    let req = json!({"project_id": project["id"], "title": "Checkout", "brief": "Make paying quick", "yolo_enabled": false, "turns": [turn]});
+    let (status, session) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{session}");
+    let sid = session["id"].as_str().ok_or("no session id")?.to_owned();
+
+    // pm 0-10 min, dev 5-20 and 35-38, qa 30-40: worked 0-20 and 30-40.
+    const MIN: i64 = 60_000;
+    let base = flow_contracts::now_utc_ms() - 120 * MIN;
+    let store = d.state().workspaces.open(ws.path()).await?;
+    for (id, agent, session, from, to, demo) in [
+        ("inv_1", "agt_pm", sid.as_str(), 0, 10, 0),
+        ("inv_2", "agt_dev", sid.as_str(), 5, 20, 0),
+        ("inv_3", "agt_qa", sid.as_str(), 30, 40, 0),
+        ("inv_4", "agt_dev", sid.as_str(), 35, 38, 0),
+        ("inv_demo", "agt_qa", sid.as_str(), 50, 90, 1),
+        ("inv_other", "agt_qa", "ses_other", 50, 60, 0),
+    ] {
+        sqlx::query(
+            "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, session_id,
+                started_at_utc_ms, finished_at_utc_ms, is_demo)
+             VALUES (?1, 'run_1', 'n', ?2, ?3, ?4, ?5, ?6)",
+        )
+        .bind(id)
+        .bind(agent)
+        .bind(session)
+        .bind(base + from * MIN)
+        .bind(base + to * MIN)
+        .bind(demo)
+        .execute(store.db().pool())
+        .await?;
+    }
+
+    let report: SessionUsageReport = timed(&d, &format!("/api/sessions/{sid}/usage")).await?;
+    let times = report.times.ok_or("no times")?;
+    let min = |n: i64| u64::try_from(n * MIN).unwrap_or(0);
+    assert_eq!(
+        (times.worked_ms, times.agent_ms, times.running),
+        (min(30), min(38), 0)
+    );
+    let ranked: Vec<_> = (times.agents.iter())
+        .map(|a| (a.agent_id.as_str(), a.ms, a.runs))
+        .collect();
+    assert_eq!(
+        ranked,
+        [
+            ("agt_dev", min(18), 2),
+            ("agt_pm", min(10), 1),
+            ("agt_qa", min(10), 1)
+        ]
+    );
+    // Not ended: its wall time runs from the first start to the read.
+    assert!(
+        times.open && times.wall_ms.is_some_and(|w| w >= min(120)),
+        "{times:?}"
+    );
+
+    let dashboard: Value = timed(&d, "/api/dashboard?preset=last7_days").await?;
+    let across: flow_contracts::TimeFigures = serde_json::from_value(dashboard["times"].clone())?;
+    // Across sessions: the other session's run too (50-60), no wall time and no steps.
+    assert_eq!((across.worked_ms, across.agent_ms), (min(40), min(48)));
+    assert_eq!((across.wall_ms, across.steps.len()), (None, 0));
+    assert_eq!(
+        across.agents.first().map(|a| (a.agent_id.as_str(), a.ms)),
+        Some(("agt_qa", min(20)))
+    );
+    Ok(())
+}

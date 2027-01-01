@@ -257,6 +257,63 @@ pub struct GateWaitTime {
     pub open: bool,
 }
 
+/// Where the time of some runs went: from the first start to the end, the time when at least
+/// one agent worked, every run's time added up, each agent's time and each step's. A figure
+/// that still grows (`open`, `running`) is counted up to `at_utc_ms`; a screen adds the time
+/// since then at the same pace.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct TimeFigures {
+    /// When the figures were counted, in Unix milliseconds.
+    #[specta(type = specta_typescript::Number)]
+    pub at_utc_ms: i64,
+    /// From the first start to the last end, or to `at_utc_ms` while `open`. `None` when
+    /// nothing started, and across sessions (each has its own).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub wall_ms: Option<u64>,
+    /// The session has not ended: its wall time grows.
+    pub open: bool,
+    /// The time when at least one agent was working (the union of the runs): waiting for the
+    /// person and idle gaps are left out.
+    #[specta(type = specta_typescript::Number)]
+    pub worked_ms: u64,
+    /// Every run's time added up: three agents working ten minutes each make thirty.
+    #[specta(type = specta_typescript::Number)]
+    pub agent_ms: u64,
+    /// Runs going at `at_utc_ms`: the worked time grows while one does, the agent time by
+    /// each of them.
+    pub running: u32,
+    /// Each agent's own time, the longest first.
+    pub agents: Vec<AgentTime>,
+    /// Each step's time, in the session's order; empty across sessions.
+    pub steps: Vec<StepTime>,
+}
+
+/// One agent's time: every run of it added up.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AgentTime {
+    pub agent_id: AgentId,
+    /// Its name where the daemon knows it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[specta(type = specta_typescript::Number)]
+    pub ms: u64,
+    pub runs: u32,
+    /// Of `runs`, those going at the figures' time: its time grows by each.
+    pub running: u32,
+}
+
+/// One step's time: from its start to its end, or to the figures' time while it goes on.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct StepTime {
+    /// The turn's id.
+    pub key: String,
+    pub label: String,
+    #[specta(type = specta_typescript::Number)]
+    pub ms: u64,
+    pub running: bool,
+}
+
 /// `GET /api/sessions/{id}/usage`: a session's usage, read from its workspace's records.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub struct SessionUsageReport {
@@ -279,4 +336,8 @@ pub struct SessionUsageReport {
     /// Its runs' sub-agents ("of which sub-agents"); `None` when no run started one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sub_agents: Option<crate::inside::SubAgentShare>,
+    /// Where its time went, its running runs counted to the time of the read. Absent from an
+    /// older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<TimeFigures>,
 }

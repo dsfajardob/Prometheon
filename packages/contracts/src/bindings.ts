@@ -555,6 +555,17 @@ export type AgentSettingsSnapshot = {
 	prompt?: string | null,
 };
 
+/**  One agent's time: every run of it added up. */
+export type AgentTime = {
+	agent_id: AgentId,
+	/**  Its name where the daemon knows it. */
+	label?: string | null,
+	ms: number,
+	runs: number,
+	/**  Of `runs`, those going at the figures' time: its time grows by each. */
+	running: number,
+};
+
 /**  One call an agent makes. */
 export type AgentToolCall = 
 /**  Consult another agent of the flow and wait for its answer. */
@@ -3318,6 +3329,12 @@ export type DashboardResponse = {
 	/**  The period's runs, and those whose CLI reported no tokens. */
 	runs?: number | null,
 	tokens_not_reported?: number | null,
+	/**
+	 *  Where the period's finished runs spent their time (the worked time, every run's time
+	 *  added up, each agent's), over the same place and filters; no wall or step times across
+	 *  sessions. Absent from an older daemon.
+	 */
+	times?: TimeFigures | null,
 };
 
 /**  One row of the table, the CSV and the chart's backing table. */
@@ -12830,6 +12847,11 @@ export type SessionUsageReport = {
 	gate_waits: GateWaitTime[],
 	/**  Its runs' sub-agents ("of which sub-agents"); `None` when no run started one. */
 	sub_agents?: SubAgentShare | null,
+	/**
+	 *  Where its time went, its running runs counted to the time of the read. Absent from an
+	 *  older daemon.
+	 */
+	times?: TimeFigures | null,
 };
 
 /**
@@ -13174,6 +13196,15 @@ export type StepSkipCondition =
 "input_is_spec" | 
 /**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
 "user_authored_cards";
+
+/**  One step's time: from its start to its end, or to the figures' time while it goes on. */
+export type StepTime = {
+	/**  The turn's id. */
+	key: string,
+	label: string,
+	ms: number,
+	running: boolean,
+};
 
 /**  Who or what stopped a session. */
 export type StopCause = 
@@ -14425,6 +14456,40 @@ export type TightestPlanHealth = {
 	window_label?: string | null,
 	remaining_percent?: number | null,
 	resets_at_label?: string | null,
+};
+
+/**
+ *  Where the time of some runs went: from the first start to the end, the time when at least
+ *  one agent worked, every run's time added up, each agent's time and each step's. A figure
+ *  that still grows (`open`, `running`) is counted up to `at_utc_ms`; a screen adds the time
+ *  since then at the same pace.
+ */
+export type TimeFigures = {
+	/**  When the figures were counted, in Unix milliseconds. */
+	at_utc_ms: number,
+	/**
+	 *  From the first start to the last end, or to `at_utc_ms` while `open`. `None` when
+	 *  nothing started, and across sessions (each has its own).
+	 */
+	wall_ms?: number | null,
+	/**  The session has not ended: its wall time grows. */
+	open: boolean,
+	/**
+	 *  The time when at least one agent was working (the union of the runs): waiting for the
+	 *  person and idle gaps are left out.
+	 */
+	worked_ms: number,
+	/**  Every run's time added up: three agents working ten minutes each make thirty. */
+	agent_ms: number,
+	/**
+	 *  Runs going at `at_utc_ms`: the worked time grows while one does, the agent time by
+	 *  each of them.
+	 */
+	running: number,
+	/**  Each agent's own time, the longest first. */
+	agents: AgentTime[],
+	/**  Each step's time, in the session's order; empty across sessions. */
+	steps: StepTime[],
 };
 
 /**  A question one agent asked another: an arrow between two lanes. */

@@ -269,6 +269,11 @@ pub struct DashboardResponse {
     pub runs: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tokens_not_reported: Option<u32>,
+    /// Where the period's finished runs spent their time (the worked time, every run's time
+    /// added up, each agent's), over the same place and filters; no wall or step times across
+    /// sessions. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub times: Option<crate::usage::TimeFigures>,
 }
 
 /// `GET /api/dashboard/recent`: the last days' totals for Home, a project or a folder.

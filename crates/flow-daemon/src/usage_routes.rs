@@ -10,9 +10,11 @@ use axum::{
     routing::get,
 };
 use flow_contracts::{
-    ProjectId, SessionEvent, SessionId, SessionStatus, SessionUsageReport, UsageGroupBy,
-    UsageResponse, UsageTotals, now_utc_ms,
+    LiveRunningInvocation, ProjectId, Session, SessionEvent, SessionId, SessionStatus, SessionTurn,
+    SessionUsageReport, TimeFigures, TurnStatus, UsageGroupBy, UsageResponse, UsageTotals,
+    now_utc_ms,
 };
+use flow_engine::time_figures::{RunSpan, StepSpan, TimeScope, time_figures};
 use flow_engine::usage_rules::{add_totals, column_durations, gate_waits, reported_sum};
 use serde::Deserialize;
 
@@ -235,6 +237,7 @@ async fn get_session_usage(
             column_durations: Vec::new(),
             gate_waits: Vec::new(),
             sub_agents: None,
+            times: None,
         })
     };
     let mut report = report.await.map_err(DaemonError::from)?;
@@ -259,7 +262,62 @@ async fn get_session_usage(
     let gates: Vec<_> = events.iter().map(|(ts, e)| (*ts, e)).collect();
     report.column_durations = column_durations(&moves, now);
     report.gate_waits = gate_waits(&gates, now);
+    let runs = usage_db::run_spans(pool, &filter)
+        .await
+        .map_err(DaemonError::from)?;
+    let mut running = store.db().event_store().running_invocations(&sid);
+    let ids: Vec<&str> = running.iter().map(|r| r.invocation_id.as_str()).collect();
+    let recorded = usage_db::recorded(pool, &ids)
+        .await
+        .map_err(DaemonError::from)?;
+    running.retain(|r| !recorded.contains(&r.invocation_id));
+    report.times = Some(session_times(&session, runs, &running, now_utc_ms()));
     Ok(Json(report))
+}
+
+/// Where the session's time went at `at`: its finished runs (as their records keep them) and
+/// those running now (as the daemon holds them, none with a record yet), its steps from their
+/// start to their end (one going on, while the session is open, to `at`), each agent named as
+/// the session's steps name it.
+fn session_times(
+    session: &Session,
+    runs: Vec<RunSpan>,
+    running: &[LiveRunningInvocation],
+    at: i64,
+) -> TimeFigures {
+    let open = !flow_engine::session_engine::lifecycle::is_ended(session.status);
+    let live = running.iter().map(|r| RunSpan {
+        agent_id: r.agent_id.clone(),
+        start: r.started_at_utc_ms,
+        end: None,
+    });
+    let spans: Vec<RunSpan> = runs.into_iter().chain(live).collect();
+    let mut turns: Vec<&SessionTurn> = session.turns.iter().collect();
+    turns.sort_by_key(|t| t.order_index);
+    let steps: Vec<StepSpan> = (turns.iter())
+        .filter_map(|t| {
+            let start = t.started_at_utc_ms?;
+            let going = matches!(t.status, TurnStatus::Running | TurnStatus::WaitingForYou);
+            let end = match t.ended_at_utc_ms {
+                Some(end) => Some(end),
+                None if open && going => None,
+                None => return None,
+            };
+            Some(StepSpan {
+                key: t.id.as_str().to_owned(),
+                label: t.title.clone(),
+                start,
+                end,
+            })
+        })
+        .collect();
+    let mut times = time_figures(&spans, &steps, TimeScope::Session { open }, at);
+    for agent in &mut times.agents {
+        agent.label = (session.turns.iter().flat_map(|t| &t.agents))
+            .find(|a| a.agent_id.as_ref() == Some(&agent.agent_id))
+            .map(|a| a.agent_name.clone());
+    }
+    times
 }
 
 /// Where a session's column and gate times stop: at an ended session's last change, never
