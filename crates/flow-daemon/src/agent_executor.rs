@@ -845,6 +845,30 @@ pub fn node_kinds(flow: &FlowGraph) -> BTreeMap<NodeId, OutputKind> {
         .collect()
 }
 
+/// The output each planned node of the bound `flow` is checked for, as its prompt names it
+/// ([`node_output_contract`]): the kind its node asks for itself (`node_kinds`, by the node a
+/// conversation's copy speaks for), over its agent's own contract.
+#[must_use]
+pub fn planned_output_kinds(
+    flow: &FlowGraph,
+    planned: &BTreeMap<NodeId, PlannedNode>,
+    node_kinds: &BTreeMap<NodeId, OutputKind>,
+) -> BTreeMap<NodeId, OutputKind> {
+    (flow.nodes.iter())
+        .filter_map(|node| {
+            let NodeKind::Harness { output_globs, .. } = &node.kind else {
+                return None;
+            };
+            let plan = planned.get(&node.id)?;
+            let origin = flow_engine::session_engine::conversation::origin_of(&node.id);
+            let asked = (node_kinds.get(&node.id).or_else(|| node_kinds.get(&origin))).copied();
+            let contract =
+                node_output_contract(&plan.snapshot.output_contract, asked, output_globs);
+            Some((node.id.clone(), contract.kind()))
+        })
+        .collect()
+}
+
 /// `text` between backtick fences longer than any run of backticks in it.
 pub(crate) fn fenced(text: &str) -> String {
     let run = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
@@ -1380,6 +1404,9 @@ pub struct InvocationBridge {
     /// The loop members handed another member's work each round: each of their tries notes
     /// where it started itself ([`flow_engine::loop_members_fed_from_inside`]).
     fed_in_loops: BTreeSet<NodeId>,
+    /// The output each planned node is checked for ([`planned_output_kinds`]); a node not in it
+    /// is checked for its agent's own.
+    output_kinds: BTreeMap<NodeId, OutputKind>,
 }
 
 impl InvocationBridge {
@@ -1404,7 +1431,21 @@ impl InvocationBridge {
             supports_vision: BTreeMap::new(),
             first_starts: Mutex::new(BTreeMap::new()),
             fed_in_loops: BTreeSet::new(),
+            output_kinds: BTreeMap::new(),
         }
+    }
+
+    /// Sets the output each planned node is checked for ([`planned_output_kinds`]): a code
+    /// node's work is committed on submit by it, whatever its agent's own contract says.
+    #[must_use]
+    pub fn with_output_kinds(mut self, kinds: BTreeMap<NodeId, OutputKind>) -> Self {
+        self.output_kinds = kinds;
+        self
+    }
+
+    /// The output `node_id` is checked for: its node's, else its agent's own.
+    fn output_kind(&self, node_id: &NodeId, agent: &AgentConfigFile) -> OutputKind {
+        (self.output_kinds.get(node_id).copied()).unwrap_or_else(|| agent.output_contract.kind())
     }
 
     /// Sets the loop members handed another member's work each round (the run's graph's
@@ -1906,17 +1947,18 @@ impl InvocationBridge {
                         .unwrap_or_else(|| "The CLI did not run.".to_owned()),
                 ))
             }
-            // A code agent that cannot run a shell, or whose CLI does not commit its own work
-            // (Antigravity, told to leave Git to the app), has its work committed on submit,
-            // through the worktree driver's checkpoint, in its run worktree and in each other
-            // folder's: its edits are then the node's work, never leftovers.
+            // A code node (by its own kind, over its agent's contract) whose agent cannot run a
+            // shell, or whose CLI does not commit its own work (Antigravity, told to leave Git
+            // to the app), has its work committed on submit, through the worktree driver's
+            // checkpoint, in its run worktree and in each other folder's: its edits are then the
+            // node's work, never leftovers.
             (None, Some(outcome))
                 if self.submit_commits
                     && outcome.exit_code == 0
                     && !matches!(outcome.quota_status, QuotaStatus::Exhausted { .. })
                     && (!snapshot.tools.shell
                         || !self.cli_commits_own_work(&snapshot.provider))
-                    && snapshot.output_contract.kind() == OutputKind::Code =>
+                    && self.output_kind(node_id, snapshot) == OutputKind::Code =>
             {
                 let suffix = format!("submit_{iteration}");
                 self.save_worktree_snapshots(run_id, node_id, workdir, &suffix, true)
