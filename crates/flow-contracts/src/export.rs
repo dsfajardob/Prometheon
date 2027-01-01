@@ -946,6 +946,7 @@ pub fn collect_types() -> Types {
         .register::<crate::usage::GateWaitTime>()
         .register::<crate::usage::TimeFigures>()
         .register::<crate::usage::AgentTime>()
+        .register::<crate::usage::StepState>()
         .register::<crate::usage::StepTime>()
         .register::<crate::usage::SessionUsageReport>()
         .register::<crate::search::PageMonth>()

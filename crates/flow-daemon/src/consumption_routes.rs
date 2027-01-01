@@ -293,7 +293,7 @@ struct StoreRead {
     kpis: Vec<DashboardKpi>,
     active: Vec<String>,
     left_out: db::LeftOutRuns,
-    /// The period's finished runs as spans of time.
+    /// The period's finished runs as spans of time, read only for the times.
     spans: Vec<RunSpan>,
 }
 
@@ -302,6 +302,11 @@ async fn read_store(
     q: &StoreQuery<'_>,
     prior: Option<&StoreQuery<'_>>,
 ) -> Result<StoreRead, sqlx::Error> {
+    let spans = if q.params.with_times {
+        db::run_spans(pool, q).await?
+    } else {
+        Vec::new()
+    };
     let p = q.params;
     // The store's two connections read the period's groups and its waits side by side.
     let (mut groups, waits) =
@@ -354,7 +359,7 @@ async fn read_store(
         kpis,
         active: db::active_runs(pool, p).await?,
         left_out: db::unpriced_and_unreported_runs(pool, q, OMITTED_RUN_IDS_SHOWN).await?,
-        spans: db::run_spans(pool, q).await?,
+        spans,
     })
 }
 
@@ -436,13 +441,15 @@ async fn build(
         .collect();
     // The agents' names, for the Agent cut's rows and the time figures' agents.
     let mut agents: BTreeMap<String, String> = BTreeMap::new();
-    for agent in state.db.list_agents().await? {
-        agents.insert(agent.id.as_str().to_owned(), agent.name);
-    }
-    for (entry, store) in &stores {
-        if let Ok(project_agents) = store.db().list_project_agents(&entry.id).await {
-            for agent in project_agents {
-                agents.insert(agent.id.as_str().to_owned(), agent.name);
+    if p.cut == Some(DashboardCut::Agent) || p.with_times {
+        for agent in state.db.list_agents().await? {
+            agents.insert(agent.id.as_str().to_owned(), agent.name);
+        }
+        for (entry, store) in &stores {
+            if let Ok(project_agents) = store.db().list_project_agents(&entry.id).await {
+                for agent in project_agents {
+                    agents.insert(agent.id.as_str().to_owned(), agent.name);
+                }
             }
         }
     }
@@ -579,10 +586,13 @@ async fn build(
         omitted.insert(at + n, s);
     }
     let chart = chart_of(&window, bars, p.metric);
-    let mut times = time_figures(&spans, &[], TimeScope::AcrossSessions, now);
-    for agent in &mut times.agents {
-        agent.label = agents.get(agent.agent_id.as_str()).cloned();
-    }
+    let times = p.with_times.then(|| {
+        let mut times = time_figures(&spans, &[], TimeScope::AcrossSessions, now);
+        for agent in &mut times.agents {
+            agent.label = agents.get(agent.agent_id.as_str()).cloned();
+        }
+        times
+    });
     let mut rows: Vec<DashboardRow> = rows
         .into_iter()
         .map(|((_, key), s)| to_row(key, s))
@@ -614,7 +624,7 @@ async fn build(
         money: Some(totals.money.clone()),
         runs: Some(totals.runs),
         tokens_not_reported: Some(totals.tokens_not_reported),
-        times: Some(times),
+        times,
     };
     Ok((response, totals))
 }
@@ -697,6 +707,10 @@ async fn get_dashboard_csv(
     State(state): State<AppState>,
     Query(p): Query<DashboardQueryParams>,
 ) -> ApiResult<impl IntoResponse> {
+    let p = DashboardQueryParams {
+        with_times: false,
+        ..p
+    };
     let csv = dashboard_csv(&build(&state, &p).await?.0.rows);
     Ok((
         [

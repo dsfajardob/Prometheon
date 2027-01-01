@@ -478,11 +478,13 @@ pub async fn groups(
 pub(crate) const SPANS_BY_AGENT: &str = "agent_id, group_concat(started_at_utc_ms || ':'
     || COALESCE(finished_at_utc_ms, started_at_utc_ms)) AS spans";
 
-/// The runs of rows read with [`SPANS_BY_AGENT`].
+/// The runs of rows read with [`SPANS_BY_AGENT`] (and an `inside` column where the query has
+/// one: the runs of the sessions inside a session).
 pub(crate) fn spans_of(rows: &[SqliteRow]) -> Result<Vec<RunSpan>, sqlx::Error> {
     let mut out = Vec::new();
     for row in rows {
         let agent = AgentId::new(row.try_get::<String, _>("agent_id")?);
+        let inside = row.try_get::<i64, _>("inside").is_ok_and(|n| n != 0);
         let joined: Option<String> = row.try_get("spans")?;
         for pair in joined.unwrap_or_default().split(',') {
             let Some((start, end)) = pair.split_once(':') else {
@@ -493,6 +495,7 @@ pub(crate) fn spans_of(rows: &[SqliteRow]) -> Result<Vec<RunSpan>, sqlx::Error> 
                     agent_id: agent.clone(),
                     start,
                     end: Some(end),
+                    inside,
                 });
             }
         }
@@ -500,37 +503,48 @@ pub(crate) fn spans_of(rows: &[SqliteRow]) -> Result<Vec<RunSpan>, sqlx::Error> 
     Ok(out)
 }
 
-/// The runs `filter` matches as spans of time.
-pub(crate) async fn run_spans(
+/// The records of `session` and of the sessions inside it (`inside`) as spans of time, and
+/// which of `running` already have a record: read in one transaction, so a run that ends
+/// during the read is counted once, either by its record or as running.
+pub(crate) async fn session_spans(
     pool: &SqlitePool,
-    filter: &UsageFilter,
-) -> Result<Vec<RunSpan>, sqlx::Error> {
-    let (cond, args) = filter.sql();
-    let sql = format!("SELECT {SPANS_BY_AGENT} FROM usage_records WHERE {cond} GROUP BY agent_id");
-    let rows = bind_all(sqlx::query(sqlx::AssertSqlSafe(sql)), args)
-        .fetch_all(pool)
-        .await?;
-    spans_of(&rows)
-}
-
-/// Of `ids`, the invocations that have a record: a run that just finished may still be listed
-/// as running.
-pub(crate) async fn recorded(
-    pool: &SqlitePool,
-    ids: &[&str],
-) -> Result<std::collections::HashSet<String>, sqlx::Error> {
-    if ids.is_empty() {
-        return Ok(std::collections::HashSet::new());
-    }
+    session: &SessionId,
+    inside: &[SessionId],
+    running: &[&str],
+) -> Result<(Vec<RunSpan>, std::collections::HashSet<String>), sqlx::Error> {
+    let marks = |from: usize, n: usize| {
+        (from..from + n)
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     let sql = format!(
-        "SELECT invocation_id FROM usage_records WHERE invocation_id IN ({})",
-        vec!["?"; ids.len()].join(", ")
+        "SELECT {SPANS_BY_AGENT}, session_id <> ?1 AS inside FROM usage_records
+         WHERE is_demo = 0 AND session_id IN (?1{}{})
+         GROUP BY session_id <> ?1, agent_id",
+        if inside.is_empty() { "" } else { ", " },
+        marks(2, inside.len())
     );
-    let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
-    for id in ids {
-        query = query.bind(*id);
+    let mut tx = pool.begin().await?;
+    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(session.as_str());
+    for id in inside {
+        query = query.bind(id.as_str());
     }
-    Ok(query.fetch_all(pool).await?.into_iter().collect())
+    let spans = spans_of(&query.fetch_all(&mut *tx).await?)?;
+    let mut recorded = std::collections::HashSet::new();
+    if !running.is_empty() {
+        let sql = format!(
+            "SELECT invocation_id FROM usage_records WHERE invocation_id IN ({})",
+            marks(1, running.len())
+        );
+        let mut query = sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(sql));
+        for id in running {
+            query = query.bind(*id);
+        }
+        recorded.extend(query.fetch_all(&mut *tx).await?);
+    }
+    tx.commit().await?;
+    Ok((spans, recorded))
 }
 
 /// The agents of a session with a record whose input or output count was not reported, or

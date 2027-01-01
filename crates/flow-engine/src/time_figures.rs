@@ -5,14 +5,16 @@
 
 use std::collections::BTreeMap;
 
-use flow_contracts::{AgentId, AgentTime, StepTime, TimeFigures};
+use flow_contracts::{AgentId, AgentTime, StepState, StepTime, TimeFigures, TurnStatus};
 
-/// One agent run, from `start` to `end`; `end` is `None` while it runs.
+/// One agent run, from `start` to `end`; `end` is `None` while it works.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunSpan {
     pub agent_id: AgentId,
     pub start: i64,
     pub end: Option<i64>,
+    /// A run of a session inside this one: in the totals and the wall time, not in the agents.
+    pub inside: bool,
 }
 
 /// One step of a session, from `start` to `end`; `end` is `None` while it goes on.
@@ -22,14 +24,71 @@ pub struct StepSpan {
     pub label: String,
     pub start: i64,
     pub end: Option<i64>,
+    pub state: StepState,
 }
 
-/// Whose time is counted: one session (with a wall time, growing while it has not ended) or
-/// runs across sessions (no wall time: each session has its own).
+/// Whether a session's time goes on at the read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionClock {
+    /// It goes on: its wall time and its going steps count to the read.
+    Going,
+    /// Paused at `since`: its wall time and its going steps stand there (a paused session
+    /// does not count).
+    Paused { since: Option<i64> },
+    /// Between rounds, or ended at `end`: nothing goes on; the wall time stands at `end`, or
+    /// at the last end of a run or step.
+    Stopped { end: Option<i64> },
+}
+
+/// Whose time is counted: one session (with a wall time) or runs across sessions (no wall
+/// time: each session has its own).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TimeScope {
-    Session { open: bool },
+    Session(SessionClock),
     AcrossSessions,
+}
+
+/// What a step's time is read from: its turn as the session holds it.
+#[derive(Clone, Copy, Debug)]
+pub struct StepFacts<'a> {
+    pub key: &'a str,
+    pub label: &'a str,
+    pub status: TurnStatus,
+    pub started_at: Option<i64>,
+    pub ended_at: Option<i64>,
+}
+
+/// A step's span, or `None` when it has no time to tell (never started, or waiting to run
+/// again with no end kept). Its status wins over an end kept from before: a turn that runs
+/// again (a card sent back, a retry) goes on, whatever end its last run left.
+#[must_use]
+pub fn step_span(step: StepFacts<'_>, clock: SessionClock) -> Option<StepSpan> {
+    let start = step.started_at?;
+    let kept_end = step.ended_at.filter(|end| *end >= start);
+    let going = match step.status {
+        TurnStatus::Running => Some(StepState::Running),
+        TurnStatus::WaitingForYou => Some(StepState::WaitingForYou),
+        TurnStatus::Pending | TurnStatus::Done | TurnStatus::Skipped | TurnStatus::Failed => None,
+    };
+    let (end, state) = match (going, clock) {
+        (None, _) => (Some(kept_end?), StepState::Done),
+        (Some(state), SessionClock::Going) => (None, state),
+        (Some(_), SessionClock::Paused { since }) => (
+            Some(since.map(|s| s.max(start)).or(kept_end)?),
+            StepState::Paused,
+        ),
+        (Some(_), SessionClock::Stopped { end }) => (
+            Some(kept_end.or(end.map(|e| e.max(start)))?),
+            StepState::Done,
+        ),
+    };
+    Some(StepSpan {
+        key: step.key.to_owned(),
+        label: step.label.to_owned(),
+        start,
+        end,
+        state,
+    })
 }
 
 /// A span's milliseconds; one that ends before it starts counts nothing.
@@ -61,10 +120,11 @@ pub fn union_ms(spans: &mut [(i64, i64)]) -> u64 {
     total
 }
 
-/// The time figures of `runs` and `steps` at `at`: a run or step still going ends at `at`.
-/// In a session the wall time runs from the first start (of a step or a run) to the last end,
-/// or to `at` while the session is open. Agents are ranked by their time, the longest first;
-/// steps keep their order.
+/// The time figures of `runs` and `steps` at `at`: a run or step still going ends at `at` (one
+/// that would start after it counts nothing). In a session the wall time runs from the first
+/// start (of a step or a run) to `at` while it goes on, else to where its clock stopped or the
+/// last end. Agents (the runs not `inside`) are ranked by their time, the longest first; steps
+/// keep their order.
 #[must_use]
 pub fn time_figures(
     runs: &[RunSpan],
@@ -77,14 +137,16 @@ pub fn time_figures(
         .iter()
         .map(|r| (r.start, end_of(r.start, r.end)))
         .collect();
-    let mut agent_ms = 0_u64;
-    let mut running = 0_u32;
+    let (mut agent_ms, mut running) = (0_u64, 0_u32);
     let mut by_agent: BTreeMap<&AgentId, AgentTime> = BTreeMap::new();
     for (run, &(start, end)) in runs.iter().zip(spans.iter()) {
         let spent = ms(start, end);
         agent_ms = agent_ms.saturating_add(spent);
         let live = u32::from(run.end.is_none());
         running = running.saturating_add(live);
+        if run.inside {
+            continue;
+        }
         let agent = by_agent.entry(&run.agent_id).or_insert_with(|| AgentTime {
             agent_id: run.agent_id.clone(),
             label: None,
@@ -103,35 +165,38 @@ pub fn time_figures(
             key: s.key.clone(),
             label: s.label.clone(),
             ms: ms(s.start, end_of(s.start, s.end)),
-            running: s.end.is_none(),
+            state: s.state,
         })
         .collect();
-    let (wall_ms, open) = match scope {
+    let (wall_ms, ticking) = match scope {
         TimeScope::AcrossSessions => (None, false),
-        TimeScope::Session { open } => {
+        TimeScope::Session(clock) => {
             let starts = (runs.iter().map(|r| r.start)).chain(steps.iter().map(|s| s.start));
-            let ends =
-                (spans.iter().map(|&(_, e)| e)).chain(steps.iter().map(|s| end_of(s.start, s.end)));
-            let wall = starts.min().map(|first| {
-                let last = if open {
-                    at
-                } else {
-                    ends.max().unwrap_or(first)
-                };
-                ms(first, last.max(first))
-            });
-            (wall, open)
+            let last_end = (spans.iter().map(|&(_, e)| e))
+                .chain(steps.iter().map(|s| end_of(s.start, s.end)))
+                .max();
+            let stop = match clock {
+                SessionClock::Going => Some(at),
+                SessionClock::Paused { since } => since.or(last_end),
+                SessionClock::Stopped { end } => end.or(last_end),
+            };
+            let wall = starts
+                .min()
+                .map(|first| ms(first, stop.unwrap_or(first).max(first)));
+            (wall, clock == SessionClock::Going)
         }
     };
     TimeFigures {
         at_utc_ms: at,
         wall_ms,
-        open,
+        ticking,
         worked_ms: union_ms(&mut spans),
         agent_ms,
+        runs: u32::try_from(runs.len()).unwrap_or(u32::MAX),
         running,
         agents,
         steps: step_times,
+        steps_round: None,
     }
 }
 
@@ -140,12 +205,15 @@ mod tests {
     use super::*;
 
     const MIN: i64 = 60_000;
+    const STOPPED: TimeScope = TimeScope::Session(SessionClock::Stopped { end: None });
+    const GOING: TimeScope = TimeScope::Session(SessionClock::Going);
 
     fn run(agent: &str, start: i64, end: Option<i64>) -> RunSpan {
         RunSpan {
             agent_id: AgentId::new(agent),
             start,
             end,
+            inside: false,
         }
     }
 
@@ -155,6 +223,25 @@ mod tests {
             label: key.to_uppercase(),
             start,
             end,
+            state: if end.is_some() {
+                StepState::Done
+            } else {
+                StepState::Running
+            },
+        }
+    }
+
+    fn facts(
+        status: TurnStatus,
+        started_at: Option<i64>,
+        ended_at: Option<i64>,
+    ) -> StepFacts<'static> {
+        StepFacts {
+            key: "trn",
+            label: "Build",
+            status,
+            started_at,
+            ended_at,
         }
     }
 
@@ -175,11 +262,11 @@ mod tests {
             run("dev", 0, Some(10 * MIN)),
             run("qa", 0, Some(10 * MIN)),
         ];
-        let t = time_figures(&runs, &[], TimeScope::Session { open: false }, 99 * MIN);
+        let t = time_figures(&runs, &[], STOPPED, 99 * MIN);
         assert_eq!(t.agent_ms, 30 * MIN as u64);
         assert_eq!(t.worked_ms, 10 * MIN as u64);
         assert_eq!(t.wall_ms, Some(10 * MIN as u64));
-        assert_eq!((t.running, t.open), (0, false));
+        assert_eq!((t.runs, t.running, t.ticking), (3, 0, false));
     }
 
     #[test]
@@ -193,19 +280,17 @@ mod tests {
             step("spec", 0, Some(20 * MIN)),
             step("build", 20 * MIN, Some(30 * MIN)),
         ];
-        let t = time_figures(&runs, &steps, TimeScope::Session { open: false }, 50 * MIN);
+        let t = time_figures(&runs, &steps, STOPPED, 50 * MIN);
         assert_eq!(t.wall_ms, Some(30 * MIN as u64));
         assert_eq!(t.worked_ms, 18 * MIN as u64);
-        let steps: Vec<_> = t
-            .steps
-            .iter()
-            .map(|s| (s.key.as_str(), s.ms, s.running))
+        let steps: Vec<_> = (t.steps.iter())
+            .map(|s| (s.key.as_str(), s.ms, s.state))
             .collect();
         assert_eq!(
             steps,
             [
-                ("spec", 20 * MIN as u64, false),
-                ("build", 10 * MIN as u64, false)
+                ("spec", 20 * MIN as u64, StepState::Done),
+                ("build", 10 * MIN as u64, StepState::Done)
             ]
         );
     }
@@ -232,7 +317,7 @@ mod tests {
             ]
         );
         // Across sessions there is no wall time.
-        assert_eq!((t.wall_ms, t.open), (None, false));
+        assert_eq!((t.wall_ms, t.ticking), (None, false));
         assert_eq!(t.worked_ms, 30 * MIN as u64);
     }
 
@@ -244,17 +329,51 @@ mod tests {
             run("qa", 6 * MIN, None),
         ];
         let steps = [step("spec", 0, Some(5 * MIN)), step("build", 5 * MIN, None)];
-        let t = time_figures(&runs, &steps, TimeScope::Session { open: true }, 10 * MIN);
+        let t = time_figures(&runs, &steps, GOING, 10 * MIN);
         assert_eq!(t.wall_ms, Some(10 * MIN as u64));
         assert_eq!(t.worked_ms, 9 * MIN as u64);
         assert_eq!(t.agent_ms, (4 + 5 + 4) * MIN as u64);
-        assert_eq!((t.running, t.open, t.at_utc_ms), (2, true, 10 * MIN));
+        assert_eq!((t.running, t.ticking, t.at_utc_ms), (2, true, 10 * MIN));
         let dev = t.agents.iter().find(|a| a.agent_id.as_str() == "dev");
         assert_eq!(dev.map(|a| (a.ms, a.running)), Some((5 * MIN as u64, 1)));
         assert_eq!(
-            t.steps.last().map(|s| (s.ms, s.running)),
-            Some((5 * MIN as u64, true))
+            t.steps.last().map(|s| (s.ms, s.state)),
+            Some((5 * MIN as u64, StepState::Running))
         );
+    }
+
+    #[test]
+    fn the_runs_of_the_sessions_inside_count_in_the_totals_not_in_the_agents() {
+        let inside = RunSpan {
+            inside: true,
+            ..run("art", 20 * MIN, None)
+        };
+        let runs = [run("pm", 0, Some(10 * MIN)), inside];
+        let t = time_figures(&runs, &[], GOING, 30 * MIN);
+        assert_eq!(
+            (t.worked_ms, t.agent_ms),
+            (20 * MIN as u64, 20 * MIN as u64)
+        );
+        assert_eq!(
+            (t.runs, t.running, t.wall_ms),
+            (2, 1, Some(30 * MIN as u64))
+        );
+        let agents: Vec<_> = t.agents.iter().map(|a| a.agent_id.as_str()).collect();
+        assert_eq!(agents, ["pm"]);
+    }
+
+    #[test]
+    fn a_span_that_ends_before_it_starts_or_a_live_run_after_the_read_counts_nothing() {
+        // A record that ends before it starts, and a live run stamped after `at` (clocks apart).
+        let runs = [
+            run("pm", 10 * MIN, Some(5 * MIN)),
+            run("dev", 40 * MIN, None),
+        ];
+        let t = time_figures(&runs, &[], GOING, 30 * MIN);
+        assert_eq!((t.worked_ms, t.agent_ms), (0, 0));
+        assert!(t.agents.iter().all(|a| a.ms == 0), "{t:?}");
+        // The wall time never goes below nothing either.
+        assert_eq!(t.wall_ms, Some(20 * MIN as u64));
     }
 
     #[test]
@@ -269,12 +388,7 @@ mod tests {
             step("review", t0 + 1_005_030, Some(t0 + 4_018_645)),
             step("integration", t0 + 4_018_812, Some(t0 + 4_787_809)),
         ];
-        let t = time_figures(
-            &[],
-            &steps,
-            TimeScope::Session { open: false },
-            t0 + 9_000_000,
-        );
+        let t = time_figures(&[], &steps, STOPPED, t0 + 9_000_000);
         assert_eq!(t.wall_ms, Some(4_787_809));
         let times: Vec<u64> = t.steps.iter().map(|s| s.ms).collect();
         assert_eq!(times, [506_082, 172_053, 3_177_031, 3_013_615, 768_997]);
@@ -284,9 +398,82 @@ mod tests {
     fn an_ended_session_stops_at_its_last_end_and_nothing_started_has_no_wall_time() {
         let steps = [step("spec", 2 * MIN, Some(7 * MIN))];
         let runs = [run("pm", 3 * MIN, Some(9 * MIN))];
-        let t = time_figures(&runs, &steps, TimeScope::Session { open: false }, 60 * MIN);
+        let t = time_figures(&runs, &steps, STOPPED, 60 * MIN);
         assert_eq!(t.wall_ms, Some(7 * MIN as u64));
-        let none = time_figures(&[], &[], TimeScope::Session { open: true }, 60 * MIN);
+        let ended = TimeScope::Session(SessionClock::Stopped {
+            end: Some(12 * MIN),
+        });
+        let t = time_figures(&runs, &steps, ended, 60 * MIN);
+        assert_eq!(t.wall_ms, Some(10 * MIN as u64));
+        let none = time_figures(&[], &[], GOING, 60 * MIN);
         assert_eq!((none.wall_ms, none.worked_ms, none.agent_ms), (None, 0, 0));
+    }
+
+    #[test]
+    fn a_paused_session_stops_its_wall_time_and_its_going_step_at_the_pause() {
+        let paused = SessionClock::Paused {
+            since: Some(12 * MIN),
+        };
+        let build = step_span(facts(TurnStatus::Running, Some(5 * MIN), None), paused);
+        assert_eq!(
+            build.as_ref().map(|s| (s.end, s.state)),
+            Some((Some(12 * MIN), StepState::Paused))
+        );
+        let steps: Vec<StepSpan> = build.into_iter().collect();
+        let runs = [run("dev", 5 * MIN, Some(11 * MIN))];
+        let t = time_figures(&runs, &steps, TimeScope::Session(paused), 60 * MIN);
+        assert_eq!((t.wall_ms, t.ticking), (Some(7 * MIN as u64), false));
+        assert_eq!(t.steps.first().map(|s| s.ms), Some(7 * MIN as u64));
+        // Between rounds, nothing goes on: the wall time stands at the last end.
+        let between = TimeScope::Session(SessionClock::Stopped { end: None });
+        let t = time_figures(&runs, &[], between, 60 * MIN);
+        assert_eq!((t.wall_ms, t.ticking), (Some(6 * MIN as u64), false));
+    }
+
+    #[test]
+    fn a_step_is_told_by_its_status_before_any_end_kept_from_an_earlier_run() {
+        // A turn that runs again (a card sent back, a retry) keeps the end of its last run.
+        let again = step_span(
+            facts(TurnStatus::Running, Some(0), Some(8 * MIN)),
+            SessionClock::Going,
+        );
+        assert_eq!(
+            again.map(|s| (s.end, s.state)),
+            Some((None, StepState::Running))
+        );
+        let waiting = step_span(
+            facts(TurnStatus::WaitingForYou, Some(0), None),
+            SessionClock::Going,
+        );
+        assert_eq!(waiting.map(|s| s.state), Some(StepState::WaitingForYou));
+        let done = step_span(
+            facts(TurnStatus::Done, Some(0), Some(8 * MIN)),
+            SessionClock::Going,
+        );
+        assert_eq!(
+            done.map(|s| (s.end, s.state)),
+            Some((Some(8 * MIN), StepState::Done))
+        );
+        // Never started, or waiting to run again with no end: no time to tell.
+        assert_eq!(
+            step_span(facts(TurnStatus::Pending, None, None), SessionClock::Going),
+            None
+        );
+        assert_eq!(
+            step_span(
+                facts(TurnStatus::Pending, Some(0), None),
+                SessionClock::Going
+            ),
+            None
+        );
+        // An ended session whose turn still says it runs: it stands at the session's end.
+        let ended = SessionClock::Stopped {
+            end: Some(20 * MIN),
+        };
+        let left = step_span(facts(TurnStatus::Running, Some(5 * MIN), None), ended);
+        assert_eq!(
+            left.map(|s| (s.end, s.state)),
+            Some((Some(20 * MIN), StepState::Done))
+        );
     }
 }

@@ -259,34 +259,42 @@ pub struct GateWaitTime {
 
 /// Where the time of some runs went: from the first start to the end, the time when at least
 /// one agent worked, every run's time added up, each agent's time and each step's. A figure
-/// that still grows (`open`, `running`) is counted up to `at_utc_ms`; a screen adds the time
-/// since then at the same pace.
+/// that still grows (`ticking`, `running`, a step going on) is counted up to `at_utc_ms`; a
+/// screen adds the time since it read them at the same pace.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct TimeFigures {
     /// When the figures were counted, in Unix milliseconds.
     #[specta(type = specta_typescript::Number)]
     pub at_utc_ms: i64,
-    /// From the first start to the last end, or to `at_utc_ms` while `open`. `None` when
+    /// From the first start to the last end, or to `at_utc_ms` while `ticking`. `None` when
     /// nothing started, and across sessions (each has its own).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[specta(type = Option<specta_typescript::Number>)]
     pub wall_ms: Option<u64>,
-    /// The session has not ended: its wall time grows.
-    pub open: bool,
-    /// The time when at least one agent was working (the union of the runs): waiting for the
-    /// person and idle gaps are left out.
+    /// The session goes on (not paused, not between rounds, not ended): its wall time grows.
+    pub ticking: bool,
+    /// The time when at least one agent was working (the union of the runs, those of the
+    /// sessions inside too): waiting for the person, a run held on a CLI limit and idle gaps
+    /// are left out.
     #[specta(type = specta_typescript::Number)]
     pub worked_ms: u64,
-    /// Every run's time added up: three agents working ten minutes each make thirty.
+    /// Every run's time added up (those of the sessions inside too): three agents working ten
+    /// minutes each make thirty.
     #[specta(type = specta_typescript::Number)]
     pub agent_ms: u64,
-    /// Runs going at `at_utc_ms`: the worked time grows while one does, the agent time by
-    /// each of them.
+    /// Runs every run in `agent_ms` was made of.
+    pub runs: u32,
+    /// Runs working at `at_utc_ms` (those of the sessions inside too): the worked time grows
+    /// while one does, the agent time by each of them.
     pub running: u32,
-    /// Each agent's own time, the longest first.
+    /// Each agent's own time, the longest first: in a session, its own runs only.
     pub agents: Vec<AgentTime>,
     /// Each step's time, in the session's order; empty across sessions.
     pub steps: Vec<StepTime>,
+    /// The round the steps are of, once the session has had more than one: the steps of the
+    /// rounds before are not in `steps`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steps_round: Option<u32>,
 }
 
 /// One agent's time: every run of it added up.
@@ -299,8 +307,21 @@ pub struct AgentTime {
     #[specta(type = specta_typescript::Number)]
     pub ms: u64,
     pub runs: u32,
-    /// Of `runs`, those going at the figures' time: its time grows by each.
+    /// Of `runs`, those working at the figures' time: its time grows by each.
     pub running: u32,
+}
+
+/// Where a step stands for its time: it grows only while `Running` or `WaitingForYou`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum StepState {
+    /// Ended (or the session did): its time stands.
+    #[default]
+    Done,
+    Running,
+    /// Going on, waiting for the person: its time grows, no agent works.
+    WaitingForYou,
+    /// Going on in a paused session: its time stands at the pause.
+    Paused,
 }
 
 /// One step's time: from its start to its end, or to the figures' time while it goes on.
@@ -311,7 +332,7 @@ pub struct StepTime {
     pub label: String,
     #[specta(type = specta_typescript::Number)]
     pub ms: u64,
-    pub running: bool,
+    pub state: StepState,
 }
 
 /// `GET /api/sessions/{id}/usage`: a session's usage, read from its workspace's records.

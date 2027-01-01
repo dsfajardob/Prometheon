@@ -321,7 +321,7 @@ pub use triggers::{
 };
 pub use usage::{
     AgentTime, ColumnDuration, ConsultCell, GateWaitTime, ReportedTokens, ReportedUsage,
-    SessionUsageReport, StepTime, TimeFigures, UsageGroupBy, UsageRecord, UsageResponse,
+    SessionUsageReport, StepState, StepTime, TimeFigures, UsageGroupBy, UsageRecord, UsageResponse,
     UsageSource, UsageTotals,
 };
 pub use versions::{

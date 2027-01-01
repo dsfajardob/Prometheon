@@ -507,7 +507,8 @@ async fn usage_filters_to_a_single_project_when_project_id_is_given() -> TestRes
 
 /// The session's times: overlapping runs count once in the worked time and fully in the agent
 /// time, each agent ranked by its own; demos and other sessions' runs are left out. The
-/// dashboard reads the same figures across sessions, without a wall time.
+/// dashboard reads the same figures across sessions, without a wall time. The runs of a
+/// session inside count in its totals, not among its agents.
 #[tokio::test]
 async fn times_count_overlapping_runs_once_and_rank_the_agents() -> TestResult {
     let (data, ws) = (TempDir::new()?, TempDir::new()?);
@@ -526,8 +527,12 @@ async fn times_count_overlapping_runs_once_and_rank_the_agents() -> TestResult {
     let (status, session) = send(&d, Method::POST, "/api/sessions", req).await?;
     assert_eq!(status, StatusCode::CREATED, "{session}");
     let sid = session["id"].as_str().ok_or("no session id")?.to_owned();
+    let req = json!({"project_id": project["id"], "title": "Art", "brief": "Draw", "yolo_enabled": false, "turns": []});
+    let (status, child) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{child}");
+    let child = child["id"].as_str().ok_or("no session id")?.to_owned();
 
-    // pm 0-10 min, dev 5-20 and 35-38, qa 30-40: worked 0-20 and 30-40.
+    // pm 0-10 min, dev 5-20 and 35-38, qa 30-40: worked 0-20 and 30-40; inside, art 60-70.
     const MIN: i64 = 60_000;
     let base = flow_contracts::now_utc_ms() - 120 * MIN;
     let store = d.state().workspaces.open(ws.path()).await?;
@@ -538,6 +543,7 @@ async fn times_count_overlapping_runs_once_and_rank_the_agents() -> TestResult {
         ("inv_4", "agt_dev", sid.as_str(), 35, 38, 0),
         ("inv_demo", "agt_qa", sid.as_str(), 50, 90, 1),
         ("inv_other", "agt_qa", "ses_other", 50, 60, 0),
+        ("inv_inside", "agt_art", child.as_str(), 60, 70, 0),
     ] {
         sqlx::query(
             "INSERT INTO usage_records (invocation_id, run_id, node_id, agent_id, session_id,
@@ -553,13 +559,20 @@ async fn times_count_overlapping_runs_once_and_rank_the_agents() -> TestResult {
         .execute(store.db().pool())
         .await?;
     }
+    sqlx::query(
+        "UPDATE sessions SET parent_session_id = ?1, top_session_id = ?1, depth = 1 WHERE id = ?2",
+    )
+    .bind(&sid)
+    .bind(&child)
+    .execute(store.db().pool())
+    .await?;
 
     let report: SessionUsageReport = timed(&d, &format!("/api/sessions/{sid}/usage")).await?;
     let times = report.times.ok_or("no times")?;
     let min = |n: i64| u64::try_from(n * MIN).unwrap_or(0);
     assert_eq!(
-        (times.worked_ms, times.agent_ms, times.running),
-        (min(30), min(38), 0)
+        (times.worked_ms, times.agent_ms, times.runs, times.running),
+        (min(40), min(48), 5, 0)
     );
     let ranked: Vec<_> = (times.agents.iter())
         .map(|a| (a.agent_id.as_str(), a.ms, a.runs))
@@ -572,16 +585,18 @@ async fn times_count_overlapping_runs_once_and_rank_the_agents() -> TestResult {
             ("agt_qa", min(10), 1)
         ]
     );
-    // Not ended: its wall time runs from the first start to the read.
-    assert!(
-        times.open && times.wall_ms.is_some_and(|w| w >= min(120)),
-        "{times:?}"
-    );
+    // Paused (as a session made here starts): its wall time stands at the last end, the run
+    // inside at 70 min.
+    assert_eq!((times.ticking, times.wall_ms), (false, Some(min(70))));
 
-    let dashboard: Value = timed(&d, "/api/dashboard?preset=last7_days").await?;
+    // Times only for the Dashboard page's own read, not a filter's choices or a CSV.
+    let plain: Value = timed(&d, "/api/dashboard?preset=last7_days").await?;
+    assert!(plain.get("times").is_none(), "{plain}");
+    let dashboard: Value = timed(&d, "/api/dashboard?preset=last7_days&with_times=true").await?;
     let across: flow_contracts::TimeFigures = serde_json::from_value(dashboard["times"].clone())?;
-    // Across sessions: the other session's run too (50-60), no wall time and no steps.
-    assert_eq!((across.worked_ms, across.agent_ms), (min(40), min(48)));
+    // Across sessions: the other session's run (50-60) and the one inside (60-70) too, no wall
+    // time and no steps.
+    assert_eq!((across.worked_ms, across.agent_ms), (min(50), min(58)));
     assert_eq!((across.wall_ms, across.steps.len()), (None, 0));
     assert_eq!(
         across.agents.first().map(|a| (a.agent_id.as_str(), a.ms)),
