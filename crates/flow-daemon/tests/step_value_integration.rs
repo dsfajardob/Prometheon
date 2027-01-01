@@ -366,6 +366,8 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are
         all_steps,
         [
             "flw_single_agent/turn_1_work -> worker",
+            "tpl_blender_scene/turn_1_find -> code-find-blender",
+            "tpl_blender_scene/turn_2_scene -> agent-critic",
             "tpl_bounded_loop/turn_1_iterate -> harness-loop-body",
             "tpl_bounded_loop/turn_2_summary -> harness-exit",
             "tpl_build_then_release_notes/turn_1_spec -> agent-pm-spec",
@@ -378,6 +380,8 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are
             "tpl_code_qa_loop/turn_1_design -> agent-architect",
             "tpl_code_qa_loop/turn_2_verify -> agent-qa",
             "tpl_code_qa_loop/turn_3_docs -> agent-writer",
+            "tpl_converter_board/turn_1_plan -> agent-pm",
+            "tpl_converter_board/turn_2_build -> agent-qa",
             "tpl_direct_cli_harness/turn_1_exec -> agent-antigravity",
             "tpl_game_dev/turn_1_plan -> agent-pm",
             "tpl_game_dev/turn_2_build -> agent-qa",
@@ -392,10 +396,17 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are
             "tpl_nano_banana_studio/turn_2_studio -> agent-qa",
             "tpl_nano_banana_studio/turn_3_integrate -> agent-frontend-dev",
             "tpl_parallel_fanout/turn_1_branches -> harness-branch-a",
+            "tpl_picture_page/turn_1_look -> agent-director",
+            "tpl_picture_page/turn_2_pictures -> agent-painter",
+            "tpl_picture_page/turn_3_page -> code-check-page",
+            "tpl_plain_words/turn_1_talk -> agent-writer",
+            "tpl_plain_words/turn_2_count -> code-count",
             "tpl_pokemon_team/turn_1_names -> agent-names",
             "tpl_pokemon_team/turn_2_fetch -> code-fetch-one",
             "tpl_pokemon_team/turn_3_write -> code-write-team",
             "tpl_pokemon_team/turn_4_present -> agent-presenter",
+            "tpl_release_notes_git/turn_1_history -> code-read-history",
+            "tpl_release_notes_git/turn_2_notes -> code-check-notes",
             "tpl_research_report/turn_1_gather -> agent-researcher",
             "tpl_research_report/turn_2_verify -> agent-reviewer",
             "tpl_research_report/turn_3_report -> agent-writer",
@@ -414,18 +425,21 @@ fn every_shipped_flows_step_value_node_is_pinned_and_the_id_order_mismatches_are
             "tpl_tool_assets/turn_1_make -> agent-model",
         ]
     );
-    // The 11 of 40 steps where sorting by node id named another node, with the right node.
+    // The 16 of 58 steps where sorting by node id named another node, with the right node.
     assert_eq!(
         id_mismatches,
         [
+            "tpl_blender_scene/turn_2_scene: loop-scene -> agent-critic",
             "tpl_bounded_loop/turn_1_iterate: loop-controller -> harness-loop-body",
             "tpl_build_then_release_notes/turn_3_impl: impl-router -> agent-qa",
             "tpl_calculator_tdd/turn_3_green: loop-green -> code-run-tests",
             "tpl_code_qa_loop/turn_2_verify: verify-loop -> agent-qa",
+            "tpl_converter_board/turn_2_build: card-owner -> agent-qa",
             "tpl_game_dev/turn_2_build: flow-art-tool -> agent-qa",
             "tpl_image_assets/turn_1_make: code-svg-png -> agent-code",
             "tpl_nano_banana_studio/turn_2_studio: asset-loop -> agent-qa",
             "tpl_parallel_fanout/turn_1_branches: harness-branch-b -> harness-branch-a",
+            "tpl_picture_page/turn_3_page: loop-page -> code-check-page",
             "tpl_pokemon_team/turn_2_fetch: loop-fetch -> code-fetch-one",
             "tpl_research_then_build/turn_3_impl: impl-router -> agent-qa",
             "tpl_small_fix/turn_2_implement: fix-loop -> agent-reviewer",
