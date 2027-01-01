@@ -12,6 +12,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// The limits of an example's files, word for word the engine's (`flow_engine::example_limits`).
+#[allow(
+    dead_code,
+    reason = "the build script uses only the checks, not every constant"
+)]
+#[path = "../flow-engine/src/example_limits.rs"]
+mod example_limits;
+
 const DEFINITION_GROUPS: [(&str, &str); 6] = [
     ("AGENTS", "agents"),
     ("FLOWS", "flows"),
@@ -98,14 +106,142 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
-    let out_path = out_dir.join("embedded_definitions.rs");
-    let needs_write = match fs::read_to_string(&out_path) {
+    write_if_changed(&out_dir.join("embedded_definitions.rs"), &code)?;
+    write_if_changed(
+        &out_dir.join("embedded_examples.rs"),
+        &embedded_examples(repo_root)?,
+    )?;
+
+    Ok(())
+}
+
+fn write_if_changed(out_path: &Path, code: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let needs_write = match fs::read_to_string(out_path) {
         Ok(existing) => existing != code,
         Err(_) => true,
     };
     if needs_write {
-        fs::write(&out_path, code)?;
+        fs::write(out_path, code)?;
     }
-
     Ok(())
+}
+
+/// One embedded file of an example: its path relative to the example's folder (with `/`) and
+/// where it is on disk.
+type ExampleFile = (String, PathBuf);
+
+/// One example folder: its id and its embedded files.
+type ExampleFolder = (String, Vec<ExampleFile>);
+
+/// `examples/<id>/`: `example.json`, then every file under `project/` and `history/`, sorted,
+/// each checked against the limits of `example_limits`. An example's own README and its shots
+/// are never embedded.
+fn scan_example(dir: &Path, id: &str) -> Result<Vec<ExampleFile>, Box<dyn std::error::Error>> {
+    if !example_limits::is_example_id(id) {
+        return Err(format!("example folder '{id}' is not [a-z0-9-]{{1,40}}").into());
+    }
+    let manifest = dir.join("example.json");
+    if !manifest.is_file() {
+        return Err(format!("example '{id}' has no example.json").into());
+    }
+    let mut files = vec![("example.json".to_owned(), manifest)];
+    let mut stack: Vec<(String, PathBuf)> = ["project", "history"]
+        .into_iter()
+        .map(|name| (name.to_owned(), dir.join(name)))
+        .filter(|(_, path)| path.is_dir())
+        .collect();
+    while let Some((rel_dir, path)) = stack.pop() {
+        for entry_res in fs::read_dir(&path)? {
+            let entry = entry_res?;
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if example_limits::EXAMPLE_SKIPPED_NAMES.contains(&name.as_str()) {
+                continue;
+            }
+            let rel = format!("{rel_dir}/{name}");
+            let meta = fs::symlink_metadata(entry.path())?;
+            if meta.is_dir() {
+                stack.push((rel, entry.path()));
+            } else {
+                files.push((rel, entry.path()));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let (mut count, mut total) = (0usize, 0u64);
+    for (rel, path) in &files {
+        let meta = fs::symlink_metadata(path)?;
+        let link = meta.file_type().is_symlink();
+        let utf8 = !link && fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_ok());
+        let facts = example_limits::ExampleFileFacts {
+            path: rel,
+            bytes: meta.len(),
+            utf8,
+            link,
+        };
+        if let Some(problem) = example_limits::example_file_problem(&facts) {
+            return Err(format!("example '{id}': {problem}").into());
+        }
+        if example_limits::is_copied_path(rel) {
+            count += 1;
+            total += meta.len();
+        }
+    }
+    if let Some(problem) = example_limits::example_totals_problem(count, total) {
+        return Err(format!("example '{id}': {problem}").into());
+    }
+    Ok(files)
+}
+
+/// Every example folder of `root` (folders only, sorted, a leading dot skipped), with its files.
+fn scan_examples_root(root: &Path) -> Result<Vec<ExampleFolder>, Box<dyn std::error::Error>> {
+    if !root.is_dir() {
+        return Ok(Vec::new());
+    }
+    println!("cargo::rerun-if-changed={}", root.display());
+    let mut ids = Vec::new();
+    for entry_res in fs::read_dir(root)? {
+        let entry = entry_res?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        ids.push(name);
+    }
+    ids.sort();
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        let files = scan_example(&root.join(&id), &id)?;
+        out.push((id, files));
+    }
+    Ok(out)
+}
+
+/// `EXAMPLES`: the repository's `examples/<id>/` (W8-EXAMPLES §5.2), and with the `test-support`
+/// feature also the fixture examples of `tests/fixtures/examples/`, which only tests see.
+fn embedded_examples(repo_root: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    println!("cargo::rerun-if-changed=../flow-engine/src/example_limits.rs");
+    let mut examples = scan_examples_root(&repo_root.join("examples"))?;
+    if env::var_os("CARGO_FEATURE_TEST_SUPPORT").is_some() {
+        examples.extend(scan_examples_root(
+            &repo_root.join("tests").join("fixtures").join("examples"),
+        )?);
+    }
+    let mut code = String::from(
+        "// @generated by crates/flow-daemon/build.rs from examples/<id>/{example.json,project,history}.\n\
+         // Do not edit by hand.\n\n\
+         pub(super) const EXAMPLES: &[(&str, &[(&str, &str)])] = &[\n",
+    );
+    for (id, files) in examples {
+        writeln!(code, "    ({id:?}, &[")?;
+        for (rel, path) in files {
+            println!("cargo::rerun-if-changed={}", path.display());
+            let abs_path = path
+                .to_str()
+                .ok_or_else(|| format!("non-UTF-8 example path: {}", path.display()))?;
+            writeln!(code, "        ({rel:?}, include_str!({abs_path:?})),")?;
+        }
+        writeln!(code, "    ]),")?;
+    }
+    code.push_str("];\n");
+    Ok(code)
 }

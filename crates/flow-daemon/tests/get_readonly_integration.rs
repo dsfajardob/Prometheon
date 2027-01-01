@@ -779,6 +779,7 @@ async fn every_get_route_is_read_only_and_spawns_no_process() -> TestResult {
     let project_q = project_dir.to_string_lossy().replace('/', "%2F");
     let cases: Vec<(&str, String, StatusCode)> = vec![
         ("/api/health", "/api/health".to_owned(), StatusCode::OK),
+        ("/api/examples", "/api/examples".to_owned(), StatusCode::OK),
         (
             "/api/diagnostics",
             "/api/diagnostics".to_owned(),

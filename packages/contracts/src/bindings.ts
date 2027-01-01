@@ -3059,6 +3059,30 @@ export type CoordinatorUnavailable =
  */
 { kind: "no_tool_server"; harness_id: HarnessId };
 
+/**  `POST /api/examples/{id}/copy`. */
+export type CopyExampleRequest = {
+	/**  An existing folder, as an absolute path; the example gets a new folder inside it. */
+	parent_path: string,
+	/**  One safe folder name; the example's id when left out. */
+	folder_name?: string | null,
+	/**  `false` answers what would be written and writes nothing. */
+	confirm?: boolean,
+};
+
+/**  What a copy wrote, or with `written: false` what it would write. */
+export type CopyExampleResponse = {
+	/**  The new folder. */
+	root_path: string,
+	/**  The files, relative to `root_path`, sorted. */
+	files: string[],
+	commit_count: number,
+	written: boolean,
+	/**  The registered project once written. */
+	project?: Project | null,
+	flow_id: FlowId,
+	brief: string,
+};
+
 export type CopySessionDocsRequest = {
 	folder_id: string,
 	/**  `SessionDocumentItem::relative_path`s to copy; all when missing. */
@@ -4402,6 +4426,42 @@ export type EventFilter = {
 export type EventPayload = 
 /**  Graph execution: node states, telemetry, logs, loop breaks. */
 { stream: "run"; event: RunEvent } | { stream: "session"; event: SessionEvent };
+
+/**  A program an example needs that was not found, and the variable that can say where it is. */
+export type ExampleMissingApp = {
+	name: string,
+	/**  The NAME of the variable the person can set to the program's path; never a value. */
+	env?: string | null,
+};
+
+/**  One example in `GET /api/examples`. */
+export type ExampleSummary = {
+	id: string,
+	name: string,
+	pitch: string,
+	shows: string[],
+	flow_id: FlowId,
+	needs_clis: HarnessId[],
+	needs_programs: string[],
+	needs_internet: boolean,
+	/**  The names of the programs of `needs.apps` ("Blender"). */
+	needs_apps: string[],
+	/**  Those of `needs_apps` not found right now, by looking only. */
+	missing_apps: ExampleMissingApp[],
+	usual_minutes: number,
+	cap_minutes: number,
+	brief: string,
+	/**  How many files a copy writes. */
+	file_count: number,
+	/**  How many commits a copy makes ("Start" and the example's later ones). */
+	commit_count: number,
+	sort_index: number,
+};
+
+/**  `GET /api/examples`: sorted by `sort_index`, then `id`. */
+export type ExamplesResponse = {
+	examples: ExampleSummary[],
+};
 
 export type ExecutionContext = {
 	iteration: number,

@@ -41,6 +41,8 @@ pub mod disabled_effects;
 pub mod disclaimer_rules;
 pub mod documents_sync;
 pub mod env_filter;
+pub mod example_limits;
+pub mod example_rules;
 pub mod executors;
 pub mod expr;
 pub mod extension_pack;

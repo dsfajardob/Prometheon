@@ -170,7 +170,8 @@ async fn reconcile_primary_folder_path(
     }
 }
 
-pub(super) async fn create_project(
+/// Also the last step of copying an example (`crate::examples`).
+pub(crate) async fn create_project(
     State(state): State<AppState>,
     Json(req): Json<CreateProjectRequest>,
 ) -> Result<(StatusCode, Json<Project>), Spec002ApiError> {

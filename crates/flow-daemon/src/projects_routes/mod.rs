@@ -31,6 +31,7 @@ pub(crate) use agents::{
     save_agent,
 };
 pub(crate) use folders::{find_folder_across_workspaces, resolve_folder_write};
+pub(crate) use projects::create_project;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ListSpecsQuery {
@@ -44,7 +45,7 @@ pub fn spec002_router() -> Router<AppState> {
         .merge(crate::context_files::context_files_router())
         .route(
             "/projects",
-            get(projects::list_projects).post(projects::create_project),
+            get(projects::list_projects).post(create_project),
         )
         .route(
             "/projects/{id}",
