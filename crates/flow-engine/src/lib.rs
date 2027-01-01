@@ -79,6 +79,7 @@ pub mod prompt_accounting;
 pub mod prompt_composer;
 pub mod prompt_history;
 pub mod question_rules;
+pub mod readme_check;
 pub mod replay_keys;
 pub mod retention_rules;
 pub mod review_comments;

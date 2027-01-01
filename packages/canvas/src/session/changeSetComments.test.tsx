@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CardDiffResponse, ChangeSetEntry, ChangeSetRecord, LinkedFolder, OpenGate, Project, ReviewComment, Session, SessionTurn,
 } from '@prometheon/contracts';
-import { createSpec003ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
+import { createSpec002ApiClient, createSpec003ApiClient, useProjectStore, useSessionStore } from '@prometheon/domain';
 import { TurnView } from './TurnView';
 import { DeliveryStatusBar } from './DeliveryStatusBar';
 
@@ -206,6 +206,22 @@ describe('comments on a step\'s change, its send back and its delivery', () => {
     folders = [{ folder_id: 'fld_app', delivered: [], undelivered: [], delivered_change_sets: ['chs_1'], undelivered_change_sets: ['chs_2'], waiting: { wait: 'you' }, unverified_by_integration: false }];
     render(<DeliveryStatusBar session={SESSION} folders={[FOLDER]} />);
     expect((await screen.findByTestId('delivery-folder-fld_app')).textContent).toBe('App1 delivered· 1 waiting: waits for you to deliver');
+  });
+
+  it('a folder with no check command is offered its README\'s test command, saved only by a click through the folder\'s route', async () => {
+    folders = [{ folder_id: 'fld_app', delivered: [], undelivered: [], unverified_by_integration: false, check_offer: 'npm test' }];
+    replies = [{ status: 200, body: { ...FOLDER, check_command: 'npm test' } }];
+    render(<DeliveryStatusBar session={SESSION} folders={[FOLDER]} folderClient={createSpec002ApiClient('http://daemon')} />);
+    const offer = await screen.findByTestId('delivery-check-offer-fld_app');
+    expect(offer.textContent).toBe('README says tests run with `npm test`. Use it as this folder’s check?Use it');
+    // Drawn for the offer alone: no delivery line, and nothing saved or run before the click.
+    expect(screen.queryByTestId('delivery-folder-fld_app')).toBeNull();
+    expect(calls).toEqual([]);
+    fireEvent.click(screen.getByTestId('delivery-check-offer-use-fld_app'));
+    await waitFor(() => { expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual(['PUT /api/folders/fld_app']); });
+    expect(calls[0]?.body).toMatchObject({ id: 'fld_app', path: '/w/app', label: 'App', check_command: 'npm test' });
+    await waitFor(() => { expect(useProjectStore.getState().projects[0]?.linked_folders[0]?.check_command).toBe('npm test'); });
+    expect(forbiddenIn()).toEqual([]);
   });
 
   it('a step\'s change held by a conflict offers Try again, which delivers as for cards', async () => {

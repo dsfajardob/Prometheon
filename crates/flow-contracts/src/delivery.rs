@@ -667,6 +667,10 @@ pub struct FolderDeliveryStatus {
     /// the target. Absent before the first delivery.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_heads: Option<Vec<DeliveredCardHead>>,
+    /// The test command the folder's README names ([`crate::SessionFolderOffer`]), offered as
+    /// its check command while it has none: shown with a button, never run before it is taken.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_offer: Option<String>,
 }
 
 /// A delivered card and the commit its delivery left on the target branch.

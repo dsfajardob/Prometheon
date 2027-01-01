@@ -1900,8 +1900,11 @@ async fn retested_in(mode: &str, with_check: bool) -> TestResult {
     let ws = user_repo(&root, true)?;
     // K-2 takes a while, so K-1 lands while it is built; the re-test's brief gets the fix.
     // A step that writes code commits its own work.
-    let arms = r#"*"landed while"*) echo ok > ok.txt; c fix ;; *"Card K-1:"*) echo one > one.txt; c one ;; *"Card K-2:"*) sleep 3; echo two > two.txt; c two ;;"#;
-    let arms = arms.replace(
+    // K-1 writes the README's "How to run", naming a test command that leaves `ran` if it runs.
+    let arms = r#"*"landed while"*) echo ok > ok.txt; c fix ;; *"Card K-1:"*) echo one > one.txt; printf '%s\n' '# App' '' '## How to run' '' 'Test:' '' '```sh' 'touch RAN' '```' > README.md; c one ;; *"Card K-2:"*) sleep 3; echo two > two.txt; c two ;;"#;
+    let ran = root.join("ran");
+    let offered = format!("touch {}", ran.display());
+    let arms = (arms.replace("touch RAN", &offered)).replace(
         " c ",
         " git add -A && git -c user.name=F -c user.email=f@x.invalid commit -q -m ",
     );
@@ -1911,7 +1914,7 @@ async fn retested_in(mode: &str, with_check: bool) -> TestResult {
     if with_check {
         extra["check_command"] = json!(check);
     }
-    let (d, s, _project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
+    let (d, s, project, store) = cards_session(&root, &ws, arms, &["build"], extra).await?;
     let Ok(session) = completed(&d, &s).await else {
         let uri = format!("/api/sessions/{}", s.id);
         let session: Session = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
@@ -1992,9 +1995,34 @@ async fn retested_in(mode: &str, with_check: bool) -> TestResult {
         // Nothing was brought into K-2's branch: no merge commit there.
         let merges = git(&ws, &["rev-list", "--merges", &k2_branch])?;
         assert_eq!(merges, "", "no merge on K-2's branch");
+        // The README's test command is offered for the folder, and never ran.
+        let status_uri = format!("/api/sessions/{}/delivery-status", s.id);
+        let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+        assert_eq!(status[0]["check_offer"], json!(offered), "{status}");
+        assert!(
+            !ran.exists(),
+            "an offered command never runs before it is taken"
+        );
+        // Taking it sets the folder's check command through the folder's own route: the offer
+        // goes. A command a person could not keep is refused there as it is from a README.
+        let linked = project.linked_folders.first().ok_or("no folder")?;
+        let uri = format!("/api/projects/{}/folders/{}", project.id, linked.id);
+        let body = |command: &str| json!({"id": linked.id, "path": linked.path, "label": linked.label, "is_primary_output": true, "access": "ReadWrite", "description": "", "check_command": command});
+        let (refused, _) = send(&d, Method::PUT, &uri, Some(body("npm test\u{7}"))).await?;
+        assert_eq!(refused, StatusCode::UNPROCESSABLE_ENTITY);
+        let (taken, folder) = send(&d, Method::PUT, &uri, Some(body(&offered))).await?;
+        assert_eq!(taken, StatusCode::OK, "{folder}");
+        assert_eq!(folder["check_command"], json!(offered));
+        let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+        assert_eq!(status[0].get("check_offer"), None, "{status}");
+        assert!(!ran.exists());
         d.shutdown().await;
         return Ok(());
     }
+    // A folder with its own check command is offered none.
+    let status_uri = format!("/api/sessions/{}/delivery-status", s.id);
+    let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+    assert_eq!(status[0].get("check_offer"), None, "{status}");
     assert_eq!(
         started,
         vec![(&k2.id, &vec!["K-1".to_owned()])],

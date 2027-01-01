@@ -964,6 +964,7 @@ mod tests {
             spec_unchecked: None,
             active_nodes: None,
             card_failures: None,
+            check_offers: None,
             archived_at_utc_ms: None,
             deleted_at_utc_ms: None,
         }

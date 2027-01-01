@@ -5226,6 +5226,11 @@ export type FolderDeliveryStatus = {
 	 *  the target. Absent before the first delivery.
 	 */
 	card_heads?: DeliveredCardHead[] | null,
+	/**
+	 *  The test command the folder's README names ([`crate::SessionFolderOffer`]), offered as
+	 *  its check command while it has none: shown with a button, never run before it is taken.
+	 */
+	check_offer?: string | null,
 };
 
 /**
@@ -11697,6 +11702,12 @@ export type Session = {
 	 *  read (and for "Needs you"), from the cards' checkpoints; never stored.
 	 */
 	card_failures?: { [key in CardId]: FailureInfo } | null,
+	/**
+	 *  The check commands offered for folders that have none ([`SessionFolderOffer`]), written by
+	 *  the session's driver; the delivery status shows one only while its folder still has none.
+	 *  Boxed, as `card_failures` is, so a session held across a driver's await stays small.
+	 */
+	check_offers?: SessionFolderOffer[] | null,
 	turns: SessionTurn[],
 	cards: SessionCard[],
 	timeline: SessionTimelineSpan[],
@@ -12472,6 +12483,17 @@ export type SessionFolderBinding = {
 	target_branch?: string | null,
 	/**  `prometheon/session-<8hex>` (`session_branch_name`). */
 	session_branch?: string | null,
+};
+
+/**
+ *  A check command the session offers for a linked folder that has none: the one command the
+ *  folder's README.md names under "How to run" after "Test:", read on the session branch when a
+ *  card landed there without a re-test. Only an offer: nothing runs it until the person makes it
+ *  the folder's check command.
+ */
+export type SessionFolderOffer = {
+	folder_id: string,
+	check_command: string,
 };
 
 /**

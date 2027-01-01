@@ -448,6 +448,16 @@ pub struct SessionCard {
     pub retest: Option<CardRetest>,
 }
 
+/// A check command the session offers for a linked folder that has none: the one command the
+/// folder's README.md names under "How to run" after "Test:", read on the session branch when a
+/// card landed there without a re-test. Only an offer: nothing runs it until the person makes it
+/// the folder's check command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct SessionFolderOffer {
+    pub folder_id: String,
+    pub check_command: String,
+}
+
 /// A card's re-test on the combined code, as its Board line shows it (`SessionCard::retest`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
 pub struct CardRetest {
@@ -1501,6 +1511,11 @@ pub struct Session {
     /// read (and for "Needs you"), from the cards' checkpoints; never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_failures: Option<Box<BTreeMap<CardId, crate::FailureInfo>>>,
+    /// The check commands offered for folders that have none ([`SessionFolderOffer`]), written by
+    /// the session's driver; the delivery status shows one only while its folder still has none.
+    /// Boxed, as `card_failures` is, so a session held across a driver's await stays small.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_offers: Option<Box<Vec<SessionFolderOffer>>>,
     pub turns: Vec<SessionTurn>,
     pub cards: Vec<SessionCard>,
     pub timeline: Vec<SessionTimelineSpan>,

@@ -9,9 +9,10 @@ use std::path::Path;
 use flow_contracts::{
     BringInOutcome, BringSessionInRequest, CardId, CardRetest, CardRetestState,
     CheckCommandEvidence, CommitAuthorMode, DeliveryDriver, LinkedFolder, NodeId, OutputKind,
-    RetestNotRun, RetestOutcome, RunId, Session, SessionEvent, TurnId, card_branch_name,
-    now_utc_ms,
+    RetestNotRun, RetestOutcome, RunId, Session, SessionEvent, SessionFolderOffer, TurnId,
+    card_branch_name, now_utc_ms,
 };
+use flow_engine::readme_check::readme_test_command;
 use flow_engine::session_engine::retest::{
     CHECK_TIMEOUT_SECS, LANDED_LOG_FORMAT, RetestEntry, RetestFacts, RetestPlan, check_end_words,
     landed_cards, landed_words, not_retested_note, retest_brief, retest_finished_line, retest_plan,
@@ -80,6 +81,19 @@ async fn heads(m: &CardMerge, known: Option<&str>) -> Result<Option<(String, Str
         git_text(&m.repo, &["rev-parse", "--verify", &session_ref]).await?
     };
     Ok(Some((session_head, card_head)))
+}
+
+/// The check command `m`'s folder is offered: the one test command the README.md on its session
+/// branch names ([`readme_test_command`]), when it holds no secret. Read only, never run.
+async fn readme_offer(m: &CardMerge) -> Option<SessionFolderOffer> {
+    let readme = format!("refs/heads/{}:README.md", m.session_branch);
+    let text = git_text(&m.repo, &["show", &readme]).await.ok()?;
+    let command = readme_test_command(&text)?;
+    crate::definitions::ensure_no_secret(&command).ok()?;
+    Some(SessionFolderOffer {
+        folder_id: m.folder_id.clone(),
+        check_command: command,
+    })
 }
 
 /// Whether `a` is `b` or an ancestor of it.
@@ -317,7 +331,7 @@ impl Driver {
         };
         let line = format!("{}: {}", m.code, retest_started_line(&with_cards));
         let line = turn.clone().map(|t| (t, line));
-        self.retest_write(card_id, started, Some(running), line)
+        self.retest_write(card_id, started, Some(running), line, None)
             .await?;
         let pending = RetestEntry::Pending {
             session_head: session_head.clone(),
@@ -410,7 +424,8 @@ impl Driver {
             with_cards: with_cards.clone(),
             outcome,
         };
-        self.retest_write(card_id, finished, shown, line).await?;
+        self.retest_write(card_id, finished, shown, line, None)
+            .await?;
         if !failed {
             self.retest_owed.remove(&key);
             return Ok(None);
@@ -445,7 +460,14 @@ impl Driver {
             with_cards: with_cards.to_vec(),
             outcome: RetestOutcome::NotRun { reason },
         };
-        self.retest_write(card_id, finished, None, line).await?;
+        // With no check command, the one test command the folder's README names is offered.
+        let offer = if reason == RetestNotRun::NoCheckCommand {
+            Box::pin(readme_offer(m)).await
+        } else {
+            None
+        };
+        self.retest_write(card_id, finished, None, line, offer)
+            .await?;
         let entry = RetestEntry::NotRun {
             reason,
             with_cards: with_cards.to_vec(),
@@ -484,13 +506,15 @@ impl Driver {
     }
 
     /// One store write: the re-test's event (on the card, and on `line`'s turn), the card's
-    /// Board line (`shown`; `None` clears it) and the turn's line.
+    /// Board line (`shown`; `None` clears it), the turn's line and a check command offered for
+    /// the folder (`offer`, in place of the one it had).
     async fn retest_write(
         &self,
         card_id: &CardId,
         event: SessionEvent,
         shown: Option<CardRetest>,
         line: Option<(TurnId, String)>,
+        offer: Option<SessionFolderOffer>,
     ) -> Result<(), DaemonError> {
         let turn = line.as_ref().map(|(t, _)| t);
         let new = scoped_ev(&self.sid, (None, turn, Some(card_id)), event);
@@ -505,6 +529,11 @@ impl Driver {
                 && let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id)
             {
                 t.activity.push(make_turn_activity_item(text.clone(), now));
+            }
+            if let Some(offer) = &offer {
+                let offers = s.check_offers.get_or_insert_with(Box::default);
+                offers.retain(|o| o.folder_id != offer.folder_id);
+                offers.push(offer.clone());
             }
             Ok(Some(vec![new.clone()]))
         })

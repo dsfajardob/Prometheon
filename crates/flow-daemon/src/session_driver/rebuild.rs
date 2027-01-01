@@ -633,8 +633,7 @@ impl Driver {
             told: Told::default(),
         };
 
-        driver
-            .reconcile_reawait_and_card_state(&session, &replayed.log, cp_data.reawait)
+        Box::pin(driver.reconcile_reawait_and_card_state(&session, &replayed.log, cp_data.reawait))
             .await?;
         driver
             .reconcile_dangling_loops_and_integration(&cp_data.latest)

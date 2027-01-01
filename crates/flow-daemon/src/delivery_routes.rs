@@ -383,6 +383,12 @@ async fn delivery_status(
                                 delivered_head: r.delivered_head.clone(),
                                 delivered_at_utc_ms: r.delivered_at_utc_ms,
                             });
+                    // The README's test command, offered only while the folder has none.
+                    let has_check =
+                        (folder.check_command.as_deref()).is_some_and(|c| !c.trim().is_empty());
+                    let check_offer = (session.check_offers.as_deref().into_iter().flatten())
+                        .find(|o| !has_check && o.folder_id == folder.id)
+                        .map(|o| o.check_command.clone());
                     FolderDeliveryStatus {
                         folder_id: folder.id,
                         delivered: s.delivered,
@@ -407,6 +413,7 @@ async fn delivery_status(
                         unverified_by_integration: s.unverified_by_integration,
                         last_delivery,
                         card_heads: (!card_heads.is_empty()).then_some(card_heads),
+                        check_offer,
                     }
                 });
                 Ok(Some(status.collect::<Vec<_>>()))

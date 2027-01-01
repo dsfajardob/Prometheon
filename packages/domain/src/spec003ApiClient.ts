@@ -1635,6 +1635,7 @@ function parseFolderDeliveryStatus(value: unknown, field: string = 'FolderDelive
     unverified_by_integration: expectBoolean(rec['unverified_by_integration'], `${field}.unverified_by_integration`),
     ...(last !== undefined && last !== null ? { last_delivery: parseFolderLastDelivery(last, `${field}.last_delivery`) } : {}),
     ...(heads !== undefined && heads !== null ? { card_heads: expectArray(heads, `${field}.card_heads`).map((h, i) => parseDeliveredCardHead(h, `${field}.card_heads[${String(i)}]`)) } : {}),
+    ...(rec['check_offer'] != null ? { check_offer: expectString(rec['check_offer'], `${field}.check_offer`) } : {}),
   };
 }
 

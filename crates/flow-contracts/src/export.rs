@@ -291,6 +291,7 @@ pub fn collect_types() -> Types {
         .register::<crate::sessions_turns::CardFolderCommits>()
         .register::<crate::sessions_turns::CardRetest>()
         .register::<crate::sessions_turns::CardRetestState>()
+        .register::<crate::sessions_turns::SessionFolderOffer>()
         .register::<TimelineSpanKind>()
         .register::<SessionTimelineSpan>()
         .register::<crate::TurnProgressFigure>()
