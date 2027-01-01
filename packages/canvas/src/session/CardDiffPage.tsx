@@ -395,6 +395,7 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
                 onOpenFile={toolsClient === null ? undefined : openFile}
                 onLoadFileLines={client?.getCardDiffLines === undefined ? undefined : (path, side, start, count) => loadFileLines(diff, path, side, start, count)}
                 initialPath={initialPath}
+                onInitialPathShown={() => { useSessionStore.getState().forgetCardDiffPath(); }}
               />
             </Suspense>
           </div>

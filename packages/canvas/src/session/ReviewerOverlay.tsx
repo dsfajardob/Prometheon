@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react';
-import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Button, Icon, isEditableElementFocused, part, trapTab, useFocusReturn, useI18n } from '@prometheon/ui';
 
@@ -25,23 +25,31 @@ function isNewestDialog(panel: HTMLElement | null): boolean {
   return dialogs[dialogs.length - 1] === panel;
 }
 
+/** Whether a comment, a note or another text box inside `panel` holds text the person typed. */
+function holdsDraft(panel: HTMLElement | null): boolean {
+  return panel !== null && [...panel.querySelectorAll('textarea')].some((box) => box.value.trim().length > 0);
+}
+
 /**
  * The reviewer as almost a page: it covers the window but a small margin, over a scrim, with its
- * title and actions on one row and the reviewer below. Escape closes it, except while a field has
- * the focus (a comment being written) or a dialog is open over it; Tab stays inside.
+ * title and actions on one row and the reviewer below. Escape or a click on the scrim (pressed
+ * and released there) closes it, except while a field has the focus, a text box holds a draft or
+ * a dialog is open over it; Close always does. Tab stays inside.
  */
 export function ReviewerOverlay(props: ReviewerOverlayProps): ReactElement {
   const { title, subtitle, headerActions, ariaLabel, onClose, testId, children } = props;
   const { t } = useI18n();
   const panelRef = useRef<HTMLDivElement>(null);
   const onCloseRef = useRef(onClose);
+  /** The press began on the scrim: a press inside that ends on the margin is not a click outside. */
+  const pressedOnScrimRef = useRef(false);
   useEffect(() => { onCloseRef.current = onClose; }, [onClose]);
   useFocusReturn(panelRef, (panel) => panel);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented || isEditableElementFocused(event.target)) return;
-      if (!isNewestDialog(panelRef.current)) return;
+      if (!isNewestDialog(panelRef.current) || holdsDraft(panelRef.current)) return;
       event.preventDefault();
       onCloseRef.current();
     };
@@ -53,7 +61,12 @@ export function ReviewerOverlay(props: ReviewerOverlayProps): ReactElement {
     <div
       {...part('scrim')}
       className="fixed inset-0 z-50 m-0 flex bg-scrim p-2 outline-none backdrop-blur-xs sm:p-4"
-      onClick={(event: ReactMouseEvent<HTMLDivElement>): void => { if (event.target === event.currentTarget) onClose(); }}
+      onPointerDown={(event: ReactPointerEvent<HTMLDivElement>): void => { pressedOnScrimRef.current = event.target === event.currentTarget; }}
+      onClick={(event: ReactMouseEvent<HTMLDivElement>): void => {
+        const outside = pressedOnScrimRef.current && event.target === event.currentTarget;
+        pressedOnScrimRef.current = false;
+        if (outside && !holdsDraft(panelRef.current)) onClose();
+      }}
     >
       <div
         ref={panelRef}

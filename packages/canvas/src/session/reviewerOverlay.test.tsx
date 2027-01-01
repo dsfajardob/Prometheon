@@ -7,7 +7,7 @@ const FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)
 afterEach(() => { cleanup(); });
 
 describe('the reviewer as almost a page (1440x900)', () => {
-  it('covers the window as a dialog; Escape closes it, but not while a comment is written or a dialog is open over it', () => {
+  it('covers the window as a dialog; Escape and a click outside close it, but not while a comment is written or a dialog is open over it', () => {
     const opener = document.createElement('button');
     document.body.append(opener);
     opener.focus();
@@ -37,7 +37,21 @@ describe('the reviewer as almost a page (1440x900)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Close the review' }));
     fireEvent.click(panel);
     expect(onClose).toHaveBeenCalledTimes(2);
-    fireEvent.click(panel.parentElement ?? panel);
+    const scrim = panel.parentElement ?? panel;
+    // A press inside that ends on the margin (selecting code) is not a click outside.
+    fireEvent.pointerDown(panel);
+    fireEvent.click(scrim);
+    expect(onClose).toHaveBeenCalledTimes(2);
+    // A comment being written keeps the review open on a click outside and on Escape; Close still closes.
+    const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Comment' });
+    fireEvent.change(box, { target: { value: 'Half a thought' } });
+    fireEvent.pointerDown(scrim);
+    fireEvent.click(scrim);
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(2);
+    fireEvent.change(box, { target: { value: '' } });
+    fireEvent.pointerDown(scrim);
+    fireEvent.click(scrim);
     expect(onClose).toHaveBeenCalledTimes(3);
     const classes = [...document.body.querySelectorAll('[class]')].map((el) => el.getAttribute('class') ?? '').filter((c) => FORBIDDEN.test(c));
     expect(classes).toEqual([]);

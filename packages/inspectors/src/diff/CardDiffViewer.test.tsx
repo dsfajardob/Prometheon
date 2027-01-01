@@ -10,8 +10,8 @@ const FORBIDDEN = /#[0-9a-f]{3,8}\b|\b(bg|text|border)-(zinc|slate|gray|neutral)
 class FakeObserver {
   static last: FakeObserver | null = null;
   readonly targets = new Set<Element>();
-  private readonly callback: (entries: { target: Element; isIntersecting: boolean }[]) => void;
-  constructor(callback: (entries: { target: Element; isIntersecting: boolean }[]) => void) {
+  private readonly callback: (entries: { target: Element; isIntersecting: boolean; boundingClientRect?: { height: number } }[]) => void;
+  constructor(callback: (entries: { target: Element; isIntersecting: boolean; boundingClientRect?: { height: number } }[]) => void) {
     this.callback = callback;
     FakeObserver.last = this;
   }
@@ -20,6 +20,11 @@ class FakeObserver {
   disconnect(): void { this.targets.clear(); }
   show(count = Number.MAX_SAFE_INTEGER): void {
     const entries = [...this.targets].slice(0, count).map((target) => ({ target, isIntersecting: true }));
+    act(() => { this.callback(entries); });
+  }
+  /** Every run of rows leaves the viewport, each `height` px tall as drawn. */
+  hide(height: number): void {
+    const entries = [...this.targets].map((target) => ({ target, isIntersecting: false, boundingClientRect: { height } }));
     act(() => { this.callback(entries); });
   }
 }
@@ -238,7 +243,9 @@ describe('CardDiffViewer', () => {
       if (original === undefined) Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
       else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
     });
-    mount([file('a.txt'), file('b.txt', { viewed: true }), file('c.txt')], { initialPath: 'c.txt' });
+    const onInitialPathShown = vi.fn();
+    mount([file('a.txt'), file('b.txt', { viewed: true }), file('c.txt')], { initialPath: 'c.txt', onInitialPathShown });
+    expect(onInitialPathShown).toHaveBeenCalledTimes(1);
     const shown = (): string | null => screen.getByRole('list', { name: 'Changed files' }).querySelector('[aria-current="true"]')?.getAttribute('data-file-path') ?? null;
     expect(shown()).toBe('c.txt');
     const tree = screen.getByRole('list', { name: 'Changed files' });
@@ -268,18 +275,43 @@ describe('CardDiffViewer', () => {
     FakeObserver.last?.show();
     expect(screen.getByRole<HTMLInputElement>('checkbox', { name: 'Wrap lines' }).checked).toBe(true);
     expect(again.container.querySelector('[data-part="code"]')?.className).toContain('whitespace-pre-wrap');
+    // Split and wrapped, each pair is one grid row, so a long line moves both sides down together.
+    fireEvent.click(screen.getByRole('button', { name: 'Split' }));
+    const pairs = [...again.container.querySelectorAll('[data-chunk] .grid')];
+    expect(pairs.length).toBe(3);
+    expect(pairs.every((row) => row.querySelectorAll(':scope > [data-side]').length === 2)).toBe(true);
+    // A run of rows that leaves the screen keeps the height it was drawn at.
+    FakeObserver.last?.hide(333);
+    const placeholder = again.container.querySelector<HTMLElement>('[data-placeholder]');
+    expect(placeholder?.style.height).toBe('333px');
+  });
+
+  it('J and K move past a viewed file without unfolding it', () => {
+    Element.prototype.scrollIntoView = vi.fn();
+    onTestFinished(() => { Reflect.deleteProperty(Element.prototype, 'scrollIntoView'); });
+    mount([file('a.txt'), file('b.txt', { viewed: true }), file('c.txt')]);
+    fireEvent.keyDown(document.body, { key: 'j' });
+    expect(screen.getByRole('list', { name: 'Changed files' }).querySelector('[aria-current="true"]')?.getAttribute('data-file-path')).toBe('b.txt');
+    expect(screen.getByRole('button', { name: 'Expand b.txt' })).toBeTruthy();
   });
 
   it('shows the whole file a window at a time with its changed lines marked, a deleted one as it was, and never a binary one', async () => {
-    const window = (start: number, count: number): DiffLinesResponse => ({
-      path: 'a.txt', start_line: start, lines: Array.from({ length: count }, (_, i) => ({ kind: 'context', text: `text ${String(start + i)}`, new_line: start + i })),
+    const window = (start: number, count: number, ended: boolean): DiffLinesResponse => ({
+      path: 'a.txt', start_line: start, ended, lines: Array.from({ length: count }, (_, i) => ({ kind: 'context', text: `text ${String(start + i)}`, new_line: start + i })),
     });
-    const onLoadFileLines = vi.fn((path: string, _side: string, start: number) => (
-      path === 'gone.txt' ? Promise.reject(new Error('gone.txt is 20000000 bytes, more than the 10485760 bytes shown.'))
-        : Promise.resolve(window(start, start === 1 ? 500 : 120))
-    ));
+    let goneReads = 0;
+    const onLoadFileLines = vi.fn((path: string, _side: string, start: number) => {
+      if (path === 'empty.txt') return Promise.resolve(window(1, 0, true));
+      if (path === 'gone.txt') {
+        goneReads += 1;
+        return goneReads === 1 ? Promise.reject(new Error('Git could not read this diff.')) : Promise.resolve(window(1, 3, true));
+      }
+      // The second window is exactly as long as the first: only `ended` says the file is over.
+      return Promise.resolve(window(start, 500, start > 1));
+    });
     const { container } = mount([
       file('a.txt'), file('gone.txt', { status: 'deleted' }), file('data.bin', { is_binary: true, hunks: null }), file('big.txt', { hunks: null, is_large_or_generated: true }),
+      file('empty.txt', { status: 'added', hunks: [] }),
     ], { onLoadFileLines });
     expect(screen.queryByTestId('card-diff-view-data.bin')).toBeNull();
     expect(screen.getByTestId('card-diff-binary-data.bin').textContent).toBe('Binary file');
@@ -293,15 +325,20 @@ describe('CardDiffViewer', () => {
     expect(whole.querySelectorAll('[data-chunk] > :not([data-placeholder])').length).toBe(500);
     const added = [...whole.querySelectorAll('[data-part="diff-line"][data-kind="added"]')].map((r) => r.textContent);
     expect(added).toEqual(['31+text 31']);
-    await click('Show the next 500 lines of a.txt');
+    await click('Show more of a.txt');
     expect(onLoadFileLines).toHaveBeenLastCalledWith('a.txt', 'head', 501, 500);
-    expect(within(whole).getByText('All 620 lines')).toBeTruthy();
-    expect(within(whole).queryByRole('button', { name: /Show the next/ })).toBeNull();
+    expect(within(whole).getByText('All 1000 lines')).toBeTruthy();
+    expect(within(whole).queryByRole('button', { name: /Show more/ })).toBeNull();
     await act(async () => { fireEvent.click(within(screen.getByTestId('card-diff-view-gone.txt')).getByText('Whole file')); });
     expect(onLoadFileLines).toHaveBeenLastCalledWith('gone.txt', 'base', 1, 500);
     const gone = screen.getByTestId('card-diff-whole-gone.txt');
     expect(within(gone).getByText('This file was deleted: it is shown as it was before.')).toBeTruthy();
-    expect(within(gone).getByRole('alert').textContent).toBe('gone.txt is 20000000 bytes, more than the 10485760 bytes shown.');
+    expect(within(gone).getByRole('alert').textContent).toBe('Git could not read this diff.');
+    await act(async () => { fireEvent.click(within(gone).getByRole('button', { name: 'Try again' })); });
+    expect(within(gone).queryByRole('alert')).toBeNull();
+    expect(within(gone).getByText('All 3 lines')).toBeTruthy();
+    await act(async () => { fireEvent.click(within(screen.getByTestId('card-diff-view-empty.txt')).getByText('Whole file')); });
+    expect(within(screen.getByTestId('card-diff-whole-empty.txt')).getByText('This file is empty.')).toBeTruthy();
     fireEvent.click(within(screen.getByTestId('card-diff-view-a.txt')).getByText('Changes'));
     expect(screen.queryByTestId('card-diff-whole-a.txt')).toBeNull();
     const classes = Array.from(container.querySelectorAll('[class]')).flatMap((el) => (el.getAttribute('class') ?? '').split(/\s+/));
@@ -325,6 +362,19 @@ describe('CardDiffViewer', () => {
     if (gutter === null) throw new Error(`Missing gutter on line ${String(num)} in ${path}`);
     return gutter;
   };
+
+  it('keeps a file\'s comment threads on their lines in the whole-file view', async () => {
+    const onLoadFileLines = vi.fn(() => Promise.resolve({
+      path: 'a.txt', start_line: 1, ended: true, lines: Array.from({ length: 40 }, (_, i) => ({ kind: 'context' as const, text: `text ${String(i + 1)}`, new_line: i + 1 })),
+    }));
+    mount([file('a.txt')], { onLoadFileLines, comments: [makeComment(), makeComment({ id: 'cmt_2', side: 'Old', start_line: 31, end_line: 31, body: 'Why removed?' })] });
+    await act(async () => { fireEvent.click(within(screen.getByTestId('card-diff-view-a.txt')).getByText('Whole file')); });
+    FakeObserver.last?.show();
+    const whole = screen.getByTestId('card-diff-whole-a.txt');
+    expect(within(whole).getByText('Check null')).toBeTruthy();
+    // A comment on a removed line has no line in the file as it is now: it stays above the file.
+    expect(within(screen.getByTestId('line-changed-comments-a.txt')).getByText('Why removed?')).toBeTruthy();
+  });
 
   it('writes a comment with c on a focused line and Cmd-Enter, closes on Escape, and guards shortcuts', async () => {
     const onCreateComment = vi.fn(() => Promise.resolve());

@@ -1437,7 +1437,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         <CardDetailDrawer
           key={detailCardRecord.id} session={session} card={detailCardRecord} client={effectiveClient}
           invocations={resolvedInvocations} onInspectInvocation={handleInspectInvocation}
-          onOpenChanges={(path) => { setDetailCard(null); useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id, path); }}
+          // The card panel stays under the review, so closing the review comes back to it.
+          onOpenChanges={(path) => { useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id, path); }}
           onClose={() => { setDetailCard(null); }}
         />
       ) : null}
