@@ -266,14 +266,16 @@ interface SessionRowProps {
   readonly group: SessionsGroupKey;
   readonly inside: SessionsInsideOf | undefined;
   readonly open: boolean;
+  /** Some row of the page has sessions inside: each row keeps the toggle's place, so the times line up. */
+  readonly insideSlot: boolean;
   readonly onOpenSession: (sessionId: SessionId) => void;
   readonly onToggleInside: (sessionId: SessionId) => void;
 }
 
 /**
- * One session of a group: its dot, its name and where it stands (the row's button, named by all
- * of it, and stretched over the whole row), its sessions inside (a toggle above the button), when
- * it ended and its duration. A session inside shows indented under its top.
+ * One session of a group: its dot, its name, where it stands, when it ended and its duration (the
+ * row's button, named by all of it, and stretched over the whole row), then its sessions inside
+ * (a toggle above the button). A session inside shows indented under its top.
  */
 function SessionRowView(props: SessionRowProps): ReactElement {
   const { session, group, inside, open } = props;
@@ -288,29 +290,30 @@ function SessionRowView(props: SessionRowProps): ReactElement {
       data-group={group}
       className={cn('relative flex min-w-0 items-center gap-3 rounded-md py-1.5 pr-2 text-mid transition-colors hover:bg-accent/60', top ? 'pl-2' : insideIndent(session))}
     >
+      {/* What the row says sits above the button's whole-row layer, so each part's hover text shows; a click on it still opens the session. */}
       <button
         {...part('row')}
         type="button"
         onClick={(): void => { props.onOpenSession(session.id); }}
         className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left after:absolute after:inset-0 after:rounded-md focus-visible:outline-none focus-visible:after:ring-2 focus-visible:after:ring-ring/50"
       >
-        <SessionStatusDot session={session} />
-        <span title={session.title} className="min-w-0 max-w-2/5 shrink-0 truncate font-medium text-foreground">{session.title}</span>
-        <span title={`${session.project_name} · ${stand}`} className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
+        <span className="relative z-[1] flex shrink-0"><SessionStatusDot session={session} /></span>
+        <span title={session.title} className="relative z-[1] min-w-0 max-w-2/5 shrink-0 truncate font-medium text-foreground">{session.title}</span>
+        <span title={`${session.project_name} · ${stand}`} className="relative z-[1] min-w-0 flex-1 truncate text-xs text-muted-foreground">
           {`${session.project_name} · ${stand}`}
         </span>
+        {end !== null ? (
+          <span className="relative z-[1] hidden shrink-0 text-xs tabular-nums text-muted-foreground md:inline">
+            {formatDateTime(end, locale, { hourCycle: prefs?.hour_cycle, dateStyle: prefs?.date_style })}
+          </span>
+        ) : null}
+        <SessionDuration session={session} testId={`sessions-duration-${session.id}`} className="relative z-[1] min-w-16 text-right text-xs text-muted-foreground" />
       </button>
-      {top ? (
-        <span className="relative z-10 shrink-0">
-          <SessionsInsideCount inside={inside} open={open} onToggle={(): void => { props.onToggleInside(session.id); }} testId={`sessions-inside-${session.id}`} />
+      {props.insideSlot ? (
+        <span className="relative z-10 flex w-20 shrink-0 justify-end">
+          {top ? <SessionsInsideCount inside={inside} open={open} onToggle={(): void => { props.onToggleInside(session.id); }} testId={`sessions-inside-${session.id}`} /> : null}
         </span>
       ) : null}
-      {end !== null ? (
-        <span className="hidden shrink-0 text-xs tabular-nums text-muted-foreground md:inline">
-          {formatDateTime(end, locale, { hourCycle: prefs?.hour_cycle, dateStyle: prefs?.date_style })}
-        </span>
-      ) : null}
-      <SessionDuration session={session} testId={`sessions-duration-${session.id}`} className="min-w-16 text-right text-xs text-muted-foreground" />
     </li>
   );
 }
@@ -328,7 +331,7 @@ const SessionRow = memo(SessionRowView, (prev, next) => {
     && a.paused_at_utc_ms === b.paused_at_utc_ms && a.finished_by_user_at_utc_ms === b.finished_by_user_at_utc_ms
     && a.turns.length === b.turns.length && a.current_round === b.current_round
   );
-  return sameSession && prev.group === next.group && prev.open === next.open
+  return sameSession && prev.group === next.group && prev.open === next.open && prev.insideSlot === next.insideSlot
     && prev.inside?.rows.length === next.inside?.rows.length && prev.inside?.waiting === next.inside?.waiting;
 });
 
@@ -409,6 +412,7 @@ export function SessionsPage(props: SessionsPageProps): ReactElement {
         group={key}
         inside={sessionsInside.get(session.id)}
         open={openTrees.has(session.id)}
+        insideSlot={sessionsInside.size > 0}
         onOpenSession={openSession}
         onToggleInside={toggleTree}
       />
