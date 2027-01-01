@@ -569,6 +569,17 @@ export type AgentSettingsSnapshot = {
 	prompt?: string | null,
 };
 
+/**  One agent's time: every run of it added up. */
+export type AgentTime = {
+	agent_id: AgentId,
+	/**  Its name where the daemon knows it. */
+	label?: string | null,
+	ms: number,
+	runs: number,
+	/**  Of `runs`, those working at the figures' time: its time grows by each. */
+	running: number,
+};
+
 /**  One call an agent makes. */
 export type AgentToolCall = 
 /**  Consult another agent of the flow and wait for its answer. */
@@ -3317,6 +3328,11 @@ export type DashboardQueryParams = {
 	/**  A column of [`DashboardRow`] by its wire name; the default is the most tokens first. */
 	sort?: string | null,
 	ascending?: boolean,
+	/**
+	 *  Adds `times` to the answer (the Dashboard page's own read): left out of a read for a
+	 *  filter's choices, a CSV or a project's numbers, which show no time.
+	 */
+	with_times?: boolean,
 };
 
 /**  `GET /api/dashboard`. */
@@ -3347,6 +3363,12 @@ export type DashboardResponse = {
 	/**  The period's runs, and those whose CLI reported no tokens. */
 	runs?: number | null,
 	tokens_not_reported?: number | null,
+	/**
+	 *  Where the period's finished runs spent their time (the worked time, every run's time
+	 *  added up, each agent's), over the same place and filters; no wall or step times across
+	 *  sessions. Only asked `with_times`; absent from an older daemon.
+	 */
+	times?: TimeFigures | null,
 };
 
 /**  One row of the table, the CSV and the chart's backing table. */
@@ -3575,6 +3597,12 @@ export type DeliverRequest = {
 /**  The answer to delivering a session now: one result per folder of the session. */
 export type DeliverResponse = {
 	results: FolderDeliveryResult[],
+};
+
+/**  A delivered card and the commit its delivery left on the target branch. */
+export type DeliveredCardHead = {
+	card_id: CardId,
+	delivered_head: string,
 };
 
 export type DeliveryId = string;
@@ -5160,6 +5188,13 @@ export type FolderDeliveryStatus = {
 	waiting?: DeliveryWaitInfo | null,
 	/**  Some delivered work has not been through a clean Integration pass yet. */
 	unverified_by_integration: boolean,
+	/**  The folder's latest delivery that was not taken back; absent before the first. */
+	last_delivery?: FolderLastDelivery | null,
+	/**
+	 *  The commit each delivered card landed in: the head its delivery not taken back left on
+	 *  the target. Absent before the first delivery.
+	 */
+	card_heads?: DeliveredCardHead[] | null,
 };
 
 /**
@@ -5180,6 +5215,16 @@ export type FolderIdentity = {
 	 *  there, not that nobody looked.
 	 */
 	read?: boolean,
+};
+
+/**
+ *  Where a folder's latest delivery that was not taken back went: its target branch and the
+ *  commit it left there (the squash commit it made).
+ */
+export type FolderLastDelivery = {
+	target_branch: string,
+	delivered_head: string,
+	delivered_at_utc_ms: number,
 };
 
 export type FolderLinkStatus = "Ready" | "NotFound" | "NotWritable" | "NonGit";
@@ -7056,6 +7101,13 @@ export type LiveRunningInvocation = {
 	 *  chose, which may differ from its agent's own. Absent from an older daemon.
 	 */
 	harness_id?: HarnessId | null,
+	/**
+	 *  The time it spent held on a CLI limit in holds that ended: no work, and left out of its
+	 *  record's time when it finishes. Absent when it was never held.
+	 */
+	held_ms?: number | null,
+	/**  Since when it is held on a CLI limit, in Unix milliseconds; absent while it works. */
+	held_since_utc_ms?: number | null,
 };
 
 /**
@@ -12175,6 +12227,11 @@ folder_id: string; target_branch: string } |
  */
 { type: "delivery_finished"; delivery_id: DeliveryId; outcome: DeliveryOutcome } | 
 /**
+ *  The record of a delivery that moved its target was kept, after its `DeliveryFinished`:
+ *  what it brought reads from the store from now on (a status read then sees it).
+ */
+{ type: "delivery_recorded"; delivery_id: DeliveryId } | 
+/**
  *  Taking the delivery back is about to write Git: a stop before its record is kept is
  *  reconciled from this at the next start.
  */
@@ -12871,6 +12928,11 @@ export type SessionUsageReport = {
 	gate_waits: GateWaitTime[],
 	/**  Its runs' sub-agents ("of which sub-agents"); `None` when no run started one. */
 	sub_agents?: SubAgentShare | null,
+	/**
+	 *  Where its time went, its running runs counted to the time of the read. Absent from an
+	 *  older daemon.
+	 */
+	times?: TimeFigures | null,
 };
 
 /**
@@ -13215,6 +13277,24 @@ export type StepSkipCondition =
 "input_is_spec" | 
 /**  The user writes the cards (`CreateSessionRequest::cards_by` is `CardsBy::User`). */
 "user_authored_cards";
+
+/**  Where a step stands for its time: it grows only while `Running` or `WaitingForYou`. */
+export type StepState = 
+/**  Ended (or the session did): its time stands. */
+"Done" | "Running" | 
+/**  Going on, waiting for the person: its time grows, no agent works. */
+"WaitingForYou" | 
+/**  Going on in a paused session: its time stands at the pause. */
+"Paused";
+
+/**  One step's time: from its start to its end, or to the figures' time while it goes on. */
+export type StepTime = {
+	/**  The turn's id. */
+	key: string,
+	label: string,
+	ms: number,
+	state: StepState,
+};
 
 /**  Who or what stopped a session. */
 export type StopCause = 
@@ -14466,6 +14546,51 @@ export type TightestPlanHealth = {
 	window_label?: string | null,
 	remaining_percent?: number | null,
 	resets_at_label?: string | null,
+};
+
+/**
+ *  Where the time of some runs went: from the first start to the end, the time when at least
+ *  one agent worked, every run's time added up, each agent's time and each step's. A figure
+ *  that still grows (`ticking`, `running`, a step going on) is counted up to `at_utc_ms`; a
+ *  screen adds the time since it read them at the same pace.
+ */
+export type TimeFigures = {
+	/**  When the figures were counted, in Unix milliseconds. */
+	at_utc_ms: number,
+	/**
+	 *  From the first start to the last end, or to `at_utc_ms` while `ticking`. `None` when
+	 *  nothing started, and across sessions (each has its own).
+	 */
+	wall_ms?: number | null,
+	/**  The session goes on (not paused, not between rounds, not ended): its wall time grows. */
+	ticking: boolean,
+	/**
+	 *  The time when at least one agent was working (the union of the runs, those of the
+	 *  sessions inside too): waiting for the person, a run held on a CLI limit and idle gaps
+	 *  are left out.
+	 */
+	worked_ms: number,
+	/**
+	 *  Every run's time added up (those of the sessions inside too): three agents working ten
+	 *  minutes each make thirty.
+	 */
+	agent_ms: number,
+	/**  Runs every run in `agent_ms` was made of. */
+	runs: number,
+	/**
+	 *  Runs working at `at_utc_ms` (those of the sessions inside too): the worked time grows
+	 *  while one does, the agent time by each of them.
+	 */
+	running: number,
+	/**  Each agent's own time, the longest first: in a session, its own runs only. */
+	agents: AgentTime[],
+	/**  Each step's time, in the session's order; empty across sessions. */
+	steps: StepTime[],
+	/**
+	 *  The round the steps are of, once the session has had more than one: the steps of the
+	 *  rounds before are not in `steps`.
+	 */
+	steps_round?: number | null,
 };
 
 /**  A question one agent asked another: an arrow between two lanes. */

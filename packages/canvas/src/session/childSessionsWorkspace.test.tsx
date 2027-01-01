@@ -8,7 +8,8 @@ import { NewSessionModal } from './NewSessionModal';
 import { SessionWorkspace } from './SessionWorkspace';
 import { TurnView } from './TurnView';
 import { UsageView } from './UsageView';
-import { formatDurationCompact, formatTokensCompact } from './sessionFormatters';
+import { formatTokensCompact } from './sessionFormatters';
+import { formatWorkTime } from './UsageTimes';
 
 const STEPS = ['art', 'sfx', 'music', 'voice', 'qa'] as const;
 const FLOW: FlowConfigFile = {
@@ -121,7 +122,7 @@ describe('sessions inside a session', () => {
     await screen.findByTestId('usage-sessions-inside');
     const tile = (id: string): string[] => { const el = screen.getByTestId(id); return [el.textContent ?? '', String(el.classList.contains('tabular-nums'))]; };
     expect([tile('usage-total-tokens'), tile('usage-total-time'), tile('usage-total-cards')]).toEqual([
-      [formatTokensCompact(350), 'true'], [formatDurationCompact(100_000), 'true'], ['0 of 0', 'true'],
+      [formatTokensCompact(350), 'true'], [formatWorkTime(100_000, 'en'), 'true'], ['0 of 0', 'true'],
     ]);
     expect(screen.getByText('3 more inside')).toBeTruthy();
     expect(['ses_a', 'ses_b', 'ses_c'].map((id) => screen.getByTestId(`usage-session-inside-${id}`).textContent)).toEqual(['Art', 'Pixels', 'Sound']);

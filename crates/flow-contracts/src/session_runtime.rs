@@ -1297,6 +1297,11 @@ pub enum SessionEvent {
         delivery_id: DeliveryId,
         outcome: DeliveryOutcome,
     },
+    /// The record of a delivery that moved its target was kept, after its `DeliveryFinished`:
+    /// what it brought reads from the store from now on (a status read then sees it).
+    DeliveryRecorded {
+        delivery_id: DeliveryId,
+    },
     /// Taking the delivery back is about to write Git: a stop before its record is kept is
     /// reconciled from this at the next start.
     DeliveryTakeBackStarted {

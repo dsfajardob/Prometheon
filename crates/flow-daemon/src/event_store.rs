@@ -99,6 +99,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::ChangeSetRecorded { .. } => "session.change_set_recorded",
             SessionEvent::DeliveryStarted { .. } => "session.delivery_started",
             SessionEvent::DeliveryFinished { .. } => "session.delivery_finished",
+            SessionEvent::DeliveryRecorded { .. } => "session.delivery_recorded",
             SessionEvent::DeliveryTakeBackStarted { .. } => "session.delivery_take_back_started",
             SessionEvent::DeliveryTakenBack { .. } => "session.delivery_taken_back",
             SessionEvent::TargetBroughtIn { .. } => "session.target_brought_in",
@@ -1184,10 +1185,28 @@ impl WorkspaceEventStore {
                 started_at_utc_ms: stored.ts_utc_ms,
                 kind: Some(*kind),
                 harness_id: Some(harness_id.clone()),
+                held_ms: None,
+                held_since_utc_ms: None,
             };
             running.insert(invocation_id.clone(), (session.clone(), entry));
         } else if let SessionEvent::InvocationFinished { invocation_id, .. } = event {
             running.remove(invocation_id);
+        }
+    }
+
+    /// Marks a running invocation held on a CLI limit from `at` (`held`), or back at work at
+    /// `at` (not `held`), the hold then added to its time not worked (as its record leaves it
+    /// out). Memory only, as the running list; nothing for an invocation not in it.
+    pub fn note_held(&self, invocation_id: &str, held: bool, at: i64) {
+        let mut running = crate::lock::lock_mutex(&self.running);
+        let Some((_, entry)) = running.get_mut(invocation_id) else {
+            return;
+        };
+        if held {
+            entry.held_since_utc_ms.get_or_insert(at);
+        } else if let Some(since) = entry.held_since_utc_ms.take() {
+            let spent = u64::try_from(at.saturating_sub(since)).unwrap_or(0);
+            entry.held_ms = Some(entry.held_ms.unwrap_or(0).saturating_add(spent));
         }
     }
 

@@ -343,6 +343,15 @@ pub struct LiveRunningInvocation {
     /// chose, which may differ from its agent's own. Absent from an older daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness_id: Option<crate::HarnessId>,
+    /// The time it spent held on a CLI limit in holds that ended: no work, and left out of its
+    /// record's time when it finishes. Absent when it was never held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub held_ms: Option<u64>,
+    /// Since when it is held on a CLI limit, in Unix milliseconds; absent while it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub held_since_utc_ms: Option<i64>,
 }
 
 /// One agent at work now, in any session: an entry of `GET /api/watch/active`, the Watch wall.

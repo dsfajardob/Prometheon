@@ -25,7 +25,10 @@ use crate::{
     workspace_stores::WorkspaceStore,
 };
 
-use super::{Driver, Moved, UnitBranch, delivery::session_folders};
+use super::{
+    Driver, Moved, UnitBranch,
+    delivery::{one_line, session_folders},
+};
 
 impl Driver {
     /// Merges each card that `after` (engine events about to be applied) finishes into the
@@ -189,7 +192,8 @@ impl Driver {
     /// merged `(folder_id, merged_base_sha, merged_head_sha)` pairs. When `NothingToMerge` comes
     /// back for a card whose branch is already merged on the session branch, recovers the merge
     /// commit and its parent shas if no `Merged` event for that commit was logged yet; after a
-    /// logged `Merged`, emits no event.
+    /// logged `Merged`, emits no event. A card squashed in (`UseGitConfig`) is no ancestor of
+    /// the session branch: its pair is read from the squash's `Prometheon-Card-Head` trailer.
     pub(super) async fn resolve_merge_outcomes(
         &self,
         card_id: &CardId,
@@ -228,6 +232,12 @@ impl Driver {
                             });
                         }
                     } else {
+                        if m.mode == CommitAuthorMode::UseGitConfig
+                            && let Some((base, head)) =
+                                find_card_squash(&m.repo, &m.session_branch, &m.card_branch).await
+                        {
+                            pairs.push((m.folder_id.clone(), base, head));
+                        }
                         events.push(SessionEvent::CardMerged {
                             card_id: card_id.clone(),
                             outcome: MergeOutcome::NothingToMerge,
@@ -1128,6 +1138,32 @@ pub(super) fn record_folder_commits(
     }
 }
 
+/// When the newest squash of `card_branch` on `session_branch` took the card's head as it is
+/// now, the merge base the card forked from and that head (`(merged_base_sha,
+/// merged_head_sha)`): the card is in, squashed.
+pub(super) async fn find_card_squash(
+    repo: &Path,
+    session_branch: &str,
+    card_branch: &str,
+) -> Option<(String, String)> {
+    let card_ref = format!("refs/heads/{card_branch}^{{commit}}");
+    let session_ref = format!("refs/heads/{session_branch}^{{commit}}");
+    let card_head = git_text(repo, &["rev-parse", "--verify", "--quiet", &card_ref])
+        .await
+        .ok()?;
+    let session_head = git_text(repo, &["rev-parse", "--verify", "--quiet", &session_ref])
+        .await
+        .ok()?;
+    let squashed = squashed_card_head(repo, &session_head, card_branch).await;
+    if squashed.ok().flatten().as_deref() != Some(card_head.as_str()) {
+        return None;
+    }
+    let base = git_text(repo, &["merge-base", &session_head, &card_head])
+        .await
+        .ok()?;
+    Some((base, card_head))
+}
+
 /// If `card_branch`'s head is an ancestor of `session_branch`, returns the first merge commit
 /// on `session_branch` whose second parent is that head, together with the merge base of its
 /// parents and the card head (`(merge_commit, merged_base_sha, merged_head_sha)`).
@@ -1216,7 +1252,8 @@ pub(super) async fn merge_all_or_none<'a>(
     let mut merged: Vec<&CardMerge> = Vec::new();
     let mut commits = Vec::new();
     for m in todo {
-        let (code, title) = (&m.code, &m.title);
+        // One line: a title with line breaks could open a trailer block of its own.
+        let (code, title) = (&m.code, one_line(&m.title, 200));
         let message = match m.mode {
             CommitAuthorMode::KeepAgentName => format!("Merge {code}: {title}"),
             CommitAuthorMode::UseGitConfig => format!("{code}: {title}"),

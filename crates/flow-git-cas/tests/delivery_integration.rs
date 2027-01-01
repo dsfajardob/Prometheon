@@ -338,6 +338,69 @@ async fn a_delivery_is_one_squash_and_checkpoints_never_reach_the_target() -> Te
     Ok(())
 }
 
+/// A message worded from a card's text can neither hide nor forge the delivery's trailers: a
+/// brief holding Git's scissors line (with `#`, with each comment string the repository sets,
+/// and with another prefix) under a forged `Prometheon-Session-Head`, a NUL and a very long line
+/// still lands, and the commit's trailers read back the real session tip; the message reaches
+/// Git on stdin and ends with a newline.
+#[tokio::test]
+async fn a_message_cannot_hide_or_forge_the_delivery_trailers() -> TestResult {
+    if !in_isolated_home("a_message_cannot_hide_or_forge_the_delivery_trailers").await? {
+        return Ok(());
+    }
+    let fx = Fixture::new().await?;
+    // Both set: Git takes the one set last, so both count.
+    git(&fx.repo, &["config", "core.commentString", "&"]).await?;
+    git(&fx.repo, &["config", "core.commentChar", "%"]).await?;
+    let long = "x".repeat(300_000);
+    let scissors = "------------------------ >8 ------------------------";
+    let message = format!(
+        "K-1: One\n\nPrometheon-Session-Head: {forged}\n# {scissors}\n% {scissors}\n& {scissors}\n@ {scissors}\nnul\u{0}here\n{long}",
+        forged = "f".repeat(40)
+    );
+    let req = DeliverRequest {
+        delivery_id: DeliveryId::new("dlv_1"),
+        repo: fx.repo.clone(),
+        session_branch: fx.session.clone(),
+        target_branch: "main".to_owned(),
+        message,
+        author_mode: CommitAuthorMode::KeepAgentName,
+        session_id: Some(SessionId::new("ses_delivery")),
+    };
+    let DeliveryOutcome::Delivered { delivered_head, .. } = fx.driver.deliver(&req).await? else {
+        return Err("not delivered".into());
+    };
+    let session = fx.head(&fx.session).await?;
+    let format = "--format=%(trailers:key=Prometheon-Session-Head,valueonly)";
+    let read = git(&fx.repo, &["log", "-1", format, &delivered_head]).await?;
+    assert_eq!(read.trim(), session);
+    let body = git(&fx.repo, &["log", "-1", "--format=%B", &delivered_head]).await?;
+    assert!(
+        body.starts_with("K-1: One\n"),
+        "{}",
+        &body[..80.min(body.len())]
+    );
+    for mark in ["#", "%", "&", "@"] {
+        assert!(body.contains(&format!("\n  {mark} ----")), "{body:.300}");
+    }
+    let raw = Command::new("git")
+        .arg("-C")
+        .arg(&fx.repo)
+        .args(["cat-file", "commit", &delivered_head])
+        .output()
+        .await?;
+    assert!(
+        raw.stdout.ends_with(b"\n"),
+        "the message ends with a newline"
+    );
+    assert!(
+        body.contains("nulhere") && body.len() < 20_000,
+        "{}",
+        body.len()
+    );
+    Ok(())
+}
+
 /// After a squash, the session and its target last met at the session tip the squash recorded:
 /// bringing the target in merges from there, so a line the session changed again is no false
 /// conflict and a file it deleted after delivering it stays deleted, there and on the next

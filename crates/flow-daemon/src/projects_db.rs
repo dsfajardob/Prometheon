@@ -1455,6 +1455,8 @@ impl WorkspaceDb {
             }
             sessions.push(session);
         }
+        // Delivered as the records say, as every other reader of a whole session returns it.
+        self.apply_delivered_rounds(&mut sessions).await?;
         Ok(sessions)
     }
 

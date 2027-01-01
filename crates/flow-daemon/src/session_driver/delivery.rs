@@ -8,12 +8,12 @@ use std::{
 use crate::card_git::{announce_card_git, read_card_git};
 use flow_contracts::{
     BoardColumn, CardId, CardKind, CardMoveReason, ContractError, DeliverRequest, DeliveryDriver,
-    DeliveryId, DeliveryOutcome, DeliveryRecord, EventFilter, EventPayload, EventStore,
-    FlowTurnDef, FolderAccessMode, FolderDeliveryResult, GitIdentitySource, LinkedFolder,
-    MergeOutcome, NewEvent, NotificationKind, Session, SessionBranch, SessionCard, SessionCommand,
-    SessionEvent, SessionId, SessionStatus, TakeBackBlocked, TakeBackOutcome, TakeBackRequest,
-    TakenBackMark, TurnStatus, card_branch_name, generate_prefixed_ulid, meeting_branch_name,
-    now_utc_ms, session_branch_name, session_runtime::OpenGate,
+    DeliveryId, DeliveryOutcome, DeliveryPolicy, DeliveryRecord, EventFilter, EventPayload,
+    EventStore, FlowTurnDef, FolderAccessMode, FolderDeliveryResult, GitIdentitySource,
+    LinkedFolder, MergeOutcome, NewEvent, NotificationKind, Session, SessionBranch, SessionCard,
+    SessionCommand, SessionEvent, SessionId, SessionStatus, TakeBackBlocked, TakeBackOutcome,
+    TakeBackRequest, TakenBackMark, TurnStatus, card_branch_name, generate_prefixed_ulid,
+    meeting_branch_name, now_utc_ms, session_branch_name, session_runtime::OpenGate,
 };
 use flow_contracts::{ChangeSetId, ChangeSetRecord};
 use flow_engine::session_engine::{
@@ -323,12 +323,18 @@ impl Driver {
         self.event(started, None).await?;
         let delivery = self.runs.delivery_driver();
         let source = (delivery.identity(&folder.repo).await.ok().flatten()).map(|r| r.source);
+        // A card landing on Done (after each card, with no step's change riding along) is one
+        // commit named for it; any other delivery is named for the session and lists its steps.
+        let records = self.store.db().list_session_deliveries(&self.sid).await?;
+        let landing = landing_cards(&session, &folder.id, &records);
+        let one_card = session.delivery_policy == DeliveryPolicy::AfterEachCard
+            && undelivered_change_sets(&changes, &records, &folder.id).is_empty();
         let req = DeliverRequest {
             delivery_id: delivery_id.clone(),
             repo: folder.repo.clone(),
             session_branch: folder.session_branch.clone(),
             target_branch: folder.target.clone(),
-            message: delivery_message(&session, &folder.id),
+            message: delivery_message(&session, &landing, one_card),
             author_mode: session.commit_author_mode,
             session_id: Some(self.sid.clone()),
         };
@@ -405,8 +411,7 @@ impl Driver {
         for card in session.cards.iter().filter(|c| {
             c.column == BoardColumn::Done
                 && c.taken_back_delivery_id.is_none()
-                && carries_merged_work(c)
-                && c.folder_id.as_ref().is_none_or(|f| f == &folder.id)
+                && merged_in(c, &folder.id)
         }) {
             let Some(branch) = &card.branch_name else {
                 continue;
@@ -439,6 +444,13 @@ impl Driver {
             taken_back: None,
         };
         self.store.db().save_delivery(&record).await?;
+        // The record is kept: a status read from now on sees what the delivery brought.
+        let recorded = SessionEvent::DeliveryRecorded {
+            delivery_id: delivery_id.clone(),
+        };
+        if let Err(err) = self.event(recorded, None).await {
+            tracing::warn!(session = %self.sid, error = %err, "the kept delivery was not announced");
+        }
         // Sessions have no parent session yet: every session is a top-level one.
         let first = record_first_version(FirstVersionFacts {
             recorded_at_utc_ms: session.first_version_at_utc_ms,
@@ -1415,7 +1427,7 @@ pub(crate) fn delivery_view(
     }
     let verified_by = |card: &SessionCard| verified_ids.contains(&card.id);
     let delivered = delivered_cards(records, folder_id);
-    let cards = done_cards(session).map(|card| DeliveryCard {
+    let cards = done_cards(session, folder_id, &delivered).map(|card| DeliveryCard {
         delivered: delivered.contains(&card.id),
         id: card.id.clone(),
         regression: card.kind == Some(CardKind::Regression),
@@ -1486,22 +1498,26 @@ pub(crate) fn delivered_change_sets(
         .collect()
 }
 
-pub(super) fn carries_merged_work(card: &SessionCard) -> bool {
-    card.kind != Some(CardKind::Integration)
-        || card
-            .folder_commits
-            .iter()
-            .flatten()
-            .any(|fc| fc.merged_head_sha.is_some())
+/// Whether the card's work was merged into the session branch in `folder_id`: its merge there
+/// recorded a head. A card whose loop ended with nothing to commit, a clean Integration card, or
+/// a card of another folder has none there: it has nothing to land in that folder.
+pub(super) fn merged_in(card: &SessionCard, folder_id: &str) -> bool {
+    (card.folder_commits.iter().flatten())
+        .any(|fc| fc.folder_id == folder_id && fc.merged_head_sha.is_some())
 }
 
-/// The session's `Done` cards whose work is on the session branch (taken-back cards and clean
-/// Integration cards with no merged commits of their own are not).
-pub(super) fn done_cards(session: &Session) -> impl Iterator<Item = &SessionCard> + '_ {
-    (session.cards.iter()).filter(|c| {
+/// The `Done` cards of `folder_id` a delivery counts: those whose work was merged there (see
+/// [`merged_in`]) and those a delivery not taken back brought (`delivered`), taken-back ones
+/// left out.
+pub(super) fn done_cards<'a>(
+    session: &'a Session,
+    folder_id: &'a str,
+    delivered: &'a BTreeSet<CardId>,
+) -> impl Iterator<Item = &'a SessionCard> + 'a {
+    (session.cards.iter()).filter(move |c| {
         c.column == BoardColumn::Done
             && c.taken_back_delivery_id.is_none()
-            && carries_merged_work(c)
+            && (merged_in(c, folder_id) || delivered.contains(&c.id))
     })
 }
 
@@ -1606,7 +1622,7 @@ pub(super) fn tidy_names(session: &Session, own: String) -> Vec<String> {
 }
 
 /// One line of a delivery message: its words on one line, at most `max` characters.
-fn one_line(text: &str, max: usize) -> String {
+pub(super) fn one_line(text: &str, max: usize) -> String {
     let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if words.chars().count() <= max {
         return words;
@@ -1615,12 +1631,34 @@ fn one_line(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
-/// The message of a delivery's one commit (decision 3, squash on delivery): the session's title,
-/// then what it did in words: its finished steps with their agents (latest round of each) and
-/// the folder's finished cards. Never an engine checkpoint or a hidden ref; the driver adds the
-/// trailers.
-pub(crate) fn delivery_message(session: &Session, folder_id: &str) -> String {
+/// The folder's `Done` cards that no delivery in `records` not taken back brought: what its
+/// next delivery lands.
+pub(crate) fn landing_cards<'a>(
+    session: &'a Session,
+    folder_id: &str,
+    records: &[DeliveryRecord],
+) -> Vec<&'a SessionCard> {
+    let landed = delivered_cards(records, folder_id);
+    (session.cards.iter())
+        .filter(|c| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_none())
+        .filter(|c| merged_in(c, folder_id) && !landed.contains(&c.id))
+        .collect()
+}
+
+/// The message of a delivery's one commit (decision 3, squash on delivery) that lands `cards`.
+/// With `one_card` and one card (a card landing on Done): its code and title, its brief, and the
+/// acceptance criteria it met. Otherwise the session's title, then what it did in words: its
+/// finished steps with their agents (latest round of each) and `cards`. Never an engine
+/// checkpoint or a hidden ref; the driver adds the trailers (and makes the text safe above them).
+pub(crate) fn delivery_message(
+    session: &Session,
+    cards: &[&SessionCard],
+    one_card: bool,
+) -> String {
     const MAX_LINES: usize = 40;
+    if let (true, [card]) = (one_card, cards) {
+        return card_message(card, MAX_LINES);
+    }
     let title = one_line(&session.title, 72);
     let mut message = if title.is_empty() {
         "Prometheon session".to_owned()
@@ -1645,9 +1683,7 @@ pub(crate) fn delivery_message(session: &Session, folder_id: &str) -> String {
         }
         steps.push((turn.title.as_str(), agents));
     }
-    let cards: Vec<String> = (session.cards.iter())
-        .filter(|c| c.column == BoardColumn::Done && c.taken_back_delivery_id.is_none())
-        .filter(|c| c.folder_id.as_deref().is_none_or(|f| f == folder_id))
+    let cards: Vec<String> = (cards.iter())
         .map(|c| one_line(&format!("{}: {}", c.code, c.title), 100))
         .collect();
     let mut section = |heading: &str, lines: Vec<String>| {
@@ -1676,4 +1712,136 @@ pub(crate) fn delivery_message(session: &Session, folder_id: &str) -> String {
     section("Steps:", steps);
     section("Cards:", cards);
     message
+}
+
+/// The message of the commit that lands one card: `CODE: title`, then its brief (at most
+/// `max_lines` lines), then "Acceptance criteria met:" with one line per criterion.
+fn card_message(card: &SessionCard, max_lines: usize) -> String {
+    let mut message = one_line(&format!("{}: {}", card.code, card.title), 72);
+    let brief: Vec<&str> = (card.brief.lines().map(str::trim_end))
+        .skip_while(|l| l.trim().is_empty())
+        .take(max_lines)
+        .collect();
+    let brief = brief.join("\n");
+    if !brief.trim().is_empty() {
+        message.push_str("\n\n");
+        message.push_str(brief.trim_end());
+    }
+    let criteria: Vec<String> = (card.acceptance_criteria.iter())
+        .flat_map(|c| c.lines())
+        .map(|l| l.trim().trim_start_matches(['-', '*']).trim())
+        .filter(|l| !l.is_empty())
+        .take(max_lines)
+        .map(|l| one_line(l, 100))
+        .collect();
+    if !criteria.is_empty() {
+        message.push_str("\n\nAcceptance criteria met:");
+        for line in criteria {
+            message.push_str("\n- ");
+            message.push_str(&line);
+        }
+    }
+    message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    /// A Done card of `folder` (or of no folder) merged in the folders of `merged`.
+    fn card(
+        code: &str,
+        folder: Option<&str>,
+        merged: &[&str],
+    ) -> Result<SessionCard, serde_json::Error> {
+        let commits: Vec<_> = (merged.iter())
+            .map(|f| json!({"folder_id": f, "reviewed_sha": "r", "merged_base_sha": "b", "merged_head_sha": "h"}))
+            .collect();
+        serde_json::from_value(json!({"id": format!("crd_{code}"), "session_id": "ses_1",
+            "code": code, "title": format!("Title {code}"), "brief": "Brief", "column": "Done",
+            "folder_id": folder, "tags": [], "depends_on_codes": [], "author_name": "Person",
+            "round": 1, "iteration": 1, "max_iterations": 3, "size": "M", "commits_count": 1,
+            "passed_qa_first_try": true, "sent_back_count": 0, "total_tokens": 0,
+            "updated_at_utc_ms": 0, "folder_commits": commits}))
+    }
+
+    fn session(cards: Vec<SessionCard>, policy: &str) -> Result<Session, serde_json::Error> {
+        let mut session: Session = serde_json::from_value(json!({
+            "id": "ses_1", "project_id": null, "project_name": "p", "title": "The session",
+            "brief": "", "status": "Running", "yolo_enabled": false, "delivered_round": 0,
+            "current_round": 1, "delivery_policy": policy, "commit_author_mode": "KeepAgentName",
+            "active_turn_id": null, "linked_run_id": null, "turns": [], "cards": [],
+            "timeline": [], "assets": [], "created_at_utc_ms": 0, "updated_at_utc_ms": 0,
+        }))?;
+        session.cards = cards;
+        Ok(session)
+    }
+
+    fn record(cards: &[&str]) -> Result<DeliveryRecord, serde_json::Error> {
+        let ids: Vec<String> = cards.iter().map(|c| format!("crd_{c}")).collect();
+        serde_json::from_value(json!({"delivery_id": "dlv_1", "repo": "/r",
+            "target_branch": "main", "previous_head": "a", "delivered_head": "b",
+            "delivered_at_utc_ms": 1, "session_id": "ses_1", "folder_id": "fld_a", "cards": ids}))
+    }
+
+    fn view_ids(
+        session: &Session,
+        records: &[DeliveryRecord],
+        folder: &str,
+    ) -> Vec<(String, bool)> {
+        let steps = (Vec::new(), Vec::new());
+        let view = delivery_view(session, records, &BTreeMap::new(), &steps, folder, false);
+        (view.cards.into_iter())
+            .map(|c| (c.id.as_str().to_owned(), c.delivered))
+            .collect()
+    }
+
+    /// A Done card whose merge recorded no head in a folder (its work was already there, or it
+    /// ran in another folder) has nothing to land there: it neither waits to land nor names
+    /// that folder's commit. A card a kept delivery brought stays delivered.
+    #[test]
+    fn a_done_card_counts_only_in_the_folders_its_merge_reached() -> TestResult {
+        let s = session(
+            vec![
+                card("A", Some("fld_a"), &["fld_a"])?,
+                card("N", Some("fld_a"), &[])?,
+                card("X", None, &["fld_b"])?,
+                card("O", Some("fld_a"), &[])?,
+            ],
+            "AfterEachCard",
+        )?;
+        let kept = [record(&["O"])?];
+        assert_eq!(
+            view_ids(&s, &kept, "fld_a"),
+            [("crd_A".to_owned(), false), ("crd_O".to_owned(), true)]
+        );
+        assert_eq!(view_ids(&s, &kept, "fld_b"), [("crd_X".to_owned(), false)]);
+        let codes = |folder: &str| -> Vec<String> {
+            (landing_cards(&s, folder, &kept).into_iter())
+                .map(|c| c.code.clone())
+                .collect()
+        };
+        assert_eq!(codes("fld_a"), ["A"]);
+        assert_eq!(codes("fld_b"), ["X"]);
+        Ok(())
+    }
+
+    /// One card landing after each card is named for the card; with a step's change riding
+    /// along (or another timing) the delivery is named for the session and lists its cards.
+    #[test]
+    fn only_a_card_landing_alone_is_named_for_it() -> TestResult {
+        let s = session(vec![card("A", Some("fld_a"), &["fld_a"])?], "AfterEachCard")?;
+        let cards: Vec<&SessionCard> = s.cards.iter().collect();
+        let alone = delivery_message(&s, &cards, true);
+        assert!(alone.starts_with("A: Title A\n\nBrief"), "{alone}");
+        let along = delivery_message(&s, &cards, false);
+        assert!(
+            along.starts_with("The session") && along.contains("A: Title A"),
+            "{along}"
+        );
+        Ok(())
+    }
 }

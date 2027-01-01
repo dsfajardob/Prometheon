@@ -200,6 +200,7 @@ pub fn project_turn_line(
                 | SessionEvent::BranchesTidied { .. }
                 | SessionEvent::CardGitUpdated { .. }
                 | SessionEvent::FirstVersionDelivered { .. }
+                | SessionEvent::DeliveryRecorded { .. }
                 | SessionEvent::PlanEstimated { .. }
                 | SessionEvent::AppetiteExceeded { .. }
                 | SessionEvent::GitIdentityChanged { .. }
@@ -521,6 +522,7 @@ fn fold_timeline_events<'a>(
                 | SessionEvent::BranchesTidied { .. }
                 | SessionEvent::CardGitUpdated { .. }
                 | SessionEvent::FirstVersionDelivered { .. }
+                | SessionEvent::DeliveryRecorded { .. }
                 | SessionEvent::PlanEstimated { .. }
                 | SessionEvent::AppetiteExceeded { .. }
                 | SessionEvent::GitIdentityChanged { .. }

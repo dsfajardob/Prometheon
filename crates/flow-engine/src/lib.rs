@@ -104,6 +104,7 @@ pub mod theme_pack;
 pub mod theme_raw_css;
 pub mod theme_sketch;
 pub mod theme_values;
+pub mod time_figures;
 pub mod timeline;
 pub mod timeline_replay;
 pub mod trial_flow;
