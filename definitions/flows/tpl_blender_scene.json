@@ -26,7 +26,7 @@
     "node_id": "node-end",
     "label": "End",
     "position": {
-      "x": 1680,
+      "x": 1800,
       "y": 200
     }
   },
@@ -43,7 +43,7 @@
     {
       "id": "turn_2_scene",
       "order_index": 2,
-      "title": "2 Model, render, look",
+      "title": "2 Model render and look",
       "description": "Claude Code writes scene.py, Blender renders it and Antigravity judges the picture, up to three rounds",
       "output_name": "scene",
       "output_kind": "Code"
@@ -91,7 +91,7 @@
       "consult_agent_names": null,
       "output_globs": [],
       "position": {
-        "x": 840,
+        "x": 964,
         "y": 184
       }
     },
@@ -115,7 +115,7 @@
       "consult_agent_names": null,
       "output_globs": [],
       "position": {
-        "x": 1352,
+        "x": 1476,
         "y": 184
       }
     }
@@ -140,7 +140,7 @@
         "exit_when": "approved == true"
       },
       "position": {
-        "x": 700,
+        "x": 824,
         "y": 120
       }
     }
@@ -258,7 +258,7 @@
       "turn_id": "turn_2_scene",
       "parent_loop_id": "loop-scene",
       "position": {
-        "x": 1096,
+        "x": 1220,
         "y": 184
       }
     }

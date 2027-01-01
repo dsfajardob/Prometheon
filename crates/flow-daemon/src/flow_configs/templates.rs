@@ -410,7 +410,7 @@ mod tests {
         let tmp = TempDir::new()?;
         ensure_flow_templates_seeded(tmp.path()).await?;
         let templates = list_flow_template_graphs(tmp.path()).await?;
-        assert_eq!(templates.len(), 20);
+        assert_eq!(templates.len(), 25);
         assert!(
             tmp.path()
                 .join(FLOW_TEMPLATES_SUBDIR)

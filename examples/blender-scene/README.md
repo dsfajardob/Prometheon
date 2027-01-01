@@ -24,7 +24,7 @@ Blender is looked for in `BLENDER`, then `blender` on PATH, then its usual place
 
 1. **Find Blender.** `find_blender.py` prints `found`, `version` and `how`; with no Blender the
    session stops here, before any agent runs.
-2. **Model, render, look.** The Modeller (Claude Code) rewrites `scene.py` within the rules in
+2. **Model, render and look.** The Modeller (Claude Code) rewrites `scene.py` within the rules in
    its head; `render.py` checks its imports and renders it headless, with render settings of its
    own, to `render.png` and `scene.blend`; the Art Critic (Antigravity) opens the picture and
    answers `approved` or `rejected` with what to change. Up to three rounds.

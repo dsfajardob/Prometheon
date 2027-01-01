@@ -998,7 +998,7 @@ async fn the_blender_scene_example_ends_after_three_rounds_with_its_last_picture
 /// The two programs say plainly what went wrong, as their nodes run them: a Blender that is not
 /// there is the one plain line and exit 1 for both; a scene that imports `os`, or does not parse,
 /// is `rendered` 0 with the reason and Blender is not started; a Blender that takes too long is
-/// stopped after `--timeout` and said so. `--places` is what the manifest lists.
+/// stopped after `--timeout` and said so.
 #[tokio::test]
 async fn the_blender_launcher_says_plainly_what_went_wrong() -> TestResult {
     if !has_python3() {
@@ -1035,11 +1035,6 @@ async fn the_blender_launcher_says_plainly_what_went_wrong() -> TestResult {
     let (ok, result, _) = run_blender_program(&dir, "render.py", &[], &blender)?;
     assert!(ok && result["rendered"] == 1 && result["file"] == "render.png", "{result}");
     assert_eq!(result["objects"], 2, "{result}");
-
-    let (_, places, _) = python(&dir, &["find_blender.py", "--places"])?;
-    let places: Value = serde_json::from_str(&places)?;
-    let app = &read("examples/blender-scene/example.json")?["needs"]["apps"][0];
-    assert_eq!((&places["env"], &places["command"], &places["paths"]), (&app["env"], &app["command"], &app["paths"]));
     Ok(())
 }
 

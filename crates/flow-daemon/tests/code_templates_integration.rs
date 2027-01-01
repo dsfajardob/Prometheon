@@ -6,9 +6,10 @@
 )]
 #![cfg(unix)]
 
-//! The two shipped Code node examples. "Example: Pokémon team" (`tpl_pokemon_team`) and
-//! "Example: calculator, test first" (`tpl_calculator_tdd`) compile in Rust to their golden
-//! files, keep their programs and pass the daemon's checks with no error or warning. Then the
+//! The shipped examples. Every one in `examples/` compiles in Rust to its golden file, passes the
+//! daemon's checks with no error or warning and runs on Claude Code and Antigravity only; the two
+//! Code node examples, "Example: Pokémon team" (`tpl_pokemon_team`) and "Example: calculator,
+//! test first" (`tpl_calculator_tdd`), keep their programs. Then the
 //! calculator example runs as a session over a copy of `examples/calculator-tdd/project`, its
 //! agents played by `tests/fixtures/fake-calculator-team.mjs` (never a real CLI) on Claude Code
 //! alone: the tests are written, the project's own `run_tests.py` shows them failing, and the
@@ -128,26 +129,96 @@ fn program_of<'a>(graph: &'a Value, id: &str) -> &'a Value {
         .map_or(&Value::Null, |n| &n["kind"]["Code"]["program"])
 }
 
+/// Every example in `examples/` can be run without Codex, as shipped: its template is an
+/// "Example: " template that compiles to its golden file and passes the daemon's checks with no
+/// error or warning; each agent node runs on Claude Code or Antigravity (its agent's CLI, or the
+/// node's `provider`), and those are the example's `needs.clis`; a program file a Code node names
+/// is in `project/`; every loop has a time limit; an app the example needs is passed to every
+/// Code node by its variable, and its finder looks where the manifest says.
 #[tokio::test]
-async fn the_code_examples_compile_to_their_golden_files_and_pass_the_checks() -> TestResult {
+async fn every_example_is_runnable_without_codex() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
-    let d = daemon(tmp.path(), PathBuf::new()).await?;
-    for id in [POKEMON, CALCULATOR] {
+    let d = daemon_with(tmp.path(), PathBuf::new(), &["ClaudeCode", "Antigravity"]).await?;
+    let mut examples: Vec<PathBuf> = (std::fs::read_dir(repo("examples"))?)
+        .map(|e| e.map(|e| e.path()))
+        .collect::<Result<_, _>>()?;
+    examples.retain(|dir| dir.join("example.json").is_file());
+    examples.sort();
+    assert_eq!(examples.len(), 7, "{examples:?}");
+    for dir in &examples {
+        let manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("example.json"))?)?;
+        let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+        assert_eq!(manifest["id"], folder);
+        let id = manifest["flow_id"].as_str().ok_or(format!("{folder}: no flow_id"))?;
+        let file = read(&format!("definitions/flows/{id}.json"))?;
+        let name = file["name"].as_str().unwrap_or_default();
+        assert!(file["is_template"] == true && name.starts_with("Example: "), "{id}: {name}");
+
         let graph = compiled(id)?;
         let want = read(&format!("tests/fixtures/compiled-flows/{id}.json"))?;
-        assert_eq!(
-            golden(&graph),
-            want,
-            "{id}: run node scripts/export-compiled-flows.mjs"
-        );
+        assert_eq!(golden(&graph), want, "{id}: run node scripts/export-compiled-flows.mjs");
         let uri = format!("/api/flows/{id}/validate");
         let (status, checked) = send(&d, Method::POST, &uri, json!({"graph": graph})).await?;
         assert_eq!(status, StatusCode::OK, "{id}: {checked}");
         assert_eq!(checked["errors"], json!([]), "{id}: {checked}");
         assert_eq!(checked["warnings"], json!([]), "{id}: {checked}");
+
+        let mut clis = std::collections::BTreeSet::new();
+        for node in list(&file["agents"]) {
+            let agent_id = node["agent_id"].as_str().unwrap_or_default();
+            let agent = read(&format!("definitions/agents/{agent_id}.json"))?;
+            let cli = (node["overrides"]["provider"].as_str())
+                .or(agent["provider"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            assert!(
+                matches!(cli.as_str(), "ClaudeCode" | "Antigravity"),
+                "{id}: {} runs on {cli}",
+                node["node_id"]
+            );
+            clis.insert(cli);
+        }
+        let needs: std::collections::BTreeSet<String> = (list(&manifest["needs"]["clis"]))
+            .filter_map(|c| c.as_str().map(str::to_owned))
+            .collect();
+        assert_eq!(clis, needs, "{id}: the CLIs its agents run on");
+        for node in list(&file["code_nodes"]) {
+            if let Some(program) = node["program"]["file"].as_str() {
+                assert!(dir.join("project").join(program).is_file(), "{id}: {program}");
+            }
+        }
+        for each in list(&file["loops"]) {
+            let limit = each["policy"]["max_duration_ms"].as_u64();
+            assert!(limit.is_some_and(|ms| ms > 0), "{id}: {} has no time limit", each["node_id"]);
+        }
+        for app in list(&manifest["needs"]["apps"]) {
+            for node in list(&file["code_nodes"]) {
+                let names: Vec<&Value> = list(&node["env_names"]).collect();
+                assert!(names.contains(&&app["env"]), "{id}: {} is not passed {}", node["node_id"], app["env"]);
+            }
+            let finder = format!("find_{}.py", app["command"].as_str().unwrap_or_default());
+            let out = std::process::Command::new("python3")
+                .args(["-B", &finder, "--places"])
+                .current_dir(dir.join("project"))
+                .stdin(Stdio::null())
+                .output()?;
+            let places: Value = serde_json::from_slice(&out.stdout)?;
+            assert_eq!(
+                (&places["env"], &places["command"], &places["paths"]),
+                (&app["env"], &app["command"], &app["paths"]),
+                "{id}: {finder} --places"
+            );
+        }
     }
-    // The Pokémon programs are the nodes' own text, in Python; the calculator's runs the
-    // project's own file.
+    d.shutdown().await;
+    Ok(())
+}
+
+/// The Pokémon programs are the nodes' own text, in Python; the calculator's runs the project's
+/// own file.
+#[test]
+fn the_code_examples_keep_their_programs() -> TestResult {
     let pokemon = compiled(POKEMON)?;
     for node in ["code-fetch-one", "code-write-team"] {
         let program = program_of(&pokemon, node);
@@ -162,11 +233,11 @@ async fn the_code_examples_compile_to_their_golden_files_and_pass_the_checks() -
         let program = program_of(&calculator, node);
         assert_eq!(program["file"], "run_tests.py", "{node}");
     }
-    d.shutdown().await;
     Ok(())
 }
 
-struct FakeTeam(PathBuf);
+/// The CLIs of `.1` found at `.0`, all signed in.
+struct FakeTeam(PathBuf, &'static [&'static str]);
 
 #[async_trait]
 impl CliProviderDetector for FakeTeam {
@@ -180,18 +251,26 @@ impl CliProviderDetector for FakeTeam {
             checked_versions: None,
             checked_version_notice: None,
         };
-        vec![found("ClaudeCode")]
+        self.1.iter().map(|id| found(id)).collect()
     }
 }
 
 async fn daemon(root: &Path, cli: PathBuf) -> TestResult<RunningDaemon> {
+    daemon_with(root, cli, &["ClaudeCode"]).await
+}
+
+async fn daemon_with(
+    root: &Path,
+    cli: PathBuf,
+    clis: &'static [&'static str],
+) -> TestResult<RunningDaemon> {
     let config = DaemonConfig {
         data_dir: root.join("data"),
         port: 0,
         git_config_global: support::test_git_config(),
         ..DaemonConfig::default()
     };
-    let detector = Arc::new(FakeTeam(cli));
+    let detector = Arc::new(FakeTeam(cli, clis));
     Ok(start_daemon_with_detector(support::accepted(config), detector).await?)
 }
 
