@@ -235,4 +235,5 @@ pnpm test                                   # Vitest + happy-dom, 1440x900 basel
 
 ## License
 
-Dual-licensed under MIT OR Apache-2.0 (see [`Cargo.toml`](Cargo.toml)).
+Licensed under the [Apache License 2.0](LICENSE). How to contribute: [CONTRIBUTING.md](CONTRIBUTING.md);
+everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
