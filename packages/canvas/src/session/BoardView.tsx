@@ -76,6 +76,8 @@ import { motionDuration } from '../settings/applySettings';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import { AnswerContext } from './AnswerGatePanel';
 import { AllBoardsView, BoardScopeToggle, CardChildHistory, useNestedBoards } from './ChildFlowsPanel';
+import { cardLight } from './board/cardFacts';
+import type { BoardTone } from './board/types';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
@@ -127,42 +129,7 @@ const SENT_BACK_REASONS: ReadonlySet<CardMoveReason> = new Set<CardMoveReason>([
 const FRESH_MOVE_MS = 5_000;
 const MOVE_MS = 180;
 
-type Light = { readonly tone: 'idle' | 'running' | 'success' | 'warning' | 'error'; readonly label: MessageKey };
-
-/** Session statuses in which the run works on cards: only then does a card's light pulse. */
-const SESSION_RUNS: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Running', 'NeedsYou', 'Pausing']);
-
-/**
- * The status light, from what the card carries (its column, how its last attempt ended, the QA
- * flags), whether the session runs at all and the cards the daemon reports as worked on now
- * (`worked`: the card ids of the session's active nodes; `null` on an answer without them, where
- * the column decides). The one place that picks a card's tone.
- */
-function cardLight(card: SessionCard, status: SessionStatus, worked: ReadonlySet<CardId> | null): Light {
-  const runs = SESSION_RUNS.has(status) && card.stopped_by == null;
-  if (runs && worked?.has(card.id) === true) return { tone: 'running', label: card.column === 'ToTest' ? 'board.light.checked' : 'board.light.working' };
-  if (card.qa_not_passed_flag === true && card.column !== 'Done') return { tone: 'warning', label: 'board.light.qaNotPassed' };
-  switch (card.column) {
-    case 'Done':
-      return { tone: 'success', label: 'session.done' };
-    case 'Blocked':
-      return { tone: 'error', label: 'board.column.blocked' };
-    case 'HumanReview':
-      return { tone: 'warning', label: 'board.light.waitsForReview' };
-    case 'InProgress':
-    case 'ToTest':
-      if (card.stopped_by != null) return { tone: 'idle', label: 'board.light.stoppedPartWay' };
-      if (!SESSION_RUNS.has(status)) return { tone: 'idle', label: 'board.light.notRunning' };
-      if (worked !== null) return { tone: 'idle', label: 'board.light.idle' };
-      return { tone: 'running', label: card.column === 'ToTest' ? 'board.light.checked' : 'board.light.working' };
-    case 'Backlog':
-      return { tone: 'idle', label: 'board.light.waiting' };
-    default:
-      return card.column satisfies never;
-  }
-}
-
-const LIGHT_CLASS: Record<Light['tone'], string> = {
+const LIGHT_CLASS: Record<BoardTone, string> = {
   idle: 'bg-status-idle',
   running: 'bg-status-running motion-safe:animate-pulse',
   success: 'bg-status-success',
