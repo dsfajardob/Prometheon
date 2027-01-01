@@ -18,7 +18,6 @@ import { OfflineGuard } from '../../ConnectionStatusStrip';
 import { motionDuration } from '../../settings/applySettings';
 import { CardChildRuns } from '../ChildFlowsPanel';
 import { LiveActivityLine } from '../LiveActivityLine';
-import { HOVER_CLASS } from '../PlanDependencyOverlay';
 import { ToneGlyph } from '../ToneGlyph';
 import { AgentFace } from '../talk/AgentFace';
 import { tonePresentation } from '../timelineTone';
@@ -270,13 +269,17 @@ function BoardCardView(props: BoardCardProps): ReactElement {
       }}
       // The card owns the ink (a theme may set the part's `color`): its texts inherit it, the
       // quiet ones as a softer share of it, so a recoloured card keeps them.
+      // The cursor and the focus draw an outline and the related mark a border: a ring is a
+      // box-shadow, which a look whose card elevation is `none` would drop with the card's shadow.
       className={cn(
-        'group/card relative rounded-lg border bg-card px-3 py-2.5 text-xs text-card-foreground shadow-card outline-none',
-        'transition-[border-color,box-shadow,opacity] duration-100 focus-visible:ring-2 focus-visible:ring-ring/50',
+        'group/card relative rounded-lg border bg-card px-3 py-2.5 text-xs text-card-foreground shadow-card',
+        'transition-[border-color,outline-color,opacity] duration-100',
         '[contain-intrinsic-size:auto_6rem] [content-visibility:auto]',
-        face.selected ? 'border-primary/60' : 'border-border hover:border-border-strong',
-        face.cursor && 'ring-2 ring-ring/50',
-        HOVER_CLASS[mark ?? 'none'],
+        face.cursor
+          ? 'outline-2 -outline-offset-1 outline-ring/60'
+          : 'outline-none focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-ring/60',
+        mark === 'related' ? 'border-edge-active' : face.selected ? 'border-primary/60' : 'border-border hover:border-border-strong',
+        mark === 'dimmed' && 'opacity-50',
       )}
     >
       {face.selected ? <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-lg bg-primary/5" /> : null}

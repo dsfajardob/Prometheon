@@ -88,6 +88,9 @@ describe('a Board card (W8-BOARD §5.4)', () => {
     fireEvent.click(screen.getByTestId('board-card-K-2'));
     expect(stops()).toEqual(['board-card-K-2']);
     expect(screen.getByTestId('board-card-K-2').dataset['focused']).toBe('true');
+    // The cursor is an outline, not a ring: a look with no card elevation would drop a ring with the shadow.
+    expect(screen.getByTestId('board-card-K-2').className).toContain('outline-ring/60');
+    expect(screen.getByTestId('board-card-K-2').className).not.toMatch(/(^|\s)ring-/u);
     act(() => { useSessionStore.getState().focusBoardCard(S, null); });
     expect(stops()).toEqual(['board-card-K-3']);
   });
