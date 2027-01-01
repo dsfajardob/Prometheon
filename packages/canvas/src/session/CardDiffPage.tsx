@@ -1,4 +1,5 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { ReactElement, ReactNode } from 'react';
 import type {
   AssetCatalogId, AssetCatalogRecord, Blake3Hash, CardDiffFile, CardDiffResponse, DiffLinesResponse, LinkedFolder,
@@ -15,7 +16,7 @@ import type { CardDiffViewerProps, DiffSide } from '@prometheon/inspectors';
 import { Badge, Button, FIELD_CLASS, Icon, getLocale, isDialogOpen, isEditableElementFocused, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { resolveApiBaseUrl } from '../origin';
-import { REVIEWER_LAYOUT_KEY, ReviewerOverlay } from './ReviewerOverlay';
+import { REVIEWER_LAYOUT_KEY, ReviewerOverlay, holdsDraft } from './ReviewerOverlay';
 import { formatCardKindLabel } from './sessionFormatters';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -181,17 +182,29 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     if (commentsVersion !== undefined && commentsVersion > 0) void fetchComments();
   }, [commentsVersion, fetchComments]);
 
+  // The review is drawn once, into a node of its own that moves between the overlay and the page:
+  // switching looks keeps a comment being written, a pasted picture and the place in the diff.
+  const [host] = useState<HTMLDivElement | null>(() => {
+    if (typeof document === 'undefined') return null;
+    const node = document.createElement('div');
+    node.className = 'flex min-h-0 flex-1 flex-col';
+    return node;
+  });
+  const placeHost = useCallback((slot: HTMLDivElement | null): void => {
+    if (slot !== null && host !== null && host.parentElement !== slot) slot.append(host);
+  }, [host]);
+
   useEffect(() => {
     if (!expanded) return undefined;
     const onKey = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape' || event.defaultPrevented || isEditableElementFocused(event.target)) return;
-      if (isDialogOpen()) return;
+      if (isDialogOpen() || holdsDraft(host)) return;
       event.preventDefault();
       expandCardDiff(false);
     };
     window.addEventListener('keydown', onKey);
     return (): void => { window.removeEventListener('keydown', onKey); };
-  }, [expanded, expandCardDiff]);
+  }, [expanded, expandCardDiff, host]);
 
   /** A `diff_changed` loads the diff again, once until a read succeeds; true when it did. */
   const reloadOnce = (err: unknown): boolean => {
@@ -404,8 +417,11 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
     </div>
   );
 
+  const drawn = host === null ? null : createPortal(body, host);
+  const slotted = host === null ? body : null;
   if (expanded) {
     return (
+      <>
       <section data-testid="card-diff-page" aria-label={tr('cardDiff.changesOf', { code: card.code })} className="flex min-h-[32rem] flex-1 flex-col gap-3 px-4 pb-4">
         <div className="flex flex-wrap items-center gap-3">
           <span className="font-mono text-xs tabular-nums text-muted-foreground">{card.code}</span>
@@ -416,12 +432,15 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
             {tr('cardDiff.collapse')}
           </Button>
         </div>
-        {body}
+        <div ref={placeHost} className="flex min-h-0 flex-1 flex-col">{slotted}</div>
       </section>
+      {drawn}
+      </>
     );
   }
   // Almost a page: the reviewer covers the window but a margin, so the code reads at full width.
   return (
+    <>
     <ReviewerOverlay
       title={card.title}
       subtitle={card.code}
@@ -437,7 +456,9 @@ export function CardDiffPage(props: CardDiffPageProps): ReactElement {
         </>
       )}
     >
-      <div className="flex min-h-0 flex-1 flex-col px-4 pb-3 pt-1">{body}</div>
+      <div ref={placeHost} className="flex min-h-0 flex-1 flex-col px-4 pb-3 pt-1">{slotted}</div>
     </ReviewerOverlay>
+    {drawn}
+    </>
   );
 }

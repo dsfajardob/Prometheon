@@ -2324,7 +2324,8 @@ async fn line_windows_stop_at_a_byte_budget_and_say_when_they_end() -> TestResul
     let dir = TempDir::new()?;
     let repo = dir.path();
     run_git_test(repo, &["init", "-q", "-b", "main"]).await?;
-    let minified = format!("{}\nb\nc\n", "é".repeat(MAX_WINDOW_BYTES));
+    // Three-byte characters: the budget falls inside one, so the cut steps back to a boundary.
+    let minified = format!("{}\nb\nc\n", "€".repeat(MAX_WINDOW_BYTES / 3 + 1));
     let wide = "x".repeat(1023) + "\n";
     let head = commit_files(
         repo,
@@ -2343,7 +2344,8 @@ async fn line_windows_stop_at_a_byte_budget_and_say_when_they_end() -> TestResul
         return Err(format!("one cut line expected, got {}", first.lines.len()).into());
     };
     assert!(cut.text.ends_with(LINE_CUT_MARK));
-    assert!(cut.text.len() <= MAX_WINDOW_BYTES + LINE_CUT_MARK.len());
+    let kept = cut.text.trim_end_matches(LINE_CUT_MARK);
+    assert!(kept.len() < MAX_WINDOW_BYTES && kept.chars().all(|c| c == '€'));
     assert_eq!(first.ended, Some(false));
     let rest = read("min.js", 2).await?;
     let texts: Vec<_> = rest.lines.iter().map(|l| l.text.as_str()).collect();

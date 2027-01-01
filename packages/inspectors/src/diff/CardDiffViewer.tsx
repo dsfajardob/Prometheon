@@ -276,14 +276,16 @@ const EMPTY_STATE: FileState = { extra: {}, ended: new Set(), loaded: {}, open: 
 
 interface ChunkProps {
   readonly chunkKey: string;
+  /** What its drawn height depends on (rows, commits, layout, width when wrapped): a height kept under another stamp is not used. */
+  readonly stamp: string;
   readonly register: (key: string, el: Element | null) => void;
   readonly children: ReactNode;
 }
 
 /** A run of rows watched for nearing the viewport; its ref is stable, so a render does not observe it again. */
-function Chunk({ chunkKey, register, children }: ChunkProps): ReactElement {
+function Chunk({ chunkKey, stamp, register, children }: ChunkProps): ReactElement {
   const ref = useCallback((el: HTMLDivElement | null): void => { register(chunkKey, el); }, [chunkKey, register]);
-  return <div data-chunk={chunkKey} ref={ref}>{children}</div>;
+  return <div data-chunk={chunkKey} data-stamp={stamp} ref={ref}>{children}</div>;
 }
 
 /** The card review screen's diff: a file tree, unified or split hunks, viewed marks, more lines. */
@@ -305,7 +307,9 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   const [state, setState] = useState<FileState>(() => (firstPath === null ? EMPTY_STATE : { ...EMPTY_STATE, open: { [firstPath]: true } }));
   const [near, setNear] = useState<ReadonlySet<string>>(() => new Set());
   /** The height each run of rows had when it left the screen: its placeholder keeps it, so wrapped rows do not jump. */
-  const [heights, setHeights] = useState<ReadonlyMap<string, number>>(() => new Map());
+  const [heights, setHeights] = useState<ReadonlyMap<string, { readonly stamp: string; readonly height: number }>>(() => new Map());
+  /** The width of the code pane, which wrapped rows' heights depend on. */
+  const [width, setWidth] = useState(0);
   const [current, setCurrent] = useState<string | null>(firstPath);
   const [composer, setComposer] = useState<LineSelection | null>(null);
   const [dragRange, setDragRange] = useState<LineSelection | null>(null);
@@ -351,7 +355,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
           const next = new Map(prev);
           for (const e of left) {
             const key = e.target.getAttribute('data-chunk');
-            if (key !== null) next.set(key, e.boundingClientRect.height);
+            if (key !== null) next.set(key, { stamp: e.target.getAttribute('data-stamp') ?? '', height: e.boundingClientRect.height });
           }
           return next;
         });
@@ -372,6 +376,17 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     return (): void => { observer.disconnect(); observerRef.current = null; };
   }, [noObserver]);
 
+  useEffect(() => {
+    const box = scrollRef.current;
+    if (box === null || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver((entries) => {
+      const next = Math.round(entries[0]?.contentRect.width ?? 0);
+      setWidth((was) => (was === next ? was : next));
+    });
+    observer.observe(box);
+    return (): void => { observer.disconnect(); };
+  }, []);
+
   const registerChunk = useCallback((key: string, el: Element | null): void => {
     const previous = chunks.current.get(key);
     if (previous !== undefined) observerRef.current?.unobserve(previous);
@@ -381,8 +396,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   }, []);
 
   /**
-   * Marks the file and scrolls its header to the top; a file picked in the list (`open`) also
-   * unfolds when it was folded (a viewed file), while J and K only move past it.
+   * Marks the file and scrolls its header to the top; a file clicked in the list (`open`) also
+   * unfolds when it was folded (a viewed file), while the arrow keys, J and K only move past it.
    */
   const goTo = useCallback((index: number, open: boolean): void => {
     const file = files[index];
@@ -437,7 +452,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     if (next === undefined) return;
     next.querySelector('button')?.focus();
     const at = files.findIndex((f) => f.path === next.getAttribute('data-file-path'));
-    if (at >= 0) goTo(at, true);
+    if (at >= 0) goTo(at, false);
   };
 
   useEffect(() => {
@@ -484,12 +499,10 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   const changeMode = (next: string): void => {
     const value: ViewMode = next === 'split' ? 'split' : 'unified';
     setMode(value);
-    setHeights(new Map());
     remember(storageKey, value);
   };
   const changeWrap = (next: boolean): void => {
     setWrap(next);
-    setHeights(new Map());
     if (storageKey !== undefined) remember(`${storageKey}.wrap`, next ? 'on' : 'off');
   };
 
@@ -510,6 +523,12 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
         const ended = below && (res.ended ?? res.lines.length < count) ? new Set([...s.ended, key]) : s.ended;
         return { ...s, extra: { ...s.extra, [key]: extra }, ended, errors: withError(s.errors, key, null) };
       });
+      // Lines above a hunk end where it starts: a reply the daemon cut short (by bytes) is read on, so no hole is left.
+      const lastRead = res.lines.at(-1)?.new_line;
+      const top = start + count;
+      if (!below && res.ended !== true && res.lines.length < count && lastRead != null && lastRead >= start && lastRead + 1 < top) {
+        loadLines(file, lastRead + 1, top - lastRead - 1, false);
+      }
     }).catch(() => { setError(key, t('cardDiff.linesFailed')); });
   };
 
@@ -556,6 +575,13 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
   const needle = filter.trim().toLowerCase();
   const shown = files.filter((f) => needle === '' || `${f.old_path ?? ''} ${f.path}`.toLowerCase().includes(needle));
   const viewedCount = files.filter((f) => f.viewed).length;
+
+  const stampOf = (rows: number): string => `${String(rows)}|${diff.base_sha}:${diff.head_sha}|${mode}|${wrap ? String(width) : 'nowrap'}`;
+  /** A placeholder keeps the height its rows were drawn at under the same stamp, else the rows' plain height. */
+  const heightOf = (key: string, rows: number): number => {
+    const kept = heights.get(key);
+    return kept !== undefined && kept.stamp === stampOf(rows) ? kept.height : rows * ROW_PX;
+  };
 
   const renderText = (line: SpecDiffLine, language: HighlightLanguage | null): ReactNode => {
     if (line.text.length === 0) return ' ';
@@ -617,6 +643,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     numbers: readonly (number | null | undefined)[],
     side: 'unified' | 'old' | 'new',
     language: HighlightLanguage | null,
+    fill = false,
   ): ReactElement => {
     const newLine = side !== 'old' && line.new_line != null ? line.new_line : null;
     const oldLine = side !== 'new' && line.old_line != null ? line.old_line : null;
@@ -627,21 +654,23 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
       : newComments.length > 0 ? newComments : oldComments;
     const showComposer = newLine !== null && activeComposer !== null && activeComposer.path === file.path && activeComposer.endLine === newLine;
     const canComment = newLine !== null && onCreateComment !== undefined;
+    // Split and wrapped, a row fills its half of the pair's grid row, so both sides' tints meet.
+    const rowFill = !fill ? '' : canComment || (rowComments.length === 0 && !showComposer) ? ' h-full' : ' flex-1';
     const selected = newLine !== null && highlight !== null && highlight.path === file.path && newLine >= highlight.startLine && newLine <= highlight.endLine;
     const row = (
-      <DiffLineRow kind={line.kind} className={`${DIFF_LINE_CLASS[line.kind]}${selected ? ' bg-accent/50' : ''}`} numbers={numbers} sign={SIGN[line.kind]} wrap={wrap}>
+      <DiffLineRow kind={line.kind} className={`${DIFF_LINE_CLASS[line.kind]}${selected ? ' bg-accent/50' : ''}${rowFill}`} numbers={numbers} sign={SIGN[line.kind]} wrap={wrap}>
         {renderText(line, language)}
       </DiffLineRow>
     );
     if (!canComment && rowComments.length === 0 && !showComposer) return row;
     return (
-      <div>
+      <div className={fill ? 'flex h-full flex-col' : undefined}>
         {canComment ? (
           <div
             tabIndex={0}
             data-diff-path={file.path}
             data-diff-new-line={String(newLine)}
-            className="[&_[data-diff-gutter]]:cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+            className={`[&_[data-diff-gutter]]:cursor-pointer outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring${fill ? ' flex-1' : ''}`}
             onMouseDown={(e): void => { onLineMouseDown(e, file.path, newLine); }}
             onMouseEnter={(): void => { onLineMouseEnter(file.path, newLine, merged); }}
             onClick={(e): void => { onLineClick(e, file.path, newLine, merged); }}
@@ -681,10 +710,10 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
     );
   };
 
-  const splitSide = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, line: SpecDiffLine | null, side: 'old' | 'new', language: HighlightLanguage | null): ReactElement =>
+  const splitSide = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, line: SpecDiffLine | null, side: 'old' | 'new', language: HighlightLanguage | null, fill = false): ReactElement =>
     line === null
-      ? <DiffLineRow className="bg-muted/50" numbers={[null]} wrap={wrap}>{' '}</DiffLineRow>
-      : renderLineSlot(file, extra, merged, buckets, line, [side === 'old' ? line.old_line : line.new_line], side, language);
+      ? <DiffLineRow className={fill ? 'h-full bg-muted/50' : 'bg-muted/50'} numbers={[null]} wrap={wrap}>{' '}</DiffLineRow>
+      : renderLineSlot(file, extra, merged, buckets, line, [side === 'old' ? line.old_line : line.new_line], side, language, fill);
 
   const renderHunk = (file: CardDiffFile, extra: ReadonlyMap<number, string>, merged: readonly ShownHunk[], buckets: FileCommentBuckets, shownHunk: ShownHunk, index: number): ReactElement => {
     const language = highlightLanguageOfPath(file.path);
@@ -705,7 +734,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
         {groups.map((group, g) => {
           const key = `${file.path}:${String(index)}:${String(g)}`;
           return (
-            <Chunk key={key} chunkKey={key} register={registerChunk}>
+            <Chunk key={key} chunkKey={key} stamp={stampOf(group.length)} register={registerChunk}>
               {noObserver || near.has(key)
                 ? mode === 'unified'
                   ? group.map((row, r) => ('kind' in row ? (
@@ -718,8 +747,8 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                         {group.map((row, r) => ('kind' in row ? null : (
                           <div key={r} className="grid grid-cols-2">
                             {(['old', 'new'] as const).map((side) => (
-                              <div key={side} data-side={side} className="min-w-0 [&>*]:h-full">
-                                {splitSide(file, extra, merged, buckets, side === 'old' ? row.left : row.right, side, language)}
+                              <div key={side} data-side={side} className="min-w-0">
+                                {splitSide(file, extra, merged, buckets, side === 'old' ? row.left : row.right, side, language, true)}
                               </div>
                             ))}
                           </div>
@@ -739,7 +768,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                         ))}
                       </div>
                     )
-                : <div data-placeholder="" aria-hidden="true" style={{ height: heights.get(key) ?? group.length * ROW_PX }} />}
+                : <div data-placeholder="" aria-hidden="true" style={{ height: heightOf(key, group.length) }} />}
             </Chunk>
           );
         })}
@@ -770,7 +799,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
               {groups.map((group, g) => {
                 const chunkKey = `${file.path}:file:${String(g)}`;
                 return (
-                  <Chunk key={chunkKey} chunkKey={chunkKey} register={registerChunk}>
+                  <Chunk key={chunkKey} chunkKey={chunkKey} stamp={stampOf(group.length)} register={registerChunk}>
                     {noObserver || near.has(chunkKey)
                       ? group.map((line) => {
                         const n = line.new_line ?? 0;
@@ -790,7 +819,7 @@ export function CardDiffViewer(props: CardDiffViewerProps): ReactElement {
                           </Fragment>
                         );
                       })
-                      : <div data-placeholder="" aria-hidden="true" style={{ height: heights.get(chunkKey) ?? group.length * ROW_PX }} />}
+                      : <div data-placeholder="" aria-hidden="true" style={{ height: heightOf(chunkKey, group.length) }} />}
                   </Chunk>
                 );
               })}

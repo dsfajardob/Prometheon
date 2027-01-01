@@ -1433,7 +1433,8 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         onCreateTurn={handleCreateTurn}
       />
 
-      {detailCardRecord !== undefined ? (
+      {/* Under the expanded review page the card panel waits: collapsing the page brings it back. */}
+      {detailCardRecord !== undefined && !diffExpanded ? (
         <CardDetailDrawer
           key={detailCardRecord.id} session={session} card={detailCardRecord} client={effectiveClient}
           invocations={resolvedInvocations} onInspectInvocation={handleInspectInvocation}

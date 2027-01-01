@@ -443,10 +443,10 @@ pub(crate) async fn require_git() -> ApiResult<()> {
         match parts[..] {
             [major, minor, ..] if (major, minor) >= (2, 44) => None,
             _ if version.is_empty() => {
-                Some("Card diffs need Git 2.44 or newer, and no Git was found: install Git 2.44 or newer and restart the app.".to_owned())
+                Some("Diffs need Git 2.44 or newer, and no Git was found: install Git 2.44 or newer and restart the app.".to_owned())
             }
             _ => Some(format!(
-                "Card diffs need Git 2.44 or newer; this Git is {version}: update Git to 2.44 or newer and restart the app."
+                "Diffs need Git 2.44 or newer; this Git is {version}: update Git to 2.44 or newer and restart the app."
             )),
         }
     });
@@ -648,8 +648,16 @@ async fn checked_file(
     let lists = |files: &[CardDiffFile]| {
         (files.iter()).any(|f| f.path == path || f.old_path.as_deref() == Some(path))
     };
+    // The diff since the last review is kept only for a card reviewed and not merged.
+    let commits = card.commits.as_ref();
+    let since_kept = commits.is_some_and(|c| {
+        c.reviewed_sha.is_some() && (c.merged_base_sha.is_none() || c.merged_head_sha.is_none())
+    });
     let mut commit_known = false;
     for since in [false, true] {
+        if since && !since_kept {
+            continue;
+        }
         let Some(diff) = stored_diff(&card, since).await else {
             continue;
         };

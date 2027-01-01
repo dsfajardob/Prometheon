@@ -25,9 +25,11 @@ function isNewestDialog(panel: HTMLElement | null): boolean {
   return dialogs[dialogs.length - 1] === panel;
 }
 
-/** Whether a comment, a note or another text box inside `panel` holds text the person typed. */
-function holdsDraft(panel: HTMLElement | null): boolean {
-  return panel !== null && [...panel.querySelectorAll('textarea')].some((box) => box.value.trim().length > 0);
+/** Whether a comment, a note or another text box inside `panel` holds text the person typed, or a picture they pasted. */
+export function holdsDraft(panel: HTMLElement | null): boolean {
+  if (panel === null) return false;
+  if (panel.querySelector('[data-draft-attachment]') !== null) return true;
+  return [...panel.querySelectorAll('textarea')].some((box) => box.value.trim().length > 0);
 }
 
 /**

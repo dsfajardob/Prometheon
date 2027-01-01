@@ -157,7 +157,6 @@ async fn post_change_set_lines(
         return Err(bad("start", "bad_start", "Lines are counted from 1."));
     };
     let path = safe_path(&query.path)?;
-    require_git().await?;
     let sid = SessionId::new(id);
     let missing = || Spec002ApiError::not_found(format!("Change set '{change_set_id}' not found"));
     let csid = change_set_id_of(change_set_id.clone()).ok_or_else(missing)?;
@@ -177,6 +176,7 @@ async fn post_change_set_lines(
         .await?;
     let (paths, record, folders) = found.into_write_result(format!("Session '{sid}' not found"))?;
     let record = record.ok_or_else(missing)?;
+    require_git().await?;
     if query.commit != record.review_base_sha && query.commit != record.head_sha {
         let why = "That commit is not where this change starts or ends; load its diff again.";
         return Err(refused("commit", "diff_changed", why.to_owned()));

@@ -120,6 +120,19 @@ describe('CardDiffViewer', () => {
     expect(onLoadLines).toHaveBeenLastCalledWith('a.txt', 1, 9);
   });
 
+  it('reads on above a hunk when the daemon cut a reply short, so no line is left out', async () => {
+    const onLoadLines = vi.fn((_: string, start: number, count: number): Promise<DiffLinesResponse> => Promise.resolve(
+      start === 10 ? { path: 'a.txt', start_line: 10, ended: false, lines: Array.from({ length: 5 }, (_l, i) => ctx(i + 10)) }
+        : { path: 'a.txt', start_line: start, ended: false, lines: Array.from({ length: count }, (_l, i) => ctx(start + i)) },
+    ));
+    mount([file('a.txt')], { onLoadLines });
+    await click('Show more lines 10 to 29 of a.txt');
+    expect(onLoadLines.mock.calls.map((c) => [c[1], c[2]])).toEqual([[10, 20], [15, 15]]);
+    FakeObserver.last?.show();
+    for (const n of [10, 15, 29]) expect(screen.getByText(`line ${String(n)}`)).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Show more lines 1 to 9 of a.txt' })).toBeTruthy();
+  });
+
   it('drops what was loaded for an older diff, including a late reply', async () => {
     let resolveLate: (file: CardDiffFile) => void = () => undefined;
     const onLoadFileDiff = vi.fn()
@@ -244,7 +257,7 @@ describe('CardDiffViewer', () => {
       else Object.defineProperty(Element.prototype, 'scrollIntoView', original);
     });
     const onInitialPathShown = vi.fn();
-    mount([file('a.txt'), file('b.txt', { viewed: true }), file('c.txt')], { initialPath: 'c.txt', onInitialPathShown });
+    mount([file('a.txt'), file('b.txt', { viewed: true }), file('c.txt'), file('d.txt', { viewed: true })], { initialPath: 'c.txt', onInitialPathShown });
     expect(onInitialPathShown).toHaveBeenCalledTimes(1);
     const shown = (): string | null => screen.getByRole('list', { name: 'Changed files' }).querySelector('[aria-current="true"]')?.getAttribute('data-file-path') ?? null;
     expect(shown()).toBe('c.txt');
@@ -255,6 +268,11 @@ describe('CardDiffViewer', () => {
     fireEvent.keyDown(within(tree).getByTitle('b.txt'), { key: 'ArrowDown' });
     expect(shown()).toBe('c.txt');
     expect(document.activeElement).toBe(within(tree).getByTitle('c.txt'));
+    // The arrow keys move past a viewed file; only a click unfolds it.
+    fireEvent.keyDown(document.activeElement ?? tree, { key: 'ArrowDown' });
+    expect(shown()).toBe('d.txt');
+    expect(screen.getByRole('button', { name: 'Expand d.txt' })).toBeTruthy();
+    fireEvent.keyDown(document.activeElement ?? tree, { key: 'ArrowUp' });
     fireEvent.keyDown(document.activeElement ?? tree, { key: 'ArrowUp' });
     fireEvent.keyDown(document.activeElement ?? tree, { key: 'ArrowUp' });
     expect(shown()).toBe('a.txt');
@@ -282,8 +300,11 @@ describe('CardDiffViewer', () => {
     expect(pairs.every((row) => row.querySelectorAll(':scope > [data-side]').length === 2)).toBe(true);
     // A run of rows that leaves the screen keeps the height it was drawn at.
     FakeObserver.last?.hide(333);
-    const placeholder = again.container.querySelector<HTMLElement>('[data-placeholder]');
-    expect(placeholder?.style.height).toBe('333px');
+    const placeholder = (): HTMLElement | null => again.container.querySelector<HTMLElement>('[data-placeholder]');
+    expect(placeholder()?.style.height).toBe('333px');
+    // Drawn another way (unified), the kept height no longer applies: three pairs are four rows.
+    fireEvent.click(screen.getByRole('button', { name: 'Unified' }));
+    expect(placeholder()?.style.height).toBe('80px');
   });
 
   it('J and K move past a viewed file without unfolding it', () => {
