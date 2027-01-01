@@ -177,6 +177,37 @@ describe('the step panel of a session\'s Graph (W7-STEP, 1440x900)', () => {
     });
   });
 
+  it('sends what a step takes only for rows still there, and drops a draft once the step starts', async () => {
+    const updateStep = spyUpdateStep();
+    const base = session();
+    const pending = (flow: FlowConfigFile, status: 'Pending' | 'Running'): Session => ({
+      ...base,
+      launch_snapshot: { flow, skipped_step_ids: [], launched_at_utc_ms: 1 },
+      turns: base.turns.map((turn) => (turn.id !== 'trn_2' ? turn : {
+        ...turn, status, started_at_utc_ms: status === 'Pending' ? null : 7, agents: turn.agents.map((a) => ({ ...a, status })),
+      })),
+    });
+    const { rerender } = render(<Harness session={pending(FLOW, 'Pending')} first="trn_2" />);
+    const panel = (): HTMLElement => screen.getByTestId('graph-step-panel');
+    fireEvent.change(within(panel()).getByTestId('graph-step-panel-take-n_pm-mode'), { target: { value: 'none' } });
+    fireEvent.change(within(panel()).getByTestId('graph-step-panel-output-name'), { target: { value: 'notes' } });
+    // Spec's handoff to Plan goes meanwhile (through the neighbourhood editor): its row goes with it.
+    const unfed: FlowConfigFile = { ...FLOW, connections: FLOW.connections.filter((c) => c.id !== 'e1') };
+    rerender(<Harness session={pending(unfed, 'Pending')} first="trn_2" />);
+    fireEvent.click(within(panel()).getByTestId('graph-step-panel-save'));
+    await waitFor(() => { expect(updateStep).toHaveBeenCalledTimes(1); });
+    expect(updateStep).toHaveBeenCalledWith('ses_step', 's2', { output_name: 'notes' });
+
+    // A draft left when the step starts is dropped, said once, and not shown as the step's.
+    fireEvent.change(within(panel()).getByTestId('graph-step-panel-output-name'), { target: { value: 'later' } });
+    rerender(<Harness session={pending(unfed, 'Running')} first="trn_2" />);
+    expect(within(panel()).getByTestId('graph-step-panel-draft-lost')).toBeTruthy();
+    expect(within(panel()).getByTestId('graph-step-panel-output-text').textContent).toContain('plan · Data');
+    fireEvent.click(screen.getByTestId('graph-inspector-agent-chip-agt_arch'));
+    fireEvent.click(screen.getByTestId('graph-inspector-step-chip'));
+    expect(within(panel()).queryByTestId('graph-step-panel-draft-lost')).toBeNull();
+  });
+
   it('writes the model next to the CLI and effort, and "default model" when the agent runs the CLI\'s own', () => {
     const base = createStarterAgents(1)[0];
     if (base === undefined) throw new Error('fixture');

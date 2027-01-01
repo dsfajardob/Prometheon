@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import { FLOW_INPUT_SOURCE } from '@prometheon/contracts';
 import type { FlowTurnDef, OutputKind, Session, SessionTurn, StepInputDef, UpdateSessionStepRequest } from '@prometheon/contracts';
@@ -24,8 +24,12 @@ export interface StepDraft {
   readonly optional: boolean;
   /** 0: none, each agent works once. */
   readonly turns: number;
-  readonly inputs: readonly StepInputDef[];
-  /** The fields being typed for a source, read into `inputs` on blur or Enter. */
+  /**
+   * The takes rows the person changed, by source. Laid over the step as it is now, so a handoff
+   * changed meanwhile (its narrowing gone with it) does not come back with the draft.
+   */
+  readonly takes: Readonly<Record<string, { readonly take: InputTake; readonly fields: readonly string[] }>>;
+  /** The fields being typed for a source, read into `takes` on blur or Enter. */
   readonly fieldText: Readonly<Record<string, string>>;
 }
 
@@ -34,14 +38,26 @@ const draftOf = (step: FlowTurnDef): StepDraft => ({
   outputKind: step.output_kind ?? null,
   optional: step.optional === true,
   turns: step.conversation_turns ?? 0,
-  inputs: step.inputs ?? [],
+  takes: {},
   fieldText: {},
 });
 
+/** What the step takes with the draft's rows laid over it, for the sources that still reach it. */
+function draftInputs(step: FlowTurnDef, draft: StepDraft, sources: ReadonlySet<string>): StepInputDef[] {
+  let inputs: StepInputDef[] = [...(step.inputs ?? [])];
+  for (const [source, row] of Object.entries(draft.takes)) {
+    if (sources.has(source)) inputs = withInputTake(inputs, source, row.take, row.fields);
+  }
+  return inputs;
+}
+
 const sameInputs = (a: readonly StepInputDef[], b: readonly StepInputDef[]): boolean => JSON.stringify(a) === JSON.stringify(b);
 
-/** What the draft changes of the step, for `PATCH /api/sessions/{id}/steps/{step_id}`; null when nothing. */
-export function stepChangeOf(step: FlowTurnDef, draft: StepDraft): UpdateSessionStepRequest | null {
+/**
+ * What the draft changes of the step, for `PATCH /api/sessions/{id}/steps/{step_id}`; null when
+ * nothing. What the step takes is sent only when one of its rows changed it.
+ */
+export function stepChangeOf(step: FlowTurnDef, draft: StepDraft, sources: ReadonlySet<string>): UpdateSessionStepRequest | null {
   const was = draftOf(step);
   const req: UpdateSessionStepRequest = {};
   // The name as the daemon and the flow editor keep it.
@@ -50,7 +66,8 @@ export function stepChangeOf(step: FlowTurnDef, draft: StepDraft): UpdateSession
   if (draft.outputKind !== null && draft.outputKind !== was.outputKind) req.output_kind = draft.outputKind;
   if (draft.optional !== was.optional) req.output_optional = draft.optional;
   if (draft.turns !== was.turns) req.conversation_turns = draft.turns;
-  if (!sameInputs(draft.inputs, was.inputs)) req.inputs = [...draft.inputs];
+  const inputs = draftInputs(step, draft, sources);
+  if (!sameInputs(inputs, step.inputs ?? [])) req.inputs = inputs;
   return Object.keys(req).length === 0 ? null : req;
 }
 
@@ -104,6 +121,15 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
   const relations = world === null || step === undefined ? null : stepRelations(world, step.id);
   const [refusal, setRefusal] = useState<string | null>(null);
   const [saving, setSaving] = useState<boolean>(false);
+  // Changes not saved before the step started are dropped once the lock shows, and said while
+  // the panel stays open: the draft the lock met is kept here, the Graph's is cleared.
+  const locked = step !== undefined && sessionStepLock(session, turn) !== null;
+  const [lostDraft, setLostDraft] = useState<StepDraft | null>(null);
+  if (locked && kept !== null && lostDraft !== kept) setLostDraft(kept);
+  useEffect(() => {
+    if (locked && kept !== null) setDraft(null);
+  }, [locked, kept, setDraft]);
+  const saysLost = step !== undefined && lostDraft !== null && stepChangeOf(step, lostDraft, new Set(Object.keys(lostDraft.takes))) !== null;
 
   if (flow === undefined || step === undefined || world === null || relations === null) {
     return (
@@ -115,20 +141,25 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
   const lock = sessionStepLock(session, turn);
   const editable = lock === null;
   const lockText = lock === null ? undefined : t(lockKey(lock), { round: Math.max(1, session.current_round - 1) });
-  // Once the step starts, what it runs with is what it shows; changes not saved by then are not kept.
+  // Once the step starts, what it runs with is what it shows.
   const draft = editable ? kept : null;
-  const lostDraft = !editable && kept !== null && stepChangeOf(step, kept) !== null;
   const converses = canConverse(relations);
   const started = new Set<string>();
   for (const other of session.turns) {
     if (other.step_id != null && sessionStepLock(session, other) !== null) started.add(other.step_id);
   }
   const shown = draft ?? draftOf(step);
-  const change = draft === null ? null : stepChangeOf(step, draft);
+  const takes = takeRowsOf(relations, t('stepInspector.whatYouAsked'), (title) => t('stepPanel.fromStep', { step: title }), t('stepPanel.fromStart'));
+  const sources = new Set(takes.map((row) => row.source));
+  const shownInputs = draftInputs(step, shown, sources);
+  const change = draft === null ? null : stepChangeOf(step, draft, sources);
   const edit = (patch: Partial<StepDraft>): void => { setDraft({ ...shown, ...patch }); setRefusal(null); };
+  const setTake = (source: string, take: InputTake, fields: readonly string[], fieldText: Readonly<Record<string, string>> = shown.fieldText): void => {
+    edit({ takes: { ...shown.takes, [source]: { take, fields } }, fieldText });
+  };
   const commitFields = (source: string, text: string): void => {
     const { [source]: _typed, ...rest } = shown.fieldText;
-    edit({ inputs: withInputTake(shown.inputs, source, 'selected_fields', text.split(',')), fieldText: rest });
+    setTake(source, 'selected_fields', text.split(',').map((f) => f.trim()).filter((f) => f.length > 0), rest);
   };
   const send = async (req: UpdateSessionStepRequest): Promise<string | null> => updateStep(session.id, step.id, req);
   const editor: StepRelationEditor | null = !editable ? null : {
@@ -151,7 +182,6 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
       }
     });
   };
-  const takes = takeRowsOf(relations, t('stepInspector.whatYouAsked'), (title) => t('stepPanel.fromStep', { step: title }), t('stepPanel.fromStart'));
   const outputText = shown.outputName.length > 0
     ? `${shown.outputName} · ${shown.outputKind ?? 'Any'}`
     : shown.outputKind ?? t('stepPanel.noOutput');
@@ -162,7 +192,7 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
         <p data-testid="graph-step-panel-locked" className="flex items-center gap-1.5 text-2xs text-muted-foreground md:col-span-2">
           <Icon name="lock" className="size-3 shrink-0" aria-hidden="true" />
           {lockText}
-          {lostDraft ? <span data-testid="graph-step-panel-draft-lost">{` ${t('stepPanel.draftLost')}`}</span> : null}
+          {saysLost ? <span data-testid="graph-step-panel-draft-lost">{` ${t('stepPanel.draftLost')}`}</span> : null}
         </p>
       ) : null}
 
@@ -172,7 +202,7 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
           {takes.length === 0 ? <p className="text-2xs text-muted-foreground">{t('stepPanel.takesNothing')}</p> : (
             <ul className="space-y-1.5">
               {takes.map((row) => {
-                const take = inputTakeOf(shown.inputs, row.source);
+                const take = inputTakeOf(shownInputs, row.source);
                 return (
                   <li key={row.source} data-testid={`graph-step-panel-take-${row.source}`} className="space-y-1">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -189,7 +219,7 @@ export function SessionStepPanel(props: SessionStepPanelProps): ReactElement {
                           testId={`graph-step-panel-take-${row.source}-mode`}
                           onChange={(next): void => {
                             const mode: InputTake = next === 'none' ? 'none' : next === 'selected_fields' ? 'selected_fields' : 'whole';
-                            edit({ inputs: withInputTake(shown.inputs, row.source, mode, take.fields.length > 0 ? take.fields : ['summary']) });
+                            setTake(row.source, mode, take.fields.length > 0 ? take.fields : ['summary']);
                           }}
                           options={(['whole', 'selected_fields', 'none'] as const).map((mode) => ({ value: mode, label: t(TAKE_KEYS[mode]) }))}
                           className="w-36"
