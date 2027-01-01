@@ -75,11 +75,11 @@ describe('the Code node in the domain', () => {
   it('asks the daemon for files with the folder, and reads an answer without files as none', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({
       current_path: '/work/calc', parent_path: '/work', is_writable_on_disk: true, shortcuts: [], entries: [],
-      files: [{ name: 'run_tests.py', path: '/work/calc/run_tests.py' }, { name: 7 }],
+      files: [{ name: 'run_tests.py', path: '/work/calc/run_tests.py', is_hidden: false }, { name: 7 }],
     }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
     const answer = await createCodeNodesApiClient('http://127.0.0.1:4310/').browseFiles('/work/calc', false);
     expect(fetchSpy.mock.calls[0]?.[0]).toBe('http://127.0.0.1:4310/api/fs/browse?include_files=true&path=%2Fwork%2Fcalc&include_hidden=false');
-    expect(answer.files).toEqual([{ name: 'run_tests.py', path: '/work/calc/run_tests.py' }]);
+    expect(answer.files).toEqual([{ name: 'run_tests.py', path: '/work/calc/run_tests.py', is_hidden: false }]);
     expect(parseBrowseWithFilesResponse({ current_path: '/w', is_writable_on_disk: true, shortcuts: [], entries: [] }).files).toBeNull();
   });
 });

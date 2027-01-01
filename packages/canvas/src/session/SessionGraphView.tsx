@@ -16,6 +16,7 @@ import type {
   OpenGate,
   Session,
   SessionCard,
+  SessionCodeNodeView,
   SessionId,
   SessionPipelineResponse,
   SessionTurn,
@@ -53,6 +54,8 @@ import type { HandoverChip, SessionHandovers } from './ChildHandoversSection';
 import { SubFlowFrameFlowNodeView } from '@prometheon/nodes';
 import type { SubFlowFrameFlowNode } from '@prometheon/nodes';
 import { resolveApiBaseUrl } from '../origin';
+import { SessionGraphCodeRow, codeTimeouts } from './SessionCodeNodeParts';
+import { useSessionCodeNodes } from './useSessionCodeNodes';
 import { useRunningInvocations } from './LiveActivityLine';
 import { conversationTurnNow } from './conversationTurn';
 import type { ConversationTurnNow } from './conversationTurn';
@@ -308,6 +311,12 @@ export type GraphTerminalNodeData = {
   readonly terminalKind: 'start' | 'end';
 };
 
+/** A Code node of a step card's turn, with when it is stopped (its time line says it). */
+export interface GraphCodeNode {
+  readonly view: SessionCodeNodeView;
+  readonly timeoutSecs: number;
+}
+
 export type GraphTurnNodeData = {
   readonly turn: SessionTurn;
   readonly dimmed: boolean;
@@ -363,6 +372,8 @@ export type GraphTurnNodeData = {
     | undefined;
   /** What the flow steps of this turn handed back (the newest each); a chip opens it. */
   readonly handovers?: readonly HandoverChip[] | undefined;
+  /** The Code nodes of this turn (`GET /api/sessions/{id}/code-nodes`), each with when it is stopped. */
+  readonly codeNodes?: readonly GraphCodeNode[] | undefined;
   readonly onOpenHandover?: ((childSessionId: SessionId) => void) | undefined;
 };
 
@@ -845,6 +856,8 @@ interface TurnedCards {
 }
 const TurnedCardsContext = createContext<TurnedCards | null>(null);
 
+const NO_CODE_NODES: readonly GraphCodeNode[] = [];
+
 const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
   function GraphTurnNodeInner(
     props: NodeProps<GraphTurnFlowNode>,
@@ -881,6 +894,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
     const labelFor = buildConversationLabeler(turn.agents);
     const totalTokens = turn.tokens.input_tokens + turn.tokens.output_tokens;
     const doneAgents = turn.agents.filter((a) => a.status === 'Done').length;
+    const codeNodes: readonly GraphCodeNode[] = data.codeNodes ?? NO_CODE_NODES;
     const hasLoop =
       turn.loop_label !== null &&
       turn.loop_label !== undefined &&
@@ -1238,16 +1252,17 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
                 <Icon name="play" className="h-2.5 w-2.5 text-foreground" />
                 <span className="ml-0.5">{t('inspector.kind.Router')}</span>
               </div>
-              {workers.length > 0 ? (
+              {workers.length + codeNodes.length > 0 ? (
                 <>
                   <LoopConnectorSvg
-                    mode={workers.length > 1 ? 'fork' : 'straight'}
+                    mode={workers.length + codeNodes.length > 1 ? 'fork' : 'straight'}
                   />
                   <div
                     data-testid={`session-graph-loop-workers-${turn.id}`}
                     className="flex min-w-0 flex-1 flex-col gap-1.5"
                   >
                     {workers.map((exec) => renderAgentCardButton(exec, 'loop'))}
+                    {codeNodes.map((code) => <SessionGraphCodeRow key={code.view.node_id} view={code.view} turnId={turn.id} timeoutSecs={code.timeoutSecs} compact />)}
                   </div>
                 </>
               ) : (
@@ -1275,6 +1290,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
         ) : (
           <div className="mt-2.5 space-y-1.5">
             {turn.agents.map((exec) => renderAgentCardButton(exec, 'standard'))}
+            {codeNodes.map((code) => <SessionGraphCodeRow key={code.view.node_id} view={code.view} turnId={turn.id} timeoutSecs={code.timeoutSecs} compact={false} />)}
           </div>
         )}
         {/* A gate the step has but does not wait at yet follows its agents: one line. */}
@@ -3367,16 +3383,38 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   }, [handoverByChild]);
   const handoverChips = useMemo(() => handoverChipsByTurn(session, handoverByChild), [session, handoverByChild]);
   const exitEdges = useMemo(() => handoverExitEdges(topology, handoverChips), [topology, handoverChips]);
+  const sessionCodeNodes = useSessionCodeNodes(session);
+  const codeNodesByTurn = useMemo(() => {
+    const timeouts = codeTimeouts(session);
+    const byTurn = new Map<string, GraphCodeNode[]>();
+    for (const view of sessionCodeNodes.views) {
+      if (view.turn_id == null) continue;
+      const list = byTurn.get(view.turn_id) ?? [];
+      list.push({ view, timeoutSecs: timeouts.get(view.node_id) ?? 300 });
+      byTurn.set(view.turn_id, list);
+    }
+    return byTurn;
+  }, [session, sessionCodeNodes.views]);
   const shownTopology = useMemo<GraphTopology>(() => {
-    const base: GraphTopology = handoverChips.size === 0 ? topology : {
+    const base: GraphTopology = handoverChips.size === 0 && codeNodesByTurn.size === 0 ? topology : {
       nodes: topology.nodes.map((n) => {
-        const chips = n.type === 'graph-turn' ? handoverChips.get(n.data.turn.id) : undefined;
-        return n.type === 'graph-turn' && chips !== undefined ? { ...n, data: { ...n.data, handovers: chips, onOpenHandover: openChildHandover } } : n;
+        if (n.type !== 'graph-turn') return n;
+        const chips = handoverChips.get(n.data.turn.id);
+        const codeNodes = codeNodesByTurn.get(n.data.turn.id);
+        if (chips === undefined && codeNodes === undefined) return n;
+        return {
+          ...n,
+          data: {
+            ...n.data,
+            ...(chips !== undefined ? { handovers: chips, onOpenHandover: openChildHandover } : {}),
+            ...(codeNodes !== undefined ? { codeNodes } : {}),
+          },
+        };
       }),
       edges: topology.edges.map((e) => (exitEdges.has(e.id) ? { ...e, className: 'cursor-pointer', interactionWidth: 18, ariaLabel: trNow('graph.openHandover') } : e)),
     };
     return nested === null || nestedNodes === null ? base : { nodes: [...base.nodes, ...nestedNodes], edges: [...base.edges, ...nested.edges] };
-  }, [topology, handoverChips, exitEdges, openChildHandover, nested, nestedNodes]);
+  }, [topology, handoverChips, codeNodesByTurn, exitEdges, openChildHandover, nested, nestedNodes]);
   /** Every handover arrow opens the one drawer: one leaving a frame, or a turn's step arrow. */
   const handleEdgeClick = (edgeId: string): void => {
     const frameHandover = nested?.exits.get(edgeId);

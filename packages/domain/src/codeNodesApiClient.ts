@@ -60,8 +60,8 @@ export function parseSessionCodeNodesResponse(value: unknown, field: string = 'S
 /** A file of the answer: an object with a name and a path (anything else is left out). */
 function parseFileEntry(value: unknown): BrowseFileEntry | null {
   if (!isRecord(value)) return null;
-  const { name, path } = value;
-  return typeof name === 'string' && typeof path === 'string' ? { name, path } : null;
+  const { name, path, is_hidden: hidden } = value;
+  return typeof name === 'string' && typeof path === 'string' ? { name, path, is_hidden: hidden === true } : null;
 }
 
 /** A folder's answer with the files it lists; an answer without `files` lists none. */

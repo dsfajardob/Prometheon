@@ -446,7 +446,7 @@ describe('CodeNodeInspector: the program a Code node runs', () => {
       is_writable_on_disk: true,
       shortcuts: [],
       entries: [{ name: 'tests', path: `${root}/tests`, is_writable_on_disk: true, is_hidden: false }],
-      files: [{ name: 'run_tests.py', path: `${path ?? root}/run_tests.py` }, { name: 'other.py', path: '/elsewhere/other.py' }],
+      files: [{ name: 'run_tests.py', path: `${path ?? root}/run_tests.py`, is_hidden: false }, { name: 'other.py', path: '/elsewhere/other.py', is_hidden: false }],
     }));
     render(<Editable start={makeCodeNode({ program: { file: '' } })} onNode={(next): void => { latest = next; }} projectRoot={root} browseFiles={browseFiles} />);
 

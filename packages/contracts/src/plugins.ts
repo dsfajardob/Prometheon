@@ -86,10 +86,15 @@ export interface CodeNodeTiming {
   readonly typicalMs?: number | null | undefined;
 }
 
-/** A file the picker lists in a folder (`GET /api/fs/browse?include_files=true`). */
+/**
+ * A file the picker lists in a folder (`GET /api/fs/browse?include_files=true`), the shape of the
+ * daemon's `FsFileEntry`. Once that wire type is generated, this and `BrowseWithFilesResponse` can
+ * become aliases of it and of `BrowseDirectoryResponse`.
+ */
 export interface BrowseFileEntry {
   readonly name: string;
   readonly path: string;
+  readonly is_hidden: boolean;
 }
 
 /** A folder's answer with its files, when they were asked for; an older daemon sends none. */
