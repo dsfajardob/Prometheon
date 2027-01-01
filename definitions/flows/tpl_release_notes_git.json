@@ -1,0 +1,264 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_release_notes_git",
+  "sort_index": 101,
+  "name": "Example: release notes from Git",
+  "description": "The example in examples/release-notes, and a template that works in any Git repository. A program reads the commits since the last tag (or the last 30), an agent writes RELEASE_NOTES.md from them, a second program checks that no commit was left out, and nothing lands until you approve; send it back with a note and the notes are written again. Needs python3, git and Claude Code.",
+  "is_template": true,
+  "template_badge": "2-Step DAG · You approve",
+  "prerequisites": [
+    "python3",
+    "Claude Code"
+  ],
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1500,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_history",
+      "order_index": 1,
+      "title": "1 Read the history",
+      "description": "A program reads the commits since the last tag, or the last 30",
+      "output_name": "history",
+      "output_kind": "Data"
+    },
+    {
+      "id": "turn_2_notes",
+      "order_index": 2,
+      "title": "2 Write and check",
+      "description": "An agent writes RELEASE_NOTES.md, a program checks every commit is in it, and you approve",
+      "output_name": "notes_check",
+      "output_kind": "Data",
+      "gate": {
+        "kind": "approve_output"
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-writer",
+      "label": "Notes Writer",
+      "agent_id": "agt_starter_writer",
+      "output_kind": "Text",
+      "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 240,
+          "max_turns": 12,
+          "max_consults": 4
+        },
+        "main_prompt": "Write the release notes of this project into RELEASE_NOTES.md, from the commits you are handed below and from nothing else.\n\n- Start with a title, then one line that says what the notes cover (the \"range\" you are handed).\n- Put the lines under the headings New, Fixed and Other, in that order, and leave out a heading with no line.\n- Write exactly one line per commit, in words a user of the project understands (what changed for them, not how), and end each line with the commit's short hash in brackets, as in \"- Counts lines with --lines. [1a2b3c4]\". Every commit you are handed gets its line; invent none.\n- Change no other file. Do not check the notes yourself: the next node checks that every commit is in them, and the person reads both before anything lands.\n\nThe commits:\n\n{{feedback}}\n\n{{brief}}"
+      },
+      "turn_id": "turn_2_notes",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "RELEASE_NOTES.md"
+      ],
+      "position": {
+        "x": 824,
+        "y": 182
+      }
+    }
+  ],
+  "loops": [],
+  "code_nodes": [
+    {
+      "node_id": "code-read-history",
+      "label": "Read the history",
+      "language": "Python",
+      "script": "# Read the Git history of this folder: the commits since the last tag, or the last\n# max_commits when there is no tag. Prints range, count and commits, one value per line.\nimport json\nimport subprocess\nimport sys\n\ngiven = json.load(sys.stdin).get(\"in\", {})\ntry:\n    limit = max(1, min(int(given.get(\"max_commits\", 30)), 500))\nexcept (TypeError, ValueError):\n    limit = 30\n\n\ndef git(*args):\n    done = subprocess.run([\"git\", *args], capture_output=True, text=True, stdin=subprocess.DEVNULL)\n    return done.returncode, done.stdout\n\n\ncode, tag = git(\"describe\", \"--tags\", \"--abbrev=0\")\ntag = tag.rstrip(\"\\n\") if code == 0 else \"\"\nspec = [f\"{tag}..HEAD\"] if tag else [\"-n\", str(limit), \"HEAD\"]\ncode, out = git(\"log\", \"--no-merges\", \"--date=short\", \"--format=%h%x1f%s%x1f%an%x1f%ad%x1e\", *spec)\ncommits = []\nif code == 0:\n    for record in out.split(\"\\x1e\"):\n        parts = record.strip(\"\\n\").split(\"\\x1f\")\n        if len(parts) == 4:\n            short, subject, author, date = parts\n            commits.append({\"hash\": short, \"subject\": subject, \"author\": author, \"date\": date})\nelse:\n    print(\"This folder is not a Git repository with a commit yet, so there is no history to read.\")\nif tag:\n    covered = f\"since {tag}\"\nelif not commits:\n    covered = \"no commits yet\"\nelif len(commits) == 1:\n    covered = \"the last commit\"\nelse:\n    covered = f\"the last {len(commits)} commits\"\nprint(f\"Read {len(commits)} commits: {covered}.\")\nprint(json.dumps({\"range\": covered}))\nprint(json.dumps({\"count\": len(commits)}))\nprint(json.dumps({\"commits\": commits}))\n",
+      "output_kind": "Data",
+      "writes_code": false,
+      "timeout_secs": 30,
+      "env_names": [],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "range",
+          "field_type": "text",
+          "required": true,
+          "description": "What the notes cover: since the last tag, or the last commits."
+        },
+        {
+          "name": "count",
+          "field_type": "number",
+          "required": true,
+          "description": "How many commits were read."
+        },
+        {
+          "name": "commits",
+          "field_type": "list",
+          "required": true,
+          "description": "The commits: short hash, subject, author and date of each."
+        }
+      ],
+      "program": {
+        "runner": "Python",
+        "inputs": [
+          {
+            "name": "max_commits",
+            "value": 30
+          }
+        ]
+      },
+      "turn_id": "turn_1_history",
+      "parent_loop_id": null,
+      "position": {
+        "x": 472,
+        "y": 182
+      }
+    },
+    {
+      "node_id": "code-check-notes",
+      "label": "Check the notes",
+      "language": "Python",
+      "script": "# Check RELEASE_NOTES.md against the commits it is handed: a commit is covered when its\n# short hash is in the notes. Prints total, covered, missing_count, missing and words.\nimport json\nimport sys\n\ngiven = json.load(sys.stdin).get(\"in\", {})\ncommits = [c for c in (given.get(\"commits\") or []) if isinstance(c, dict)]\ntry:\n    with open(\"RELEASE_NOTES.md\", encoding=\"utf-8\") as handle:\n        notes = handle.read()\nexcept OSError:\n    notes = \"\"\n    print(\"There is no RELEASE_NOTES.md in this folder.\")\nmissing = []\nfor commit in commits:\n    short = str(commit.get(\"hash\") or \"\")\n    if not short or short not in notes:\n        missing.append(f\"{short} {commit.get('subject', '')}\".strip())\nprint(f\"{len(commits) - len(missing)} of {len(commits)} commits are in the notes.\")\nprint(json.dumps({\"total\": len(commits)}))\nprint(json.dumps({\"covered\": len(commits) - len(missing)}))\nprint(json.dumps({\"missing_count\": len(missing)}))\nprint(json.dumps({\"missing\": missing}))\nprint(json.dumps({\"words\": len(notes.split())}))\n",
+      "output_kind": "Data",
+      "writes_code": false,
+      "timeout_secs": 30,
+      "env_names": [],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "total",
+          "field_type": "number",
+          "required": true,
+          "description": "How many commits the notes should cover."
+        },
+        {
+          "name": "covered",
+          "field_type": "number",
+          "required": true,
+          "description": "How many of them are in the notes."
+        },
+        {
+          "name": "missing_count",
+          "field_type": "number",
+          "required": true,
+          "description": "How many are missing."
+        },
+        {
+          "name": "missing",
+          "field_type": "list",
+          "required": false,
+          "description": "The missing commits, hash and subject."
+        },
+        {
+          "name": "words",
+          "field_type": "number",
+          "required": false,
+          "description": "How many words the notes hold."
+        }
+      ],
+      "program": {
+        "runner": "Python",
+        "inputs": [
+          {
+            "name": "commits"
+          }
+        ]
+      },
+      "turn_id": "turn_2_notes",
+      "parent_loop_id": null,
+      "position": {
+        "x": 1176,
+        "y": 182
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-rn-start-read",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "code-read-history",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rn-ws-read",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "code-read-history",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rn-read-writer",
+      "from_node": "code-read-history",
+      "from_port": "result",
+      "to_node": "agent-writer",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rn-read-check",
+      "from_node": "code-read-history",
+      "from_port": "result",
+      "to_node": "code-check-notes",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rn-ws-writer",
+      "from_node": "code-read-history",
+      "from_port": "workspace",
+      "to_node": "agent-writer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rn-writer-check",
+      "from_node": "agent-writer",
+      "from_port": "workspace",
+      "to_node": "code-check-notes",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

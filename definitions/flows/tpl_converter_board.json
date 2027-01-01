@@ -1,0 +1,293 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_converter_board",
+  "sort_index": 105,
+  "name": "Example: a small team on the Board",
+  "description": "The example in examples/converter-board. A PM plans one card per converter you name; up to three developers build the cards at the same time, each in its own copy of the project; QA checks each card; when a card is ready after another one landed, the project's tests run again on the two together; and each card you approve lands on your branch as its own commit. Needs python3 and Claude Code.",
+  "is_template": true,
+  "template_badge": "2 Steps · Cards at once",
+  "prerequisites": [
+    "python3",
+    "Claude Code"
+  ],
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1700,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_plan",
+      "order_index": 1,
+      "title": "1 Plan",
+      "description": "The PM plans one card per converter, and you choose the cards to build",
+      "output_name": "cards",
+      "output_kind": "Cards",
+      "gate": {
+        "kind": "select_items"
+      }
+    },
+    {
+      "id": "turn_2_build",
+      "order_index": 2,
+      "title": "2 Build",
+      "description": "A developer builds each card and QA checks it, up to three cards at once; you approve each card and it lands",
+      "output_name": "build",
+      "output_kind": "Code",
+      "step_mode": "per_card_loop",
+      "max_parallel_cards": 3,
+      "gate": {
+        "kind": "approve_card"
+      }
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-pm",
+      "label": "PM",
+      "agent_id": "agt_starter_pm",
+      "output_kind": "Cards",
+      "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 180,
+          "max_turns": 12,
+          "max_consults": 4
+        },
+        "main_prompt": "Plan the brief below as cards for {{project.name}}: exactly one card for each converter the brief names, and no other card. Read README.md, units/length.py and tests/test_length.py first. Give each card the code K-1, K-2 and so on; a short title; a brief that names its two new files (units/<name>.py and tests/test_<name>.py), the units it converts and the two pattern files to follow; acceptance criteria as one text: both directions convert right to two decimals, the test command of README.md passes, and no other file changes; size S; the tag backend; and no dependencies, since the cards change different files and are built at the same time.\n\n{{brief}}"
+      },
+      "turn_id": "turn_1_plan",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 472,
+        "y": 182
+      }
+    },
+    {
+      "node_id": "agent-dev",
+      "label": "Developer",
+      "agent_id": "agt_starter_backend",
+      "output_kind": "Code",
+      "overrides": {
+        "provider": "ClaudeCode",
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 180,
+          "max_turns": 12,
+          "max_consults": 4
+        },
+        "main_prompt": "Build this card of {{project.name}}: its two new files, made like units/length.py and tests/test_length.py, and no change to any other file. Run the test command of README.md (python3 -m unittest discover -s tests -q) and one conversion each way with convert.py, say what you ran and what it showed, and commit the two files. QA checks the card after you.\n\n{{brief}}"
+      },
+      "turn_id": "turn_2_build",
+      "round_id": null,
+      "parent_loop_id": "card-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 1000,
+        "y": 260
+      }
+    },
+    {
+      "node_id": "agent-qa",
+      "label": "QA",
+      "agent_id": "agt_starter_qa",
+      "output_kind": "Verdict",
+      "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 120,
+          "max_turns": 12,
+          "max_consults": 4
+        },
+        "main_prompt": "Check this card of {{project.name}}. Run the test command of README.md (python3 -m unittest discover -s tests -q) and one conversion each way with convert.py, and look at which files changed: only the card's two new files may. Start with the bare word approved or rejected on its own line, then what you ran and what it showed.\n\n{{brief}}\n\nThe developer's report:\n{{prompt}}\n\n{{feedback}}"
+      },
+      "turn_id": "turn_2_build",
+      "round_id": null,
+      "parent_loop_id": "card-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 1300,
+        "y": 260
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "card-loop",
+      "label": "Card Rounds",
+      "turn_id": "turn_2_build",
+      "round_id": null,
+      "member_node_ids": [
+        "agent-dev",
+        "agent-qa"
+      ],
+      "policy": {
+        "max_iterations": 2,
+        "max_duration_ms": 300000,
+        "max_loop_tokens": null,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": "approved == true"
+      },
+      "position": {
+        "x": 860,
+        "y": 180
+      }
+    }
+  ],
+  "routers": [
+    {
+      "node_id": "card-owner",
+      "label": "Card owner",
+      "turn_id": "turn_2_build",
+      "routes": [
+        {
+          "id": "developer",
+          "label": "Developer",
+          "when": "tag == 'backend'",
+          "is_default": true
+        }
+      ],
+      "position": {
+        "x": 860,
+        "y": 60
+      }
+    }
+  ],
+  "code_nodes": [],
+  "connections": [
+    {
+      "id": "edge-cb-start-pm",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-pm",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cb-ws-pm",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-pm",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cb-cards-router",
+      "from_node": "agent-pm",
+      "from_port": "result",
+      "to_node": "card-owner",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cb-cards-loop",
+      "from_node": "agent-pm",
+      "from_port": "result",
+      "to_node": "card-loop",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cb-route-dev",
+      "from_node": "card-owner",
+      "from_port": "developer",
+      "to_node": "agent-dev",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cb-ws-dev",
+      "from_node": "agent-pm",
+      "from_port": "workspace",
+      "to_node": "agent-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cb-loop-dev",
+      "from_node": "card-loop",
+      "from_port": "continue",
+      "to_node": "agent-dev",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cb-dev-qa",
+      "from_node": "agent-dev",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cb-report-qa",
+      "from_node": "agent-dev",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cb-qa-loopback",
+      "from_node": "agent-qa",
+      "from_port": "text",
+      "to_node": "card-loop",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

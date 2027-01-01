@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "picture-page",
+  "sort_index": 50,
+  "name": "A page with generated pictures",
+  "pitch": "Claude Code asks you which look, Antigravity paints three pictures, Claude Code builds the page, and a program checks every picture is on it.",
+  "shows": ["Each CLI on what it does best", "An agent asks you", "Generated files handed on"],
+  "flow_id": "tpl_picture_page",
+  "needs": { "clis": ["Antigravity", "ClaudeCode"], "programs": ["python3"], "internet": false },
+  "minutes": { "usual": 7, "cap": 15 },
+  "brief": "Build the page brief.md describes."
+}

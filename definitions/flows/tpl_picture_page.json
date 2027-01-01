@@ -1,0 +1,341 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_picture_page",
+  "sort_index": 104,
+  "name": "Example: a page with generated pictures",
+  "description": "The example in examples/picture-page: a one-page site for a made-up café. Claude Code asks you which look you want; Antigravity paints three pictures in that look; Claude Code builds the page around them; and a program checks that every picture is really on the page, for up to two rounds. Needs python3, Antigravity and Claude Code.",
+  "is_template": true,
+  "template_badge": "3-Step DAG · Pictures",
+  "prerequisites": [
+    "python3",
+    "Antigravity",
+    "Claude Code"
+  ],
+  "engine_class": "TurnRoundFlowEngine",
+  "max_questions_per_asking": 1,
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1950,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_look",
+      "order_index": 1,
+      "title": "1 Choose the look",
+      "description": "The art director asks you which look the page should have",
+      "output_name": "look",
+      "output_kind": "Data",
+      "question_policy": "always"
+    },
+    {
+      "id": "turn_2_pictures",
+      "order_index": 2,
+      "title": "2 Paint the pictures",
+      "description": "Antigravity paints the three pictures into assets/",
+      "output_name": "pictures",
+      "output_kind": "Asset"
+    },
+    {
+      "id": "turn_3_page",
+      "order_index": 3,
+      "title": "3 Build the page",
+      "description": "Claude Code builds the page and check_page.py checks every picture is on it, up to two rounds",
+      "output_name": "page",
+      "output_kind": "Data"
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-director",
+      "label": "Art Director",
+      "agent_id": "agt_starter_writer",
+      "output_kind": "Data",
+      "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 90,
+          "max_turns": 12,
+          "max_consults": 4
+        },
+        "main_prompt": "You are the art director of the page that brief.md describes. Before anything else, ask the person one question: which look the page should have, with the three choices \"Warm and cosy\", \"Bold and bright\" and \"Quiet and minimal\" (if nobody answers, take \"Warm and cosy\"). Once it is answered, answer with only one JSON object, with no code fence and nothing before or after it: {\"look\": the chosen look, \"palette\": four colours as #rrggbb, \"tagline\": one short line in that look, \"pictures\": [{\"name\": \"hero\", \"shows\": one sentence}, {\"name\": \"drink\", ...}, {\"name\": \"place\", ...}]}, one entry for each picture brief.md lists, each sentence saying what the picture shows in that look. Change no file.\n\n{{brief}}"
+      },
+      "turn_id": "turn_1_look",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 472,
+        "y": 182
+      }
+    },
+    {
+      "node_id": "agent-painter",
+      "label": "Painter",
+      "agent_id": "agt_starter_artist",
+      "output_kind": "Asset",
+      "overrides": {
+        "tools": {
+          "read": true,
+          "edit": true,
+          "shell": true,
+          "web": false,
+          "library_item_ids": [
+            "image-generator"
+          ]
+        },
+        "budgets": {
+          "timeout_secs": 300,
+          "max_turns": 12,
+          "max_consults": 4
+        },
+        "main_prompt": "Paint the three pictures that brief.md lists (hero, drink, place) with your image generator, in the look you are handed below. Your generator saves its pictures outside this folder: when a picture is ready, copy it into this folder's assets/ folder under its name from brief.md, with the extension of its format (.png, .jpg or .webp), using a shell copy command. Write no other file. End by listing the files in assets/. The next agent builds the page around them.\n\nThe look:\n\n{{feedback}}\n\n{{brief}}"
+      },
+      "turn_id": "turn_2_pictures",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "assets/*.jpg",
+        "assets/*.png",
+        "assets/*.webp"
+      ],
+      "position": {
+        "x": 824,
+        "y": 182
+      }
+    },
+    {
+      "node_id": "agent-builder",
+      "label": "Page Builder",
+      "agent_id": "agt_starter_frontend",
+      "output_kind": "Code",
+      "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 180,
+          "max_turns": 12,
+          "max_consults": 4
+        },
+        "main_prompt": "Build the page that brief.md describes, index.html and styles.css, in the look you are handed: a static page, no framework, no script and no font from the network. Show every picture in assets/ with an <img> and an alt text that says what it shows. Do not run check_page.py: the next node checks the page and hands you what it found, and in a later round change exactly what it names. Commit index.html and styles.css.\n\nThe look:\n\n{{prompt}}\n\nWhat the check found in the round before (nothing yet in the first round):\n\n{{feedback}}\n\n{{brief}}"
+      },
+      "turn_id": "turn_3_page",
+      "round_id": null,
+      "parent_loop_id": "loop-page",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 1316,
+        "y": 184
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "loop-page",
+      "label": "Page Rounds",
+      "turn_id": "turn_3_page",
+      "round_id": null,
+      "member_node_ids": [
+        "agent-builder"
+      ],
+      "policy": {
+        "max_iterations": 2,
+        "max_duration_ms": 300000,
+        "max_loop_tokens": null,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": "output.pictures > 0 and output.missing_count == 0 and output.unused_count == 0"
+      },
+      "position": {
+        "x": 1176,
+        "y": 120
+      }
+    }
+  ],
+  "code_nodes": [
+    {
+      "node_id": "code-check-page",
+      "label": "Check the page",
+      "language": "Python",
+      "script": "",
+      "output_kind": "Data",
+      "writes_code": false,
+      "timeout_secs": 30,
+      "env_names": [],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "pictures",
+          "field_type": "number",
+          "required": true,
+          "description": "How many picture files are in assets/, known by their first bytes."
+        },
+        {
+          "name": "on_page",
+          "field_type": "number",
+          "required": true,
+          "description": "How many of them the page shows."
+        },
+        {
+          "name": "missing_count",
+          "field_type": "number",
+          "required": true,
+          "description": "Pictures or stylesheets the page names that are not there."
+        },
+        {
+          "name": "unused_count",
+          "field_type": "number",
+          "required": true,
+          "description": "Pictures in assets/ the page does not show."
+        },
+        {
+          "name": "problems",
+          "field_type": "text",
+          "required": false,
+          "description": "What is wrong, one line each."
+        }
+      ],
+      "program": {
+        "file": "check_page.py",
+        "runner": "Python"
+      },
+      "turn_id": "turn_3_page",
+      "parent_loop_id": "loop-page",
+      "position": {
+        "x": 1572,
+        "y": 184
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-pp-start-director",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-director",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pp-ws-director",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-director",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pp-look-painter",
+      "from_node": "agent-director",
+      "from_port": "result",
+      "to_node": "agent-painter",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pp-ws-painter",
+      "from_node": "agent-director",
+      "from_port": "workspace",
+      "to_node": "agent-painter",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pp-look-loop",
+      "from_node": "agent-director",
+      "from_port": "result",
+      "to_node": "loop-page",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pp-look-builder",
+      "from_node": "agent-director",
+      "from_port": "text",
+      "to_node": "agent-builder",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pp-loop-builder",
+      "from_node": "loop-page",
+      "from_port": "continue",
+      "to_node": "agent-builder",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pp-ws-builder",
+      "from_node": "agent-painter",
+      "from_port": "workspace",
+      "to_node": "agent-builder",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pp-builder-check",
+      "from_node": "agent-builder",
+      "from_port": "workspace",
+      "to_node": "code-check-page",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pp-check-loopback",
+      "from_node": "code-check-page",
+      "from_port": "text",
+      "to_node": "loop-page",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

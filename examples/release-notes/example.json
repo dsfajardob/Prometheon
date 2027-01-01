@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "release-notes",
+  "sort_index": 20,
+  "name": "Release notes from Git",
+  "pitch": "A program reads your Git history, an agent writes the notes, a program checks none is missing, and nothing lands until you approve.",
+  "shows": ["A program as the source of facts", "You approve or send back", "Works on your own repository"],
+  "flow_id": "tpl_release_notes_git",
+  "needs": { "clis": ["ClaudeCode"], "programs": ["python3", "git"], "internet": false },
+  "minutes": { "usual": 3, "cap": 10 },
+  "brief": "Write the release notes."
+}

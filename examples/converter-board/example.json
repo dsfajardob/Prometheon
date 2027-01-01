@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "converter-board",
+  "sort_index": 60,
+  "name": "A small team on the Board",
+  "pitch": "A PM plans three cards, three developers build them at once, and each approved card lands as its own commit.",
+  "shows": ["The Board", "Cards built at the same time", "Tests again before landing"],
+  "flow_id": "tpl_converter_board",
+  "needs": { "clis": ["ClaudeCode"], "programs": ["python3"], "internet": false },
+  "minutes": { "usual": 8, "cap": 15 },
+  "brief": "Add three converters, one card each: temperature (c, f), weight (kg, lb), volume (l, gal). Each card adds units/<name>.py and tests/test_<name>.py and changes no other file.",
+  "check_command": "python3 -m unittest discover -s tests -q"
+}
