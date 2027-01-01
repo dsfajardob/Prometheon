@@ -30,7 +30,9 @@ use flow_engine::{
         delivery::{DeliveryTrigger, round_integrated_trigger, round_left},
         gates::cards_under_review,
         integration::IntegrationEnd,
-        lifecycle::{GuardUsage, Lifecycle, LifecycleRequest, is_ended, transition, work_stopped_at},
+        lifecycle::{
+            GuardUsage, Lifecycle, LifecycleRequest, is_ended, transition, work_stopped_at,
+        },
         next_round_wait_ms,
         restore::checkpoint_unit,
         rounds::{AfterStep, RoundPlan, StepFacts, after_step, limit_reason, round_ending},

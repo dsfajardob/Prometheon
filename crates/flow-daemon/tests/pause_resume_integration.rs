@@ -309,7 +309,11 @@ async fn pause_drains_the_running_step_and_resume_runs_the_next() -> TestResult 
     let done = wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
     // Paused once and then completed on its own: not finished by the user.
     assert_eq!(
-        (done.finished_by_user_at_utc_ms, done.finishing_runs_count, done.work_stopped_at_utc_ms),
+        (
+            done.finished_by_user_at_utc_ms,
+            done.finishing_runs_count,
+            done.work_stopped_at_utc_ms
+        ),
         (None, None, None)
     );
     let log = events(&d, dirs.1.path(), &s.id).await?;
