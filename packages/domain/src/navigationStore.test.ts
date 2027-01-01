@@ -113,6 +113,23 @@ describe('useNavigationStore', () => {
     nav().openSession('ses_other');
     nav().leaveSession();
     expect([nav().activePage, nav().activeSessionId]).toEqual(['home', null]);
+    // Back into a session (from Flows, or from Home) keeps the way back it was opened with.
+    nav().setActivePage('sessions');
+    nav().openSession('ses_top');
+    nav().setActivePage('flows');
+    nav().openSession('ses_top', 'summary', 'history');
+    expect(nav().sessionOpenedFrom).toBe('sessions');
+    nav().setActivePage('home');
+    nav().openSession('ses_top', 'summary', 'history');
+    expect(nav().sessionOpenedFrom).toBe('sessions');
+    // A click opens it from where the person is now.
+    nav().setActivePage('projects');
+    nav().openSession('ses_top');
+    expect(nav().sessionOpenedFrom).toBe('projects');
+    // A pasted link: the page shown when it opens.
+    nav().resetNavigation();
+    nav().openSession('ses_new', 'summary', 'history');
+    expect(nav().sessionOpenedFrom).toBe('home');
   });
 
   it('opens one Settings section and keeps it when Settings is opened again', () => {

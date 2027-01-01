@@ -14,7 +14,7 @@ function applyAddress(nav: NavigationStoreState, address: NavigationAddress): vo
   switch (address.kind) {
     case 'session':
       if (nav.activePage === 'home' && nav.activeSessionId === address.sessionId) nav.setActiveSessionTab(address.tab);
-      else nav.openSession(address.sessionId, address.tab);
+      else nav.openSession(address.sessionId, address.tab, 'history');
       return;
     case 'harness':
       nav.openHarness(address.harnessId);
@@ -37,6 +37,23 @@ function shownHash(): string {
 }
 
 let running: (() => void) | null = null;
+/** The next write replaces the current history entry (see `replacingNavigationEntry`). */
+let replaceNext = false;
+
+/**
+ * Runs `change` (store actions) so the place it leads to replaces the current history entry
+ * instead of adding one: a place that turned out not to exist (a session the daemon does not
+ * know) leaves no entry that Back would return to.
+ */
+export function replacingNavigationEntry(change: () => void): void {
+  replaceNext = true;
+  try {
+    change();
+  } finally {
+    // The store's change queued its write first; a change that moved nothing leaves no flag behind.
+    queueMicrotask(() => { replaceNext = false; });
+  }
+}
 
 /**
  * Keeps the page's address (`#/…`) and the navigation store in step, so Back, Forward, a reload
@@ -46,8 +63,9 @@ let running: (() => void) | null = null;
  * - On start, an address in the page's hash moves the store there (an empty hash leaves the
  *   start screen as it is).
  * - A change of page, session or CLI screen is a new history entry; a change of a session's
- *   view or of the Settings section replaces the current one. Changes made in one go (close the
- *   session, then open the Dashboard) are one entry.
+ *   view or of the Settings section replaces the current one, as does a change made through
+ *   `replacingNavigationEntry`. Changes made in one go (close the session, then open the
+ *   Dashboard) are one entry.
  * - Back and Forward move the store through its actions. When a leave guard refuses, the place
  *   stays and its address is pushed again, so the address matches the screen and the next Back
  *   asks again. Arriving at an address never writes a history entry.
@@ -64,8 +82,10 @@ export function startNavigationAddressSync(): () => void {
   let queued = false;
 
   // Writes the store's place into the address: nothing when it is there already.
-  const write = (mode: 'auto' | 'replace'): void => {
+  const write = (asked: 'auto' | 'replace'): void => {
     queued = false;
+    const mode = replaceNext ? 'replace' : asked;
+    replaceNext = false;
     if (stopped) return;
     const target = navigationAddressOf(useNavigationStore.getState());
     const hash = formatNavigationAddress(target);

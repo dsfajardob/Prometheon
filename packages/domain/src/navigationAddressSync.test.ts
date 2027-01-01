@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { startNavigationAddressSync } from './navigationAddressSync';
+import { replacingNavigationEntry, startNavigationAddressSync } from './navigationAddressSync';
 import { useNavigationStore } from './navigationStore';
 
 // The sync writes after the store's changes of one go have landed.
@@ -43,6 +43,23 @@ describe('the address follows the place (R7)', () => {
     nav().openSettings('keyboard');
     await settle();
     expect([at(), entries() - before]).toEqual(['#/settings/keyboard', 4]);
+  });
+
+  it('replaces the entry of a session that turned out not to exist, so Back does not return to it', async () => {
+    start();
+    const before = entries();
+    nav().setActivePage('sessions');
+    await settle();
+    nav().openSession('ses_gone');
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/session/ses_gone/summary', 2]);
+    replacingNavigationEntry(() => { nav().leaveSession(); });
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/sessions', 2]);
+    // The next move is a new entry again.
+    nav().setActivePage('flows');
+    await settle();
+    expect([at(), entries() - before]).toEqual(['#/flows', 3]);
   });
 
   it('never changes the query or the path', async () => {

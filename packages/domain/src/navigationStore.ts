@@ -42,7 +42,11 @@ export interface NavigationStoreState {
   readonly activePage: AppPage;
   readonly activeSessionId: string | null;
   readonly activeSessionTab: SessionViewTab;
-  /** The page the open session was opened from: its back button goes there (Home when unknown). */
+  /**
+   * The page the open session was opened from: its back button goes there. A session opened from
+   * the open one keeps its way back, and so does Back or Forward into the session last opened;
+   * on a reload or a pasted link it is the page shown when the session opens (the start screen).
+   */
   readonly sessionOpenedFrom: AppPage;
   readonly activeHarnessId: HarnessId | null;
   /** The turn picked on the open session's turn line; mirrored in the address as `?turn=`. */
@@ -70,7 +74,8 @@ export interface NavigationStoreState {
   readonly setBeforeLeaveGuard: (
     guard: ((proceed: () => void) => boolean) | null,
   ) => void;
-  readonly openSession: (sessionId: string, tab?: SessionViewTab) => void;
+  /** `via: 'history'` is Back, Forward or an address: the session keeps the way back it was opened with. */
+  readonly openSession: (sessionId: string, tab?: SessionViewTab, via?: 'history') => void;
   readonly closeSession: () => void;
   /** The session page's back button: back to the page it was opened from. */
   readonly leaveSession: () => void;
@@ -210,7 +215,11 @@ function saveSidebar(state: NavigationStoreState): void {
 }
 
 export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
-  create<NavigationStoreState>((set, get) => ({
+  create<NavigationStoreState>((set, get) => {
+  // Where each session was last opened from (the latest few), kept after it closes so that Back
+  // or Forward into it keeps its way back, whatever page the browser left.
+  const openedFrom = new Map<string, AppPage>();
+  return {
     activePage: 'home',
     activeSessionId: null,
     activeSessionTab: 'summary',
@@ -251,9 +260,9 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       set({ activePage: page });
     },
 
-    openSession(sessionId: string, tab?: SessionViewTab): void {
+    openSession(sessionId: string, tab?: SessionViewTab, via?: 'history'): void {
       const { beforeLeaveGuard, activePage } = get();
-      if (beforeLeaveGuard !== null && activePage !== 'home' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openSession(sessionId, tab); })) {
+      if (beforeLeaveGuard !== null && activePage !== 'home' && !beforeLeaveGuard(() => { set({ beforeLeaveGuard: null }); get().openSession(sessionId, tab, via); })) {
         return;
       }
       // Another session's turn does not carry over; the first session opened keeps `?turn=`.
@@ -261,7 +270,11 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       const otherSession = previous !== null && previous !== sessionId;
       if (otherSession) writeTurnQuery(null);
       // A session opened from another session (inside it, its tree) keeps the first one's way back.
-      const from = activePage !== 'home' ? activePage : previous !== null ? get().sessionOpenedFrom : 'home';
+      const remembered = via === 'history' ? openedFrom.get(sessionId) : undefined;
+      const from = remembered ?? (activePage !== 'home' ? activePage : previous !== null ? get().sessionOpenedFrom : 'home');
+      openedFrom.delete(sessionId);
+      openedFrom.set(sessionId, from);
+      if (openedFrom.size > 50) openedFrom.delete(openedFrom.keys().next().value ?? sessionId);
       set({
         activePage: 'home',
         activeSessionId: sessionId,
@@ -365,6 +378,7 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
     },
 
     resetNavigation(): void {
+      openedFrom.clear();
       set({
         activePage: 'home',
         activeSessionId: null,
@@ -380,4 +394,5 @@ export const useNavigationStore: UseBoundStore<StoreApi<NavigationStoreState>> =
       });
       writeTurnQuery(null);
     },
-  }));
+  };
+  });

@@ -1,4 +1,4 @@
-import { Suspense, useContext, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { Suspense, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import type {
   ChosenBranch,
@@ -29,6 +29,9 @@ import type {
 import {
   Spec002ApiError,
   buildRunPriceLookup,
+  replacingNavigationEntry,
+  selectOfflineReason,
+  useConnectionStore,
   createAssetCatalogApiClient,
   createDiagnosticsApiClient,
   createPlatformApiClient,
@@ -243,20 +246,28 @@ function HomePage(props: {
   // its own instead of the page falling back to Home.
   const [readAside, setReadAside] = useState<Session | null>(null);
   const needsReading = deferredSessionId !== null && listedSession === null;
+  // The sessions the list held while open here: one of them that the daemon answers 404 for may
+  // sit in a folder it cannot open for a moment, so it is not closed.
+  const listedOnce = useRef(new Set<string>());
+  useEffect(() => { if (listedSession !== null) listedOnce.current.add(listedSession.id); }, [listedSession]);
+  const daemonReachable = useConnectionStore((state) => selectOfflineReason(state) === null);
   useEffect(() => {
-    if (!needsReading || deferredSessionId === null || spec003Client === undefined) return undefined;
+    if (!needsReading || deferredSessionId === null || spec003Client === undefined || !daemonReachable) return undefined;
     let live = true;
     spec003Client.getSession(deferredSessionId).then(
       (session) => { if (live) setReadAside(session); },
       (err: unknown) => {
-        // A session the daemon does not know (deleted, a wrong link) closes: Home shows, and the
-        // navigation says Home. An unreachable daemon keeps the address for when it answers.
-        const gone = err instanceof Spec002ApiError && err.status === 404;
-        if (live && gone && useNavigationStore.getState().activeSessionId === deferredSessionId) useNavigationStore.getState().closeSession();
+        // A session never listed that the daemon does not know (deleted, a wrong link) closes
+        // back to where it was opened from, in place of its history entry so Back does not
+        // return to it. An unreachable daemon keeps it, and it is read again when the daemon answers.
+        const gone = err instanceof Spec002ApiError && err.status === 404 && !listedOnce.current.has(deferredSessionId);
+        if (live && gone && useNavigationStore.getState().activeSessionId === deferredSessionId) {
+          replacingNavigationEntry(() => { useNavigationStore.getState().leaveSession(); });
+        }
       },
     );
     return (): void => { live = false; };
-  }, [needsReading, deferredSessionId, spec003Client]);
+  }, [needsReading, deferredSessionId, spec003Client, daemonReachable]);
   const activeSession = listedSession ?? (readAside !== null && readAside.id === deferredSessionId ? readAside : null);
   // The top bar names a session read on its own too (an archived one the list does not hold).
   const asideShown = listedSession === null ? activeSession : null;
