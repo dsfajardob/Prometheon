@@ -14,9 +14,9 @@ use axum::{
 use flow_contracts::session_runtime::{Actor, PauseReason, SessionCommand};
 use flow_contracts::{
     AttemptEnd, BoardColumn, CardExecutionState, CardId, FieldValidationError, NewEvent, NodeId,
-    Session, SessionCheckpoint, SessionEvent, SessionId, SessionPlanResponse, SessionStatus,
-    StepMode, TurnId, TurnStatus, UpdateSessionRequest, UpdateSessionYoloRequest, YoloConfig,
-    now_utc_ms,
+    ProjectId, Session, SessionCheckpoint, SessionEvent, SessionId, SessionPlanResponse,
+    SessionStatus, StepMode, TurnId, TurnStatus, UpdateSessionRequest, UpdateSessionYoloRequest,
+    YoloConfig, now_utc_ms,
 };
 use flow_contracts::{
     DEFAULT_KEPT_ROUNDS, SessionRoundsResponse, SessionStop, StopCause, StopRoundsRequest, StopWhen,
@@ -43,7 +43,9 @@ use crate::{
     routes::AppState,
     session_driver::{RUN_GONE, remove_session_card_worktrees},
     sessions_db::{apply_turn_status_transition, make_turn_activity_item},
-    workspace_stores::{ORPHANED_RUN_REASON, WorkspaceSearch, WorkspaceStore},
+    workspace_stores::{
+        ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceSearch, WorkspaceStore, WorkspaceUnavailable,
+    },
 };
 
 use super::{
@@ -81,11 +83,24 @@ pub(super) async fn compare_two_sessions(
         .map_err(|refusal| Spec002ApiError::bad_request(refusal.message()))
 }
 
+/// `GET /api/sessions/{id}?project_id=`: the project the caller believes holds the session.
+#[derive(Debug, Default, Deserialize)]
+pub(super) struct GetSessionQuery {
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
 pub(super) async fn get_session(
     State(state): State<AppState>,
     AxumPath(id): AxumPath<String>,
+    Query(query): Query<GetSessionQuery>,
 ) -> Result<Json<Session>, Spec002ApiError> {
     let session_id = SessionId::new(id);
+    if let Some(project_id) = query.project_id {
+        return get_session_in_project(&state, &session_id, &ProjectId::new(project_id))
+            .await
+            .map(Json);
+    }
     let sid = &session_id;
     let state = &state;
     let found = (state.workspaces)
@@ -102,6 +117,33 @@ pub(super) async fn get_session(
     // 404, so a page keeps it rather than closing it as gone.
     let session = found.into_write_result(format!("Session '{session_id}' not found"))?;
     Ok(Json(session))
+}
+
+/// The session read from its project's folder only: 404 when the project or the session is not
+/// there, 409 workspace_unavailable only when that folder itself cannot be opened (another
+/// folder that cannot be opened changes nothing). Reads only.
+async fn get_session_in_project(
+    state: &AppState,
+    session_id: &SessionId,
+    project_id: &ProjectId,
+) -> Result<Session, Spec002ApiError> {
+    let not_found = || Spec002ApiError::not_found(format!("Session '{session_id}' not found"));
+    let Some(entry) = state.db.get_workspace(project_id).await? else {
+        return Err(not_found());
+    };
+    let store = match state.workspaces.lookup(&entry.root_path).await? {
+        WorkspaceLookup::Open(store) => store,
+        WorkspaceLookup::Unavailable(reason) => return Err(reason.into_api_error()),
+        WorkspaceLookup::Outdated(paths) => {
+            return Err(WorkspaceUnavailable::outdated(&paths.workspace_root).into_api_error());
+        }
+        WorkspaceLookup::Uninitialized(_) => return Err(not_found()),
+    };
+    let project = Some((&entry.id, entry.name.as_str()));
+    let Some(session) = store.db().get_session(session_id, project).await? else {
+        return Err(not_found());
+    };
+    Ok(with_stopped_by(&store, session).await?)
 }
 
 /// A session a route answers with, its stopped work marked from one read of its checkpoints.

@@ -465,7 +465,11 @@ async fn reconcile(db: &WorkspaceDb, with_runs: bool) -> Result<(), DaemonError>
         };
         session.status = next.status;
         session.pause_reason = Some(reason.clone());
-        session.work_stopped_at_utc_ms = (next.status == SessionStatus::Paused).then_some(now);
+        // At a shutdown the work stops now. At a boot (`with_runs`) the daemon stopped earlier,
+        // unseen (a crash): the last evidence of work is the session's last change, not now.
+        let stopped_at = if with_runs { read } else { now };
+        session.work_stopped_at_utc_ms =
+            (next.status == SessionStatus::Paused).then_some(stopped_at);
         (session.paused_at_utc_ms, session.finishing_runs_count) = (Some(now), None);
         session.updated_at_utc_ms = now;
         db.update_session(&session, read).await?;
