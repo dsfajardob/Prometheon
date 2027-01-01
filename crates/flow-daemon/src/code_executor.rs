@@ -10,25 +10,31 @@ use std::{
 use async_trait::async_trait;
 use flow_contracts::traits::NodeExecutionFailure;
 use flow_contracts::{
-    AssetHandle, AssetKind, AssetStore, CodeLanguage, CodeNodeStdinPayload, ContractError,
-    ContractResult, FlowValue, GitSnapshot, LogStream, NodeExecutionRequest, NodeExecutionResult,
-    NodeExecutor, NodeId, NodeKind, OutputKind, PortId, QuotaStatus, RUN_KEY_ENV_VAR, RunEvent,
-    RunEventSink, RunId, RunKey, TokenUsage, WorktreeDriver, WorktreeMergeOutcome, now_utc_ms,
-    ports,
+    AssetHandle, AssetKind, AssetStore, CODE_TIMEOUT_MAX_SECS, CodeLanguage, CodeNodeStdinPayload,
+    CodeProgramDef, CodeRunner, ContractError, ContractResult, FlowValue, GitSnapshot, LogStream,
+    NodeExecutionRequest, NodeExecutionResult, NodeExecutor, NodeId, NodeKind, OutputKind, PortId,
+    QuotaStatus, RUN_KEY_ENV_VAR, RunEvent, RunEventSink, RunId, RunKey, TokenUsage,
+    WorktreeDriver, WorktreeMergeOutcome, is_safe_relative_path, now_utc_ms, ports,
 };
 use flow_contracts::{
     EnvCatalogFile, EnvScope, HarnessRegistry, OutputContract, PluginRunKind, RunTicket,
     ToolEndpoint, ToolGrantSet, projects_agents::DataFieldDef, session_runtime::InvocationKind,
 };
 use flow_engine::{
-    code_output::{ParsedCodeOutput, parse_code_output},
+    code_output::{ParsedCodeOutput, mask_code_stdout, parse_code_stdout},
+    code_program::{
+        CodeCommandLine, CodeHostOs, CodeLauncher, code_command_line, code_input_env,
+        effective_runner, inline_script_extension, is_code_input_env_name, resolve_code_inputs,
+        validate_code_program,
+    },
     custom_program::is_valid_env_var_name,
     executors::{LeaseTrackingWorktreeDriver, RunFolder, acquire_folders, checkpoint_folders},
-    output_checks::data_field_findings,
 };
 use flow_git_cas::IdentityEnv;
 use flow_harnesses::{
-    DEFAULT_GRACE_PERIOD_MS, ProcessTreeGuard, configure_process_group, terminate_process_tree,
+    DEFAULT_GRACE_PERIOD_MS, ProcessTreeGuard, configure_process_group,
+    platform::paths::without_verbatim_prefix,
+    terminate_process_tree,
     tool_transport::{TICKET_VAR, URL_VAR, endpoint_url},
 };
 
@@ -44,6 +50,16 @@ const GIT_CMD_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_GIT_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_GIT_STDERR_BYTES: usize = 1024 * 1024;
 const RUNTIME_ENV: [&str; 5] = ["PATH", "HOME", "TMPDIR", "USERPROFILE", "SYSTEMROOT"];
+/// What a program prints on stdout at most; more fails the node, since reading the lines cut
+/// could drop the last, deciding values.
+pub(crate) const STDOUT_TOO_LONG: &str = "The program printed more than 1 MB";
+
+/// The variables every Code node's program gets from the daemon's environment (before the
+/// project's rules): [`RUNTIME_ENV`], and on Windows `TEMP` and `TMP`.
+pub(crate) fn runtime_env_names() -> impl Iterator<Item = String> {
+    let windows: &[&str] = if cfg!(windows) { &["TEMP", "TMP"] } else { &[] };
+    (RUNTIME_ENV.iter().chain(windows)).map(|n| (*n).to_owned())
+}
 
 /// Aborts a spawned helper task if the owning future is dropped/cancelled early.
 struct AbortOnDrop<T>(Option<JoinHandle<T>>);
@@ -131,37 +147,15 @@ const GIT_ENV: [&str; 6] = [
     "GIT_COMMON_DIR",
 ];
 
-/// Parses a code node's `stdout` for `output_kind` and, when `output_kind` is [`OutputKind::Data`]
-/// with declared `data_fields`, checks the output against [`data_field_findings`].
+/// Reads what a Code node's program printed (`raw`, masked first) for `output_kind` and, for
+/// [`OutputKind::Data`] with declared `data_fields`, checks it against them: one JSON document
+/// as before, else its lines (`parse_code_stdout`). The message names the field.
 pub(crate) fn parse_and_check_code_output(
-    stdout: &str,
+    raw: &str,
     output_kind: OutputKind,
     data_fields: Option<&[DataFieldDef]>,
 ) -> Result<ParsedCodeOutput, String> {
-    let parsed =
-        parse_code_output(stdout, output_kind).map_err(|e| format!("invalid stdout: {e}"))?;
-    if output_kind == OutputKind::Data
-        && let Some(fields) = data_fields.filter(|f| !f.is_empty())
-    {
-        let raw = serde_json::from_str::<serde_json::Value>(stdout.trim())
-            .unwrap_or_else(|_| parsed.json.clone());
-        let findings = data_field_findings(fields, &raw);
-        if !findings.is_empty() {
-            let joined = findings
-                .iter()
-                .map(|f| f.message.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
-            return Err(format!("invalid output: {joined}"));
-        }
-    }
-    Ok(parsed)
-}
-
-/// A code node's stdout masked before it is read: a JSON answer stays JSON (a number after a
-/// key name becomes the string mark), anything else is masked as text.
-fn masked_stdout(raw: &str) -> std::borrow::Cow<'_, str> {
-    flow_engine::mask_json_text(raw)
+    parse_code_stdout(&mask_code_stdout(raw), output_kind, data_fields)
 }
 
 /// [`NodeExecutor`] for deterministic `NodeKind::Code` nodes (`Python` via `uv`, `Shell` via host shell).
@@ -362,7 +356,7 @@ impl NodeExecutor for CodeExecutor {
             ref env_names,
             reviewed,
             ref data_fields,
-            program: _,
+            ref program,
         } = req.node.kind
         else {
             return Err(ContractError::InvalidInput(format!(
@@ -381,7 +375,11 @@ impl NodeExecutor for CodeExecutor {
                 "timeout_secs must be > 0".into(),
             ));
         }
-        if let Some(bad) = env_names.iter().find(|n| !is_valid_env_var_name(n)) {
+        // Files written before the cap keep running, at most for the cap.
+        let timeout_secs = timeout_secs.min(CODE_TIMEOUT_MAX_SECS);
+        if let Some(bad) =
+            (env_names.iter()).find(|n| !is_valid_env_var_name(n) || is_code_input_env_name(n))
+        {
             return Err(ContractError::InvalidInput(format!(
                 "invalid env var '{bad}'"
             )));
@@ -389,9 +387,17 @@ impl NodeExecutor for CodeExecutor {
         if req.cancel.is_cancelled() {
             return Err(ContractError::Cancelled);
         }
+        // The program, its file and its inputs are checked before anything starts.
+        let (root, nid) = (&req.workspace.workspace_root, &req.node.id);
+        let given = (program.as_ref(), language, script.as_str());
+        let prepared =
+            match prepare_program(given, &req.node.label, root, &req.inputs, &req.given).await {
+                Ok(prepared) => prepared,
+                Err(msg) => return Ok(self.fail(&req, None, None, false, msg).await),
+            };
         // Still only what it got before (the runtime basics and what it declares), now through
         // the run environment filter: the project's rules apply, and no billing rule (no CLI).
-        let inherits: Vec<String> = (RUNTIME_ENV.iter().map(|n| (*n).to_owned()))
+        let inherits: Vec<String> = runtime_env_names()
             .chain(env_names.iter().cloned())
             .collect();
         let node = EnvFor {
@@ -407,43 +413,67 @@ impl NodeExecutor for CodeExecutor {
             Some((env, harnesses)) => (&env.catalog, Some(harnesses.as_ref())),
             None => (&no_catalog, None),
         };
-        let root = &req.workspace.workspace_root;
         let passed = (workspace_process_env(catalog, registry, root, &node).await)
             .map_err(ContractError::Other)?
             .passed;
 
-        let nid = &req.node.id;
         let scratch = req
             .workspace
             .run_scratch_dir(&req.run_id, nid)
             .ok_or_else(|| ContractError::InvalidInput("invalid run_id or node_id".into()))?;
         tokio::fs::create_dir_all(&scratch).await?;
+        // The node's own text runs from a scratch copy, as before; a project file as it is.
+        let inline = if prepared.file.is_some() {
+            None
+        } else {
+            let ext = inline_script_extension(prepared.runner, CodeHostOs::current());
+            let Some(ext) = ext else {
+                let msg = format!("Code node '{}' needs a file to start", req.node.label);
+                return Ok(self.fail(&req, None, None, false, msg).await);
+            };
+            let at = scratch.join(format!("code_iter_{}.{ext}", req.iteration));
+            Some(std::path::absolute(&at).unwrap_or(at))
+        };
+        let Some(file) = prepared.file.as_ref().or(inline.as_ref()) else {
+            return Err(ContractError::Other("no program file".to_owned()));
+        };
+        let line =
+            match code_command_line(prepared.runner, file, &prepared.args, CodeHostOs::current()) {
+                Ok(line) => line,
+                Err(msg) => return Ok(self.fail(&req, None, None, false, msg).await),
+            };
 
         let (workdir, wt_path, base_snap) = self.acquire_workdir(&req).await?;
-        if let (true, Some((_, rest))) = (self.workspace_is_git, req.workspace_inputs.split_first())
+        if let (true, Some(((first, _), rest))) =
+            (self.workspace_is_git, req.workspace_inputs.split_first())
         {
+            let mut merged = vec![first.as_str()];
             for (other, snap) in rest {
                 if self.worktree_driver.merge_snapshot(&workdir, snap).await?
                     == WorktreeMergeOutcome::Conflict
                 {
-                    return Ok(self
-                        .fail(
-                            &req,
-                            wt_path,
-                            None,
-                            false,
-                            format!("merge conflict from '{other}'"),
-                        )
-                        .await);
+                    let msg = format!("the work of {} and {other} conflicts", merged.join(", "));
+                    return Ok(self.fail(&req, wt_path, None, false, msg).await);
                 }
+                merged.push(other.as_str());
             }
         }
+        // What a node that writes nothing hands on when it merged the work of several: the
+        // merge, read before its program runs (a commit of its own is never handed on).
+        let merged = req.workspace_inputs.len() > 1;
+        let merged_head = match (merged, wt_path.as_deref()) {
+            (true, Some(wt)) => Some(head_of(wt).await?),
+            (true, None) | (false, _) => None,
+        };
 
-        // A node that writes code works on each other folder in its own worktree of it.
-        let handed: Vec<_> = std::iter::once((NodeId::from("workspace"), base_snap.clone()))
-            .chain(req.workspace_inputs.iter().skip(1).cloned())
-            .collect();
-        let folders = if writes_code {
+        // A node that writes code works on each other folder in its own worktree of it, and so
+        // does one that writes nothing but merges the work of several there.
+        let handed: Vec<_> = if req.workspace_inputs.is_empty() {
+            vec![(NodeId::from("workspace"), base_snap.clone())]
+        } else {
+            req.workspace_inputs.clone()
+        };
+        let folders = if writes_code || merged {
             &self.folders[..]
         } else {
             &[][..]
@@ -456,23 +486,19 @@ impl NodeExecutor for CodeExecutor {
             }
             Err(NodeExecutionFailure::Contract(err)) => return Err(err),
         };
-
-        let ng_snap = (!self.workspace_is_git && !writes_code)
-            .then(|| scratch.join(format!("snap_{}", req.iteration)));
-        if let Some(ref snap) = ng_snap {
-            let (src, dst) = (workdir.clone(), snap.clone());
-            tokio::task::spawn_blocking(move || snapshot_nongit(&src, &dst))
-                .await
-                .map_err(|e| ContractError::Other(e.to_string()))??;
+        let mut tree_heads = Vec::new();
+        if !writes_code {
+            for tree in &trees {
+                tree_heads.push(head_of(&tree.path).await?);
+            }
         }
 
-        let ext = match language {
-            CodeLanguage::Python => "py",
-            CodeLanguage::Shell if cfg!(windows) => "cmd",
-            CodeLanguage::Shell => "sh",
-        };
-        let script_path = scratch.join(format!("code_iter_{}.{ext}", req.iteration));
-        tokio::fs::write(&script_path, script).await?;
+        // In a folder without Git the program runs in the folder itself, as an agent does there:
+        // nothing is copied aside or put back, whatever it writes.
+
+        if let Some(at) = &inline {
+            tokio::fs::write(at, script).await?;
+        }
         let prompt = if let Some(FlowValue::Text(t)) =
             req.inputs.get(&PortId::from(ports::HARNESS_IN_PROMPT))
         {
@@ -480,6 +506,7 @@ impl NodeExecutor for CodeExecutor {
         } else {
             None
         };
+        let input_env = prepared.named.as_ref().map_or_default(code_input_env);
         let mut stdin = serde_json::to_vec(&CodeNodeStdinPayload {
             run_id: req.run_id.clone(),
             node_id: nid.clone(),
@@ -496,55 +523,65 @@ impl NodeExecutor for CodeExecutor {
                     .map(|t| (t.folder.slug.clone(), at(t)))
                     .collect()
             }),
-            named: None,
+            named: prepared.named.clone(),
         })
         .map_err(|e| ContractError::InvalidInput(format!("stdin JSON: {e}")))?;
         stdin.push(b'\n');
 
+        let live = Live {
+            run_id: req.run_id.clone(),
+            node_id: nid.clone(),
+            sink: Arc::clone(&self.event_sink),
+        };
+        for note in input_env.notes() {
+            live.emit(LogStream::System, format!("{note}\n")).await;
+        }
         let timeout = Duration::from_secs(u64::from(timeout_secs));
         let key = req.run_key.as_ref();
-        let mut cmd = build_cmd(&self.uv_bin, language, &script_path, &workdir, &passed, key);
+        let started_by = ProgramStart {
+            uv_bin: &self.uv_bin,
+            line: &line,
+            runner: prepared.runner,
+        };
+        let mut cmd = build_cmd(&started_by, &workdir, &passed, key, &input_env.vars);
         let ticket = self.wire_plugin_tools(&req, &workdir, &mut cmd, timeout);
-        let child_res = self.spawn_and_wait(&req, cmd, stdin, timeout).await;
+        let watch = RunWatch {
+            cancel: &req.cancel,
+            timeout,
+            grace_period_ms: self.grace_period_ms,
+            live: Some(live),
+        };
+        let child_res = run_program(&started_by, cmd, stdin, watch).await;
         drop(ticket);
-        if !writes_code {
-            match (wt_path.as_deref(), ng_snap.as_ref()) {
-                (Some(wt), _) => discard_git(wt).await?,
-                (None, Some(snap)) => {
-                    let (dst, src) = (workdir.clone(), snap.clone());
-                    tokio::task::spawn_blocking(move || restore_nongit(&dst, &src))
-                        .await
-                        .map_err(|e| ContractError::Other(e.to_string()))??;
-                }
-                (None, None) => {}
-            }
+        if let (false, Some(wt)) = (writes_code, wt_path.as_deref()) {
+            discard_git(wt).await?;
+        }
+        // What it wrote in another folder is discarded too: it hands on the merge there.
+        for (tree, head) in trees.iter().zip(&tree_heads) {
+            reset_to(&tree.path, head).await?;
         }
 
-        let (code, timed_out, cancelled, wait_err, raw_stdout, stderr) = child_res?;
-        let stdout = masked_stdout(&raw_stdout);
-        let log_asset = seal_stderr(
+        let ran = match child_res? {
+            Ok(ran) => ran,
+            Err(msg) => return Ok(self.fail(&req, wt_path, None, false, msg).await),
+        };
+        let raw_stdout = String::from_utf8_lossy(&ran.stdout).into_owned();
+        let log_asset = seal_log(
             self.asset_store.as_ref(),
             self.event_sink.as_ref(),
             &req.run_id,
             nid,
-            &stderr,
+            &String::from_utf8_lossy(&ran.stdout_masked),
+            &ran.stderr,
         )
         .await;
-        if cancelled {
+        if ran.cancelled {
             return Err(ContractError::Cancelled);
         }
 
-        let parsed = if let Some(err) = wait_err {
-            Err(err.to_string())
-        } else if timed_out {
-            Err(format!("code node '{nid}' timed out after {timeout_secs}s"))
-        } else if code != Some(0) {
-            Err(format!(
-                "code node '{nid}' exited with status {}",
-                code.unwrap_or(-1)
-            ))
-        } else {
-            parse_and_check_code_output(&stdout, output_kind, data_fields.as_deref())
+        let parsed = match ran.failure(timeout_secs) {
+            Some(msg) => Err(msg),
+            None => parse_and_check_code_output(&raw_stdout, output_kind, data_fields.as_deref()),
         };
         let parsed = match parsed {
             Ok(p) => p,
@@ -556,8 +593,8 @@ impl NodeExecutor for CodeExecutor {
                 &req,
                 wt_path.as_deref(),
                 base_snap,
-                writes_code,
-                output_kind,
+                (writes_code, output_kind),
+                merged_head,
             )
             .await?;
         if !trees.is_empty() {
@@ -646,84 +683,13 @@ impl CodeExecutor {
         Ok((wt.clone(), Some(wt), base))
     }
 
-    async fn spawn_and_wait(
-        &self,
-        req: &NodeExecutionRequest,
-        mut cmd: Command,
-        stdin_bytes: Vec<u8>,
-        timeout: Duration,
-    ) -> ContractResult<(
-        Option<i32>,
-        bool,
-        bool,
-        Option<std::io::Error>,
-        String,
-        Vec<u8>,
-    )> {
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| ContractError::Harness(format!("spawn: {e}")))?;
-        let mut guard = ProcessTreeGuard::attach(&child)
-            .map_err(|e| ContractError::Harness(format!("guard: {e}")))?;
-        let stdin_task = child.stdin.take().map(|mut p| {
-            AbortOnDrop::new(tokio::spawn(async move {
-                let _ = p.write_all(&stdin_bytes).await;
-                let _ = p.shutdown().await;
-            }))
-        });
-        let out_t = child
-            .stdout
-            .take()
-            .map(|r| AbortOnDrop::new(tokio::spawn(drain_stream(r, None))));
-        let live = (
-            req.run_id.clone(),
-            req.node.id.clone(),
-            Arc::clone(&self.event_sink),
-        );
-        let err_t = child
-            .stderr
-            .take()
-            .map(|r| AbortOnDrop::new(tokio::spawn(drain_stream(r, Some(live)))));
-
-        let (code, timed_out, cancelled, wait_err) = tokio::select! {
-            biased;
-            () = req.cancel.cancelled() => (None, false, true, None),
-            res = tokio::time::timeout(timeout, child.wait()) => match res {
-                Ok(Ok(s)) => (s.code(), false, false, None),
-                Ok(Err(e)) => (None, false, false, Some(e)),
-                Err(_) => (None, true, false, None),
-            },
-        };
-        if let Some(mut guard_task) = stdin_task
-            && let Some(t) = guard_task.take()
-        {
-            t.abort();
-            let _ = t.await;
-        }
-        if timed_out || cancelled || wait_err.is_some() {
-            terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
-        }
-        let ((out_b, _oc), (err_b, _ec)) = tokio::join!(drain_reader(out_t), drain_reader(err_t));
-        if !timed_out && !cancelled && wait_err.is_none() {
-            terminate_process_tree(&mut child, &mut guard, self.grace_period_ms).await;
-        }
-        Ok((
-            code,
-            timed_out,
-            cancelled,
-            wait_err,
-            String::from_utf8_lossy(&out_b).into_owned(),
-            err_b,
-        ))
-    }
-
     async fn finalize_workspace(
         &self,
         req: &NodeExecutionRequest,
         wt: Option<&Path>,
         mut base: GitSnapshot,
-        writes_code: bool,
-        output_kind: OutputKind,
+        (writes_code, output_kind): (bool, OutputKind),
+        merged_head: Option<String>,
     ) -> ContractResult<(GitSnapshot, Option<String>)> {
         let Some(wt) = wt else {
             return Ok((base, None));
@@ -754,44 +720,74 @@ impl CodeExecutor {
             return Ok((snap, Some(hidden_ref)));
         }
         base.repo_root = req.workspace.workspace_root.clone();
-        if base.commit_sha.trim().is_empty() {
-            String::from_utf8_lossy(&git(wt, ["rev-parse", "HEAD"]).await?)
-                .trim()
-                .clone_into(&mut base.commit_sha);
+        // One that merged the work of several nodes hands on the merge, kept under its own
+        // hidden ref: the first input alone would lose the others' work.
+        if let Some(head) = merged_head {
+            git(wt, ["update-ref", "--no-deref", &hidden_ref, &head]).await?;
+            base.commit_sha = head;
+            base.hidden_ref = hidden_ref;
+            base.diff_asset = None;
+        } else if base.commit_sha.trim().is_empty() {
+            base.commit_sha = head_of(wt).await?;
         }
         Ok((base, None))
     }
 }
 
-/// The node's command, with only the variables named in `inherited` of the daemon's environment
-/// and the run key the daemon gives it.
-fn build_cmd(
-    uv_bin: &Path,
-    lang: CodeLanguage,
-    script_path: &Path,
+/// How a node's program starts ([`build_cmd`]): its command line, its runner and where `uv` is.
+pub(crate) struct ProgramStart<'a> {
+    pub uv_bin: &'a Path,
+    pub line: &'a CodeCommandLine,
+    pub runner: CodeRunner,
+}
+
+impl ProgramStart<'_> {
+    /// What the person reads when it could not start: the name it was looked up by.
+    fn shown_launcher(&self) -> String {
+        match self.line.launcher {
+            CodeLauncher::Uv => self.uv_bin.display().to_string(),
+            CodeLauncher::TheFile => self.line.file.display().to_string(),
+            CodeLauncher::Python3
+            | CodeLauncher::Python
+            | CodeLauncher::Node
+            | CodeLauncher::Sh
+            | CodeLauncher::Cmd => self.line.launcher.program_name().unwrap_or("").to_owned(),
+        }
+    }
+
+    /// The sentence for a program that did not start.
+    fn not_started(&self, err: &std::io::Error) -> String {
+        let name = self.shown_launcher();
+        if err.kind() == std::io::ErrorKind::NotFound {
+            format!("{name} was not found. Install it, or pick another way under \"Started with\".")
+        } else {
+            format!("The program could not start with {name}: {err}")
+        }
+    }
+}
+
+/// The node's command: the launcher, its words, the file, the author's fixed words; only the
+/// variables named in `inherited` of the daemon's environment, the run key the daemon gives it,
+/// the named inputs (`PROMETHEON_IN_*`) and, for Python, unbuffered output so its lines arrive
+/// as they are printed.
+pub(crate) fn build_cmd(
+    start: &ProgramStart<'_>,
     workdir: &Path,
     inherited: &[String],
     run_key: Option<&RunKey>,
+    input_vars: &[(String, String)],
 ) -> Command {
-    let mut cmd = match lang {
-        CodeLanguage::Python => {
-            let mut c = Command::new(uv_bin);
-            c.args(["run", "--no-project", "--script"]).arg(script_path);
-            c
-        }
-        CodeLanguage::Shell => {
-            #[cfg(unix)]
-            let mut c = Command::new("sh");
-            #[cfg(windows)]
-            let mut c = {
-                let mut w = Command::new("cmd");
-                w.arg("/C");
-                w
-            };
-            c.arg(script_path);
-            c
-        }
+    let line = start.line;
+    let mut cmd = match line.launcher {
+        CodeLauncher::Uv => Command::new(start.uv_bin),
+        CodeLauncher::TheFile => Command::new(&line.file),
+        CodeLauncher::Python3
+        | CodeLauncher::Python
+        | CodeLauncher::Node
+        | CodeLauncher::Sh
+        | CodeLauncher::Cmd => Command::new(line.launcher.program_name().unwrap_or("")),
     };
+    add_program_words(&mut cmd, line);
     cmd.current_dir(workdir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -807,6 +803,12 @@ fn build_cmd(
             cmd.env(key, val);
         }
     }
+    for (name, value) in input_vars {
+        cmd.env(name, value);
+    }
+    if matches!(start.runner, CodeRunner::Python | CodeRunner::Uv) {
+        cmd.env("PYTHONUNBUFFERED", "1");
+    }
     // Set by the daemon after its runtime variables, so no listed name stands in for it.
     if let Some(key) = run_key {
         cmd.env(RUN_KEY_ENV_VAR, key.to_string());
@@ -815,70 +817,428 @@ fn build_cmd(
     cmd
 }
 
-async fn emit_stderr_chunk(
-    out: &mut Vec<u8>,
-    chunk: &[u8],
-    decoder: &mut Utf8ChunkDecoder,
-    live: Option<&(RunId, NodeId, Arc<dyn RunEventSink>)>,
-) {
-    if let Some(k) = chunk.get(..chunk.len().min(MAX_STREAM.saturating_sub(out.len()))) {
-        out.extend_from_slice(k);
+/// The launcher's words, the file (unless it starts itself) and the fixed words.
+#[cfg(not(windows))]
+fn add_program_words(cmd: &mut Command, line: &CodeCommandLine) {
+    cmd.args(&line.before_file);
+    if line.launcher != CodeLauncher::TheFile {
+        cmd.arg(&line.file);
     }
-    if let Some((run_id, node_id, sink)) = live {
-        let text = decoder.push(chunk);
-        if !text.is_empty() {
-            sink.emit(RunEvent::NodeLogChunk {
-                run_id: run_id.clone(),
-                node_id: node_id.clone(),
-                stream: LogStream::Stderr,
+    cmd.args(&line.after_file);
+}
+
+/// The launcher's words, the file (unless it starts itself) and the fixed words. `cmd` gets
+/// `/S /C ""<file>" "<word>" …"` as one raw argument, so a path with spaces and parentheses
+/// survives its own quoting rules (the characters it reads as its own are refused earlier).
+#[cfg(windows)]
+fn add_program_words(cmd: &mut Command, line: &CodeCommandLine) {
+    use std::os::windows::process::CommandExt as _;
+    if line.launcher != CodeLauncher::Cmd {
+        cmd.args(&line.before_file);
+        if line.launcher != CodeLauncher::TheFile {
+            cmd.arg(&line.file);
+        }
+        cmd.args(&line.after_file);
+        return;
+    }
+    let words: Vec<String> = std::iter::once(line.file.display().to_string())
+        .chain(line.after_file.iter().cloned())
+        .map(|w| format!("\"{w}\""))
+        .collect();
+    let std = cmd.as_std_mut();
+    std.raw_arg("/S")
+        .raw_arg("/C")
+        .raw_arg(format!("\"{}\"", words.join(" ")));
+}
+
+/// The program a Code node runs, checked before anything starts: its runner, the project file
+/// (as it is in the folder now) or `None` for the node's own text, the fixed words and the
+/// named inputs' values (`None` when it declares none).
+#[derive(Debug)]
+pub(crate) struct PreparedProgram {
+    pub runner: CodeRunner,
+    pub file: Option<PathBuf>,
+    pub args: Vec<String>,
+    pub named: Option<BTreeMap<String, serde_json::Value>>,
+}
+
+/// [`PreparedProgram`] of `(program, language, script)`, a node labelled `label` of the project
+/// folder `root`, handed `handed` in a session given `given`. A node without `program` runs its
+/// text by `language`, as before.
+///
+/// # Errors
+/// The sentence a person reads: a rule of the program broken, a required input with no value,
+/// a file not found or outside the project folder.
+pub(crate) async fn prepare_program(
+    (program, language, script): (Option<&CodeProgramDef>, CodeLanguage, &str),
+    label: &str,
+    root: &Path,
+    handed: &BTreeMap<PortId, FlowValue>,
+    given: &BTreeMap<String, String>,
+) -> Result<PreparedProgram, String> {
+    let Some(program) = program else {
+        return Ok(PreparedProgram {
+            runner: effective_runner(None, language),
+            file: None,
+            args: Vec::new(),
+            named: None,
+        });
+    };
+    if let Some(problem) = validate_code_program(program, script, label)
+        .into_iter()
+        .next()
+    {
+        return Err(problem.message);
+    }
+    let named = match &program.inputs {
+        Some(defs) => Some(resolve_code_inputs(defs, handed, given)?),
+        None => None,
+    };
+    let file = match &program.file {
+        Some(file) => Some(project_program_file(root, file).await?),
+        None => None,
+    };
+    Ok(PreparedProgram {
+        runner: effective_runner(program.runner, language),
+        file,
+        args: program.args.clone().unwrap_or_default(),
+        named,
+    })
+}
+
+/// The full path of the project file `file` under the project folder `root`, links resolved:
+/// it must be a regular file inside that folder.
+///
+/// # Errors
+/// `The program <file> was not found in <folder>`, `… is outside the project folder` or
+/// `… is not a file`.
+pub(crate) async fn project_program_file(root: &Path, file: &str) -> Result<PathBuf, String> {
+    let shown: String = file.chars().take(200).collect();
+    let not_found =
+        |folder: &Path| format!("The program {shown} was not found in {}", folder.display());
+    let folder = tokio::fs::canonicalize(root)
+        .await
+        .map_err(|_| not_found(root))?;
+    if !is_safe_relative_path(file) {
+        return Err(format!("The program {shown} is outside the project folder"));
+    }
+    let real = tokio::fs::canonicalize(folder.join(file.trim()))
+        .await
+        .map_err(|_| not_found(&folder))?;
+    if !real.starts_with(&folder) {
+        return Err(format!("The program {shown} is outside the project folder"));
+    }
+    match tokio::fs::metadata(&real).await {
+        Ok(meta) if meta.is_file() => Ok(without_verbatim_prefix(real)),
+        Ok(_) => Err(format!("The program {shown} is not a file")),
+        Err(_) => Err(not_found(&folder)),
+    }
+}
+
+/// Where a node's printed lines go while it runs.
+#[derive(Clone)]
+pub(crate) struct Live {
+    pub run_id: RunId,
+    pub node_id: NodeId,
+    pub sink: Arc<dyn RunEventSink>,
+}
+
+impl Live {
+    async fn emit(&self, stream: LogStream, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        self.sink
+            .emit(RunEvent::NodeLogChunk {
+                run_id: self.run_id.clone(),
+                node_id: self.node_id.clone(),
+                stream,
                 text,
                 timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
             })
             .await;
+    }
+}
+
+/// What a program run is watched for: a stop, its time limit, and where its lines go live.
+pub(crate) struct RunWatch<'a> {
+    pub cancel: &'a tokio_util::sync::CancellationToken,
+    pub timeout: Duration,
+    pub grace_period_ms: u64,
+    pub live: Option<Live>,
+}
+
+/// How a program ended: its exit code, whether it was stopped, its raw stdout for the reader
+/// (at most [`MAX_STREAM`] bytes, `stdout_too_long` when it printed more), the same masked,
+/// and its stderr, masked. Only the masked ones are shown, streamed or kept.
+pub(crate) struct ProgramRun {
+    pub code: Option<i32>,
+    pub timed_out: bool,
+    pub cancelled: bool,
+    pub wait_err: Option<std::io::Error>,
+    pub stdout: Vec<u8>,
+    pub stdout_masked: Vec<u8>,
+    pub stdout_too_long: bool,
+    pub stderr: Vec<u8>,
+}
+
+impl ProgramRun {
+    /// Why the run failed before its output is read; `None` when it exited 0 within its limits.
+    pub(crate) fn failure(&self, timeout_secs: u32) -> Option<String> {
+        if let Some(err) = &self.wait_err {
+            Some(format!("The program could not be waited for: {err}"))
+        } else if self.timed_out {
+            Some(format!(
+                "The program timed out after {timeout_secs} s and was stopped"
+            ))
+        } else if self.code != Some(0) {
+            Some(format!(
+                "The program exited with status {}",
+                self.code.unwrap_or(-1)
+            ))
+        } else if self.stdout_too_long {
+            Some(STDOUT_TOO_LONG.to_owned())
+        } else {
+            None
         }
     }
 }
 
-async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(
+/// Starts `cmd` (built from `start`), hands it `stdin_bytes` and waits until it ends, is
+/// stopped or runs out of time; the whole process tree is killed then (after a clean exit too),
+/// before its last output is read. stdout lines and stderr are emitted live, masked, when
+/// `watch.live` is set.
+///
+/// # Errors
+/// The inner `Err` is the sentence for a program that did not start; the outer one a failure
+/// to watch its process tree.
+pub(crate) async fn run_program(
+    start: &ProgramStart<'_>,
+    mut cmd: Command,
+    stdin_bytes: Vec<u8>,
+    watch: RunWatch<'_>,
+) -> ContractResult<Result<ProgramRun, String>> {
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err) => return Ok(Err(start.not_started(&err))),
+    };
+    let mut guard = ProcessTreeGuard::attach(&child)
+        .map_err(|e| ContractError::Harness(format!("guard: {e}")))?;
+    let stdin_task = child.stdin.take().map(|mut p| {
+        AbortOnDrop::new(tokio::spawn(async move {
+            let _ = p.write_all(&stdin_bytes).await;
+            let _ = p.shutdown().await;
+        }))
+    });
+    let stop = tokio_util::sync::CancellationToken::new();
+    let mut out_r = StreamReader::new(
+        (child.stdout.take())
+            .map(|r| tokio::spawn(drain_stdout(r, watch.live.clone(), stop.clone()))),
+    );
+    let mut err_r = StreamReader::new(
+        (child.stderr.take())
+            .map(|r| tokio::spawn(drain_stream(r, watch.live.clone(), stop.clone()))),
+    );
+
+    let (code, timed_out, cancelled, wait_err) = tokio::select! {
+        biased;
+        () = watch.cancel.cancelled() => (None, false, true, None),
+        res = tokio::time::timeout(watch.timeout, child.wait()) => match res {
+            Ok(Ok(s)) => (s.code(), false, false, None),
+            Ok(Err(e)) => (None, false, false, Some(e)),
+            Err(_) => (None, true, false, None),
+        },
+    };
+    if let Some(mut guard_task) = stdin_task
+        && let Some(t) = guard_task.take()
+    {
+        t.abort();
+        let _ = t.await;
+    }
+    // After a clean exit the streams end at once unless a child still holds them: one passing
+    // the last lines on (a logger, `tee`) gets DRAIN_TIMEOUT to finish before the tree is
+    // stopped, one left running in the background is stopped then.
+    if !(timed_out || cancelled || wait_err.is_some()) {
+        tokio::join!(
+            out_r.ended_within(DRAIN_TIMEOUT),
+            err_r.ended_within(DRAIN_TIMEOUT)
+        );
+    }
+    terminate_process_tree(&mut child, &mut guard, watch.grace_period_ms).await;
+    // With the tree gone the streams end. A process that left the tree and still holds one is
+    // not waited for: the readers are told to stop and keep what they read.
+    let (out_ended, err_ended) = tokio::join!(
+        out_r.ended_within(DRAIN_TIMEOUT),
+        err_r.ended_within(DRAIN_TIMEOUT)
+    );
+    if !(out_ended && err_ended) {
+        stop.cancel();
+        tokio::join!(
+            out_r.ended_within(DRAIN_TIMEOUT),
+            err_r.ended_within(DRAIN_TIMEOUT)
+        );
+    }
+    let (out, err_b) = (out_r.into_read(), err_r.into_read());
+    Ok(Ok(ProgramRun {
+        code,
+        timed_out,
+        cancelled,
+        wait_err,
+        stdout: out.raw,
+        stdout_masked: out.masked,
+        stdout_too_long: out.too_long,
+        stderr: err_b,
+    }))
+}
+
+/// What a program printed on stdout: the raw bytes for the reader, at most [`MAX_STREAM`]
+/// (`too_long` when it printed more), and the same bytes masked as one stream, so a key block
+/// over several lines is masked too: only those are shown, streamed or kept.
+#[derive(Default)]
+struct StdoutRead {
+    raw: Vec<u8>,
+    masked: Vec<u8>,
+    too_long: bool,
+}
+
+/// Reads a program's stdout ([`StdoutRead`]); with `live`, each whole line of the masked text
+/// is emitted as `Stdout` as it comes.
+async fn drain_stdout<R: tokio::io::AsyncRead + Unpin>(
     mut reader: R,
-    live: Option<(RunId, NodeId, Arc<dyn RunEventSink>)>,
-) -> Vec<u8> {
-    let (mut out, mut buf) = (Vec::new(), [0_u8; 4096]);
-    let mut mask = live.is_some().then(flow_engine::MaskedStream::default);
-    let mut decoder = Utf8ChunkDecoder::default();
-    while let Ok(n) = reader.read(&mut buf).await {
+    live: Option<Live>,
+    stop: tokio_util::sync::CancellationToken,
+) -> StdoutRead {
+    let (mut read, mut buf) = (StdoutRead::default(), [0_u8; 8192]);
+    let mut mask = flow_engine::MaskedStream::default();
+    let mut pending: Vec<u8> = Vec::new();
+    while let Some(n) = read_until_stopped(&mut reader, &mut buf, &stop).await {
         let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
             break;
         };
-        if let Some(m) = &mut mask {
-            let chunk = m.push(slice);
-            if !chunk.is_empty() {
-                emit_stderr_chunk(&mut out, &chunk, &mut decoder, live.as_ref()).await;
-            }
-        } else if let Some(k) = slice.get(..slice.len().min(MAX_STREAM.saturating_sub(out.len()))) {
-            out.extend_from_slice(k);
+        let room = MAX_STREAM.saturating_sub(read.raw.len());
+        read.too_long |= slice.len() > room;
+        let kept = slice.get(..slice.len().min(room)).unwrap_or_default();
+        read.raw.extend_from_slice(kept);
+        let shown = mask.push(kept);
+        read.masked.extend_from_slice(&shown);
+        let Some(live) = &live else { continue };
+        pending.extend_from_slice(&shown);
+        // Whole lines only, so each chunk reads line by line as the reader reads them.
+        if let Some(last) = pending.iter().rposition(|b| *b == b'\n') {
+            let lines: Vec<u8> = pending.drain(..=last).collect();
+            live.emit(
+                LogStream::Stdout,
+                String::from_utf8_lossy(&lines).into_owned(),
+            )
+            .await;
         }
     }
-    if let Some(mut m) = mask {
-        let tail = m.finish();
-        if !tail.is_empty() {
-            emit_stderr_chunk(&mut out, &tail, &mut decoder, live.as_ref()).await;
-        }
-    }
-    let tail_text = decoder.finish();
-    if !tail_text.is_empty()
-        && let Some((run_id, node_id, sink)) = live.as_ref()
-    {
-        sink.emit(RunEvent::NodeLogChunk {
-            run_id: run_id.clone(),
-            node_id: node_id.clone(),
-            stream: LogStream::Stderr,
-            text: tail_text,
-            timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
-        })
+    let tail = mask.finish();
+    read.masked.extend_from_slice(&tail);
+    if let Some(live) = &live {
+        pending.extend_from_slice(&tail);
+        live.emit(
+            LogStream::Stdout,
+            String::from_utf8_lossy(&pending).into_owned(),
+        )
         .await;
     }
+    read
+}
+
+/// Reads a program's stderr masked (a key split across two writes too), at most
+/// [`MAX_STREAM`] bytes kept; emitted live as `Stderr` when `live` is set.
+async fn drain_stream<R: tokio::io::AsyncRead + Unpin>(
+    mut reader: R,
+    live: Option<Live>,
+    stop: tokio_util::sync::CancellationToken,
+) -> Vec<u8> {
+    let (mut out, mut buf) = (Vec::new(), [0_u8; 4096]);
+    let mut mask = flow_engine::MaskedStream::default();
+    let mut decoder = Utf8ChunkDecoder::default();
+    while let Some(n) = read_until_stopped(&mut reader, &mut buf, &stop).await {
+        let Some(slice) = buf.get(..n).filter(|s| !s.is_empty()) else {
+            break;
+        };
+        let chunk = mask.push(slice);
+        keep_stderr_chunk(&mut out, &chunk, &mut decoder, live.as_ref()).await;
+    }
+    let tail = mask.finish();
+    keep_stderr_chunk(&mut out, &tail, &mut decoder, live.as_ref()).await;
+    if let Some(live) = &live {
+        live.emit(LogStream::Stderr, decoder.finish()).await;
+    }
     out
+}
+
+async fn keep_stderr_chunk(
+    out: &mut Vec<u8>,
+    chunk: &[u8],
+    decoder: &mut Utf8ChunkDecoder,
+    live: Option<&Live>,
+) {
+    if chunk.is_empty() {
+        return;
+    }
+    if let Some(k) = chunk.get(..chunk.len().min(MAX_STREAM.saturating_sub(out.len()))) {
+        out.extend_from_slice(k);
+    }
+    if let Some(live) = live {
+        live.emit(LogStream::Stderr, decoder.push(chunk)).await;
+    }
+}
+
+/// The next read of `reader` into `buf`: `None` at an error or once `stop` is cancelled, the
+/// reader then ending with what it read so far.
+async fn read_until_stopped<R: tokio::io::AsyncRead + Unpin>(
+    reader: &mut R,
+    buf: &mut [u8],
+    stop: &tokio_util::sync::CancellationToken,
+) -> Option<usize> {
+    tokio::select! {
+        biased;
+        () = stop.cancelled() => None,
+        read = reader.read(buf) => read.ok(),
+    }
+}
+
+/// A task reading one of a program's streams ([`drain_stdout`], [`drain_stream`]), and what it
+/// returned once it ended.
+struct StreamReader<T> {
+    task: Option<AbortOnDrop<T>>,
+    done: Option<T>,
+}
+
+impl<T: Default> StreamReader<T> {
+    fn new(task: Option<JoinHandle<T>>) -> Self {
+        Self {
+            task: task.map(AbortOnDrop::new),
+            done: None,
+        }
+    }
+
+    /// Waits up to `wait` for the task to end; whether it has (or there is none).
+    async fn ended_within(&mut self, wait: Duration) -> bool {
+        if self.done.is_some() {
+            return true;
+        }
+        let Some(handle) = self.task.as_mut().and_then(|t| t.0.as_mut()) else {
+            return true;
+        };
+        let Ok(res) = tokio::time::timeout(wait, handle).await else {
+            return false;
+        };
+        if let Some(task) = self.task.as_mut() {
+            task.0 = None;
+        }
+        self.done = Some(res.unwrap_or_default());
+        true
+    }
+
+    /// What the task returned; nothing when it never ended (it is aborted then).
+    fn into_read(mut self) -> T {
+        self.done.take().unwrap_or_default()
+    }
 }
 
 async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usize) -> Vec<u8> {
@@ -894,12 +1254,14 @@ async fn drain_bounded<R: tokio::io::AsyncRead + Unpin>(mut reader: R, cap: usiz
     out
 }
 
-async fn drain_reader(task: Option<AbortOnDrop<Vec<u8>>>) -> (Vec<u8>, bool) {
+/// What a git command's reader task read, or the default when it did not end within
+/// [`DRAIN_TIMEOUT`] (the `bool` is then `true`).
+async fn drain_reader<T: Default>(task: Option<AbortOnDrop<T>>) -> (T, bool) {
     let Some(mut task) = task else {
-        return (Vec::new(), false);
+        return (T::default(), false);
     };
     let Some(handle) = task.0.as_mut() else {
-        return (Vec::new(), false);
+        return (T::default(), false);
     };
     if let Ok(res) = tokio::time::timeout(DRAIN_TIMEOUT, handle).await {
         task.0 = None;
@@ -909,20 +1271,27 @@ async fn drain_reader(task: Option<AbortOnDrop<Vec<u8>>>) -> (Vec<u8>, bool) {
             handle.abort();
             let _ = handle.await;
         }
-        (Vec::new(), true)
+        (T::default(), true)
     }
 }
 
-async fn seal_stderr(
+/// Keeps the node's log: what it printed on stdout, then on stderr, both masked.
+async fn seal_log(
     assets: &dyn AssetStore,
     sink: &dyn RunEventSink,
     run_id: &RunId,
     node_id: &NodeId,
+    stdout: &str,
     stderr: &[u8],
 ) -> Option<AssetHandle> {
+    let mut log = stdout.as_bytes().to_vec();
+    if !log.is_empty() && !log.ends_with(b"\n") {
+        log.push(b'\n');
+    }
+    log.extend_from_slice(stderr);
     let handle = assets
         .put_bytes(
-            stderr,
+            &log,
             &format!("{}.log", node_id.as_str()),
             AssetKind::Log,
             "text/plain",
@@ -1024,6 +1393,19 @@ async fn git_env_with_timeout<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(
     Ok(stdout)
 }
 
+/// The commit checked out in `worktree`.
+async fn head_of(worktree: &Path) -> ContractResult<String> {
+    let out = git(worktree, ["rev-parse", "HEAD"]).await?;
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
+}
+
+/// `worktree` back at `head`, with nothing left of what was written in it since.
+async fn reset_to(worktree: &Path, head: &str) -> ContractResult<()> {
+    git(worktree, ["reset", "--hard", head]).await?;
+    git(worktree, ["clean", "-fd", "-e", ".prometheon"]).await?;
+    Ok(())
+}
+
 async fn discard_git(worktree: &Path) -> ContractResult<()> {
     let top = PathBuf::from(
         String::from_utf8_lossy(&git(worktree, ["rev-parse", "--show-toplevel"]).await?).trim(),
@@ -1110,56 +1492,6 @@ async fn commit_attributed(
     })
 }
 
-fn snapshot_nongit(ws_root: &Path, snap_dir: &Path) -> ContractResult<()> {
-    if snap_dir.exists() {
-        std::fs::remove_dir_all(snap_dir)?;
-    }
-    copy_tree_sync(ws_root, snap_dir, true)
-}
-
-fn restore_nongit(ws_root: &Path, snap_dir: &Path) -> ContractResult<()> {
-    for entry in std::fs::read_dir(ws_root)? {
-        let entry = entry?;
-        let name = entry.file_name();
-        if name == OsStr::new(".prometheon") || name == OsStr::new(".git") {
-            continue;
-        }
-        if entry.file_type()?.is_dir() {
-            std::fs::remove_dir_all(entry.path())?;
-        } else {
-            std::fs::remove_file(entry.path())?;
-        }
-    }
-    copy_tree_sync(snap_dir, ws_root, false)?;
-    let _ = std::fs::remove_dir_all(snap_dir);
-    Ok(())
-}
-
-fn copy_tree_sync(src: &Path, dst: &Path, skip_meta: bool) -> ContractResult<()> {
-    let mut stack = vec![PathBuf::new()];
-    while let Some(rel) = stack.pop() {
-        std::fs::create_dir_all(dst.join(&rel))?;
-        for entry in std::fs::read_dir(src.join(&rel))? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if skip_meta
-                && rel.as_os_str().is_empty()
-                && (name == OsStr::new(".prometheon") || name == OsStr::new(".git"))
-            {
-                continue;
-            }
-            let rel_child = rel.join(&name);
-            let ft = entry.file_type()?;
-            if ft.is_dir() {
-                stack.push(rel_child);
-            } else if ft.is_file() {
-                std::fs::copy(entry.path(), dst.join(&rel_child))?;
-            }
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use std::{ffi::OsString, num::NonZeroU32};
@@ -1197,22 +1529,97 @@ mod tests {
         let key = scope.node_key(&NodeId::from("check"), 1);
         // Listing the name hands nothing: only the daemon sets it.
         let listed = [RUN_KEY_ENV_VAR.to_owned()];
+        let line = code_command_line(
+            CodeRunner::Shell,
+            &std::env::temp_dir().join("s.sh"),
+            &[],
+            CodeHostOs::current(),
+        )?;
+        let start = ProgramStart {
+            uv_bin: Path::new("uv"),
+            line: &line,
+            runner: CodeRunner::Shell,
+        };
         let run_key_of = |key: Option<&RunKey>| -> Option<OsString> {
-            let (bin, script) = (Path::new("uv"), Path::new("s.sh"));
-            let cmd = build_cmd(
-                bin,
-                CodeLanguage::Shell,
-                script,
-                Path::new("."),
-                &listed,
-                key,
-            );
+            let cmd = build_cmd(&start, Path::new("."), &listed, key, &[]);
             let mut envs = cmd.as_std().get_envs();
             let found = envs.find(|(name, _)| *name == OsStr::new(RUN_KEY_ENV_VAR));
             found.and_then(|(_, value)| value.map(OsStr::to_owned))
         };
         assert_eq!(run_key_of(Some(&key)), Some(key.to_string().into()));
         assert_eq!(run_key_of(None), None);
+        Ok(())
+    }
+
+    /// The command of each runner (§8 of the Code node contract), read from the built command:
+    /// the launcher, its words, the file, then the fixed words; inputs only in the environment
+    /// and Python unbuffered.
+    #[test]
+    fn each_runner_starts_the_file_with_its_own_launcher_and_the_fixed_words_after_it()
+    -> Result<(), String> {
+        let file = std::env::temp_dir().join("count.py");
+        let shown = file.to_string_lossy().into_owned();
+        let args = vec!["--fast".to_owned()];
+        let inputs = [("PROMETHEON_IN_N".to_owned(), "10".to_owned())];
+        let unix = CodeHostOs::current() == CodeHostOs::Unix;
+        let (python, shell) = if unix {
+            ("python3", "sh")
+        } else {
+            ("python", "cmd")
+        };
+        let shell_words = if unix { vec![] } else { vec!["/C"] };
+        for (runner, program, words) in [
+            (
+                CodeRunner::Uv,
+                "uv",
+                vec!["run", "--no-project", "--script"],
+            ),
+            (CodeRunner::Node, "node", vec![]),
+            (CodeRunner::Python, python, vec![]),
+            (CodeRunner::Shell, shell, shell_words),
+            (CodeRunner::Direct, shown.as_str(), vec![]),
+        ] {
+            let line = code_command_line(runner, &file, &args, CodeHostOs::current())?;
+            let start = ProgramStart {
+                uv_bin: Path::new("uv"),
+                line: &line,
+                runner,
+            };
+            let cmd = build_cmd(&start, Path::new("."), &[], None, &inputs);
+            let std = cmd.as_std();
+            let got: Vec<String> = (std.get_args())
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+            let mut want: Vec<String> = words.iter().map(|w| (*w).to_owned()).collect();
+            if runner == CodeRunner::Shell && !unix {
+                // One raw argument for `cmd /S /C`, each word quoted.
+                want = vec!["/S".to_owned(), "/C".to_owned()];
+                want.push(format!("\"\"{shown}\" \"--fast\"\""));
+            } else {
+                if runner != CodeRunner::Direct {
+                    want.push(shown.clone());
+                }
+                want.push("--fast".to_owned());
+            }
+            assert_eq!(
+                (std.get_program().to_string_lossy().into_owned(), got),
+                (program.to_owned(), want),
+                "{runner:?}"
+            );
+            let envs: BTreeMap<String, Option<String>> = (std.get_envs())
+                .map(|(k, v)| {
+                    let v = v.map(|v| v.to_string_lossy().into_owned());
+                    (k.to_string_lossy().into_owned(), v)
+                })
+                .collect();
+            assert_eq!(envs.get("PROMETHEON_IN_N"), Some(&Some("10".to_owned())));
+            let unbuffered = matches!(runner, CodeRunner::Python | CodeRunner::Uv);
+            assert_eq!(
+                envs.contains_key("PYTHONUNBUFFERED"),
+                unbuffered,
+                "{runner:?}"
+            );
+        }
         Ok(())
     }
 
@@ -1227,8 +1634,7 @@ mod tests {
             required: true,
             description: None,
         }];
-        let parsed =
-            parse_and_check_code_output(&masked_stdout(&raw), OutputKind::Data, Some(&fields))?;
+        let parsed = parse_and_check_code_output(&raw, OutputKind::Data, Some(&fields))?;
         assert_eq!(parsed.json[name], flow_engine::SECRET_REMOVED_MARK);
         Ok(())
     }
@@ -1258,12 +1664,16 @@ mod tests {
 
         let (mut writer, reader) = tokio::io::duplex(256);
         let sink = Arc::new(VecSink::default());
-        let live = Some((
-            RunId::from("run_1"),
-            NodeId::from("code_1"),
-            Arc::clone(&sink) as Arc<dyn RunEventSink>,
+        let live = Some(Live {
+            run_id: RunId::from("run_1"),
+            node_id: NodeId::from("code_1"),
+            sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+        });
+        let task = tokio::spawn(drain_stream(
+            reader,
+            live,
+            tokio_util::sync::CancellationToken::new(),
         ));
-        let task = tokio::spawn(drain_stream(reader, live));
 
         writer
             .write_all(format!("err: {first_half}").as_bytes())
@@ -1330,12 +1740,16 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         let (mut writer, reader) = tokio::io::duplex(16);
         let sink = Arc::new(VecSink::default());
-        let live = Some((
-            RunId::from("run_utf8"),
-            NodeId::from("code_utf8"),
-            Arc::clone(&sink) as Arc<dyn RunEventSink>,
+        let live = Some(Live {
+            run_id: RunId::from("run_utf8"),
+            node_id: NodeId::from("code_utf8"),
+            sink: Arc::clone(&sink) as Arc<dyn RunEventSink>,
+        });
+        let task = tokio::spawn(drain_stream(
+            reader,
+            live,
+            tokio_util::sync::CancellationToken::new(),
         ));
-        let task = tokio::spawn(drain_stream(reader, live));
         let text = "héllo ─ 世界 🚀\n";
         for &byte in text.as_bytes() {
             writer.write_all(&[byte]).await?;

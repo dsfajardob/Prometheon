@@ -1,0 +1,174 @@
+{
+  "flow_id": "tpl_pokemon_team",
+  "step_ids": [
+    "turn_1_names",
+    "turn_2_fetch",
+    "turn_3_write",
+    "turn_4_present"
+  ],
+  "nodes": [
+    {
+      "id": "agent-names",
+      "kind": "Agent",
+      "agent_id": "agt_starter_writer",
+      "required_output": "Data",
+      "step_id": "turn_1_names",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-presenter",
+      "kind": "Agent",
+      "agent_id": "agt_starter_writer",
+      "required_output": "Text",
+      "step_id": "turn_4_present",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "code-fetch-one",
+      "kind": "Code",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_fetch",
+      "parent_loop_id": "loop-fetch",
+      "loop_member_ids": []
+    },
+    {
+      "id": "code-write-team",
+      "kind": "Code",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_3_write",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-names",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "loop-fetch",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_fetch",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-names",
+      "source_port": "result",
+      "target_node": "loop-fetch",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-names",
+      "source_port": "workspace",
+      "target_node": "code-write-team",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-fetch-one",
+      "source_port": "result",
+      "target_node": "loop-fetch",
+      "target_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-write-team",
+      "source_port": "result",
+      "target_node": "agent-presenter",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-write-team",
+      "source_port": "workspace",
+      "target_node": "agent-presenter",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-names",
+      "source_port": "out",
+      "target_node": "agent-names",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-names",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "loop-fetch",
+      "source_port": "continue",
+      "target_node": "code-fetch-one",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "loop-fetch",
+      "source_port": "exit",
+      "target_node": "code-write-team",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-names",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

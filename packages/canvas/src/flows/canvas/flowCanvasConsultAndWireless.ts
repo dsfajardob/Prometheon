@@ -922,7 +922,7 @@ export function computeDataInputCandidatesForAgent(
   const agentNode = index.nodeById.get(agentNodeId);
   if (
     agentNode === undefined ||
-    (!('Agent' in agentNode.kind) && !('Harness' in agentNode.kind)) ||
+    (!('Agent' in agentNode.kind) && !('Harness' in agentNode.kind) && !('Code' in agentNode.kind)) ||
     (agentNode.ui_meta?.gate_role ?? null) !== null
   ) {
     return [];

@@ -250,6 +250,7 @@ describe('ALTS-07: palette models (column, drawer, floating)', () => {
     // Contains every node option and agent row.
     expect(within(palette).getByTestId('palette-add-input')).toBeTruthy();
     expect(within(palette).getByTestId('palette-add-harness')).toBeTruthy();
+    expect(within(palette).getByTestId('palette-add-code')).toBeTruthy();
     expect(within(palette).getByTestId('palette-add-loop')).toBeTruthy();
     expect(within(palette).getByTestId('palette-add-router')).toBeTruthy();
     expect(within(palette).getByTestId('palette-add-flow')).toBeTruthy();
@@ -354,6 +355,24 @@ describe('ALTS-07: palette models (column, drawer, floating)', () => {
       fireEvent.drop(canvas, { clientX: 520, clientY: 240, dataTransfer: agentDt.dataTransfer });
       expect(useFlowGraphStore.getState().nodes.some((n) => 'Agent' in n.kind && n.kind.Agent.agent_id === 'agt_writer')).toBe(true);
     }
+  });
+
+  it('offers Code in the palette and adds it by click and by drop', () => {
+    renderDedicatedView(agents);
+    const palette = screen.getByTestId('flow-graph-palette-sidebar');
+    const codeOption = within(palette).getByTestId('palette-add-code');
+    expect(codeOption.textContent).toContain('Code');
+    expect(codeOption.textContent).toContain('Runs a program and reads what it prints');
+    fireEvent.click(codeOption);
+    expect(useFlowGraphStore.getState().nodes.filter((n) => 'Code' in n.kind)).toHaveLength(1);
+
+    const dt = makeDataTransfer();
+    fireEvent.dragStart(codeOption, dt);
+    expect(parseFlowPaletteDropPayload(dt.dataTransfer.getData(FLOW_PALETTE_MIME_TYPE))).toEqual({ type: 'node', kind: 'Code' });
+    fireEvent.drop(screen.getByTestId('flow-canvas'), { clientX: 300, clientY: 240, dataTransfer: dt.dataTransfer });
+    expect(useFlowGraphStore.getState().nodes.filter((n) => 'Code' in n.kind)).toHaveLength(2);
+    // A dragged Router is kept too (the same check dropped it).
+    expect(parseFlowPaletteDropPayload(JSON.stringify({ type: 'node', kind: 'Router' }))).toEqual({ type: 'node', kind: 'Router' });
   });
 
   it('computes floating fitView padding clearing both panels and mirrors on palette.side', () => {

@@ -83,6 +83,8 @@ const PrometheonCanvasNode: ComponentType<
   const isWorkingAgentNode =
     ('Agent' in data.flowNode.kind || 'Harness' in data.flowNode.kind) &&
     (data.flowNode.ui_meta?.gate_role ?? null) === null;
+  // A Code card takes values in like an agent (the ⇥ In chip) but never talks.
+  const isCodeNode = 'Code' in data.flowNode.kind;
   const showAllDataWires = data.showAllDataWires === true;
   const openPopoverKind = data.openPopoverKind ?? null;
   const isConsultPopoverOpen = openPopoverKind === 'consult';
@@ -101,7 +103,7 @@ const PrometheonCanvasNode: ComponentType<
     !showAllDataWires &&
     (dataFeeds.length > 0 || selected || isDataFeedsPopoverOpen);
   const showDataInputsFooter =
-    isWorkingAgentNode &&
+    (isWorkingAgentNode || isCodeNode) &&
     !showAllDataWires &&
     (wirelessDataInputs.length > 0 || selected || isDataInPopoverOpen);
   const showCanTalkFooter =
@@ -204,6 +206,7 @@ const PrometheonCanvasNode: ComponentType<
         runtime={runtime}
         footerSlot={footerSlot}
         rosterAgents={data.rosterAgents}
+        {...(isCodeNode ? { codeTiming: { maxRounds: data.loopMaxRounds ?? null } } : {})}
       />
       <Handle
         type="source"

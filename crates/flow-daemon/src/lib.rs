@@ -42,6 +42,7 @@ pub mod chat_db;
 pub(crate) mod chat_routes;
 pub mod cli;
 pub mod code_executor;
+pub mod code_node_views;
 pub mod code_routes;
 pub mod concurrency_pool;
 pub mod consultations;

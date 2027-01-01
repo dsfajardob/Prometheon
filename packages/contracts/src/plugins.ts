@@ -3,6 +3,7 @@ import type {
   AgentProfile,
   AssetHandle,
   BreakReason,
+  BrowseDirectoryResponse,
   EntityVersionSummary,
   FlowEdge,
   FlowGraph,
@@ -69,7 +70,36 @@ export interface NodeRuntimeState {
   readonly invocationId?: string | null | undefined;
   /** The loop or stall guard counting toward its limit on the running node, before it trips. */
   readonly guardWarning?: GuardWarningEvent | null | undefined;
+  /** When its last Running state came (Unix ms, the event's time): the start of the round that runs now. */
+  readonly startedAtMs?: number | null | undefined;
+  /** How long its last ended round took, from its Running state to the state that ended it. */
+  readonly lastMs?: number | null | undefined;
 }
+
+/**
+ * What a Code node's card knows of its time besides its run: the round cap of the loop it sits in.
+ * The flow editor has no project's history, so the card says no usual time (the session views do,
+ * from `GET /api/sessions/{id}/code-nodes`).
+ */
+export interface CodeNodeTiming {
+  readonly maxRounds: number | null;
+}
+
+/**
+ * A file the picker lists in a folder (`GET /api/fs/browse?include_files=true`), the shape of the
+ * daemon's `FsFileEntry`. Once that wire type is generated, this and `BrowseWithFilesResponse` can
+ * become aliases of it and of `BrowseDirectoryResponse`.
+ */
+export interface BrowseFileEntry {
+  readonly name: string;
+  readonly path: string;
+  readonly is_hidden: boolean;
+}
+
+/** A folder's answer with its files, when they were asked for; an older daemon sends none. */
+export type BrowseWithFilesResponse = BrowseDirectoryResponse & {
+  readonly files?: readonly BrowseFileEntry[] | null | undefined;
+};
 
 export interface LogLineEntry {
   readonly stream: LogStream;
@@ -83,6 +113,8 @@ export interface NodeCardProps {
   readonly runtime: NodeRuntimeState | undefined;
   readonly footerSlot?: ReactNode | undefined;
   readonly rosterAgents?: readonly AgentProfile[] | undefined;
+  /** A Code node's loop and usual time, for its time line. */
+  readonly codeTiming?: CodeNodeTiming | undefined;
 }
 
 export interface NodeConfigEditorProps {
@@ -93,6 +125,10 @@ export interface NodeConfigEditorProps {
   readonly isReviewAdviser?: boolean | undefined;
   /** Updates `stops_yolo` for an adviser node (e.g. undoable store mutation). */
   readonly onStopsYoloChange?: ((stopsYolo: boolean) => void) | undefined;
+  /** A loop's editor: the fields of the Code node whose result comes back to it, for the chips of its stop condition. */
+  readonly loopFields?: readonly string[] | undefined;
+  /** A loop's editor: the fields the save check holds its stop condition to (its only member is a Code node declaring them). */
+  readonly loopCheckedFields?: readonly string[] | null | undefined;
 }
 
 export interface NodePlugin {
@@ -146,6 +182,12 @@ export interface InspectorPanelProps {
    * itself, its mode tabs included, so the panel's own drawer stays docked and never traps.
    */
   readonly overlay?: boolean | undefined;
+  /** The open project's folder: a Code node's file is a path inside it; absent with no project open. */
+  readonly projectRoot?: string | undefined;
+  /** Lists a folder with its files, for picking a Code node's file; null lists nothing. */
+  readonly browseFiles?: ((path?: string, includeHidden?: boolean) => Promise<BrowseWithFilesResponse>) | null | undefined;
+  /** The round cap of the loop the node sits in; null or absent outside a loop. */
+  readonly loopMaxRounds?: number | null | undefined;
 }
 
 export interface InspectorPlugin {
