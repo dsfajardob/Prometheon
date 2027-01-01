@@ -4,7 +4,7 @@
   "flow_id": "tpl_pokemon_team",
   "sort_index": 92,
   "name": "Pokémon team",
-  "description": "A small example of Code nodes. An agent reads the Pokémon names you give; a Python program fetches one Pokémon per round from the PokeAPI until the team is complete or 7 rounds have run; a second program writes the team to pokemon-team.md; a writer presents each Pokémon with its types and possible abilities. Needs python3 and the internet; nothing to install.",
+  "description": "A small example of Code nodes. Give the Pokémon names as the brief (without one, seven are used). An agent reads them into a list; a Python program fetches one Pokémon per round from the PokeAPI until the team is complete or 7 rounds have run; a second program writes the team to pokemon-team.md; a writer presents each Pokémon with its types and possible abilities. Needs python3 and the internet; nothing to install.",
   "is_template": true,
   "template_badge": "4-Step DAG · Code example",
   "engine_class": "TurnRoundFlowEngine",
