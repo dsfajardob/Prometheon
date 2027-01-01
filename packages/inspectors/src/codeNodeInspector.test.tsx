@@ -4,10 +4,12 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultPortsForKind, validateDataFields } from '@prometheon/contracts';
 import type {
+  BrowseWithFilesResponse,
   CodeNodeTestRunRequest,
   CodeNodeTestRunResponse,
   FlowNode,
   NodeKind,
+  NodeRuntimeState,
 } from '@prometheon/contracts';
 import { CodeNodeInspector } from './CodeNodeInspector';
 import {
@@ -100,9 +102,9 @@ describe('@prometheon/inspectors CodeNodeInspector (1440x900 baseline)', () => {
       expect.objectContaining({ kind: { Code: expect.objectContaining({ timeout_secs: 90 }) } }),
     );
 
-    fireEvent.change(screen.getByTestId('code-node-language-select'), { target: { value: 'Shell' } });
+    fireEvent.change(screen.getByTestId('code-node-runner-select'), { target: { value: 'Shell' } });
     expect(onUpdateNode).toHaveBeenLastCalledWith(
-      expect.objectContaining({ kind: { Code: expect.objectContaining({ language: 'Shell' }) } }),
+      expect.objectContaining({ kind: { Code: expect.objectContaining({ language: 'Shell', program: { runner: 'Shell' } }) } }),
     );
 
     fireEvent.change(screen.getByTestId('code-node-output-kind-select'), { target: { value: 'Data' } });
@@ -377,5 +379,169 @@ describe('@prometheon/inspectors CodeNodeInspector (1440x900 baseline)', () => {
     expect(capturedSignal?.aborted).toBe(false);
     unmount();
     expect(capturedSignal?.aborted).toBe(true);
+  });
+});
+
+/** The inspector with its node kept in state, as the flow editor keeps it. */
+function Editable(props: {
+  readonly start: FlowNode;
+  readonly onNode: (next: FlowNode) => void;
+  readonly projectRoot?: string | undefined;
+  readonly browseFiles?: ((path?: string, includeHidden?: boolean) => Promise<BrowseWithFilesResponse>) | undefined;
+}): ReactElement {
+  const [current, setCurrent] = useState<FlowNode>(props.start);
+  return (
+    <CodeNodeInspector
+      node={current} runtime={undefined} logs={[]} apiBaseUrl="http://127.0.0.1:4310" onClose={vi.fn()}
+      projectRoot={props.projectRoot} browseFiles={props.browseFiles}
+      onUpdateNode={(next): void => { props.onNode(next); setCurrent(next); }}
+    />
+  );
+}
+
+const programOf = (node: FlowNode | null): unknown => (node !== null && 'Code' in node.kind ? node.kind.Code.program : undefined);
+
+describe('CodeNodeInspector: the program a Code node runs', () => {
+  it('points the node at a project file, refuses a path that leaves the project, and starts it with the runner picked', () => {
+    let latest: FlowNode | null = null;
+    render(<Editable start={makeCodeNode({ program: { runner: 'Python' } })} onNode={(next): void => { latest = next; }} />);
+
+    // Written here: the text box shows, and a program that starts by itself cannot be picked.
+    expect(screen.getByTestId('code-node-script-textarea')).toBeTruthy();
+    const direct = screen.getByTestId<HTMLSelectElement>('code-node-runner-select').querySelector<HTMLOptionElement>('option[value="Direct"]');
+    expect(direct?.disabled).toBe(true);
+
+    fireEvent.click(screen.getByTestId('code-node-program-source-file'));
+    expect(screen.queryByTestId('code-node-script-textarea')).toBeNull();
+    // No project open: the path can be typed, Browse is off and says why.
+    expect(screen.getByTestId<HTMLButtonElement>('code-node-program-browse').disabled).toBe(true);
+    expect(screen.getByTestId('code-node-program-browse-off').textContent).toContain('Open a project');
+
+    fireEvent.change(screen.getByTestId('code-node-program-file-input'), { target: { value: '../secrets/run.py' } });
+    expect(screen.getByTestId('code-node-program-file-error').textContent).toContain("'../secrets/run.py' must be a relative path inside the project folder");
+    fireEvent.change(screen.getByTestId('code-node-program-file-input'), { target: { value: '/etc/run.py' } });
+    expect(screen.getByTestId('code-node-program-file-error')).toBeTruthy();
+    fireEvent.change(screen.getByTestId('code-node-program-file-input'), { target: { value: 'scripts/loop.py' } });
+    expect(screen.queryByTestId('code-node-program-file-error')).toBeNull();
+
+    fireEvent.change(screen.getByTestId('code-node-runner-select'), { target: { value: 'Direct' } });
+    expect(programOf(latest)).toEqual({ file: 'scripts/loop.py', runner: 'Direct' });
+
+    // Fixed words sit under the closed More part, one per line.
+    expect(screen.getByTestId('code-node-more').hasAttribute('open')).toBe(false);
+    fireEvent.change(screen.getByTestId('code-node-args-input'), { target: { value: '--fast\n\nsmall' } });
+    expect(programOf(latest)).toEqual({ file: 'scripts/loop.py', runner: 'Direct', args: ['--fast', 'small'] });
+
+    // Back to text: a program that starts by itself needs a file, so it starts with Python again.
+    fireEvent.click(screen.getByTestId('code-node-program-source-text'));
+    expect(programOf(latest)).toEqual({ runner: 'Python', args: ['--fast', 'small'] });
+  });
+
+  it('picks the file in the project folder and keeps its path relative; a file outside is refused', async () => {
+    let latest: FlowNode | null = null;
+    const root = '/work/calc';
+    const browseFiles = vi.fn<(path?: string, includeHidden?: boolean) => Promise<BrowseWithFilesResponse>>().mockImplementation((path) => Promise.resolve({
+      current_path: path ?? root,
+      parent_path: '/work',
+      is_writable_on_disk: true,
+      shortcuts: [],
+      entries: [{ name: 'tests', path: `${root}/tests`, is_writable_on_disk: true, is_hidden: false }],
+      files: [{ name: 'run_tests.py', path: `${path ?? root}/run_tests.py` }, { name: 'other.py', path: '/elsewhere/other.py' }],
+    }));
+    render(<Editable start={makeCodeNode({ program: { file: '' } })} onNode={(next): void => { latest = next; }} projectRoot={root} browseFiles={browseFiles} />);
+
+    fireEvent.click(screen.getByTestId('code-node-program-browse'));
+    await waitFor(() => { expect(screen.getByTestId('folder-picker-file-run_tests.py')).toBeTruthy(); });
+    expect(browseFiles).toHaveBeenCalledWith(root, false);
+    expect(screen.getByTestId('folder-picker-confirm').textContent).toBe('Pick this file');
+    fireEvent.click(screen.getByTestId('folder-picker-file-run_tests.py'));
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    expect(programOf(latest)).toEqual({ file: 'run_tests.py' });
+
+    fireEvent.click(screen.getByTestId('code-node-program-browse'));
+    await waitFor(() => { expect(screen.getByTestId('folder-picker-file-other.py')).toBeTruthy(); });
+    fireEvent.click(screen.getByTestId('folder-picker-file-other.py'));
+    fireEvent.click(screen.getByTestId('folder-picker-confirm'));
+    expect(screen.getByTestId('code-node-program-pick-error').textContent).toContain('outside the project folder');
+    expect(programOf(latest)).toEqual({ file: 'run_tests.py' });
+  });
+
+  it('keeps named inputs as rows of name, fixed value and required, and names a bad name', () => {
+    let latest: FlowNode | null = null;
+    render(<Editable start={makeCodeNode()} onNode={(next): void => { latest = next; }} />);
+    expect(screen.getByTestId('code-node-inputs-panel').textContent).toContain('No named inputs');
+
+    fireEvent.click(screen.getByTestId('code-node-input-add'));
+    fireEvent.change(screen.getByTestId('code-node-input-name-0'), { target: { value: 'wanted' } });
+    fireEvent.change(screen.getByTestId('code-node-input-value-0'), { target: { value: '7' } });
+    fireEvent.click(screen.getByTestId('code-node-input-required-0'));
+    expect(programOf(latest)).toEqual({ inputs: [{ name: 'wanted', value: 7, required: false }] });
+    expect(screen.queryByTestId('code-node-input-error')).toBeNull();
+
+    // A fixed value that is not JSON stays text.
+    fireEvent.change(screen.getByTestId('code-node-input-value-0'), { target: { value: 'pikachu' } });
+    expect(programOf(latest)).toEqual({ inputs: [{ name: 'wanted', value: 'pikachu', required: false }] });
+
+    fireEvent.change(screen.getByTestId('code-node-input-name-0'), { target: { value: '9lives' } });
+    expect(screen.getByTestId('code-node-input-name-0').getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByTestId('code-node-input-error').textContent).toContain("'9lives'");
+
+    fireEvent.click(screen.getByTestId('code-node-input-remove-0'));
+    expect(programOf(latest)).toEqual({});
+  });
+
+  it('says how it reads printed lines, caps the timeout at an hour, and shows the time line under it', () => {
+    render(<Editable start={makeCodeNode({ output_kind: 'Data', timeout_secs: 300 })} onNode={vi.fn()} />);
+    expect(screen.getByTestId('code-node-output-hint').textContent).toBe('Lines that are JSON objects count as values; print logs as plain text.');
+    const line = screen.getByTestId('code-node-inspector-latency');
+    expect(line.textContent).toBe('Stops after 5 min');
+    expect(line.className).toContain('tabular-nums');
+    fireEvent.change(screen.getByTestId('code-node-timeout-input'), { target: { value: '4000' } });
+    expect(screen.getByTestId('code-node-timeout-error').textContent).toBe('A code node stops after at most 3600 seconds');
+    expect(screen.getByTestId('code-node-inspector-latency').textContent).toBe('Stops after 60 min');
+  });
+
+  it('shows the last run: what it printed, data lines by weight, the values as key and value, and why it failed', () => {
+    const node = makeCodeNode({ output_kind: 'Data', data_fields: [{ name: 'step', field_type: 'number', required: true, description: null }] });
+    const runtime: NodeRuntimeState = {
+      nodeId: 'code_1', status: 'Failed', iteration: 2, tokenUsage: { input_tokens: 0, output_tokens: 0 }, quotaStatus: 'Healthy',
+      breakReason: null, outputs: { result: { Json: { step: 'six', fetched: 3 } } }, logAsset: null,
+      error: "Field 'step' must be a number.", startedAtMs: 1_000, lastMs: 3_200,
+    };
+    render(
+      <CodeNodeInspector
+        node={node} runtime={runtime} apiBaseUrl="http://127.0.0.1:4310" onClose={vi.fn()}
+        logs={[
+          { stream: 'Stdout', text: 'starting the fetch', timestampUnixMs: 1 },
+          { stream: 'Stdout', text: 'step: six', timestampUnixMs: 2 },
+          { stream: 'Stdout', text: '{"fetched": 3}', timestampUnixMs: 3 },
+          { stream: 'Stderr', text: 'warning: slow', timestampUnixMs: 4 },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('code-node-last-run-latency').textContent).toBe('Took 3.2s');
+    const lines = screen.getByTestId('code-node-last-run-output-lines').children;
+    expect(Array.from(lines).map((row) => row.getAttribute('data-line-kind'))).toEqual(['log', 'value', 'value', 'log']);
+    expect(lines[1]?.className).toContain('font-semibold');
+    expect(screen.getByTestId('code-node-last-run-output-value-step').textContent).toBe('stepsix');
+    expect(screen.getByTestId('code-node-last-run-output-value-fetched').textContent).toBe('fetched3');
+    expect(screen.getByTestId('code-node-last-run-output-error').textContent).toBe("Field 'step' must be a number.");
+  });
+
+  it('test-runs the project file from the project folder', async () => {
+    const onTestRunCodeNode = vi.fn<(req: CodeNodeTestRunRequest) => Promise<CodeNodeTestRunResponse>>().mockResolvedValue({
+      ok: true, exit_code: 0, timed_out: false, duration_ms: 5, parsed_output: null, brief: null, stdout: '', stderr: '', error: null,
+    });
+    render(
+      <CodeNodeInspector
+        node={makeCodeNode({ program: { file: 'run_tests.py', runner: 'Python' } })} runtime={undefined} logs={[]}
+        apiBaseUrl="http://127.0.0.1:4310" projectRoot="/work/calc" onClose={vi.fn()} onTestRunCodeNode={onTestRunCodeNode}
+      />,
+    );
+    fireEvent.click(screen.getByTestId('code-node-test-run-button'));
+    await waitFor(() => { expect(onTestRunCodeNode).toHaveBeenCalledTimes(1); });
+    expect(onTestRunCodeNode).toHaveBeenCalledWith(expect.objectContaining({
+      workspace_root: '/work/calc', program: { file: 'run_tests.py', runner: 'Python' },
+    }));
   });
 });

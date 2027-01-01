@@ -369,3 +369,30 @@ export function getLoopParentMap(
   }
   return parentMap;
 }
+
+/** What a Code node's screens want from the loops of a flow (`codeLoopFacts`). */
+export interface CodeLoopFacts {
+  /** The round cap of the loop the node sits in; null outside a loop. */
+  readonly maxRounds: number | null;
+  /** For a loop: the fields its Code nodes declare, once each, in member order (its stop condition's chips). */
+  readonly fields: readonly string[];
+}
+
+/** The loop `nodeId` sits in (its round cap) and, when `nodeId` is a loop, the fields its Code members declare. */
+export function codeLoopFacts(nodes: readonly FlowNode[], edges: readonly FlowEdge[], nodeId: NodeId): CodeLoopFacts {
+  const groups = detectLoopExecutionGroups(nodes, edges);
+  const byId = new Map<NodeId, FlowNode>(nodes.map((node) => [node.id, node]));
+  const capOf = (loopId: NodeId): number | null => {
+    const loop = byId.get(loopId);
+    return loop !== undefined && 'LoopController' in loop.kind ? loop.kind.LoopController.policy.max_iterations : null;
+  };
+  const around = groups.find((group) => group.memberNodeIds.includes(nodeId));
+  const own = groups.find((group) => group.loopNodeId === nodeId);
+  const fields: string[] = [];
+  for (const memberId of own?.memberNodeIds ?? []) {
+    const member = byId.get(memberId);
+    if (member === undefined || !('Code' in member.kind)) continue;
+    for (const field of member.kind.Code.data_fields ?? []) if (!fields.includes(field.name)) fields.push(field.name);
+  }
+  return { maxRounds: around === undefined ? null : capOf(around.loopNodeId), fields };
+}

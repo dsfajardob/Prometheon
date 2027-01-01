@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent, KeyboardEvent, ReactElement } from 'react';
 import type {
-  BrowseDirectoryResponse,
+  BrowseFileEntry,
+  BrowseWithFilesResponse,
   CheckDirectoryResponse,
   FsDirectoryEntry,
   FsShortcut,
@@ -24,10 +25,12 @@ export interface FolderPickerModalProps {
   readonly requireWritable?: boolean | undefined;
   /** When true, asks `onCreateFolder` to initialize newly created empty folders as a Git repo (`init_git: true`). */
   readonly initGitOnCreate?: boolean | undefined;
+  /** Pick a file instead of a folder: folders open on a click, files are chosen. */
+  readonly pickFile?: boolean | undefined;
   readonly onBrowse: (
     path?: string,
     includeHidden?: boolean,
-  ) => Promise<BrowseDirectoryResponse>;
+  ) => Promise<BrowseWithFilesResponse>;
   readonly onCheckFolder?:
     | ((path: string) => Promise<CheckDirectoryResponse>)
     | undefined;
@@ -36,7 +39,7 @@ export interface FolderPickerModalProps {
         parentPath: string,
         name: string,
         options?: CreateFolderOptions,
-      ) => Promise<BrowseDirectoryResponse>)
+      ) => Promise<BrowseWithFilesResponse>)
     | undefined;
   readonly onSelect: (selectedPath: string, suggestedName: string) => void;
   readonly onClose: () => void;
@@ -114,7 +117,8 @@ function FolderPickerDialogContent(
 ): ReactElement {
   const { t } = useI18n();
   const {
-    title = t('ui.folder.select'),
+    pickFile = false,
+    title = t(pickFile ? 'ui.file.title' : 'ui.folder.select'),
     initialPath,
     requireWritable = false,
     initGitOnCreate = false,
@@ -125,9 +129,10 @@ function FolderPickerDialogContent(
     onClose,
   } = props;
 
-  const [response, setResponse] = useState<BrowseDirectoryResponse | null>(
+  const [response, setResponse] = useState<BrowseWithFilesResponse | null>(
     null,
   );
+  const [selectedFile, setSelectedFile] = useState<BrowseFileEntry | null>(null);
   const [selectedEntry, setSelectedEntry] = useState<FsDirectoryEntry | null>(
     null,
   );
@@ -175,6 +180,7 @@ function FolderPickerDialogContent(
         setResponse(nextResponse);
         setPathInput(nextResponse.current_path);
         setSelectedEntry(null);
+        setSelectedFile(null);
         setCheckedNonWritablePath(null);
       } catch (err: unknown) {
         if (browseSeqRef.current !== requestId) {
@@ -227,6 +233,9 @@ function FolderPickerDialogContent(
     }
     return entry.name.toLowerCase().includes(normalizedFilter);
   });
+  const visibleFiles = pickFile
+    ? (response?.files ?? []).filter((file) => normalizedFilter.length === 0 || file.name.toLowerCase().includes(normalizedFilter))
+    : [];
 
   const breadcrumbs =
     response !== null ? buildBreadcrumbSegments(response.current_path) : [];
@@ -244,12 +253,13 @@ function FolderPickerDialogContent(
     requireWritable &&
     response !== null &&
     (!targetWritable || checkedNonWritablePath === targetPath);
-  const canConfirm =
-    !isLoading &&
-    !isCreating &&
-    !isChecking &&
-    targetPath.length > 0 &&
-    !blockedByReadOnly;
+  const canConfirm = pickFile
+    ? !isLoading && selectedFile !== null
+    : !isLoading &&
+      !isCreating &&
+      !isChecking &&
+      targetPath.length > 0 &&
+      !blockedByReadOnly;
 
   const canGoUp =
     !isLoading &&
@@ -348,6 +358,10 @@ function FolderPickerDialogContent(
 
   async function handleConfirmSelection(): Promise<void> {
     if (!canConfirm) {
+      return;
+    }
+    if (pickFile) {
+      if (selectedFile !== null) onSelect(selectedFile.path, selectedFile.name);
       return;
     }
     if (requireWritable && onCheckFolder !== undefined) {
@@ -698,9 +712,9 @@ function FolderPickerDialogContent(
                 <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
                   {t('ui.folder.loadingFolders')}
                 </div>
-              ) : visibleEntries.length === 0 ? (
+              ) : visibleEntries.length === 0 && visibleFiles.length === 0 ? (
                 <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
-                  {t(normalizedFilter.length > 0 ? 'ui.folder.noMatch' : 'ui.folder.empty')}
+                  {t(normalizedFilter.length > 0 ? 'ui.folder.noMatch' : pickFile ? 'ui.file.empty' : 'ui.folder.empty')}
                 </div>
               ) : (
                 <ul className="flex flex-col gap-0.5">
@@ -719,7 +733,8 @@ function FolderPickerDialogContent(
                           tabIndex={0}
                           aria-pressed={isSelected}
                           onClick={(): void => {
-                            handleSelectEntry(entry);
+                            if (pickFile) void loadDirectory(entry.path, includeHidden);
+                            else handleSelectEntry(entry);
                           }}
                           onDoubleClick={(): void => {
                             void loadDirectory(entry.path, includeHidden);
@@ -802,6 +817,36 @@ function FolderPickerDialogContent(
                       </li>
                     );
                   })}
+                  {visibleFiles.map((file) => {
+                    const isPicked = selectedFile?.path === file.path;
+                    return (
+                      <li key={file.path}>
+                        <div
+                          role="button"
+                          {...part('row', { state: { selected: isPicked } })}
+                          tabIndex={0}
+                          aria-pressed={isPicked}
+                          data-testid={`folder-picker-file-${file.name}`}
+                          onClick={(): void => { setSelectedFile(file); }}
+                          onDoubleClick={(): void => { onSelect(file.path, file.name); }}
+                          onKeyDown={(event): void => {
+                            if (event.key === 'Enter') { event.preventDefault(); onSelect(file.path, file.name); }
+                            else if (event.key === ' ') { event.preventDefault(); setSelectedFile(file); }
+                          }}
+                          className={cn(
+                            'flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors',
+                            isPicked ? 'border-primary/45 bg-primary/10 text-foreground' : 'border-transparent text-foreground hover:bg-accent hover:text-accent-foreground',
+                          )}
+                        >
+                          <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" className={cn('size-4 shrink-0', isPicked ? 'text-primary' : 'text-muted-foreground')}>
+                            <path d="M4 1.75h5l3 3v9.5H4z" />
+                            <path d="M9 1.75v3h3" />
+                          </svg>
+                          <span className="truncate font-mono">{file.name}</span>
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
@@ -839,7 +884,7 @@ function FolderPickerDialogContent(
                 void handleConfirmSelection();
               }}
             >
-              {t(isChecking ? 'ui.folder.checking' : 'ui.folder.select')}
+              {t(pickFile ? 'ui.file.select' : isChecking ? 'ui.folder.checking' : 'ui.folder.select')}
             </Button>
           </div>
         </footer>
