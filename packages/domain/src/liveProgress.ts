@@ -121,6 +121,12 @@ export interface LiveInvocationView {
   readonly elapsedMs: number;
   /** Local time (the caller's clock) at which that frame arrived; `liveElapsedMs` counts on from it. */
   readonly receivedAtMs: number;
+  /**
+   * Local time of the run's last sign of life: a frame sent at a change, a streamed piece of text
+   * or thinking, a raw line, a new inside picture (`touchLiveView`); a late follow's copy of the
+   * last frame says how long the run had been still (`quiet_ms`). How long a silence lasts.
+   */
+  readonly changedAtMs: number;
   /** How far the tightest limit is used; `null`: no ring. */
   readonly limitRatio: number | null;
   readonly limitKind: LiveLimitKind | null;
@@ -221,12 +227,23 @@ export function applyProgressFrame(
     lastAction: frame.last_action ?? null,
     elapsedMs: behind ? prev.elapsedMs : frame.elapsed_ms,
     receivedAtMs: behind ? prev.receivedAtMs : receivedAtMs,
+    // A late follow's copy says how long the run has been still: it replaces what was held, which
+    // a socket that dropped may have left stale.
+    changedAtMs: receivedAtMs - Math.max(0, frame.quiet_ms ?? 0),
     limitRatio: frame.tightest_limit_ratio ?? null,
     limitKind: frame.tightest_limit ?? null,
     activeCardId: frame.active_card_id ?? null,
     toolCalls: mergeLiveToolCalls(prev?.toolCalls ?? [], frame.recent_tool_calls ?? []),
     toolCallsTotal: frame.tool_calls_total ?? null,
   };
+}
+
+/**
+ * A sign of life of the run that changes no picture (text, thinking, a raw line, the inside):
+ * the time of its last sign moves on, at most once a second. Returns `view` itself when nothing changes.
+ */
+export function touchLiveView(view: LiveInvocationView, atMs: number): LiveInvocationView {
+  return atMs - view.changedAtMs < 1_000 ? view : { ...view, changedAtMs: atMs };
 }
 
 /** Time to show: counted on from the newest frame (one shared ticker passes `nowMs`). */

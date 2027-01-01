@@ -396,7 +396,8 @@ impl Driver {
                 "Kept the finished work of {}. Only what was left runs again.",
                 names.join(", ")
             );
-            self.push_turn_activity(&key.turn_id, &text).await?;
+            self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+                .await?;
         }
         self.scoped((Some(&run_id), None, unit_card_id.as_ref()), event)
             .await
@@ -693,7 +694,8 @@ impl Driver {
                 "{} continues from the files its earlier try wrote{again}",
                 self.node_labels(std::slice::from_ref(node))
             );
-            self.push_turn_activity(&key.turn_id, &text).await?;
+            self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+                .await?;
         }
         // It starts from the branch's tip, where the attempt it replaces left its work: what
         // that attempt finished is handed on from there, never from where it began.
@@ -708,7 +710,8 @@ impl Driver {
                 "Step {node} was stopped before it finished and kept no work to carry \
                  over, so it starts again from the beginning"
             );
-            self.push_turn_activity(&key.turn_id, &text).await?;
+            self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+                .await?;
         }
         if let PickUp::Cut(checkpoint) = &pick_up {
             // A step cut inside a loop the earlier run had not finished starts that
@@ -718,7 +721,12 @@ impl Driver {
                     "Step {node} was stopped inside a loop, so the loop starts again \
                      from round 1 and its stopped work is not carried over"
                 );
-                self.push_turn_activity(&key.turn_id, &text).await?;
+                self.push_turn_activity_at(
+                    flow_contracts::ActivityLevel::Info,
+                    &key.turn_id,
+                    &text,
+                )
+                .await?;
             }
         }
         context.breakpoints = match session {
@@ -825,7 +833,8 @@ impl Driver {
             .map_or_else(String::new, |c| c.code.clone());
         let found = format!("{checkers} found the work already done");
         let text = format!("No new commit on {code}: {found}");
-        self.push_turn_activity(turn_id, &text).await?;
+        self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, turn_id, &text)
+            .await?;
         let note = format!("No new commit: {found}.");
         self.card_notes.insert(card_id.clone(), note);
         Ok(())
@@ -1111,7 +1120,7 @@ impl Driver {
                 let said =
                     (session.turns.iter()).any(|t| t.activity.iter().any(|a| a.text == text));
                 if !said {
-                    self.push_turn_activity(turn_id, &text)
+                    self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, turn_id, &text)
                         .await
                         .map_err(|e| e.to_string())?;
                 }
@@ -1281,7 +1290,9 @@ impl Driver {
                 "What this step changed was not recorded; it is on {}",
                 branch.name
             );
-            let _ = self.push_turn_activity(&key.turn_id, &text).await;
+            let _ = self
+                .push_turn_activity_at(flow_contracts::ActivityLevel::Warning, &key.turn_id, &text)
+                .await;
         }
     }
 
@@ -1602,7 +1613,9 @@ impl Driver {
                 match moved {
                     Ok(mut moved) => {
                         if let Some(text) = moved.note.take() {
-                            self.push_turn_activity(&key.turn_id, &text).await?;
+                            let level = moved_note_level(&moved);
+                            self.push_turn_activity_at(level, &key.turn_id, &text)
+                                .await?;
                         }
                         let changed =
                             self.record_changes(key, unit_card_id, &branch, &details, moved, last);
@@ -1665,7 +1678,9 @@ impl Driver {
                     }
                 };
                 if let Some(text) = moved.note.take() {
-                    self.push_turn_activity(&key.turn_id, &text).await?;
+                    let level = moved_note_level(&moved);
+                    self.push_turn_activity_at(level, &key.turn_id, &text)
+                        .await?;
                 }
                 let changed =
                     self.record_changes(key, unit_card_id, unit, details, moved, last.clone());
@@ -1936,7 +1951,12 @@ impl Driver {
             // Git's own words can run long: the turn keeps the start, the run keeps it all.
             let reason = reason.map(clip_reason);
             if let Some(text) = &reason {
-                self.push_turn_activity(&key.turn_id, text).await?;
+                self.push_turn_activity_at(
+                    flow_contracts::ActivityLevel::Error,
+                    &key.turn_id,
+                    text,
+                )
+                .await?;
             }
             let message = reason.unwrap_or_else(|| "The step's run did not succeed".to_owned());
             found.findings = vec![OutputFinding {
@@ -2067,7 +2087,8 @@ impl Driver {
                 ))
                 .await
                 {
-                    let _ = self.push_turn_activity(turn_id, &note).await;
+                    let level = flow_contracts::ActivityLevel::Warning;
+                    let _ = self.push_turn_activity_at(level, turn_id, &note).await;
                 }
             }
             if is_integration {
@@ -2205,7 +2226,9 @@ impl Driver {
                     match moved {
                         Ok(mut moved) => {
                             if let Some(text) = moved.note.take() {
-                                self.push_turn_activity(&key.turn_id, &text).await?;
+                                let level = moved_note_level(&moved);
+                                self.push_turn_activity_at(level, &key.turn_id, &text)
+                                    .await?;
                             }
                             // What it put on the branch before asking is recorded as well.
                             let (card, last) = (unit_card_id.as_ref(), asked_nodes.last());
@@ -2298,7 +2321,8 @@ impl Driver {
                 card.as_deref().unwrap_or_default(),
                 node.label
             );
-            self.push_turn_activity(&key.turn_id, &text).await?;
+            self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+                .await?;
         }
         Ok(())
     }
@@ -2331,7 +2355,8 @@ impl Driver {
             card.as_deref().unwrap_or("Asked"),
             names.join(", ")
         );
-        self.push_turn_activity(&key.turn_id, &text).await
+        self.push_turn_activity_at(flow_contracts::ActivityLevel::Info, &key.turn_id, &text)
+            .await
     }
 
     /// Records what a reviewing attempt that passed its check decided on the card (for a
@@ -2743,5 +2768,14 @@ pub(super) async fn wait_for_run(runs: &RunManager, run_id: &RunId) -> RunResult
         Ok(Some(details)) => Ok(details),
         Ok(None) => Err(format!("Run '{run_id}' is gone")),
         Err(err) => Err(err.to_string()),
+    }
+}
+
+/// How a branch move's note reads: a warning when it says something went other than planned.
+fn moved_note_level(moved: &Moved) -> flow_contracts::ActivityLevel {
+    if moved.note_warns {
+        flow_contracts::ActivityLevel::Warning
+    } else {
+        flow_contracts::ActivityLevel::Info
     }
 }

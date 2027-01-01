@@ -68,6 +68,7 @@ export type {
   WorkspaceSnapshotEntry,
 } from './AssetAndDiffPanel';
 export { NodeReplacementPanel } from './NodeReplacementPanel';
+export { toolKeyArgument, toolKind, toolSentence } from './inspectWords';
 export { replacementMessageText } from './nodeReplacementText';
 export type { ValidationErrorWords } from './nodeReplacementText';
 export type {

@@ -1819,8 +1819,12 @@ impl InvocationBridge {
             };
             let now = now_utc_ms();
             for finding in &findings {
-                let item =
-                    crate::sessions_db::make_turn_activity_item(finding.message.clone(), now);
+                let level = match finding.severity {
+                    FindingSeverity::Error => ActivityLevel::Error,
+                    FindingSeverity::Warning => ActivityLevel::Warning,
+                };
+                let text = finding.message.clone();
+                let item = crate::sessions_db::make_activity_item_at(level, text, now);
                 turn.activity.push(item);
             }
             Ok(true)

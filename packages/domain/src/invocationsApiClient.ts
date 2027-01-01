@@ -99,7 +99,7 @@ const ERROR_CLASSES: Readonly<Record<AdapterErrorClass, true>> = {
 };
 
 /** A class this client does not know yet (a newer daemon) is not an error: it reads as none. */
-function parseErrorClass(value: unknown): AdapterErrorClass | null {
+export function parseErrorClass(value: unknown): AdapterErrorClass | null {
   return Object.keys(ERROR_CLASSES).find((c): c is AdapterErrorClass => c === value) ?? null;
 }
 

@@ -6,11 +6,11 @@ use std::{
 };
 
 use flow_contracts::{
-    APP_BRANCH_PREFIX, CardFolderCommits, CardId, CardWorktree, CommitAuthorMode, DeliveryDriver,
-    EventPayload, FindingSeverity, FlowGraph, FlowValue, FolderAccessMode, GateKind,
-    MergeCardRequest, MergeOutcome, NodeId, NodeKind, OutputFinding, PortId, RunDetailsResponse,
-    RunResultBranch, Session, SessionCard, SessionEvent, TurnId, card_branch_name,
-    session_branch_name, session_runtime::GateDecision, session_short_hash,
+    APP_BRANCH_PREFIX, ActivityLevel, CardFolderCommits, CardId, CardWorktree, CommitAuthorMode,
+    DeliveryDriver, EventPayload, FindingSeverity, FlowGraph, FlowValue, FolderAccessMode,
+    GateKind, MergeCardRequest, MergeOutcome, NodeId, NodeKind, OutputFinding, PortId,
+    RunDetailsResponse, RunResultBranch, Session, SessionCard, SessionEvent, TurnId,
+    card_branch_name, session_branch_name, session_runtime::GateDecision, session_short_hash,
 };
 use flow_engine::{
     CodeOutputCheck, PathChange, asset_collection::stray_asset_findings,
@@ -67,15 +67,13 @@ impl Driver {
         for (m, refusal) in refused {
             let why = refusal.why(&m.session_branch);
             if let Some(findings) = refusal.into_findings(&m.session_branch) {
-                notes.push(format!(
-                    "{} was not merged into {}: {why}",
-                    m.code, m.session_branch
-                ));
+                let text = format!("{} was not merged into {}: {why}", m.code, m.session_branch);
+                notes.push((ActivityLevel::HeldUp, text));
                 found.extend(findings);
             }
         }
-        for text in notes {
-            self.push_turn_activity(turn_id, &text).await?;
+        for (level, text) in notes {
+            self.push_turn_activity_at(level, turn_id, &text).await?;
         }
         Ok(found)
     }
@@ -121,8 +119,8 @@ impl Driver {
             })
             .collect();
         if let Some(turn_id) = turn {
-            for text in notes {
-                self.push_turn_activity(&turn_id, &text).await?;
+            for (level, text) in notes {
+                self.push_turn_activity_at(level, &turn_id, &text).await?;
             }
         }
         let refusal = (!why.is_empty()).then(|| MergeRefusal {
@@ -538,6 +536,9 @@ pub(super) async fn move_unit_branch(
     let order = RunOrder::of(graph);
     let mut nodes = named;
     nodes.sort_by_key(|n| order.rank(n));
+    // Rewritten commits and a branch moved back are said as warnings; a run that only started
+    // before the latest work is not.
+    let warns = merged && (replayed || unit.fresh);
     let merged = merged.then(|| {
         if replayed {
             format!(
@@ -561,6 +562,7 @@ pub(super) async fn move_unit_branch(
     });
     let mut moved = Moved {
         note: merged.clone(),
+        note_warns: warns,
         head: (!same).then_some(target),
         nodes,
     };
@@ -588,6 +590,7 @@ pub(super) async fn move_unit_branch(
             wt.display()
         )),
     };
+    moved.note_warns |= shown.is_some();
     moved.note = match (merged, shown) {
         (Some(merged), Some(shown)) => Some(format!("{merged}. {shown}")),
         (merged, shown) => merged.or(shown),
@@ -1219,7 +1222,7 @@ pub(super) async fn merge_all_or_none<'a>(
     patterns: &[String],
 ) -> (
     Vec<(&'a CardMerge, Refusal)>,
-    Vec<String>,
+    Vec<(ActivityLevel, String)>,
     Commits,
     Outcomes<'a>,
 ) {
@@ -1301,12 +1304,13 @@ pub(super) async fn merge_all_or_none<'a>(
         // The cards merged before this one stay merged (a branch only moves forward): say so.
         let notes = (merged.iter())
             .map(|done| {
-                format!(
+                let text = format!(
                     "{} is already in {} of {}",
                     done.code,
                     done.session_branch,
                     done.repo.display()
-                )
+                );
+                (ActivityLevel::Info, text)
             })
             .collect();
         return (vec![(m, failed)], notes, commits, outcomes);
@@ -1316,7 +1320,8 @@ pub(super) async fn merge_all_or_none<'a>(
         let removed = remove_clean_card_worktree(delivery, &m.repo, &m.worktree, &m.card_branch);
         if let Err(why) = removed.await {
             let wt = m.worktree.display();
-            notes.push(format!("{} kept its worktree {wt}: {why}", m.code));
+            let text = format!("{} kept its worktree {wt}: {why}", m.code);
+            notes.push((ActivityLevel::Warning, text));
         }
     }
     (Vec::new(), notes, commits, outcomes)

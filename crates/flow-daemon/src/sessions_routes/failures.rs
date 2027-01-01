@@ -139,7 +139,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::sessions_db::{build_session_turn, make_turn_activity_item};
+    use crate::sessions_db::{build_session_turn, make_activity_item_at};
 
     fn turn(index: u32) -> SessionTurn {
         let input = CreateSessionTurnInput {
@@ -195,12 +195,14 @@ mod tests {
     fn a_failed_turn_without_a_record_explains_itself_from_what_was_kept() {
         let mut turns = vec![turn(0), turn(1)];
         turns[0].status = TurnStatus::Failed;
-        turns[0].activity.push(make_turn_activity_item(
+        turns[0].activity.push(make_activity_item_at(
+            flow_contracts::ActivityLevel::HeldUp,
             "The run's work does not follow prometheon/session-adb7a3bd, so it was not put on it"
                 .to_owned(),
             5,
         ));
-        turns[0].activity.push(make_turn_activity_item(
+        turns[0].activity.push(make_activity_item_at(
+            flow_contracts::ActivityLevel::HeldUp,
             "On hold: a step failed; retry it to go on".to_owned(),
             6,
         ));

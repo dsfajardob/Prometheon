@@ -272,6 +272,9 @@ pub(super) enum SwapsFirst {
 #[derive(Default)]
 pub(super) struct Moved {
     pub(super) note: Option<String>,
+    /// The note warns (rewritten commits, a branch moved back, a worktree that does not show the
+    /// run's work), not only says.
+    pub(super) note_warns: bool,
     pub(super) head: Option<String>,
     pub(super) nodes: Vec<NodeId>,
 }

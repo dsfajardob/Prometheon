@@ -331,6 +331,8 @@ fn collect_invocation_spans<'a>(
             card_id: record.card_id.clone(),
             card_code: None,
             invocation_id: Some(record.id.clone()),
+            succeeded: Some(record.succeeded),
+            error_class: record.error_class.filter(|_| !record.succeeded),
         });
     }
     ended
@@ -375,6 +377,8 @@ fn fold_timeline_events<'a>(
                             card_id: event.card_id.clone(),
                             card_code: None,
                             invocation_id: invocation.map(str::to_owned),
+                            succeeded: None,
+                            error_class: None,
                         });
                 }
             }
@@ -434,12 +438,20 @@ fn fold_timeline_events<'a>(
                 }),
                 SessionEvent::LimitHit {
                     harness_id, detail, ..
-                } => marks.push(TimelineMark {
-                    kind: TimelineMarkKind::Limit,
-                    at_utc_ms: at,
-                    label: detail.clone().unwrap_or_else(|| harness_id.to_string()),
-                    succeeded: None,
-                }),
+                } => {
+                    // The word a screen puts in words (`quota`, `outage`, `login_gone`), else the CLI.
+                    let word = crate::timeline_replay::limit_word(detail.as_deref());
+                    marks.push(TimelineMark {
+                        kind: TimelineMarkKind::Limit,
+                        at_utc_ms: at,
+                        label: if word.is_empty() {
+                            harness_id.to_string()
+                        } else {
+                            word
+                        },
+                        succeeded: None,
+                    });
+                }
                 SessionEvent::LimitReached { detail, .. } => marks.push(TimelineMark {
                     kind: TimelineMarkKind::Limit,
                     at_utc_ms: at,
@@ -592,6 +604,8 @@ fn close_open_spans(
                 card_id: card_id.clone(),
                 card_code: None,
                 invocation_id: Some(invocation_id.clone()),
+                succeeded: None,
+                error_class: None,
             });
     }
     for gate in open.gates.into_values() {
@@ -614,6 +628,8 @@ fn close_open_spans(
                 card_id: None,
                 card_code: None,
                 invocation_id: invocation.map(str::to_owned),
+                succeeded: None,
+                error_class: None,
             });
     }
 }
@@ -642,6 +658,8 @@ pub fn project_session_timeline(src: &TimelineSources<'_>) -> SessionTimelineRes
                 card_id: None,
                 card_code: span.card_code.clone(),
                 invocation_id: None,
+                succeeded: None,
+                error_class: None,
             });
     }
 
@@ -671,6 +689,8 @@ fn gate_span(
         card_id: card_id.cloned(),
         card_code: None,
         invocation_id: None,
+        succeeded: None,
+        error_class: None,
     }
 }
 
@@ -1011,6 +1031,41 @@ mod tests {
         let line =
             crate::timeline_replay::project_card_timeline(&card, &events, &[], &BTreeMap::new());
         assert!(line.iterations.is_empty(), "{line:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn a_limit_mark_carries_the_word_a_screen_knows_or_else_the_cli() -> TestResult {
+        let limit = |seq: u64, detail: Option<&str>| {
+            session(
+                seq,
+                i64::try_from(seq)? * 100,
+                SessionEvent::LimitHit {
+                    harness_id: "claude".into(),
+                    reset_at_utc_ms: None,
+                    detail: detail.map(str::to_owned),
+                },
+            )
+            .map_err(Box::<dyn std::error::Error>::from)
+        };
+        let events = vec![
+            limit(1, Some("logingone"))?,
+            limit(2, Some("quota"))?,
+            limit(3, None)?,
+        ];
+        let src = TimelineSources {
+            events: &events,
+            invocations: &[],
+            stored_spans: &[],
+            node_names: &BTreeMap::new(),
+            agent_names: &BTreeMap::new(),
+            code_nodes: &BTreeSet::new(),
+            now_utc_ms: 1_000,
+        };
+        let labels: Vec<_> = (project_session_timeline(&src).marks.iter())
+            .map(|m| m.label.clone())
+            .collect();
+        assert_eq!(labels, ["login_gone", "quota", "claude"]);
         Ok(())
     }
 

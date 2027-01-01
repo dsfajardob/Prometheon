@@ -99,7 +99,7 @@ const record = (id: string, node: string, agent: string, start: number, over: Pa
 });
 
 describe('Talk in the Turn view (1440x900)', () => {
-  it('draws one Talk list in time order: a consult, a question to the person with its answer and a note, each with a face', async () => {
+  it('draws one Talk list newest first: a note, a question to the person with its answer and a consult, each with a face', async () => {
     const s = session('Done', [{ id: 'n1', speaker: 'You', role: 'Operator', text: 'Keep the header.', timestamp_utc_ms: T0 + 5000 }]);
     useQuestionStore.setState({ sessions: { [SESSION_ID]: { questions: [ANSWERED], loaded: true, error: null, refusal: null } } });
     const client: ConversationsApiClient = { listConversations: vi.fn(() => Promise.resolve(CONSULT)) };
@@ -110,17 +110,17 @@ describe('Talk in the Turn view (1440x900)', () => {
     await waitFor(() => { expect(list.children).toHaveLength(5); });
     const lines = [...list.children];
     expect(lines.map((li) => li.getAttribute('data-testid'))).toEqual([
-      'talk-line-m1', 'talk-line-question-qst_1', 'talk-line-m2', 'talk-line-answer-qst_1', 'talk-line-n1',
+      'talk-line-n1', 'talk-line-answer-qst_1', 'talk-line-m2', 'talk-line-question-qst_1', 'talk-line-m1',
     ]);
-    expect(lines.map((li) => li.querySelector('[data-part="chat-bubble"]')?.getAttribute('data-kind'))).toEqual(['agent', 'agent', 'agent', 'user', 'user']);
-    expect(lines[0]?.textContent).toContain('Developer asked Architect');
-    expect(lines[1]?.textContent).toContain('Designer asked you');
-    expect(lines[1]?.textContent).toContain('Which layout?');
-    expect(lines[3]?.textContent).toContain('You answered Designer');
+    expect(lines.map((li) => li.querySelector('[data-part="chat-bubble"]')?.getAttribute('data-kind'))).toEqual(['user', 'user', 'agent', 'agent', 'agent']);
+    expect(lines[4]?.textContent).toContain('Developer asked Architect');
+    expect(lines[3]?.textContent).toContain('Designer asked you');
+    expect(lines[3]?.textContent).toContain('Which layout?');
+    expect(lines[1]?.textContent).toContain('You answered Designer');
     expect(screen.getByTestId('turn-person-answers-qst_1').textContent).toContain('Grid, please.');
     // Every line has a face: the agents' seeded by their id, the person's own mark.
-    expect(lines.slice(0, 3).map((li) => li.querySelector('[data-part="avatar"]')?.getAttribute('data-seed'))).toEqual(['agt_dev', 'agt_design', 'agt_arch']);
-    expect(lines.slice(3).every((li) => li.querySelector('[data-part="avatar"]')?.getAttribute('aria-label') === 'You')).toBe(true);
+    expect(lines.slice(2).map((li) => li.querySelector('[data-part="avatar"]')?.getAttribute('data-seed'))).toEqual(['agt_arch', 'agt_design', 'agt_dev']);
+    expect(lines.slice(0, 2).every((li) => li.querySelector('[data-part="avatar"]')?.getAttribute('aria-label') === 'You')).toBe(true);
     // One heading for the talk; the two old lists are gone.
     const talk = screen.getByTestId('turn-talk');
     expect(within(talk).getAllByRole('heading').map((h) => h.textContent)).toEqual(['Talk']);
@@ -149,7 +149,8 @@ describe('Talk in the Turn view (1440x900)', () => {
     const list = await screen.findByTestId('conversation-threads-panel');
     await waitFor(() => { expect(list.children).toHaveLength(2); });
     expect(screen.queryByTestId('turn-talk-empty')).toBeNull();
-    const [dev, arch] = [...list.children];
+    // Newest first: the architect ended after the developer.
+    const [arch, dev] = [...list.children];
     expect(dev?.getAttribute('data-talk-kind')).toBe('says');
     expect(dev?.textContent).toContain('Developer');
     expect(dev?.querySelector('[data-part="chat-bubble"]')?.textContent).toBe('Built the queue worker and its test.');
@@ -208,7 +209,7 @@ describe('Talk in the Turn view (1440x900)', () => {
     expect(screen.queryByTestId('talk-waiting-talk_1|conv_a')).toBeNull();
   });
 
-  it('keeps the thread, group and counter ids: the first line of a thread, and a full talk line\'s limit after its last message', async () => {
+  it('keeps the thread, group and counter ids: the first line of a thread, and a full talk line\'s limit above its last message', async () => {
     const full: ConversationsListing = {
       conversations: [...CONSULT.conversations, { id: 'talk_full', run_id: 'run_1', session_id: SESSION_ID, talk_line_id: 'tl_2', step_id: TURN_ID, from_node: 'agent-dev', to_node: 'agent-design', from_agent_id: 'agt_dev', to_agent_id: 'agt_design', max_messages: 2, used: 2, created_at_utc_ms: T0 }],
       messages: [
@@ -223,7 +224,7 @@ describe('Talk in the Turn view (1440x900)', () => {
     render(withClient({ listConversations: () => Promise.resolve(full) }, <TalkTranscript session={s} turn={turn} questions={[]} agents={[]} />));
     const list = await screen.findByTestId('conversation-threads-panel');
     await waitFor(() => { expect(list.children).toHaveLength(5); });
-    expect([...list.children].map((li) => li.getAttribute('data-testid'))).toEqual(['talk-line-m1', 'talk-line-m2', 'talk-line-m3', 'talk-line-m4', 'conversation-group-talk_full']);
+    expect([...list.children].map((li) => li.getAttribute('data-testid'))).toEqual(['conversation-group-talk_full', 'talk-line-m4', 'talk-line-m3', 'talk-line-m2', 'talk-line-m1']);
     expect(screen.getByTestId('conversation-thread-conv_a').textContent).toContain('Developer asked Architect');
     expect(screen.getByTestId('conversation-thread-conv_b').textContent).toContain('Developer asked Designer');
     const group = screen.getByTestId('conversation-group-talk_full');

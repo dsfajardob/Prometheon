@@ -29,7 +29,7 @@ use crate::{
     sessions_db::{
         RETRY_THE_CHECK, WENT_ON_UNCHECKED, apply_turn_status_transition, build_session_turn,
         check_answer_gate, compute_session_status, find_next_active_turn_id, gate_closed_by,
-        keeps_ended_status, make_turn_activity_item,
+        keeps_ended_status, make_activity_item_at,
     },
     workspace_stores::{WorkspaceSearch, WorkspaceStore},
 };
@@ -211,8 +211,10 @@ async fn update_session_turn_once(
         if let Some(activity_text) = req.add_activity {
             let trimmed = activity_text.trim();
             if !trimmed.is_empty() {
-                turn.activity
-                    .push(make_turn_activity_item(trimmed.to_owned(), now));
+                // The screens write plain notes here ("Started …", "Completed …"): they say so.
+                let level = flow_contracts::ActivityLevel::Info;
+                let said = make_activity_item_at(level, trimmed.to_owned(), now);
+                turn.activity.push(said);
             }
         }
         if let Some(new_status) = req.status {
@@ -323,8 +325,11 @@ async fn retry_session_turn_once(
         ));
     }
     apply_turn_status_transition(turn, TurnStatus::Pending, now);
-    turn.activity
-        .push(make_turn_activity_item("Retry asked for".to_owned(), now));
+    turn.activity.push(make_activity_item_at(
+        flow_contracts::ActivityLevel::Info,
+        "Retry asked for".to_owned(),
+        now,
+    ));
     session.status = compute_session_status(&session.turns, &session.cards);
     session.updated_at_utc_ms = now;
     let written = write_session(store, &session, read).await?;
@@ -457,11 +462,12 @@ async fn answer_check_with(
         previous: None,
     };
     let next = step_check(&stored.phase(step), event, &ctx).map_err(|_| waits())?;
-    let (decision, pending, text) = match next.effect {
+    let (decision, pending, text, level) = match next.effect {
         CheckEffect::GoOnUnchecked => (
             GateDecision::Approve,
             Vec::new(),
             WENT_ON_UNCHECKED.to_owned(),
+            flow_contracts::ActivityLevel::Warning,
         ),
         CheckEffect::Revise { .. } if retry_check => (
             GateDecision::SendBack {
@@ -469,6 +475,7 @@ async fn answer_check_with(
             },
             Vec::new(),
             RETRY_THE_CHECK.to_owned(),
+            flow_contracts::ActivityLevel::Info,
         ),
         CheckEffect::Revise { comment } => {
             let mut latest: BTreeMap<Option<CardId>, SessionCheckpoint> = BTreeMap::new();
@@ -491,7 +498,13 @@ async fn answer_check_with(
                 })
                 .collect();
             let text = format!("Revise asked for: {comment}");
-            (GateDecision::SendBack { note: comment }, pending, text)
+            let level = flow_contracts::ActivityLevel::Warning;
+            (
+                GateDecision::SendBack { note: comment },
+                pending,
+                text,
+                level,
+            )
         }
         CheckEffect::NoCheck
         | CheckEffect::RunChecker { .. }
@@ -530,7 +543,8 @@ async fn answer_check_with(
                 TurnStatus::Pending
             };
             apply_turn_status_transition(t, to, now);
-            t.activity.push(make_turn_activity_item(text.clone(), now));
+            t.activity
+                .push(make_activity_item_at(level, text.clone(), now));
         }
         Ok(true)
     });
@@ -591,7 +605,8 @@ fn unlock_for_step(s: &mut Session, turn_id: &TurnId) {
             "The spec is unlocked: the step may change {}",
             paths.join(", ")
         );
-        t.activity.push(make_turn_activity_item(text, now_utc_ms()));
+        let level = flow_contracts::ActivityLevel::Info;
+        (t.activity).push(make_activity_item_at(level, text, now_utc_ms()));
     }
 }
 

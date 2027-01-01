@@ -6,8 +6,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use flow_contracts::session_runtime::InvocationKind;
 use flow_contracts::{
     AgentId, CardId, CardTimelineEntry, CardTimelineEntryKind, CardTimelineIteration,
-    CardTimelineResponse, EventPayload, FlowValue, InvocationRecord, ReplayFrame, ReplayFrameKind,
-    RunEvent, SessionEvent, SessionReplayResponse, SessionRoundRecord, StoredEvent,
+    CardTimelineResponse, EventPayload, FlowValue, InvocationRecord, MergeOutcome, ReplayFrame,
+    ReplayFrameKind, RunEvent, SessionEvent, SessionReplayResponse, SessionRoundRecord,
+    StoredEvent,
 };
 
 use crate::timeline::wire_name;
@@ -17,8 +18,9 @@ const VALUE_PREVIEW_CHARS: usize = 80;
 
 // ─── Card timeline ──────────────────────────────────────────────────────────
 
-/// A card's history grouped by iteration: its moves, invocations, consults, briefs, output
-/// checks, artifacts, human decisions, integration results and errors, oldest first.
+/// A card's history grouped by iteration: its moves (with why), invocations, consults, briefs,
+/// output checks, artifacts, human decisions, merges, limits, integration results and errors,
+/// oldest first.
 #[must_use]
 pub fn project_card_timeline(
     card_id: &CardId,
@@ -47,7 +49,9 @@ pub fn project_card_timeline(
             invocation_id: None,
             artifact_id: None,
             column: None,
+            reason: None,
             succeeded: None,
+            error_class: None,
             duration_ms: None,
             tokens: None,
         };
@@ -74,6 +78,7 @@ pub fn project_card_timeline(
                 card_id: c,
                 to,
                 comment,
+                reason,
                 ..
             } if c == card_id => {
                 let mut item = entry(
@@ -81,13 +86,34 @@ pub fn project_card_timeline(
                     comment.clone().unwrap_or_default(),
                 );
                 item.column = Some(*to);
+                item.reason = *reason;
                 (current, item)
             }
+            SessionEvent::CardMerged {
+                card_id: c,
+                outcome,
+            } if c == card_id => {
+                let (label, succeeded) = match outcome {
+                    MergeOutcome::Merged { commit } => {
+                        (commit.chars().take(7).collect(), Some(true))
+                    }
+                    MergeOutcome::Conflict { files } => (files.join(", "), Some(false)),
+                    MergeOutcome::NothingToMerge => (String::new(), None),
+                };
+                let mut item = entry(CardTimelineEntryKind::Merge, label);
+                item.succeeded = succeeded;
+                (current, item)
+            }
+            SessionEvent::LimitHit { detail, .. } if on_card => (
+                current,
+                entry(CardTimelineEntryKind::Limit, limit_word(detail.as_deref())),
+            ),
             SessionEvent::InvocationFinished {
                 invocation_id,
                 succeeded,
                 duration_ms,
                 output_summary,
+                error_class,
                 ..
             } if own_invocations.contains(invocation_id.as_str()) => {
                 let record = records.get(invocation_id.as_str());
@@ -100,6 +126,7 @@ pub fn project_card_timeline(
                 let mut item = entry(kind, output_summary.clone().unwrap_or_default());
                 item.invocation_id = Some(invocation_id.clone());
                 item.succeeded = Some(*succeeded);
+                item.error_class = (*error_class).filter(|_| !*succeeded);
                 item.duration_ms = Some(*duration_ms);
                 if let Some(r) = record {
                     item.agent_name = Some(
@@ -176,6 +203,8 @@ pub fn project_card_timeline(
             SessionEvent::InvocationStarted { .. }
             | SessionEvent::LoopIteration { .. }
             | SessionEvent::CardMoved { .. }
+            | SessionEvent::CardMerged { .. }
+            | SessionEvent::LimitHit { .. }
             | SessionEvent::InvocationFinished { .. }
             | SessionEvent::ConsultAsked { .. }
             | SessionEvent::HandoffSent { .. }
@@ -206,7 +235,6 @@ pub fn project_card_timeline(
             | SessionEvent::CardCreated { .. }
             | SessionEvent::CardRunStarted { .. }
             | SessionEvent::CardRunFinished { .. }
-            | SessionEvent::CardMerged { .. }
             | SessionEvent::QuestionAsked { .. }
             | SessionEvent::QuestionRouted { .. }
             | SessionEvent::QuestionAnswered { .. }
@@ -244,7 +272,6 @@ pub fn project_card_timeline(
             | SessionEvent::ToolReturned { .. }
             | SessionEvent::ConsultAnswered { .. }
             | SessionEvent::AssetSaved { .. }
-            | SessionEvent::LimitHit { .. }
             | SessionEvent::LimitCleared { .. }
             | SessionEvent::SubagentStarted { .. }
             | SessionEvent::SubagentEnded { .. }
@@ -269,6 +296,18 @@ pub fn project_card_timeline(
         card_id: card_id.clone(),
         iterations: iterations.collect(),
     }
+}
+
+/// The word a limit line or mark shows: what the runner said held the CLI back (its `Debug`
+/// name, lower-cased), or nothing when it is not one of the words a screen knows.
+pub(crate) fn limit_word(detail: Option<&str>) -> String {
+    match detail.unwrap_or_default() {
+        "quota" => "quota",
+        "outage" => "outage",
+        "logingone" | "login_gone" => "login_gone",
+        _ => "",
+    }
+    .to_owned()
 }
 
 // ─── Replay ─────────────────────────────────────────────────────────────────
@@ -403,7 +442,7 @@ fn value_preview(value: &FlowValue) -> String {
 mod tests {
     use std::num::NonZeroU32;
 
-    use flow_contracts::session_runtime::Actor;
+    use flow_contracts::session_runtime::{Actor, CardMoveReason};
     use flow_contracts::{BoardColumn, NodeId, RoundSummary};
     use serde_json::{Value, json};
 
@@ -555,6 +594,68 @@ mod tests {
                 outputs: 2,
                 output_bytes: 9
             })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_card_timeline_says_why_a_card_moved_what_its_merge_did_and_which_limit_cut_it()
+    -> TestResult {
+        let card = CardId("crd_1".to_owned());
+        let blocked = SessionEvent::CardMoved {
+            card_id: card.clone(),
+            from: BoardColumn::ToTest,
+            to: BoardColumn::Blocked,
+            by: Actor::System,
+            previous_branch_head: None,
+            reason: Some(CardMoveReason::MergeBlocked),
+            comment: None,
+        };
+        let merged = |outcome| SessionEvent::CardMerged {
+            card_id: card.clone(),
+            outcome,
+        };
+        let conflict = MergeOutcome::Conflict {
+            files: vec!["src/a.rs".into(), "src/b.rs".into()],
+        };
+        let limit = SessionEvent::LimitHit {
+            harness_id: "claude".into(),
+            reset_at_utc_ms: None,
+            // The runner's word for a lost sign-in, read as the word a screen knows.
+            detail: Some("logingone".into()),
+        };
+        let events = vec![
+            session(1, 10, merged(conflict))?,
+            session(2, 11, blocked)?,
+            stored(3, 12, Some("crd_1"), EventPayload::Session(limit.clone()))?,
+            // Another card's limit stays off this card's line.
+            stored(4, 13, Some("crd_2"), EventPayload::Session(limit))?,
+            session(
+                5,
+                14,
+                merged(MergeOutcome::Merged {
+                    commit: "0123456789abcdef".into(),
+                }),
+            )?,
+        ];
+        let timeline = project_card_timeline(&card, &events, &[], &BTreeMap::new());
+        let entries: Vec<_> = timeline
+            .iterations
+            .iter()
+            .flat_map(|i| &i.entries)
+            .collect();
+        use CardTimelineEntryKind as E;
+        let shape: Vec<_> = (entries.iter())
+            .map(|e| (e.kind, e.label.as_str(), e.succeeded, e.reason))
+            .collect();
+        assert_eq!(
+            shape,
+            [
+                (E::Merge, "src/a.rs, src/b.rs", Some(false), None),
+                (E::Moved, "", None, Some(CardMoveReason::MergeBlocked)),
+                (E::Limit, "login_gone", None, None),
+                (E::Merge, "0123456", Some(true), None),
+            ]
         );
         Ok(())
     }

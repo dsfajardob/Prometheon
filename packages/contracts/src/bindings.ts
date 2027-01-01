@@ -118,6 +118,20 @@ export type ActivityKind =
  */
 "decided_for_you";
 
+/**
+ *  How a step's activity line reads, said by the one who writes it, so no screen guesses it
+ *  from the words.
+ */
+export type ActivityLevel = 
+/**  What happened, nothing wrong. */
+"info" | 
+/**  Worth a look: a retry, a limit, a default taken, a wait. */
+"warning" | 
+/**  The work is held up: not put on the session branch, on hold, interrupted. */
+"held_up" | 
+/**  Something failed. */
+"error";
+
 /**  A day's shading for each metric, 0 (nothing) to 4 (among the busiest days of the window). */
 export type ActivityLevels = {
 	sessions: number,
@@ -2036,12 +2050,27 @@ export type CardTimelineEntry = {
 	artifact_id?: string | null,
 	/**  The column a move went to. */
 	column?: BoardColumn | null,
+	/**  Why a move happened; absent on a move logged before reasons existed. */
+	reason?: CardMoveReason | null,
 	succeeded?: boolean | null,
+	/**  Why a run that did not succeed ended (`cancelled`: it was stopped, not failed). */
+	error_class?: AdapterErrorClass | null,
 	duration_ms?: number | null,
 	tokens?: number | null,
 };
 
-export type CardTimelineEntryKind = "Moved" | "Invocation" | "Consult" | "Brief" | "OutputCheck" | "Artifact" | "HumanAction" | "Integration" | "Error";
+export type CardTimelineEntryKind = "Moved" | "Invocation" | "Consult" | "Brief" | "OutputCheck" | "Artifact" | "HumanAction" | "Integration" | "Error" | 
+/**
+ *  The card's work was merged into the session branch (`succeeded` true), could not be for
+ *  a conflict (`succeeded` false, the files in `label`), or had nothing to merge.
+ */
+"Merge" | 
+/**
+ *  The card's CLI hit a limit (`label`: `quota`, `outage` or `login_gone`; empty when not
+ *  known). What came of it (another model, a wait, a stop) follows in its own entries.
+ *  A session's own limits (`LimitReached`) are the session's, not a card's: not listed here.
+ */
+"Limit";
 
 /**  The entries of one iteration of a card, oldest first. */
 export type CardTimelineIteration = {
@@ -6543,6 +6572,13 @@ export type InvocationProgressEvent = {
 	 *  reports no tool calls.
 	 */
 	tool_calls_total?: number | null,
+	/**
+	 *  How long the picture had not changed, in milliseconds, when this copy of the last frame
+	 *  sent was read: set on a late follow's catch-up and on the list of what runs now, so a
+	 *  screen opened during a silence can say how long it lasts. `None`: a frame sent at the
+	 *  change itself.
+	 */
+	quiet_ms?: number | null,
 };
 
 /**  `GET /api/invocations/{id}/prompt-parts`. */
@@ -14627,6 +14663,10 @@ export type TimelineLaneSpan = {
 	card_code?: string | null,
 	/**  The run a click opens (`GET /api/invocations/{id}`). */
 	invocation_id?: string | null,
+	/**  How a finished run went; absent on anything else. */
+	succeeded?: boolean | null,
+	/**  Why a run that did not succeed ended (`cancelled`: it was stopped). */
+	error_class?: AdapterErrorClass | null,
 };
 
 /**  A moment on the timeline: a delivery, a limit, the start of a round, an asset. */
@@ -14905,6 +14945,8 @@ export type TurnActivityItem = {
 	id: string,
 	text: string,
 	timestamp_utc_ms: number,
+	/**  Absent on lines kept before levels existed, and from writers that do not say. */
+	level?: ActivityLevel | null,
 };
 
 export type TurnAgentExecution = {

@@ -5,23 +5,22 @@ import type {
   ArtifactRecord,
   CardAdvice,
   CardDiffResponse,
-  CardTimelineEntry,
-  CardTimelineEntryKind,
-  CardTimelineResponse,
   InvocationRecord,
   Session,
   SessionCard,
-  SubRunState,
   TestRunReport,
 } from '@prometheon/contracts';
-import { buildSubRunTree, invocationTotal, useSessionStore } from '@prometheon/domain';
-import type { ArtifactsApiClient, InvocationInsideRead, Spec003ApiClient, SubRunRead, SubRunTreeNode } from '@prometheon/domain';
+import { invocationTotal, useSessionStore } from '@prometheon/domain';
+import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
-import { Button, DrawerLayer, DrawerShell, Icon, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
+import { Button, DrawerLayer, DrawerShell, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { buildConversationLabeler, conversationAgentOf, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { AgentFace } from './talk/AgentFace';
-import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatSubRunState, formatSubRunTitle, formatTokensCompact } from './sessionFormatters';
+import { CardTimeline } from './CardTimeline';
+import { newestFirst } from './timelineTone';
+import { useKeepReadingPlace } from './useKeepReadingPlace';
+import { formatClockTime, formatDurationCompact, formatTokensCompact } from './sessionFormatters';
 import { ScreenshotGallery } from './ScreenshotGallery';
 import { consultAskers, consultRunWords } from './inspectorFacts';
 import { OfflineGuard } from '../ConnectionStatusStrip';
@@ -62,26 +61,6 @@ function runTokens(total: number | null): string {
   return total === null ? tr('cardDetail.tokensNotReported') : tr('output.tokens', { n: formatTokensCompact(total) });
 }
 
-/** The dot of a timeline line, by what happened. */
-function kindDot(kind: CardTimelineEntryKind, succeeded: boolean | undefined): string {
-  if (succeeded === false) return 'bg-status-error';
-  switch (kind) {
-    case 'Moved': return 'bg-status-accent';
-    case 'Invocation': return 'bg-status-running';
-    case 'Consult': return 'bg-status-accent';
-    case 'Brief': return 'bg-status-idle';
-    case 'OutputCheck': return succeeded === true ? 'bg-status-success' : 'bg-status-idle';
-    case 'Artifact': return 'bg-status-idle';
-    case 'HumanAction': return 'bg-status-warning';
-    case 'Integration': return succeeded === true ? 'bg-status-success' : 'bg-status-idle';
-    case 'Error': return 'bg-status-error';
-    default: {
-      const unreachable: never = kind;
-      return unreachable;
-    }
-  }
-}
-
 /** Reads one thing for the open card, keyed by card, so another card's answer never shows. */
 function useCardRead<T>(cardId: string, read: (() => Promise<T>) | null): T | null {
   const [answer, setAnswer] = useState<{ readonly cardId: string; readonly value: T } | null>(null);
@@ -100,126 +79,6 @@ function useCardRead<T>(cardId: string, read: (() => Promise<T>) | null): T | nu
     return (): void => { live = false; };
   }, [cardId, canRead]);
   return answer?.cardId === cardId ? answer.value : null;
-}
-
-function TimelineLine(props: { readonly entry: CardTimelineEntry; readonly onInspect: (id: string) => void }): ReactElement {
-  const { entry, onInspect } = props;
-  const figures = [
-    ...(entry.duration_ms !== undefined && entry.duration_ms !== null && entry.duration_ms > 0 ? [formatDurationCompact(entry.duration_ms)] : []),
-    ...(entry.tokens !== undefined && entry.tokens !== null && entry.tokens > 0 ? [tr('output.tokens', { n: formatTokensCompact(entry.tokens) })] : []),
-  ];
-  const text = (
-    <>
-      <span aria-hidden="true" className={`mt-1 size-2 shrink-0 rounded-full ${kindDot(entry.kind, entry.succeeded ?? undefined)}`} />
-      <span className="min-w-0 flex-1">
-        <span className="block text-foreground">{entry.label}</span>
-        {entry.agent_name !== undefined && entry.agent_name !== null ? <span className="block text-muted-foreground">{entry.agent_name}</span> : null}
-      </span>
-      <span className="shrink-0 text-right tabular-nums text-muted-foreground">
-        {formatClockTime(entry.at_utc_ms, false)}
-        {figures.length > 0 ? <span className="block">{figures.join(' · ')}</span> : null}
-      </span>
-    </>
-  );
-  const invocationId = entry.invocation_id ?? null;
-  return (
-    <li data-testid={`card-timeline-entry-${String(entry.seq)}`} data-kind={entry.kind}>
-      {invocationId !== null ? (
-        <button {...part('row')} type="button" onClick={() => { onInspect(invocationId); }} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
-          {text}
-        </button>
-      ) : (
-        <div className="flex items-start gap-2 px-2 py-1.5">{text}</div>
-      )}
-    </li>
-  );
-}
-
-/** Done or failed by its colour; stopped with its run or with no reported end it is idle, never a failure. */
-function subAgentDot(state: SubRunState | null): string {
-  switch (state) {
-    case 'done': return 'bg-status-success';
-    case 'failed': return 'bg-status-error';
-    case null: case 'starting': case 'working': case 'stopped_with_run': case 'end_not_reported': return 'bg-status-idle';
-    default: return state satisfies never;
-  }
-}
-
-function SubAgentTree(props: { readonly nodes: readonly SubRunTreeNode[] }): ReactElement {
-  return (
-    <ul className="space-y-0.5">
-      {props.nodes.map(({ subRun, children }) => (
-        <li key={subRun.id} data-testid={`card-timeline-sub-agent-${subRun.id}`}>
-          <span className="flex items-center gap-2">
-            <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${subAgentDot(subRun.state)}`} />
-            <span className="min-w-0 truncate text-foreground">{formatSubRunTitle(subRun)}</span>
-            <span className="shrink-0 text-muted-foreground">{formatSubRunState(subRun.state)}</span>
-          </span>
-          {children.length > 0 ? <div className="pl-3.5 pt-0.5"><SubAgentTree nodes={children} /></div> : null}
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-/** "Developer started 3 sub-agents" after its run; it unfolds to their names and end states, read once from the store. */
-function SubAgentsEntry(props: { readonly invocationId: string; readonly count: number; readonly agentName: string | null; readonly read: (id: string) => Promise<InvocationInsideRead> }): ReactElement {
-  const { invocationId, count, agentName, read } = props;
-  const [open, setOpen] = useState(false);
-  const [subRuns, setSubRuns] = useState<readonly SubRunRead[] | 'failed' | null>(null);
-  const toggle = (): void => {
-    setOpen(!open);
-    if (open || (subRuns !== null && subRuns !== 'failed')) return;
-    setSubRuns(null);
-    void read(invocationId).then((inside) => { setSubRuns(inside.sub_runs ?? []); }, () => { setSubRuns('failed'); });
-  };
-  const label = formatStartedSubAgents(count) ?? '';
-  return (
-    <li data-testid={`card-timeline-sub-${invocationId}`}>
-      <button {...part('row')} type="button" aria-expanded={open} data-testid={`card-timeline-sub-open-${invocationId}`} onClick={toggle} className="flex w-full items-start gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-accent/60">
-        <Icon name="chevron-right" aria-hidden="true" className={`mt-0.5 size-3 shrink-0 text-muted-foreground transition-transform ${open ? 'rotate-90' : ''}`} />
-        <span className="min-w-0 flex-1 tabular-nums text-foreground">{agentName !== null ? `${agentName} ${label}` : label}</span>
-      </button>
-      {open ? (
-        <div data-testid={`card-timeline-sub-list-${invocationId}`} className="pb-1 pl-7 pr-2">
-          {subRuns === null ? <p className="text-muted-foreground">{tr('timeline.subReading')}</p>
-            : subRuns === 'failed' ? <p className="text-muted-foreground">{tr('timeline.subFailed')}</p>
-              : <SubAgentTree nodes={buildSubRunTree(subRuns)} />}
-        </div>
-      ) : null}
-    </li>
-  );
-}
-
-function TimelineTab(props: { readonly timeline: CardTimelineResponse | null; readonly onInspect: (id: string) => void; readonly invocations: readonly InvocationRecord[]; readonly readInside: ((id: string) => Promise<InvocationInsideRead>) | null }): ReactElement {
-  const { timeline, onInspect, invocations, readInside } = props;
-  if (timeline === null) return <p className="text-xs text-muted-foreground">{tr('cardDetail.loadingHistory')}</p>;
-  if (timeline.iterations.length === 0) return <p className="text-xs text-muted-foreground">{tr('cardDetail.nothingYet')}</p>;
-  // One sub-agent entry per run whose record counts any, after the line of its end.
-  const shown = new Set<string>();
-  const subAgentsAfter = (entry: CardTimelineEntry): ReactElement | null => {
-    const id = entry.invocation_id ?? null;
-    const count = id === null ? 0 : invocations.find((r) => r.id === id)?.sub_agent_count ?? 0;
-    if (id === null || count <= 0 || readInside === null || entry.succeeded == null || shown.has(id)) return null;
-    shown.add(id);
-    return <SubAgentsEntry key={`sub-${id}`} invocationId={id} count={count} agentName={entry.agent_name ?? null} read={readInside} />;
-  };
-  return (
-    <div className="space-y-3">
-      {timeline.iterations.map((group) => (
-        <section key={group.iteration} data-testid={`card-timeline-iteration-${String(group.iteration)}`} className="space-y-1">
-          <h3 className="text-2xs font-medium tabular-nums text-muted-foreground">{tr('turn.iteration', { n: group.iteration })}</h3>
-          <ol className="space-y-0.5 text-xs">
-            {group.entries.flatMap((entry) => {
-              const line = <TimelineLine key={entry.seq} entry={entry} onInspect={onInspect} />;
-              const sub = subAgentsAfter(entry);
-              return sub === null ? [line] : [line, sub];
-            })}
-          </ol>
-        </section>
-      ))}
-    </div>
-  );
 }
 
 function ReviewTab(props: { readonly session: Session; readonly card: SessionCard; readonly client: Spec003ApiClient | null; readonly onOpenChanges: (path?: string) => void }): ReactElement {
@@ -303,14 +162,18 @@ function ReviewTab(props: { readonly session: Session; readonly card: SessionCar
   );
 }
 
+/** What the agents said about the card, newest first, as every timeline reads; the reader keeps their place when more comes. */
 function ConversationTab(props: { readonly session: Session; readonly card: SessionCard }): ReactElement {
   const { session, card } = props;
   const listing = useConversations({ sessionId: session.id, cardId: card.id }, session.status === 'Running');
+  const said = listing === null ? [] : groupConversationThreads(listing).flatMap(({ conversation, threads }) => threads.flatMap((thread) => thread.messages.map((message) => ({ conversation, message }))));
+  const newest = newestFirst(said, ({ message }) => message.created_at_utc_ms);
+  const listRef = useKeepReadingPlace(`${String(newest.length)}|${newest[0]?.message.id ?? ''}`);
   if (listing === null || listing.conversations.length === 0) return <p className="text-xs text-muted-foreground">{tr('cardDetail.noTalk')}</p>;
   const labelFor = buildConversationLabeler(session.turns.flatMap((t) => t.agents));
   return (
-    <ol data-testid="card-detail-conversation" className="space-y-2.5 text-xs">
-      {groupConversationThreads(listing).flatMap(({ conversation, threads }) => threads.flatMap((thread) => thread.messages.map((message) => {
+    <ol ref={listRef} data-testid="card-detail-conversation" className="space-y-2.5 text-xs">
+      {newest.map(({ conversation, message }) => {
         const name = labelFor(conversation, message.sender);
         return (
           <li key={message.id} data-testid={`card-detail-message-${message.id}`} className="flex items-start gap-2">
@@ -325,7 +188,7 @@ function ConversationTab(props: { readonly session: Session; readonly card: Sess
             </span>
           </li>
         );
-      })))}
+      })}
     </ol>
   );
 }
@@ -361,8 +224,6 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
   const [tab, setTab] = useState<CardDetailTab>(props.initialTab ?? 'timeline');
   const storeArtifacts = useSessionStore((s) => s.artifactsClient);
   const artifactsClient = props.artifactsClient !== undefined ? props.artifactsClient : storeArtifacts;
-  const getTimeline = client?.getCardTimeline;
-  const timeline = useCardRead<CardTimelineResponse>(card.id, getTimeline === undefined ? null : () => getTimeline(card.id));
   const artifacts = useCardRead<readonly ArtifactRecord[]>(card.id, artifactsClient === null ? null : () => artifactsClient.listArtifacts({ session_id: session.id, card_id: card.id }));
   const shots = (artifacts ?? []).filter((a) => a.type === 'image').map((a) => ({ artifact_id: a.id, name: a.name, mime: a.mime }));
   const runs = invocations.filter((run) => run.card_id === card.id).toSorted((a, b) => b.started_at_utc_ms - a.started_at_utc_ms);
@@ -373,7 +234,7 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
           <TabsList ariaLabel={tr('cardDetail.about', { code: card.code })}>
             {TABS.map((t) => <TabsTrigger key={t.id} value={t.id} testId={`card-detail-tab-${t.id}`}>{tr(t.label)}</TabsTrigger>)}
           </TabsList>
-          <TabsContent value="timeline" testId="card-detail-panel-timeline"><TimelineTab timeline={timeline} onInspect={onInspectInvocation} invocations={invocations} readInside={client?.getInvocationInside ?? null} /></TabsContent>
+          <TabsContent value="timeline" testId="card-detail-panel-timeline"><CardTimeline session={session} card={card} client={client} invocations={invocations} onInspect={onInspectInvocation} /></TabsContent>
           <TabsContent value="review" testId="card-detail-panel-review"><ReviewTab session={session} card={card} client={client} onOpenChanges={props.onOpenChanges ?? ((path?: string): void => { useSessionStore.getState().openCardDiff(session.id, card.id, path); })} />
             {artifactsClient !== null && shots.length > 0 ? (
               <section data-testid="card-detail-gallery" className="mt-4 space-y-2">

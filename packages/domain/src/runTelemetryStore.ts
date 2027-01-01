@@ -19,7 +19,7 @@ import type {
 import type { DurableEventFrame } from './eventStreamClient';
 import { applyInsideChange } from './insideRun';
 import type { InsideChange, InsideReadState } from './insideRun';
-import { appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows } from './liveProgress';
+import { appendLiveText, applyProgressFrame, applyRunningInvocationEvent, chooseLiveFollows, touchLiveView } from './liveProgress';
 import type { LiveInvocationView, LiveText, RunningInvocation } from './liveProgress';
 import { useSessionStore } from './sessionStore';
 import { parseRunProcessRecord, parseSubRunRecord } from './spec003ApiClient';
@@ -893,6 +893,11 @@ interface LiveWatch {
   pinned: number;
   ended: boolean;
   unfollow: (() => void) | null;
+  /**
+   * A follow was sent and its catch-up is coming: what it brings again (thinking and text so far,
+   * the sub-agents at work) is no sign of life. Its progress frame comes last and ends it.
+   */
+  catchingUp: boolean;
 }
 
 interface LiveSession {
@@ -995,6 +1000,7 @@ function rebalanceLiveFollows(): void {
   }
   for (const [invocationId, watch] of liveWatches) {
     if (followed.has(invocationId) && watch.unfollow === null) {
+      watch.catchingUp = true;
       watch.unfollow = useSessionStore.getState().followInvocation(watch.sessionId, invocationId);
     }
   }
@@ -1007,9 +1013,18 @@ function receiveLiveEphemeral(sessionId: SessionId, event: EphemeralEvent): void
   const watch = liveWatches.get(invocationId);
   if (watch === undefined || watch.unfollow === null || watch.sessionId !== sessionId) return;
   if (payload.type === 'progress') {
+    watch.catchingUp = false;
     const receivedAtMs = Date.now();
     setLiveView(invocationId, (prev) => applyProgressFrame(prev, invocationId, payload, receivedAtMs));
     return;
+  }
+  // Any other live frame is a sign of life, though it changes no picture: a sub-agent's raw lines,
+  // text, thinking. What a follow's catch-up brings again is none: its progress frame, last, says
+  // how long the run had been still.
+  const lively = payload.type === 'text_delta' || payload.type === 'reasoning_delta' || payload.type === 'log' || payload.type === 'inside_changed';
+  if (lively && !watch.catchingUp) {
+    const atMs = Date.now();
+    setLiveView(invocationId, (prev) => (prev === undefined ? prev : touchLiveView(prev, atMs)));
   }
   if (payload.type === 'inside_changed') {
     const kept = payload.processes_kept ?? 0;
@@ -1136,8 +1151,13 @@ function openLiveSession(sessionId: SessionId): boolean {
       // The daemon cannot be reached: nothing is known to run.
       if (state === 'error') setRunning(sessionId, () => undefined);
       if (state !== 'connected') return;
-      // The new socket's follows bring the text so far again: the text kept would be there twice.
-      for (const [id, watch] of liveWatches) if (watch.sessionId === sessionId && watch.pinned > 0) dropLiveText(id);
+      // The new socket's follows bring the text so far again: the text kept would be there twice,
+      // and none of it is a sign of life.
+      for (const [id, watch] of liveWatches) {
+        if (watch.sessionId !== sessionId) continue;
+        if (watch.unfollow !== null) watch.catchingUp = true;
+        if (watch.pinned > 0) dropLiveText(id);
+      }
       if (!entry.lagged) return;
       entry.lagged = false;
       for (const [invocationId, watch] of insideWatches) if (watch.sessionId === sessionId) readInside(invocationId, watch);
@@ -1181,7 +1201,7 @@ function watchLive(sessionId: SessionId, invocationId: string, pinned: boolean =
   } else {
     if (!openLiveSession(sessionId)) return noRelease;
     liveWatchOrder += 1;
-    liveWatches.set(invocationId, { sessionId, order: liveWatchOrder, count: 1, pinned: pinned ? 1 : 0, ended: false, unfollow: null });
+    liveWatches.set(invocationId, { sessionId, order: liveWatchOrder, count: 1, pinned: pinned ? 1 : 0, ended: false, unfollow: null, catchingUp: false });
     rebalanceLiveFollows();
   }
   let released = false;

@@ -1,4 +1,5 @@
 import type {
+  ActivityLevel,
   ChosenBranch,
   CompareSessionSide,
   CompareTurnSide,
@@ -199,7 +200,7 @@ import { parseAgentOverride, parseFlowRepeat, parseQuotaStatus, parseYoloConfig 
 import { parseSessionTemplateDocument } from './definitionParsers';
 import { parseArtifactRecord } from './artifactsApiClient';
 import { parseAgentMessageRecord } from './conversationsApiClient';
-import { parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
+import { parseErrorClass, parseInvocationRecord, parseToolCallRecord } from './invocationsApiClient';
 import { parseReportedTokens } from './usageApiClient';
 import { parseHandoverRecord } from './handoversApiClient';
 import { failureField, parseCardFailures } from './failureWire';
@@ -1296,6 +1297,8 @@ function parseTurnActivityItem(
   field: string,
 ): TurnActivityItem {
   const rec = expectRecord(value, field);
+  // A level this client does not know (a newer daemon) reads as none: the words decide.
+  const level = ACTIVITY_LEVELS.find((l) => l === rec['level']);
   return {
     id: expectString(rec['id'], `${field}.id`),
     text: expectString(rec['text'], `${field}.text`),
@@ -1303,8 +1306,11 @@ function parseTurnActivityItem(
       rec['timestamp_utc_ms'],
       `${field}.timestamp_utc_ms`,
     ),
+    ...(level === undefined ? {} : { level }),
   };
 }
+
+const ACTIVITY_LEVELS: readonly ActivityLevel[] = ['info', 'warning', 'held_up', 'error'];
 
 function parseSessionTurn(value: unknown, field: string): SessionTurn {
   const rec = expectRecord(value, field);
@@ -2448,12 +2454,14 @@ function parseTurnLineEntry(value: unknown, field: string): TurnLineEntry {
   };
 }
 
-const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error'];
+const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error', 'Merge', 'Limit'];
 
-function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntry {
+/** `null`: an entry of a kind this client does not know (a newer daemon); the others still show. */
+function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntry | null {
   const rec = expectRecord(value, field);
   const kind = CARD_TIMELINE_KINDS.find((k) => k === rec['kind']);
-  if (kind === undefined) throw new Error(`${field}.kind must be a card timeline kind`);
+  if (kind === undefined) return null;
+  const errorClass = parseErrorClass(rec['error_class']);
   const agentName = expectNullableString(rec['agent_name'] ?? null, `${field}.agent_name`);
   const invocationId = expectNullableString(rec['invocation_id'] ?? null, `${field}.invocation_id`);
   const artifactId = expectNullableString(rec['artifact_id'] ?? null, `${field}.artifact_id`);
@@ -2461,6 +2469,7 @@ function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntr
   const tokens = expectNullableNumber(rec['tokens'] ?? null, `${field}.tokens`);
   const succeeded = rec['succeeded'] ?? null;
   const column = rec['column'] ?? null;
+  const reason = parseCardMoveReason(rec['reason'], `${field}.reason`);
   return {
     seq: expectNumber(rec['seq'], `${field}.seq`),
     at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
@@ -2470,7 +2479,9 @@ function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntr
     ...(invocationId === null ? {} : { invocation_id: invocationId }),
     ...(artifactId === null ? {} : { artifact_id: artifactId }),
     ...(column === null ? {} : { column: parseBoardColumn(column, `${field}.column`) }),
+    ...(reason === null ? {} : { reason }),
     ...(succeeded === null ? {} : { succeeded: expectBoolean(succeeded, `${field}.succeeded`) }),
+    ...(errorClass === null ? {} : { error_class: errorClass }),
     ...(durationMs === null ? {} : { duration_ms: durationMs }),
     ...(tokens === null ? {} : { tokens }),
   };
@@ -2492,6 +2503,8 @@ function parseTimelineLaneSpan(value: unknown, field: string): TimelineLaneSpan 
   const cardId = expectNullableString(rec['card_id'] ?? null, `${field}.card_id`);
   const cardCode = expectNullableString(rec['card_code'] ?? null, `${field}.card_code`);
   const invocationId = expectNullableString(rec['invocation_id'] ?? null, `${field}.invocation_id`);
+  const succeeded = rec['succeeded'] ?? null;
+  const errorClass = parseErrorClass(rec['error_class']);
   return {
     kind: parseTimelineSpanKind(rec['kind'], `${field}.kind`),
     label: expectString(rec['label'], `${field}.label`),
@@ -2502,6 +2515,8 @@ function parseTimelineLaneSpan(value: unknown, field: string): TimelineLaneSpan 
     ...(cardId === null ? {} : { card_id: cardId }),
     ...(cardCode === null ? {} : { card_code: cardCode }),
     ...(invocationId === null ? {} : { invocation_id: invocationId }),
+    ...(succeeded === null ? {} : { succeeded: expectBoolean(succeeded, `${field}.succeeded`) }),
+    ...(errorClass === null ? {} : { error_class: errorClass }),
   };
 }
 
@@ -2830,7 +2845,9 @@ export function parseCardTimelineResponse(value: unknown, field: string = 'CardT
       const it = expectRecord(item, `${field}.iterations[${String(i)}]`);
       return {
         iteration: expectNumber(it['iteration'], `${field}.iterations[${String(i)}].iteration`),
-        entries: expectArray(it['entries'], `${field}.iterations[${String(i)}].entries`).map((e, j) => parseCardTimelineEntry(e, `${field}.iterations[${String(i)}].entries[${String(j)}]`)),
+        entries: expectArray(it['entries'], `${field}.iterations[${String(i)}].entries`)
+          .map((e, j) => parseCardTimelineEntry(e, `${field}.iterations[${String(i)}].entries[${String(j)}]`))
+          .filter((e) => e !== null),
       };
     }),
   };

@@ -42,7 +42,7 @@ use crate::{
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
     session_driver::{RUN_GONE, remove_session_card_worktrees},
-    sessions_db::{apply_turn_status_transition, make_turn_activity_item},
+    sessions_db::{apply_turn_status_transition, make_activity_item_at},
     workspace_stores::{
         ORPHANED_RUN_REASON, WorkspaceLookup, WorkspaceSearch, WorkspaceStore, WorkspaceUnavailable,
     },
@@ -1118,8 +1118,11 @@ async fn apply_control_transition(
             });
             for turn in open {
                 apply_turn_status_transition(turn, TurnStatus::Skipped, now);
-                turn.activity
-                    .push(make_turn_activity_item(text.to_owned(), now));
+                turn.activity.push(make_activity_item_at(
+                    flow_contracts::ActivityLevel::Info,
+                    text.to_owned(),
+                    now,
+                ));
             }
         }
         let paused_at = session.paused_at_utc_ms.unwrap_or(now);

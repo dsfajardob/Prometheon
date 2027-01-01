@@ -40,7 +40,7 @@ use crate::{
     definitions::ensure_no_secret,
     error::{DaemonError, Spec002ApiError},
     session_estimates,
-    sessions_db::{apply_turn_status_transition, make_turn_activity_item, next_card_code},
+    sessions_db::{apply_turn_status_transition, make_activity_item_at, next_card_code},
     sessions_routes::{
         CardDraftsApply, apply_card_drafts, card_refused, card_routing,
         load_probed_project_folders, locked_code, update_session_card_once,
@@ -705,7 +705,11 @@ impl Driver {
                         apply_turn_status_transition(t, TurnStatus::Pending, now);
                     }
                     if turn_id == &first.0 {
-                        t.activity.push(make_turn_activity_item(text.clone(), now));
+                        t.activity.push(make_activity_item_at(
+                            flow_contracts::ActivityLevel::HeldUp,
+                            text.clone(),
+                            now,
+                        ));
                     }
                 }
             }
@@ -788,8 +792,11 @@ impl Driver {
                 }
                 let turn = s.turns.iter_mut().find(|t| Some(&t.id) == turn_id.as_ref());
                 if let Some(t) = turn {
-                    t.activity
-                        .push(make_turn_activity_item(text.clone(), now_utc_ms()));
+                    t.activity.push(make_activity_item_at(
+                        flow_contracts::ActivityLevel::HeldUp,
+                        text.clone(),
+                        now_utc_ms(),
+                    ));
                 }
             },
             along,
@@ -973,7 +980,7 @@ impl Driver {
                 r.map_err(|e| e.to_string())?;
             }
             if let Some(text) = note {
-                Box::pin(self.note(text)).await;
+                Box::pin(self.note(flow_contracts::ActivityLevel::Warning, text)).await;
             }
             Box::pin(self.refresh_estimate()).await;
         }
@@ -1394,8 +1401,9 @@ impl Driver {
                 None,
                 |s| {
                     if let Some(t) = s.turns.iter_mut().find(|t| &t.id == turn_id) {
-                        t.activity
-                            .push(make_turn_activity_item(why.clone(), now_utc_ms()));
+                        let level = flow_contracts::ActivityLevel::Error;
+                        let said = make_activity_item_at(level, why.clone(), now_utc_ms());
+                        t.activity.push(said);
                     }
                 },
             );

@@ -58,7 +58,7 @@ use crate::{
     session_estimates,
     sessions_db::{
         apply_turn_status_transition, card_gate_closed_by, compute_session_status,
-        finished_by_user, keeps_ended_status, make_turn_activity_item, unstarted_agents_skipped,
+        finished_by_user, keeps_ended_status, make_activity_item_at, unstarted_agents_skipped,
     },
     sessions_routes::{load_probed_project_folders, owner_routes},
     workspace_stores::{ORPHANED_RUN_REASON, WorkspaceStore},
@@ -331,8 +331,11 @@ impl Driver {
             if t.status == TurnStatus::Running {
                 apply_turn_status_transition(t, to, now);
             }
-            t.activity
-                .push(make_turn_activity_item(text.to_owned(), now));
+            t.activity.push(make_activity_item_at(
+                flow_contracts::ActivityLevel::Warning,
+                text.to_owned(),
+                now,
+            ));
         })
         .await
     }
@@ -400,7 +403,8 @@ impl Driver {
                 apply_turn_status_transition(turn, TurnStatus::Skipped, now);
                 let text = "Skipped: the session was finished".to_owned();
                 skip_evs.push(mk_skip_ev(turn, text.clone()));
-                turn.activity.push(make_turn_activity_item(text, now));
+                let level = flow_contracts::ActivityLevel::Info;
+                (turn.activity).push(make_activity_item_at(level, text, now));
             }
             Ok(!skip_evs.is_empty())
         })
@@ -589,8 +593,12 @@ impl Driver {
             .map(|(slot, _)| slot.clone())
             .collect();
         if fed.is_empty() && gate.card_id.is_none() && !feeders.is_empty() {
-            self.push_turn_activity(&key.turn_id, ALL_CARDS_DONE_SEND_BACK)
-                .await?;
+            self.push_turn_activity_at(
+                flow_contracts::ActivityLevel::Warning,
+                &key.turn_id,
+                ALL_CARDS_DONE_SEND_BACK,
+            )
+            .await?;
         }
         // A feeding turn that runs again is no longer done.
         let reopened: BTreeSet<TurnId> = fed.iter().map(|(t, _)| t.clone()).collect();
@@ -1067,7 +1075,12 @@ impl Driver {
                     (t.activity.iter()).any(|a| a.timestamp_utc_ms >= opened && a.text == summary)
                 };
                 if !session.turns.iter().any(|t| t.id == turn && said(t)) {
-                    self.push_turn_activity(&turn, &summary).await?;
+                    self.push_turn_activity_at(
+                        flow_contracts::ActivityLevel::Info,
+                        &turn,
+                        &summary,
+                    )
+                    .await?;
                 }
             }
             let mut cmds = out.commands;
@@ -1176,7 +1189,14 @@ impl Driver {
         for turn_id in turns {
             self.record_pass_failure(&turn_id, reason).await;
             let status = TurnStatus::Failed;
-            let _ = self.say(&turn_id, &text, Some(status)).await;
+            let _ = self
+                .say(
+                    &turn_id,
+                    &text,
+                    Some(status),
+                    flow_contracts::ActivityLevel::HeldUp,
+                )
+                .await;
             let event = SessionEvent::TurnFinished { turn_id, status };
             let _ = self.event(event, None).await;
         }
@@ -1480,7 +1500,12 @@ impl Driver {
                     return Ok(false);
                 }
                 let text = format!("Asked for a repair: {message}");
-                self.push_turn_activity(&key.turn_id, &text).await?;
+                (self.push_turn_activity_at(
+                    flow_contracts::ActivityLevel::Warning,
+                    &key.turn_id,
+                    &text,
+                ))
+                .await?;
                 self.start_run_boxed(key, Some(message)).await?;
             }
             // A checked step completes only once its check passed or a person let it through.
@@ -1682,8 +1707,11 @@ impl Driver {
                 if t.status != TurnStatus::WaitingForYou {
                     apply_turn_status_transition(t, TurnStatus::WaitingForYou, now);
                 }
-                t.activity
-                    .push(make_turn_activity_item(prompt.clone(), now));
+                t.activity.push(make_activity_item_at(
+                    flow_contracts::ActivityLevel::Warning,
+                    prompt.clone(),
+                    now,
+                ));
             }
         };
         if let Some(card_id) = &card_id {
@@ -1743,8 +1771,9 @@ impl Driver {
         session.ok_or_else(|| DaemonError::NotFound(format!("Session '{}'", self.sid)))
     }
 
-    /// Says `text` on the session's active turn (else its first), and in the daemon's log.
-    pub(super) async fn note(&self, text: impl AsRef<str>) {
+    /// Says `text` on the session's active turn (else its first), with how it reads (`level`),
+    /// and in the daemon's log.
+    pub(super) async fn note(&self, level: flow_contracts::ActivityLevel, text: impl AsRef<str>) {
         let text = text.as_ref();
         tracing::warn!(session = %self.sid, "{text}");
         let db = self.store.db();
@@ -1758,7 +1787,7 @@ impl Driver {
             let found = s.turns.iter_mut().find(|t| Some(&t.id) == turn.as_ref());
             if let Some(t) = found {
                 t.activity
-                    .push(make_turn_activity_item(text.to_owned(), now));
+                    .push(make_activity_item_at(level, text.to_owned(), now));
             }
             Ok(true)
         };
@@ -1839,7 +1868,12 @@ impl Driver {
         {
             return Ok(());
         }
-        self.say(turn_id, &text, Some(status)).await?;
+        let level = if failed {
+            flow_contracts::ActivityLevel::Error
+        } else {
+            flow_contracts::ActivityLevel::HeldUp
+        };
+        self.say(turn_id, &text, Some(status), level).await?;
         // A failed turn has finished; any other hold only waits, and says what for.
         let turn_id = turn_id.clone();
         let event = if failed {
@@ -2225,7 +2259,8 @@ impl Driver {
             .await?;
             if claimed {
                 self.event(event, None).await?;
-                self.note(line).await;
+                self.note(flow_contracts::ActivityLevel::Warning, line)
+                    .await;
             }
             Ok::<(), DaemonError>(())
         };
@@ -2337,14 +2372,16 @@ impl Driver {
         .await
     }
 
-    pub(super) async fn push_turn_activity(
+    /// Says `text` on the turn, with how it reads (`level`).
+    pub(super) async fn push_turn_activity_at(
         &self,
+        level: flow_contracts::ActivityLevel,
         turn_id: &TurnId,
         text: &str,
     ) -> Result<(), DaemonError> {
         self.edit_turn(turn_id, |t, now| {
-            t.activity
-                .push(make_turn_activity_item(text.to_owned(), now));
+            let said = make_activity_item_at(level, text.to_owned(), now);
+            t.activity.push(said);
         })
         .await
     }

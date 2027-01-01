@@ -8,8 +8,8 @@ use axum::{
     extract::{Path as AxumPath, State},
 };
 use flow_contracts::{
-    AgentId, AgentProfile, HarnessDescriptor, HarnessId, NodeId, Session, SessionId, StepId,
-    UpdateSessionStepRequest, now_utc_ms,
+    ActivityLevel, AgentId, AgentProfile, HarnessDescriptor, HarnessId, NodeId, Session, SessionId,
+    StepId, UpdateSessionStepRequest, now_utc_ms,
 };
 use flow_engine::{
     flow_validation::ValidationContext,
@@ -18,7 +18,7 @@ use flow_engine::{
 
 use crate::{
     error::Spec002ApiError, routes::AppState, secret_scan::ensure_no_secret,
-    sessions_db::make_turn_activity_item, workspace_stores::WorkspaceStore,
+    sessions_db::make_activity_item_at, workspace_stores::WorkspaceStore,
 };
 
 use super::{SessionTries, control::with_stopped_by, field_err, find_session_store_for_write};
@@ -125,7 +125,8 @@ pub(super) async fn update_session_step(
         let now = now_utc_ms();
         if let Some(turn) = next.turns.iter_mut().find(|t| t.id == edit.turn_id) {
             let text = format!("Changed before it ran: {}", edit.changed.join(", "));
-            turn.activity.push(make_turn_activity_item(text, now));
+            turn.activity
+                .push(make_activity_item_at(ActivityLevel::Info, text, now));
         }
         next.updated_at_utc_ms = now;
         // The flow as launched is its own column: it is written with the session, or not at all.
