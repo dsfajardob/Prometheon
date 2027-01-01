@@ -253,7 +253,9 @@ impl Bench {
 
     /// The session once it ended and its driver let go of it.
     async fn ended(&self, sid: &str) -> TestResult<Session> {
-        let (s, _) = self.wait_driving(sid, |s, _, driving| !driving && ended(s)).await?;
+        let (s, _) = self
+            .wait_driving(sid, |s, _, driving| !driving && ended(s))
+            .await?;
         Ok(s)
     }
 
@@ -524,9 +526,10 @@ async fn the_release_notes_programs_read_the_history_and_check_the_notes() -> Te
 
     let commits = history["commits"].clone();
     let hashes: Vec<&str> = list(&commits).filter_map(|c| c["hash"].as_str()).collect();
-    let notes: String = (hashes.iter().skip(1))
+    let notes: Vec<String> = (hashes.iter().skip(1))
         .map(|h| format!("- A change. [{h}]\n"))
         .collect();
+    let notes = notes.concat();
     std::fs::write(ws.join("RELEASE_NOTES.md"), format!("# Notes\n\n{notes}"))?;
     let (checked, _) = run_program(&ws, &check, &json!({"commits": commits}))?;
     assert_eq!(
@@ -558,10 +561,7 @@ async fn the_release_notes_programs_read_the_history_and_check_the_notes() -> Te
     std::fs::create_dir_all(&empty)?;
     git(&empty, &["init", "-q"])?;
     let (none, log) = run_program(&empty, &read_history, &json!({}))?;
-    assert_eq!(
-        (&none["count"], &none["commits"]),
-        (&json!(0), &json!([]))
-    );
+    assert_eq!((&none["count"], &none["commits"]), (&json!(0), &json!([])));
     assert!(
         log.iter().any(|l| l.contains("no history to read")),
         "{log:?}"
@@ -582,23 +582,25 @@ async fn the_release_notes_example_waits_for_approval_and_lands_one_commit() -> 
     let plan = json!({"roles": {"agent-writer": "notes"}});
     let b = Bench::new("release-notes", plan, false).await?;
     let start = git(&b.ws, &["rev-parse", "main"])?;
-    let sid = b.start(RELEASE_NOTES, "Write the release notes.", json!({})).await?;
+    let sid = b
+        .start(RELEASE_NOTES, "Write the release notes.", json!({}))
+        .await?;
 
     let (_, gates) = b.wait(&sid, |_, gates| !gates.is_empty()).await?;
     let first = gates.first().ok_or("no gate")?;
     let checks = b.results(&sid, "code-check-notes").await?;
     assert_eq!(
-        (checks.len(), &checks[0]["total"], &checks[0]["missing_count"]),
+        (
+            checks.len(),
+            &checks[0]["total"],
+            &checks[0]["missing_count"]
+        ),
         (1, &json!(7), &json!(1)),
         "{checks:?}"
     );
     let note = "Every commit needs its line.";
-    b.decide(
-        &sid,
-        first,
-        json!({"decision": "send_back", "note": note}),
-    )
-    .await?;
+    b.decide(&sid, first, json!({"decision": "send_back", "note": note}))
+        .await?;
 
     let first_id = first.gate_id.clone();
     let (_, gates) = b
@@ -616,11 +618,21 @@ async fn the_release_notes_example_waits_for_approval_and_lands_one_commit() -> 
     assert_eq!(writers.len(), 2, "{:?}", b.roles()?);
     let told = writers[1]["prompt"].as_str().unwrap_or_default();
     assert!(told.contains(note), "{told}");
-    b.decide(&sid, second, json!({"decision": "approve"})).await?;
+    b.decide(&sid, second, json!({"decision": "approve"}))
+        .await?;
 
     let s = b.ended(&sid).await?;
-    assert_eq!(s.status, SessionStatus::Completed, "{}{:?}", b.errors(), s.turns);
-    let landed = git(&b.ws, &["log", "--format=%H", &format!("{}..main", start.trim())])?;
+    assert_eq!(
+        s.status,
+        SessionStatus::Completed,
+        "{}{:?}",
+        b.errors(),
+        s.turns
+    );
+    let landed = git(
+        &b.ws,
+        &["log", "--format=%H", &format!("{}..main", start.trim())],
+    )?;
     assert_eq!(landed.lines().count(), 1, "{landed}");
     let changed = git(&b.ws, &["show", "--format=", "--name-status", "main"])?;
     assert_eq!(changed.trim(), "A\tRELEASE_NOTES.md");
@@ -666,29 +678,58 @@ async fn the_converter_board_example_lands_three_cards() -> TestResult {
     let manifest = read("examples/converter-board/example.json")?;
     let plan = json!({"roles": {"agent-pm": "pm", "agent-dev": "dev", "agent-qa": "qa"}});
     let b = Bench::new("converter-board", plan, false).await?;
-    b.set_check_command(manifest["check_command"].as_str().ok_or("no check command")?)
-        .await?;
+    b.set_check_command(
+        manifest["check_command"]
+            .as_str()
+            .ok_or("no check command")?,
+    )
+    .await?;
     let start = git(&b.ws, &["rev-parse", "main"])?;
     let yolo = json!({"auto_resolve_gates": ["select_items", "approve_card"]});
     let brief = manifest["brief"].as_str().ok_or("no brief")?;
     let sid = b
-        .start(CONVERTER_BOARD, brief, json!({"yolo_enabled": true, "yolo": yolo}))
+        .start(
+            CONVERTER_BOARD,
+            brief,
+            json!({"yolo_enabled": true, "yolo": yolo}),
+        )
         .await?;
     let s = b.ended(&sid).await?;
-    assert_eq!(s.status, SessionStatus::Completed, "{}{:?}", b.errors(), s.turns);
-    let columns: Vec<(&str, BoardColumn)> = s.cards.iter().map(|c| (c.code.as_str(), c.column)).collect();
+    assert_eq!(
+        s.status,
+        SessionStatus::Completed,
+        "{}{:?}",
+        b.errors(),
+        s.turns
+    );
+    let columns: Vec<(&str, BoardColumn)> = s
+        .cards
+        .iter()
+        .map(|c| (c.code.as_str(), c.column))
+        .collect();
     assert_eq!(
         columns,
-        [("K-1", BoardColumn::Done), ("K-2", BoardColumn::Done), ("K-3", BoardColumn::Done)],
+        [
+            ("K-1", BoardColumn::Done),
+            ("K-2", BoardColumn::Done),
+            ("K-3", BoardColumn::Done)
+        ],
         "{:?}",
         b.roles()?
     );
-    let landed = git(&b.ws, &["log", "--format=%s", &format!("{}..main", start.trim())])?;
+    let landed = git(
+        &b.ws,
+        &["log", "--format=%s", &format!("{}..main", start.trim())],
+    )?;
     let mut subjects: Vec<&str> = landed.lines().collect();
     subjects.sort_unstable();
     assert_eq!(
         subjects,
-        ["K-1: Temperature converter", "K-2: Weight converter", "K-3: Volume converter"],
+        [
+            "K-1: Temperature converter",
+            "K-2: Weight converter",
+            "K-3: Volume converter"
+        ],
         "{landed}"
     );
     let branches = git(&b.ws, &["branch", "--list", "prometheon/card-*"])?;
@@ -698,10 +739,23 @@ async fn the_converter_board_example_lands_three_cards() -> TestResult {
             matches!(e, SessionEvent::CardRetestFinished { outcome: RetestOutcome::Passed, with_cards, .. } if !with_cards.is_empty())
         })
         .count();
-    assert!(retested >= 1, "no card was tested again with the work that landed");
+    assert!(
+        retested >= 1,
+        "no card was tested again with the work that landed"
+    );
 
     let copy = b.ws.with_file_name("landed");
-    git(&b.ws, &["worktree", "add", "-q", "--detach", &copy.to_string_lossy(), "main"])?;
+    git(
+        &b.ws,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            &copy.to_string_lossy(),
+            "main",
+        ],
+    )?;
     let (ok, _, report) = python(&copy, &["-m", "unittest", "discover", "-s", "tests", "-q"])?;
     assert!(ok && report.contains("Ran 9 tests"), "{report}");
     let (ok, printed, _) = python(&copy, &["convert.py", "100", "c", "f"])?;
@@ -732,20 +786,38 @@ async fn the_plain_words_example_talks_until_the_editor_agrees() -> TestResult {
         .start(PLAIN_WORDS, brief.as_str().ok_or("no brief")?, json!({}))
         .await?;
     let s = b.ended(&sid).await?;
-    assert_eq!(s.status, SessionStatus::Completed, "{}{:?}", b.errors(), s.turns);
+    assert_eq!(
+        s.status,
+        SessionStatus::Completed,
+        "{}{:?}",
+        b.errors(),
+        s.turns
+    );
     let calls = b.calls()?;
     let turns: Vec<(&str, &str)> = (calls.iter())
-        .map(|c| (c["role"].as_str().unwrap_or(""), c["cli"].as_str().unwrap_or("")))
+        .map(|c| {
+            (
+                c["role"].as_str().unwrap_or(""),
+                c["cli"].as_str().unwrap_or(""),
+            )
+        })
         .collect();
     assert_eq!(
         turns,
-        [("writer", "agy"), ("editor", "claude"), ("writer", "agy"), ("editor", "claude")]
+        [
+            ("writer", "agy"),
+            ("editor", "claude"),
+            ("writer", "agy"),
+            ("editor", "claude")
+        ]
     );
     let told = calls[2]["prompt"].as_str().unwrap_or_default();
     assert!(told.contains("remove \"seamless\""), "{told}");
     let counted = b.results(&sid, "code-count").await?;
     assert_eq!(
-        counted.last().map(|c| (&c["problems"], &c["buzzwords"], &c["commands_kept"])),
+        counted
+            .last()
+            .map(|c| (&c["problems"], &c["buzzwords"], &c["commands_kept"])),
         Some((&json!(0), &json!(0), &json!(3))),
         "{counted:?}"
     );
@@ -780,22 +852,41 @@ async fn the_picture_page_example_hands_the_pictures_to_the_page() -> TestResult
         .await?;
     // The person answers once the asking run has ended and the step waits for them.
     let (s, _) = (b.wait_driving(&sid, |s, _, driving| {
-        let asked = s.turns.first().is_some_and(|t| t.status == TurnStatus::WaitingForYou);
+        let asked = s
+            .turns
+            .first()
+            .is_some_and(|t| t.status == TurnStatus::WaitingForYou);
         (!driving && asked && s.status == SessionStatus::NeedsYou) || ended(s)
     }))
     .await?;
-    assert_eq!(s.status, SessionStatus::NeedsYou, "{}{:?}", b.errors(), s.turns);
+    assert_eq!(
+        s.status,
+        SessionStatus::NeedsYou,
+        "{}{:?}",
+        b.errors(),
+        s.turns
+    );
     let uri = format!("/api/sessions/{sid}/questions");
     let (_, listed) = send(&b.d, Method::GET, &uri, Value::Null).await?;
     let question = list(&listed["questions"]).next().ok_or("no question")?;
-    assert_eq!(question["choices"].as_array().map(Vec::len), Some(3), "{question}");
+    assert_eq!(
+        question["choices"].as_array().map(Vec::len),
+        Some(3),
+        "{question}"
+    );
     let answer = json!({"answers": [{"question_id": question["id"], "mode": "choice",
         "answer": "Warm and cosy"}]});
     let (status, answered) = send(&b.d, Method::POST, &format!("{uri}/answer"), answer).await?;
     assert!(status.is_success(), "{status} {answered}");
 
     let s = b.ended(&sid).await?;
-    assert_eq!(s.status, SessionStatus::Completed, "{}{:?}", b.errors(), s.turns);
+    assert_eq!(
+        s.status,
+        SessionStatus::Completed,
+        "{}{:?}",
+        b.errors(),
+        s.turns
+    );
     let roles = b.roles()?;
     assert_eq!(
         roles,
@@ -804,7 +895,9 @@ async fn the_picture_page_example_hands_the_pictures_to_the_page() -> TestResult
     );
     let painted = b.outputs(&sid, "agent-painter").await?;
     assert!(
-        painted.iter().any(|(port, v)| port == ports::HARNESS_OUT_ASSET && v.get("Asset").is_some()),
+        painted
+            .iter()
+            .any(|(port, v)| port == ports::HARNESS_OUT_ASSET && v.get("Asset").is_some()),
         "{painted:?}"
     );
     let calls = b.calls()?;
@@ -856,7 +949,12 @@ fn blender_calls(dir: &Path) -> TestResult<Vec<Vec<String>>> {
 
 /// Runs the program `file` of `dir` as its Code node runs it (input `blender` empty, on stdin
 /// and in its variable), with `BLENDER` set to `blender`: its exit status and what it printed.
-fn run_blender_program(dir: &Path, file: &str, extra: &[&str], blender: &Path) -> TestResult<(bool, Value, String)> {
+fn run_blender_program(
+    dir: &Path,
+    file: &str,
+    extra: &[&str],
+    blender: &Path,
+) -> TestResult<(bool, Value, String)> {
     use std::io::Write as _;
     let mut child = std::process::Command::new("python3")
         .arg(file)
@@ -869,7 +967,11 @@ fn run_blender_program(dir: &Path, file: &str, extra: &[&str], blender: &Path) -
         .stderr(Stdio::piped())
         .spawn()?;
     let stdin = json!({"in": {"blender": ""}}).to_string();
-    child.stdin.take().ok_or("no stdin")?.write_all(stdin.as_bytes())?;
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(stdin.as_bytes())?;
     let out = child.wait_with_output()?;
     let mut values = serde_json::Map::new();
     let mut log = String::new();
@@ -930,7 +1032,13 @@ async fn the_blender_scene_example_renders_until_the_critic_approves() -> TestRe
     let brief = brief.as_str().ok_or("no brief")?;
     let sid = b.start(flow, brief, json!({})).await?;
     let s = b.ended(&sid).await?;
-    assert_eq!(s.status, SessionStatus::Completed, "{}{:?}", b.errors(), s.turns);
+    assert_eq!(
+        s.status,
+        SessionStatus::Completed,
+        "{}{:?}",
+        b.errors(),
+        s.turns
+    );
 
     let found = b.results(&sid, "code-find-blender").await?;
     assert_eq!(
@@ -941,19 +1049,31 @@ async fn the_blender_scene_example_renders_until_the_critic_approves() -> TestRe
     assert_eq!(b.roles()?, ["modeller", "critic", "modeller", "critic"]);
     let calls = b.calls()?;
     let judged = calls[1]["prompt"].as_str().unwrap_or_default();
-    assert!(judged.contains("rendered") && judged.contains(brief), "{judged}");
+    assert!(
+        judged.contains("rendered") && judged.contains(brief),
+        "{judged}"
+    );
     assert_eq!(
         b.loop_breaks(&sid, "loop-scene").await?,
         [json!({"round": 2, "reason": {"DataConditionMet": {"predicate_index": 0}}})]
     );
     assert_eq!(added(&b.ws, &start)?, ["render.png", "scene.blend"]);
-    let changed = git(&b.ws, &["diff", "--name-only", &format!("{}..main", start.trim())])?;
-    assert_eq!(changed.lines().collect::<Vec<_>>(), ["render.png", "scene.blend", "scene.py"]);
+    let changed = git(
+        &b.ws,
+        &["diff", "--name-only", &format!("{}..main", start.trim())],
+    )?;
+    assert_eq!(
+        changed.lines().collect::<Vec<_>>(),
+        ["render.png", "scene.blend", "scene.py"]
+    );
     let picture = std::process::Command::new("git")
         .args(["-C", &b.ws.to_string_lossy(), "show", "main:render.png"])
         .output()?
         .stdout;
-    assert!(picture.starts_with(b"\x89PNG\r\n\x1a\n"), "render.png is not a PNG");
+    assert!(
+        picture.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "render.png is not a PNG"
+    );
     let renders = blender_calls(&root)?;
     assert_eq!(renders.len(), 2, "{renders:?}");
     for args in &renders {
@@ -981,7 +1101,13 @@ async fn the_blender_scene_example_ends_after_three_rounds_with_its_last_picture
     let start = git(&b.ws, &["rev-parse", "main"])?;
     let sid = b.start(flow, "A desk with a lamp.", json!({})).await?;
     let s = b.ended(&sid).await?;
-    assert_eq!(s.status, SessionStatus::Completed, "{}{:?}", b.errors(), s.turns);
+    assert_eq!(
+        s.status,
+        SessionStatus::Completed,
+        "{}{:?}",
+        b.errors(),
+        s.turns
+    );
     assert_eq!(b.roles()?.iter().filter(|r| *r == "critic").count(), 3);
     assert_eq!(
         b.loop_breaks(&sid, "loop-scene").await?,
@@ -1008,7 +1134,8 @@ async fn the_blender_launcher_says_plainly_what_went_wrong() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let dir = tmp.path().join("project");
     copy_tree(&repo("examples/blender-scene/project"), &dir)?;
-    let not_there = "Blender was not found. Install it from blender.org, or set BLENDER to its path.";
+    let not_there =
+        "Blender was not found. Install it from blender.org, or set BLENDER to its path.";
     for file in ["find_blender.py", "render.py"] {
         let (ok, _, said) = run_blender_program(&dir, file, &[], &tmp.path().join("nothing"))?;
         assert!(!ok && said == not_there, "{file}: {said}");
@@ -1016,24 +1143,51 @@ async fn the_blender_launcher_says_plainly_what_went_wrong() -> TestResult {
     let blender = fake_blender(tmp.path(), 0)?;
     let (ok, found, _) = run_blender_program(&dir, "find_blender.py", &[], &blender)?;
     assert!(ok, "{found}");
-    assert_eq!((&found["found"], &found["version"], &found["how"]), (&json!(1), &json!("9.9.9"), &json!("BLENDER")));
+    assert_eq!(
+        (&found["found"], &found["version"], &found["how"]),
+        (&json!(1), &json!("9.9.9"), &json!("BLENDER"))
+    );
 
-    for (scene, reason) in [("import bpy\nimport os\n", "imports os"), ("def (\n", "line 1")] {
+    for (scene, reason) in [
+        ("import bpy\nimport os\n", "imports os"),
+        ("def (\n", "line 1"),
+    ] {
         std::fs::write(dir.join("scene.py"), scene)?;
         let (ok, result, _) = run_blender_program(&dir, "render.py", &[], &blender)?;
         assert!(ok && result["rendered"] == 0, "{result}");
-        assert!(result["notes"].as_str().unwrap_or_default().contains(reason), "{result}");
+        assert!(
+            result["notes"]
+                .as_str()
+                .unwrap_or_default()
+                .contains(reason),
+            "{result}"
+        );
     }
-    assert!(blender_calls(tmp.path())?.is_empty(), "Blender was started for a refused scene");
+    assert!(
+        blender_calls(tmp.path())?.is_empty(),
+        "Blender was started for a refused scene"
+    );
 
-    std::fs::copy(repo("examples/blender-scene/project/scene.py"), dir.join("scene.py"))?;
+    std::fs::copy(
+        repo("examples/blender-scene/project/scene.py"),
+        dir.join("scene.py"),
+    )?;
     let slow = fake_blender(tmp.path(), 5)?;
     let (ok, result, _) = run_blender_program(&dir, "render.py", &["--timeout", "1"], &slow)?;
     assert!(ok && result["rendered"] == 0, "{result}");
-    assert!(result["notes"].as_str().unwrap_or_default().contains("took longer"), "{result}");
+    assert!(
+        result["notes"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("took longer"),
+        "{result}"
+    );
 
     let (ok, result, _) = run_blender_program(&dir, "render.py", &[], &blender)?;
-    assert!(ok && result["rendered"] == 1 && result["file"] == "render.png", "{result}");
+    assert!(
+        ok && result["rendered"] == 1 && result["file"] == "render.png",
+        "{result}"
+    );
     assert_eq!(result["objects"], 2, "{result}");
     Ok(())
 }

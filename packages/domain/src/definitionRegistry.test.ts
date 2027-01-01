@@ -340,7 +340,7 @@ describe('definitionRegistry question fields', () => {
     }
   });
 
-  it('lets the agents of the shipped team and verification templates ask when unclear, at flow level only', () => {
+  it('lets the agents of the shipped team and verification templates ask when unclear, at flow level; only the picture example asks at step level', () => {
     const configs = loadBuiltInFlowConfigDefinitions();
     const asking = configs.filter((c) => c.question_policy === 'when_unclear').map((c) => c.flow_id);
     expect(asking.sort()).toEqual([
@@ -349,7 +349,10 @@ describe('definitionRegistry question fields', () => {
       'tpl_research_then_build',
       'tpl_software_factory',
     ]);
-    expect(configs.flatMap((c) => c.turns).filter((t) => t.question_policy !== undefined)).toEqual([]);
+    const stepLevel = configs.flatMap((c) =>
+      c.turns.filter((t) => t.question_policy !== undefined).map((t) => `${c.flow_id}/${t.id}: ${String(t.question_policy)}`),
+    );
+    expect(stepLevel).toEqual(['tpl_picture_page/turn_1_look: always']);
   });
 });
 

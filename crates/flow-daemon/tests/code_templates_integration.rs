@@ -150,14 +150,23 @@ async fn every_example_is_runnable_without_codex() -> TestResult {
             serde_json::from_str(&std::fs::read_to_string(dir.join("example.json"))?)?;
         let folder = dir.file_name().and_then(|n| n.to_str()).unwrap_or_default();
         assert_eq!(manifest["id"], folder);
-        let id = manifest["flow_id"].as_str().ok_or(format!("{folder}: no flow_id"))?;
+        let id = manifest["flow_id"]
+            .as_str()
+            .ok_or(format!("{folder}: no flow_id"))?;
         let file = read(&format!("definitions/flows/{id}.json"))?;
         let name = file["name"].as_str().unwrap_or_default();
-        assert!(file["is_template"] == true && name.starts_with("Example: "), "{id}: {name}");
+        assert!(
+            file["is_template"] == true && name.starts_with("Example: "),
+            "{id}: {name}"
+        );
 
         let graph = compiled(id)?;
         let want = read(&format!("tests/fixtures/compiled-flows/{id}.json"))?;
-        assert_eq!(golden(&graph), want, "{id}: run node scripts/export-compiled-flows.mjs");
+        assert_eq!(
+            golden(&graph),
+            want,
+            "{id}: run node scripts/export-compiled-flows.mjs"
+        );
         let uri = format!("/api/flows/{id}/validate");
         let (status, checked) = send(&d, Method::POST, &uri, json!({"graph": graph})).await?;
         assert_eq!(status, StatusCode::OK, "{id}: {checked}");
@@ -185,17 +194,28 @@ async fn every_example_is_runnable_without_codex() -> TestResult {
         assert_eq!(clis, needs, "{id}: the CLIs its agents run on");
         for node in list(&file["code_nodes"]) {
             if let Some(program) = node["program"]["file"].as_str() {
-                assert!(dir.join("project").join(program).is_file(), "{id}: {program}");
+                assert!(
+                    dir.join("project").join(program).is_file(),
+                    "{id}: {program}"
+                );
             }
         }
         for each in list(&file["loops"]) {
             let limit = each["policy"]["max_duration_ms"].as_u64();
-            assert!(limit.is_some_and(|ms| ms > 0), "{id}: {} has no time limit", each["node_id"]);
+            assert!(
+                limit.is_some_and(|ms| ms > 0),
+                "{id}: {} has no time limit",
+                each["node_id"]
+            );
         }
         for app in list(&manifest["needs"]["apps"]) {
             for node in list(&file["code_nodes"]) {
-                let names: Vec<&Value> = list(&node["env_names"]).collect();
-                assert!(names.contains(&&app["env"]), "{id}: {} is not passed {}", node["node_id"], app["env"]);
+                assert!(
+                    list(&node["env_names"]).any(|name| *name == app["env"]),
+                    "{id}: {} is not passed {}",
+                    node["node_id"],
+                    app["env"]
+                );
             }
             let finder = format!("find_{}.py", app["command"].as_str().unwrap_or_default());
             let out = std::process::Command::new("python3")
