@@ -158,11 +158,11 @@ export function SessionTimes(props: SessionTimesProps): ReactElement | null {
           <TipTile testId="usage-time-wall" tip={t('usage.time.wallTip')} label={t('usage.wallTime')} value={<WorkTimeValue ms={wall} locale={locale} />} valueTestId="usage-total-time" />
         ) : null}
         <TipTile
-          testId="usage-time-worked" tip={t('usage.time.workedTip')} label={t('usage.time.worked')} value={<WorkTimeValue ms={times.worked_ms} locale={locale} />}
+          testId="usage-time-worked" tip={t('usage.time.workedTipInside')} label={t('usage.time.worked')} value={<WorkTimeValue ms={times.worked_ms} locale={locale} />}
           hint={share === null ? undefined : t('usage.time.workedHint', { pct: formatNumber(share, locale) })} valueTestId="usage-worked-time"
         />
         <TipTile
-          testId="usage-time-agents" tip={t('usage.time.agentsTip')} label={t('usage.time.agents')} value={<WorkTimeValue ms={times.agent_ms} locale={locale} />}
+          testId="usage-time-agents" tip={t('usage.time.agentsTipInside')} label={t('usage.time.agents')} value={<WorkTimeValue ms={times.agent_ms} locale={locale} />}
           hint={t(times.runs === 1 ? 'usage.time.runs.one' : 'usage.time.runs.other', { n: formatNumber(times.runs, locale) })} valueTestId="usage-agent-time"
         />
         {top !== undefined ? (

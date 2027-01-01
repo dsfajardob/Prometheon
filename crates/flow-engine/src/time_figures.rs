@@ -15,6 +15,9 @@ pub struct RunSpan {
     pub end: Option<i64>,
     /// A run of a session inside this one: in the totals and the wall time, not in the agents.
     pub inside: bool,
+    /// The time a run still going was held on a CLI limit and came back from: no work, so
+    /// it counts up to that much before the read.
+    pub held_ms: u64,
 }
 
 /// One step of a session, from `start` to `end`; `end` is `None` while it goes on.
@@ -32,11 +35,11 @@ pub struct StepSpan {
 pub enum SessionClock {
     /// It goes on: its wall time and its going steps count to the read.
     Going,
-    /// Paused at `since`: its wall time and its going steps stand there (a paused session
-    /// does not count).
+    /// Paused at `since`: its going steps stand there (a paused session does not count), its
+    /// wall time there or at the last end of a run still finishing after it.
     Paused { since: Option<i64> },
-    /// Between rounds, or ended at `end`: nothing goes on; the wall time stands at `end`, or
-    /// at the last end of a run or step.
+    /// Between rounds, or ended at `end`: nothing goes on; the wall time stands at the last end
+    /// of a run or step, else at `end`, where a step left going stands too.
     Stopped { end: Option<i64> },
 }
 
@@ -133,9 +136,12 @@ pub fn time_figures(
     at: i64,
 ) -> TimeFigures {
     let end_of = |start: i64, end: Option<i64>| end.unwrap_or(at).max(start);
-    let mut spans: Vec<(i64, i64)> = runs
-        .iter()
-        .map(|r| (r.start, end_of(r.start, r.end)))
+    let held = |ms: u64| i64::try_from(ms).unwrap_or(i64::MAX);
+    let mut spans: Vec<(i64, i64)> = (runs.iter())
+        .map(|r| {
+            let end = r.end.unwrap_or_else(|| at.saturating_sub(held(r.held_ms)));
+            (r.start, end.max(r.start))
+        })
         .collect();
     let (mut agent_ms, mut running) = (0_u64, 0_u32);
     let mut by_agent: BTreeMap<&AgentId, AgentTime> = BTreeMap::new();
@@ -177,8 +183,8 @@ pub fn time_figures(
                 .max();
             let stop = match clock {
                 SessionClock::Going => Some(at),
-                SessionClock::Paused { since } => since.or(last_end),
-                SessionClock::Stopped { end } => end.or(last_end),
+                SessionClock::Paused { since } => since.max(last_end),
+                SessionClock::Stopped { end } => last_end.or(end),
             };
             let wall = starts
                 .min()
@@ -214,6 +220,7 @@ mod tests {
             start,
             end,
             inside: false,
+            held_ms: 0,
         }
     }
 
@@ -343,6 +350,21 @@ mod tests {
     }
 
     #[test]
+    fn a_run_back_from_a_hold_counts_from_its_start_less_the_hold() {
+        let back = RunSpan {
+            held_ms: 5 * MIN as u64,
+            ..run("dev", 10 * MIN, None)
+        };
+        let runs = [run("pm", 0, Some(12 * MIN)), back];
+        let t = time_figures(&runs, &[], GOING, 30 * MIN);
+        // dev: 10-25 (15 min worked of 20), overlapping pm's 10-12.
+        assert_eq!(
+            (t.agent_ms, t.worked_ms, t.running),
+            (27 * MIN as u64, 25 * MIN as u64, 1)
+        );
+    }
+
+    #[test]
     fn the_runs_of_the_sessions_inside_count_in_the_totals_not_in_the_agents() {
         let inside = RunSpan {
             inside: true,
@@ -400,10 +422,20 @@ mod tests {
         let runs = [run("pm", 3 * MIN, Some(9 * MIN))];
         let t = time_figures(&runs, &steps, STOPPED, 60 * MIN);
         assert_eq!(t.wall_ms, Some(7 * MIN as u64));
+        // Ended at its last save (12): the wall time still stands at the last end of its work.
         let ended = TimeScope::Session(SessionClock::Stopped {
             end: Some(12 * MIN),
         });
         let t = time_figures(&runs, &steps, ended, 60 * MIN);
+        assert_eq!(t.wall_ms, Some(7 * MIN as u64));
+        // A step left going when it ended stands at its end, and the wall time with it.
+        let end = SessionClock::Stopped {
+            end: Some(12 * MIN),
+        };
+        let left: Vec<StepSpan> = step_span(facts(TurnStatus::Running, Some(2 * MIN), None), end)
+            .into_iter()
+            .collect();
+        let t = time_figures(&runs, &left, TimeScope::Session(end), 60 * MIN);
         assert_eq!(t.wall_ms, Some(10 * MIN as u64));
         let none = time_figures(&[], &[], GOING, 60 * MIN);
         assert_eq!((none.wall_ms, none.worked_ms, none.agent_ms), (None, 0, 0));
@@ -424,6 +456,10 @@ mod tests {
         let t = time_figures(&runs, &steps, TimeScope::Session(paused), 60 * MIN);
         assert_eq!((t.wall_ms, t.ticking), (Some(7 * MIN as u64), false));
         assert_eq!(t.steps.first().map(|s| s.ms), Some(7 * MIN as u64));
+        // A run still finishing after the pause keeps the wall time from going back.
+        let late = [run("dev", 5 * MIN, Some(14 * MIN))];
+        let t = time_figures(&late, &steps, TimeScope::Session(paused), 60 * MIN);
+        assert_eq!(t.wall_ms, Some(9 * MIN as u64));
         // Between rounds, nothing goes on: the wall time stands at the last end.
         let between = TimeScope::Session(SessionClock::Stopped { end: None });
         let t = time_figures(&runs, &[], between, 60 * MIN);

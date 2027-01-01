@@ -314,9 +314,10 @@ async fn read_session_times(
     Ok(session_times(session, &runs, now_utc_ms()))
 }
 
-/// The runs going now as spans, those with a record left out (the record counts them). A run
-/// held on a CLI limit does no work: it stands at its hold, and the holds it came back from are
-/// left out, as its record will leave them out.
+/// The runs going now as spans from their start, those with a record left out (the record
+/// counts them). The holds on a CLI limit are no work, as its record will leave them out: a run
+/// held now stands, its time before the hold less the holds it came back from; a run back from
+/// holds counts on, less them.
 fn live_spans(
     running: &[(LiveRunningInvocation, bool)],
     recorded: &std::collections::HashSet<String>,
@@ -324,12 +325,16 @@ fn live_spans(
     (running.iter())
         .filter(|(r, _)| !recorded.contains(&r.invocation_id))
         .map(|(r, inside)| {
-            let held = i64::try_from(r.held_ms.unwrap_or(0)).unwrap_or(i64::MAX);
+            let held_ms = r.held_ms.unwrap_or(0);
+            let held = i64::try_from(held_ms).unwrap_or(i64::MAX);
+            let start = r.started_at_utc_ms;
+            let end = (r.held_since_utc_ms).map(|since| since.saturating_sub(held).max(start));
             RunSpan {
                 agent_id: r.agent_id.clone(),
-                start: r.started_at_utc_ms.saturating_add(held),
-                end: r.held_since_utc_ms,
+                start,
+                end,
                 inside: *inside,
+                held_ms: if end.is_some() { 0 } else { held_ms },
             }
         })
         .collect()
@@ -377,7 +382,9 @@ fn session_times(session: &Session, runs: &[RunSpan], at: i64) -> TimeFigures {
         })
         .collect();
     let mut times = time_figures(runs, &steps, TimeScope::Session(clock), at);
-    times.steps_round = (session.current_round > 1).then_some(session.current_round);
+    // A session that repeats keeps only this round's turns.
+    times.steps_round = (session.repeat_state.is_some() && session.current_round > 1)
+        .then_some(session.current_round);
     for agent in &mut times.agents {
         agent.label = (session.turns.iter().flat_map(|t| &t.agents))
             .find(|a| a.agent_id.as_ref() == Some(&agent.agent_id))
@@ -492,7 +499,8 @@ mod tests {
             (Some(100), true, None)
         );
 
-        let paused = session_of(SessionStatus::Paused, Some(50), 3, &turns);
+        let mut paused = session_of(SessionStatus::Paused, Some(50), 3, &turns);
+        paused.repeat_state = Some(flow_contracts::SessionRepeatState::default());
         let times = session_times(&paused, &[], 100);
         let steps: Vec<_> = (times.steps.iter()).map(|s| (s.ms, s.state)).collect();
         assert_eq!(
@@ -507,11 +515,14 @@ mod tests {
             (times.wall_ms, times.ticking, times.steps_round),
             (Some(50), false, Some(3))
         );
+        // A session that does not repeat keeps every round's turns: no round to name.
+        let rounds = session_of(SessionStatus::Paused, Some(50), 3, &turns);
+        assert_eq!(session_times(&rounds, &[], 100).steps_round, None);
 
-        // Ended at its last change (90): nothing goes on.
+        // Ended, saved last at 90: its wall time stands at the end of its work (10).
         let ended = session_of(SessionStatus::Completed, None, 1, &turns[..1]);
         let times = session_times(&ended, &[], 500);
-        assert_eq!((times.wall_ms, times.ticking), (Some(90), false));
+        assert_eq!((times.wall_ms, times.ticking), (Some(10), false));
     }
 
     fn live(id: &str, agent: &str, started: i64) -> LiveRunningInvocation {
@@ -550,17 +561,25 @@ mod tests {
         let recorded = std::iter::once("inv_done".to_owned()).collect();
         let spans: Vec<_> = live_spans(&running, &recorded)
             .into_iter()
-            .map(|r| (r.agent_id.as_str().to_owned(), r.start, r.end, r.inside))
+            .map(|r| {
+                (
+                    r.agent_id.as_str().to_owned(),
+                    r.start,
+                    r.end,
+                    r.held_ms,
+                    r.inside,
+                )
+            })
             .collect();
-        let own = |a: &str, start, end| (a.to_owned(), start, end, false);
+        let own = |a: &str, start, end, held| (a.to_owned(), start, end, held, false);
         assert_eq!(
             spans,
             [
-                own("agt_pm", 300, None),
+                own("agt_pm", 300, None, 0),
                 // Held since 500 after 30 held before: it stands, no running time.
-                own("agt_qa", 130, Some(500)),
+                own("agt_qa", 100, Some(470), 0),
                 // Back from a 40 ms hold, in a session inside: it counts on, less the hold.
-                ("agt_dev".to_owned(), 240, None, true),
+                ("agt_dev".to_owned(), 200, None, 40, true),
             ]
         );
         let times = time_figures(
@@ -569,6 +588,10 @@ mod tests {
             TimeScope::Session(SessionClock::Going),
             1_000,
         );
-        assert_eq!((times.running, times.worked_ms), (2, 870));
+        // 100-470 and 200-960 and 300-1000: 100-1000 worked; 370 + 760 + 700 of agent time.
+        assert_eq!(
+            (times.running, times.worked_ms, times.agent_ms),
+            (2, 900, 1_830)
+        );
     }
 }

@@ -1,7 +1,7 @@
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import type {
-  BoardColumn, InvocationRecord, PromptSourceBreakdownResponse, Session, SessionUsageReport, SubAgentShare, TimeFigures, UsageTotals,
+  BoardColumn, InvocationRecord, PromptSourceBreakdownResponse, Session, SessionStatus, SessionUsageReport, SubAgentShare, TimeFigures, UsageTotals,
 } from '@prometheon/contracts';
 import {
   type PromptPartsClient,
@@ -54,8 +54,14 @@ export interface UsageViewProps {
 /** How often at most the usage report is read again while the session changes. */
 export const USAGE_REREAD_MS = 3000;
 
-/** How often the report is read again while sessions inside run: their runs start and end unseen here. */
-export const USAGE_INSIDE_REREAD_MS = 15_000;
+/**
+ * How often the report is read again while a run goes on, here or in a session inside: a run
+ * held on a CLI limit, or one inside starting or ending, changes nothing this view sees.
+ */
+export const USAGE_LIVE_REREAD_MS = 15_000;
+
+/** A session whose runs may go on: not paused, between rounds or ended. */
+const WORK_GOES_ON: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Running', 'NeedsYou', 'BlockedNeedsYou', 'Pausing']);
 
 /** `key`, changed at most once every `ms`: the latest change is taken when the wait is over. */
 function useThrottledKey<K extends string | number>(key: K, ms: number): K {
@@ -371,14 +377,15 @@ export function UsageView(props: UsageViewProps): ReactElement {
   // A record is kept when a run ends: while one runs, an empty report is not "nothing ran".
   const running = session.turns.some((t) => t.status === 'Running' || t.agents.some((a) => a.status === 'Running'));
   // Read again as the session changes and as its runs start or end (a start saves no session);
-  // while sessions inside run, every little while too: their runs start and end unseen here.
+  // while a run goes on, here or inside, every little while too: a hold on a CLI limit, or a run
+  // inside starting or ending, is unseen here.
   const runningNow = useRunningInvocations(session.id);
-  const insideGoing = inside.length > 0 && running;
-  const beat = useLiveClock(insideGoing);
+  const workGoes = runningNow.length > 0 || inside.some((row) => WORK_GOES_ON.has(row.status));
+  const beat = useLiveClock(workGoes);
   const changeKey = [
     String(session.updated_at_utc_ms),
     runningNow.map((r) => r.invocationId).sort().join(','),
-    insideGoing ? String(Math.floor(beat / USAGE_INSIDE_REREAD_MS)) : '',
+    workGoes ? String(Math.floor(beat / USAGE_LIVE_REREAD_MS)) : '',
   ].join('|');
   const read = useUsageReport(usageClient, session.id, changeKey);
   const report = read?.report ?? null;

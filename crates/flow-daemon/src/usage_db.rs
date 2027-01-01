@@ -496,6 +496,7 @@ pub(crate) fn spans_of(rows: &[SqliteRow]) -> Result<Vec<RunSpan>, sqlx::Error> 
                     start,
                     end: Some(end),
                     inside,
+                    held_ms: 0,
                 });
             }
         }

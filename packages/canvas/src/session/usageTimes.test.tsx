@@ -61,7 +61,7 @@ describe('usage times', () => {
     // Each agent's and turn's time is in the tables below, not in lists of its own.
     expect(screen.queryByTestId('usage-time-by-agent')).toBeNull();
     fireEvent.mouseEnter(screen.getByTestId('usage-time-worked'));
-    expect(screen.getByRole('tooltip').textContent).toBe('Time when at least one agent was working: waiting for you, CLI limits and idle gaps are left out.');
+    expect(screen.getByRole('tooltip').textContent).toBe('Time when at least one agent was working, here or in a session inside: waiting for you, CLI limits and idle gaps are left out.');
   });
 
   it('a repeating session says its turns are this round\'s', () => {
@@ -116,17 +116,23 @@ describe('usage times', () => {
     expect(within(screen.getByTestId('usage-by-turn')).getByText('Start to end')).toBeTruthy();
   });
 
-  it('reads the report again when a run of the session starts: a start saves no session', async () => {
+  it('reads the report again when a run of the session starts, and every little while as it goes on', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     const sessionUsage = vi.fn(() => Promise.resolve(reportOf(alfredito)));
     render(<UsageView session={makeSession({ id: 'ses_alf' })} usageClient={{ sessionUsage }} />);
     await screen.findByTestId('usage-times');
     expect(sessionUsage).toHaveBeenCalledTimes(1);
+    // A start saves no session: the running list alone says it.
     act(() => {
       useRunTelemetryStore.setState({
         liveRunningBySession: { ses_alf: [{ invocationId: 'inv_new', turnId: null, cardId: null, agentId: 'agt_qa', nodeId: null, kind: null }] },
       });
     });
-    await vi.waitFor(() => { expect(sessionUsage).toHaveBeenCalledTimes(2); }, { timeout: 5000 });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(sessionUsage).toHaveBeenCalledTimes(2);
+    // Held on a CLI limit, nothing here changes: it is read again within the while.
+    await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
+    expect(sessionUsage.mock.calls.length).toBeGreaterThanOrEqual(3);
   });
 
   it('the Usage tab draws the daemon\'s times in their own section, wall time out of the totals', async () => {
