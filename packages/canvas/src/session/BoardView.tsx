@@ -802,8 +802,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
     onFilter: () => { setFilterOpen(true); },
     onClearFilters: () => { setFilters(NO_BOARD_FILTERS); },
     onDisplay: () => { setDisplayOpen(true); },
-    // An open card menu owns the keys: its arrows walk its items, not the cursor behind it.
-    enabled: nested.scope !== 'all' && editing === null && returning === null && deleting === null && menus.menu === null,
+    // An open card menu, filter menu or Display popover owns the keys: nothing happens behind it.
+    enabled: nested.scope !== 'all' && editing === null && returning === null && deleting === null && menus.menu === null && !filterOpen && !displayOpen,
     actionsOf: (cardId) => {
       const card = cardsById.get(cardId);
       return card === undefined ? [] : cardMenuOf(card, latest.current.faceContext);

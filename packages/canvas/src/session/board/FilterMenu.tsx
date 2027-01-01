@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import type { SessionCard } from '@prometheon/contracts';
 import {
@@ -22,6 +22,7 @@ import {
   toggleFilterValue,
 } from './boardView';
 import type { BoardFilterOption, BoardFilterProperty } from './boardView';
+import { focusWhenShown } from './focusWhenShown';
 import type { BoardFactsContext, BoardFilters } from './types';
 
 /** Facts for the State values when the Board gives none: nothing waits, nothing runs. */
@@ -120,6 +121,10 @@ export function FilterPanel(props: FilterPanelProps): ReactElement {
   const [page, setPage] = useState<BoardFilterProperty | null>(fixed ?? null);
   const [query, setQuery] = useState<string>('');
   const needle = query.trim().toLowerCase();
+  // The field takes the focus once the menu is shown (it is drawn hidden while it is placed), and
+  // again on each page, whose list replaces the item that was clicked.
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => focusWhenShown(() => field.current), []);
 
   const optionsByProperty = useMemo(() => {
     const map = new Map<BoardFilterProperty, readonly BoardFilterOption[]>();
@@ -131,8 +136,8 @@ export function FilterPanel(props: FilterPanelProps): ReactElement {
   const toggle = (option: BoardFilterOption): void => { onFiltersChange(toggleFilterValue(filters, option.property, option.value)); };
   const matches = (words: string): boolean => needle.length === 0 || words.toLowerCase().includes(needle);
 
-  const open = (property: BoardFilterProperty): void => { setPage(property); setQuery(''); };
-  const back = (): void => { setPage(null); setQuery(''); };
+  const open = (property: BoardFilterProperty): void => { setPage(property); setQuery(''); field.current?.focus(); };
+  const back = (): void => { setPage(null); setQuery(''); field.current?.focus(); };
 
   const values = page === null ? [] : (optionsByProperty.get(page) ?? []).filter((o) => matches(o.label));
   const properties = page === null ? offered.filter((p) => matches(t(FILTER_PROPERTY_LABEL[p]))) : [];
@@ -157,8 +162,8 @@ export function FilterPanel(props: FilterPanelProps): ReactElement {
     <div data-filter-panel="" onKeyDown={walkItems} className="flex flex-col gap-0.5">
       <input
         {...part('field', { size: 'sm' })}
+        ref={field}
         type="text"
-        autoFocus
         autoComplete="off"
         spellCheck={false}
         data-testid="board-filter-query"

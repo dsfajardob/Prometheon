@@ -188,6 +188,25 @@ describe('the Board with its panel and its keys', () => {
     expect(screen.getByTestId('board-card-K-2')).toBeTruthy();
   });
 
+  it('F puts the focus in "Filter by…"; while the filter menu or Display is open the Board keys do nothing', async () => {
+    await mountBoard();
+    cursorOn('K-1');
+    press('f');
+    const query = await screen.findByTestId('board-filter-query');
+    expect(document.activeElement).toBe(query);
+    // A key that reaches the Board while the menu is open starts nothing behind it.
+    press('n', document.body);
+    press('j', document.body);
+    expect(screen.queryByTestId('card-edit-dialog')).toBeNull();
+    expect(cursor()).toBe('K-1');
+    press('Escape');
+    await waitFor(() => { expect(screen.queryByTestId('board-filter-menu')).toBeNull(); });
+    fireEvent.keyDown(document.body, { key: 'V', shiftKey: true });
+    expect(await screen.findByTestId('board-display-popover')).toBeTruthy();
+    press('n', document.body);
+    expect(screen.queryByTestId('card-edit-dialog')).toBeNull();
+  });
+
   it('Display: the criteria off takes the chip away, and stays off after a remount', async () => {
     await mountBoard();
     expect(screen.getByTestId('board-card-criteria-K-3')).toBeTruthy();
