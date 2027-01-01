@@ -2025,12 +2025,21 @@ export type CardTimelineEntry = {
 	artifact_id?: string | null,
 	/**  The column a move went to. */
 	column?: BoardColumn | null,
+	/**  Why a move happened; absent on a move logged before reasons existed. */
+	reason?: CardMoveReason | null,
 	succeeded?: boolean | null,
 	duration_ms?: number | null,
 	tokens?: number | null,
 };
 
-export type CardTimelineEntryKind = "Moved" | "Invocation" | "Consult" | "Brief" | "OutputCheck" | "Artifact" | "HumanAction" | "Integration" | "Error";
+export type CardTimelineEntryKind = "Moved" | "Invocation" | "Consult" | "Brief" | "OutputCheck" | "Artifact" | "HumanAction" | "Integration" | "Error" | 
+/**
+ *  The card's work was merged into the session branch (`succeeded` true), could not be for
+ *  a conflict (`succeeded` false, the files in `label`), or had nothing to merge.
+ */
+"Merge" | 
+/**  A plan, rate or budget limit cut the card's run (`label`: which, in a word). */
+"Limit";
 
 /**  The entries of one iteration of a card, oldest first. */
 export type CardTimelineIteration = {
@@ -6487,6 +6496,13 @@ export type InvocationProgressEvent = {
 	 *  reports no tool calls.
 	 */
 	tool_calls_total?: number | null,
+	/**
+	 *  How long the picture had not changed, in milliseconds, when this copy of the last frame
+	 *  sent was read: set on a late follow's catch-up and on the list of what runs now, so a
+	 *  screen opened during a silence can say how long it lasts. `None`: a frame sent at the
+	 *  change itself.
+	 */
+	quiet_ms?: number | null,
 };
 
 /**  `GET /api/invocations/{id}/prompt-parts`. */

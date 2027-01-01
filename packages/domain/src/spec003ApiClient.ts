@@ -2411,7 +2411,7 @@ function parseTurnLineEntry(value: unknown, field: string): TurnLineEntry {
   };
 }
 
-const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error'];
+const CARD_TIMELINE_KINDS: readonly CardTimelineEntryKind[] = ['Moved', 'Invocation', 'Consult', 'Brief', 'OutputCheck', 'Artifact', 'HumanAction', 'Integration', 'Error', 'Merge', 'Limit'];
 
 function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntry {
   const rec = expectRecord(value, field);
@@ -2424,6 +2424,7 @@ function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntr
   const tokens = expectNullableNumber(rec['tokens'] ?? null, `${field}.tokens`);
   const succeeded = rec['succeeded'] ?? null;
   const column = rec['column'] ?? null;
+  const reason = parseCardMoveReason(rec['reason'], `${field}.reason`);
   return {
     seq: expectNumber(rec['seq'], `${field}.seq`),
     at_utc_ms: expectNumber(rec['at_utc_ms'], `${field}.at_utc_ms`),
@@ -2433,6 +2434,7 @@ function parseCardTimelineEntry(value: unknown, field: string): CardTimelineEntr
     ...(invocationId === null ? {} : { invocation_id: invocationId }),
     ...(artifactId === null ? {} : { artifact_id: artifactId }),
     ...(column === null ? {} : { column: parseBoardColumn(column, `${field}.column`) }),
+    ...(reason === null ? {} : { reason }),
     ...(succeeded === null ? {} : { succeeded: expectBoolean(succeeded, `${field}.succeeded`) }),
     ...(durationMs === null ? {} : { duration_ms: durationMs }),
     ...(tokens === null ? {} : { tokens }),

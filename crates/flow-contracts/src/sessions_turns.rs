@@ -701,6 +701,11 @@ pub enum CardTimelineEntryKind {
     HumanAction,
     Integration,
     Error,
+    /// The card's work was merged into the session branch (`succeeded` true), could not be for
+    /// a conflict (`succeeded` false, the files in `label`), or had nothing to merge.
+    Merge,
+    /// A plan, rate or budget limit cut the card's run (`label`: which, in a word).
+    Limit,
 }
 
 /// One thing that happened to a card.
@@ -721,6 +726,9 @@ pub struct CardTimelineEntry {
     /// The column a move went to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<BoardColumn>,
+    /// Why a move happened; absent on a move logged before reasons existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<crate::session_runtime::CardMoveReason>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub succeeded: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -412,6 +412,7 @@ fn snapshot_from_stream(
             let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
             InvocationProgressEvent {
                 elapsed_ms: frame.elapsed_ms.saturating_add(since),
+                quiet_ms: Some(since),
                 ..frame.clone()
             }
         }),
@@ -1225,6 +1226,7 @@ impl WorkspaceEventStore {
                         let since = u64::try_from(made.elapsed().as_millis()).unwrap_or(u64::MAX);
                         InvocationProgressEvent {
                             elapsed_ms: frame.elapsed_ms.saturating_add(since),
+                            quiet_ms: Some(since),
                             ..frame.clone()
                         }
                     })
@@ -1515,13 +1517,19 @@ mod tests {
             .follow_invocation("inv_late")
             .0
             .and_then(|s| s.progress);
-        let (elapsed, action) = (
+        let (elapsed, quiet) = (
             progress.as_ref().map(|p| p.elapsed_ms),
-            progress.and_then(|p| p.last_action),
+            progress.as_ref().and_then(|p| p.quiet_ms),
         );
+        let action = progress.and_then(|p| p.last_action);
         assert!(
             elapsed.is_some_and(|ms| (1_300..60_000).contains(&ms)),
             "{elapsed:?}"
+        );
+        // The copy says how long the picture has been still: a screen opened now reads the silence.
+        assert!(
+            quiet.is_some_and(|ms| (300..59_000).contains(&ms)),
+            "{quiet:?}"
         );
         assert_eq!(action.as_deref(), Some("Bash npm test"));
         Ok(())

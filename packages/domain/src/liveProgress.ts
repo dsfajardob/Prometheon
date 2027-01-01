@@ -121,6 +121,11 @@ export interface LiveInvocationView {
   readonly elapsedMs: number;
   /** Local time (the caller's clock) at which that frame arrived; `liveElapsedMs` counts on from it. */
   readonly receivedAtMs: number;
+  /**
+   * Local time at which the picture last changed: a frame is sent only at a change, and a late
+   * follow's copy of the last one says how long it had been still (`quiet_ms`). How long a silence lasts.
+   */
+  readonly changedAtMs: number;
   /** How far the tightest limit is used; `null`: no ring. */
   readonly limitRatio: number | null;
   readonly limitKind: LiveLimitKind | null;
@@ -221,6 +226,8 @@ export function applyProgressFrame(
     lastAction: frame.last_action ?? null,
     elapsedMs: behind ? prev.elapsedMs : frame.elapsed_ms,
     receivedAtMs: behind ? prev.receivedAtMs : receivedAtMs,
+    // A copy of a frame already held (a second follow) keeps the change it first told of.
+    changedAtMs: frame.quiet_ms == null ? receivedAtMs : Math.min(prev?.changedAtMs ?? Number.POSITIVE_INFINITY, receivedAtMs - Math.max(0, frame.quiet_ms)),
     limitRatio: frame.tightest_limit_ratio ?? null,
     limitKind: frame.tightest_limit ?? null,
     activeCardId: frame.active_card_id ?? null,

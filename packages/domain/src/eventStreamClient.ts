@@ -143,6 +143,7 @@ const parseProgressPayload = (rec: Record<string, unknown>, field: string): Ephe
     recent_tool_calls: calls === undefined || calls === null ? []
       : expectArray(calls, `${field}.recent_tool_calls`).map((call, i) => parseLiveToolCall(call, `${field}.recent_tool_calls[${String(i)}]`)),
     tool_calls_total: expectNullableNumber(rec['tool_calls_total'], `${field}.tool_calls_total`),
+    quiet_ms: expectNullableNumber(rec['quiet_ms'], `${field}.quiet_ms`),
   };
 };
 

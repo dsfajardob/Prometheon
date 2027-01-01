@@ -510,6 +510,12 @@ describe('Phase 3 characterization — runTelemetryStore isolation, ordering & b
     const newer = applyProgressFrame(undefined, 'inv_p', { elapsed_ms: 5_000, last_action: 'current' }, 20_000);
     const stale = applyProgressFrame(newer, 'inv_p', { elapsed_ms: 4_500, last_action: 'stale' }, 20_100);
     expect(stale).toBe(newer);
+
+    // A frame sent at a change dates the change; a late follow's copy says how long it was still.
+    expect(newer.changedAtMs).toBe(20_000);
+    const caughtUp = applyProgressFrame(undefined, 'inv_q', { elapsed_ms: 90_000, last_action: 'Bash make', quiet_ms: 70_000 }, 100_000);
+    expect(caughtUp.changedAtMs).toBe(30_000);
+    expect(applyProgressFrame(caughtUp, 'inv_q', { elapsed_ms: 91_000, last_action: 'Read a.ts' }, 101_000).changedAtMs).toBe(101_000);
   });
 });
 
