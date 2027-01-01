@@ -30,6 +30,7 @@ import type {
   ValidationError,
 } from '@prometheon/contracts';
 import {
+  cloneCodeProgram,
   cloneFlowValue,
   cloneLoopPolicy,
   cloneTurnDef,
@@ -2049,6 +2050,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
           env_names: codeKind.env_names ? [...codeKind.env_names] : [],
           reviewed: codeKind.reviewed ?? true,
           ...(codeKind.data_fields ? { data_fields: codeKind.data_fields.map((def) => ({ ...def })) } : {}),
+          ...(codeKind.program ? { program: cloneCodeProgram(codeKind.program) } : {}),
           turn_id: node.ui_meta?.turn_id ?? null,
           round_id: node.ui_meta?.round_id ?? null,
           parent_loop_id: node.ui_meta?.parent_loop_id ?? null,
@@ -2188,6 +2190,7 @@ export class TurnRoundFlowEngineClass implements FlowEngineBackendInterface {
           env_names: codeDef.env_names ? [...codeDef.env_names] : [],
           reviewed: codeDef.reviewed ?? true,
           ...(codeDef.data_fields ? { data_fields: codeDef.data_fields.map((def) => ({ ...def })) } : {}),
+          ...(codeDef.program ? { program: cloneCodeProgram(codeDef.program) } : {}),
         },
       };
       const codePorts = createDefaultPortsForKind(codeKind);

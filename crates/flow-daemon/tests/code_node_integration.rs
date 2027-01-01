@@ -202,6 +202,7 @@ fn make_code_node(
         env_names: env_names.into_iter().map(str::to_owned).collect(),
         reviewed,
         data_fields: None,
+        program: None,
     };
     let (inputs, outputs) = default_ports_for_kind(&kind);
     FlowNode {
@@ -1195,6 +1196,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
             PortId::from(ports::HARNESS_IN_PROMPT),
             FlowValue::Text("hello sample".to_owned()),
         )]),
+        program: None,
     };
     let (status_env, res_env): (StatusCode, CodeNodeTestRunResponse) = send_json(
         &daemon,
@@ -1225,6 +1227,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
         timeout_secs: 10,
         env_names: Vec::new(),
         inputs: BTreeMap::new(),
+        program: None,
     };
     let (status_bad, res_bad): (StatusCode, CodeNodeTestRunResponse) = send_json(
         &daemon,
@@ -1259,6 +1262,7 @@ async fn test_run_endpoint_parses_stdout_captures_stderr_and_enforces_timeout() 
         timeout_secs: 1,
         env_names: Vec::new(),
         inputs: BTreeMap::new(),
+        program: None,
     };
     let (status_to, res_to): (StatusCode, CodeNodeTestRunResponse) = send_json(
         &daemon,
@@ -1412,6 +1416,7 @@ async fn review_code_endpoint_unquarantines_imported_flow_and_records_history() 
             parent_loop_id: None,
             position: NodePosition { x: 280.0, y: 120.0 },
             enabled: Some(true),
+            program: None,
         }]),
         subflow_nodes: None,
         connections: vec![flow_contracts::FlowConnectionDef {

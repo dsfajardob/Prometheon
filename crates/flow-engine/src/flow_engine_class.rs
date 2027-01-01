@@ -246,6 +246,7 @@ fn extract_nodes(nodes: &[FlowNode]) -> ContractResult<ExtractedNodes<'_>> {
                 env_names,
                 reviewed,
                 data_fields,
+                program,
             } => {
                 let place = NodePlacement::from_meta(ui_meta);
                 code_nodes.push(FlowCodeBindingDef {
@@ -259,6 +260,7 @@ fn extract_nodes(nodes: &[FlowNode]) -> ContractResult<ExtractedNodes<'_>> {
                     env_names: env_names.clone(),
                     reviewed: *reviewed,
                     data_fields: data_fields.clone(),
+                    program: program.clone(),
                     turn_id: place.turn_id,
                     round_id: place.round_id,
                     parent_loop_id: place.parent_loop_id,
@@ -496,6 +498,7 @@ fn compile_nodes(config: &FlowConfigFile) -> Vec<FlowNode> {
                 env_names: code.env_names.clone(),
                 reviewed: code.reviewed,
                 data_fields: code.data_fields.clone(),
+                program: code.program.clone(),
             },
             placed_ui_meta(
                 code.turn_id.as_ref(),
@@ -1842,6 +1845,17 @@ mod tests {
                     required: true,
                     description: Some("How many warnings the linter gave".to_owned()),
                 }]),
+                // The program it runs keeps every field, from file to graph to file.
+                program: Some(flow_contracts::CodeProgramDef {
+                    file: Some("scripts/lint.py".to_owned()),
+                    runner: Some(flow_contracts::CodeRunner::Python),
+                    args: Some(vec!["--strict".to_owned()]),
+                    inputs: Some(vec![flow_contracts::CodeInputDef {
+                        name: "paths".to_owned(),
+                        value: Some(serde_json::json!(["src"])),
+                        required: Some(false),
+                    }]),
+                }),
                 turn_id: Some(StepId::from("turn_1")),
                 round_id: Some("round_1".to_owned()),
                 parent_loop_id: None,

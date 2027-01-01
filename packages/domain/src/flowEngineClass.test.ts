@@ -1068,6 +1068,7 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
       node_id: 'code_1', label: 'Lint', language: 'Shell', script: 'echo ok', output_kind: 'Text',
       writes_code: true, timeout_secs: 30, env_names: ['HOME'], reviewed: true,
       data_fields: [{ name: 'warnings', field_type: 'number', required: true, description: 'How many warnings' }],
+      program: { file: 'scripts/lint.sh', runner: 'Shell', args: ['--all'], inputs: [{ name: 'paths', value: ['src'], required: false }] },
       turn_id: 'turn_1', round_id: null, parent_loop_id: null, position: { x: 1, y: 2 }, enabled: false,
     };
     // Every nested value Required too: a field the parser drops fails the deep equality below.
@@ -1992,6 +1993,25 @@ describe('HarnessConfigApiClient flow config, duplicate, and delete endpoints', 
     expect(kindWithFields).toHaveProperty('Code.data_fields', withFields.code_nodes?.[0]?.data_fields);
     expect(parseNodeKind(JSON.parse(JSON.stringify(kindWithFields)) as unknown, 'kind')).toEqual(kindWithFields);
     expect(turnRoundFlowEngine.extractConfigFile(compiledWithFields).code_nodes).toEqual(withFields.code_nodes);
+    expect(kindWithFields).not.toHaveProperty('Code.program');
+
+    // The program it runs keeps every field through the parsers and both conversions.
+    const program = {
+      file: 'scripts/fetch.py', runner: 'Python' as const, args: ['--rounds', '7'],
+      inputs: [{ name: 'names' }, { name: 'times_asked', value: 0, required: false }, { name: 'seen', value: { a: [1, null] } }],
+    };
+    const withProgram: FlowConfigFile = { ...config, code_nodes: [{ ...codeBinding, program }] };
+    const parsedProgram = parseFlowConfigFile(JSON.parse(JSON.stringify(withProgram)) as unknown);
+    expect(parsedProgram.code_nodes).toEqual(withProgram.code_nodes);
+    const kindWithProgram = turnRoundFlowEngine.compileConfigToGraph(parsedProgram).nodes.find((n) => n.id === 'code-1')?.kind;
+    expect(kindWithProgram).toHaveProperty('Code.program', program);
+    expect(parseNodeKind(JSON.parse(JSON.stringify(kindWithProgram)) as unknown, 'kind')).toEqual(kindWithProgram);
+    expect(turnRoundFlowEngine.extractConfigFile(turnRoundFlowEngine.compileConfigToGraph(parsedProgram)).code_nodes).toEqual(withProgram.code_nodes);
+
+    // Its fixed words and values are scanned on export, as the engine's `prepare_flow_export` does.
+    const leaky = { ...program, args: ['--token', 'ghp_a1a1a1a1a1a1a1a1a1a1'], inputs: [{ name: 'auth', value: { key: 'sk-live-a1a1a1a1a1a1a1a1a1a1' } }] };
+    const found = scanFlowConfigExportWarnings({ ...config, code_nodes: [{ ...codeBinding, program: leaky }] }).map((w) => `${w.location} ${w.pattern_id}`);
+    expect(found).toEqual(expect.arrayContaining(['code_nodes.code-1.program.args ghp_*', 'code_nodes.code-1.program.inputs.auth.value sk-*']));
   });
 
   it('FlowApiClient supports testRunCodeNode and markCodeNodeReviewed with NodeKind::Code decoding', async () => {

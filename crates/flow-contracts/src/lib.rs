@@ -740,6 +740,60 @@ pub enum CodeLanguage {
     Shell,
 }
 
+/// The most seconds a Code node may run (`timeout_secs`); a test run keeps its own, lower cap.
+pub const CODE_TIMEOUT_MAX_SECS: u32 = 3600;
+
+/// The start of the environment variable a Code node's program reads a named input from:
+/// `PROMETHEON_IN_<NAME>`, the name in capitals.
+pub const CODE_INPUT_ENV_PREFIX: &str = "PROMETHEON_IN_";
+
+/// How a Code node's program is started. `None` on the node starts it by its `language`, as
+/// before: Python through `uv`, Shell through the host's shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub enum CodeRunner {
+    /// `python3 <file>` (`python` on Windows).
+    Python,
+    /// `uv run --no-project --script <file>`.
+    Uv,
+    /// `node <file>`.
+    Node,
+    /// `sh <file>` (`cmd /C <file>` on Windows).
+    Shell,
+    /// The file itself, which must be a program (an `.exe` on Windows).
+    Direct,
+}
+
+/// One named input of a Code node's program. The program reads it from the `in` object on its
+/// stdin and from `PROMETHEON_IN_<NAME>`; never from its arguments.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct CodeInputDef {
+    /// What the program reads it as: `[A-Za-z_][A-Za-z0-9_]{0,63}`.
+    pub name: String,
+    /// A value fixed in the node; also the fallback when nothing handed names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<serde_json::Value>,
+    /// `None` means required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+}
+
+/// The program a Code node runs: a file of the project or the node's own text, how it is
+/// started, the fixed words after it and its named inputs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct CodeProgramDef {
+    /// A path inside the project folder; `None` runs the node's own text (`script`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// `None` starts it by the node's `language`, as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runner: Option<CodeRunner>,
+    /// Fixed words of the flow's author after the file. An input never becomes one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs: Option<Vec<CodeInputDef>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
 pub enum NodeKind {
     Start {},
@@ -773,6 +827,10 @@ pub enum NodeKind {
         /// type fails the node. Fields beyond the list are kept.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         data_fields: Option<Vec<projects_agents::DataFieldDef>>,
+        /// The program it runs (a project file, its runner, fixed words, named inputs). `None`
+        /// runs `script` by `language`, as before.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        program: Option<CodeProgramDef>,
     },
     Harness {
         cli_bin: String,
@@ -1343,6 +1401,9 @@ pub struct FlowCodeBindingDef {
     /// type fails the node. Fields beyond the list are kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_fields: Option<Vec<projects_agents::DataFieldDef>>,
+    /// See `NodeKind::Code::program`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<CodeProgramDef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<StepId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1370,6 +1431,9 @@ pub struct CodeNodeStdinPayload {
     /// run (the slug of its label), in the node's worktree of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folders: Option<BTreeMap<String, PathBuf>>,
+    /// The program's named inputs by name (`CodeProgramDef::inputs`), written `"in"`.
+    #[serde(rename = "in", default, skip_serializing_if = "Option::is_none")]
+    pub named: Option<BTreeMap<String, serde_json::Value>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1386,6 +1450,9 @@ pub struct CodeNodeTestRunRequest {
     pub env_names: Vec<String>,
     #[serde(default)]
     pub inputs: BTreeMap<PortId, FlowValue>,
+    /// See `NodeKind::Code::program`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<CodeProgramDef>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
@@ -1404,6 +1471,57 @@ pub struct CodeNodeTestRunResponse {
     pub stderr: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+/// One printed line of a Code node's program, masked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CodeLogLine {
+    pub stream: LogStream,
+    pub text: String,
+}
+
+/// A Code node of a session as its views show it: where it is, how long it takes here, what it
+/// printed and what was read from it. Read from the project's stored events; nothing is kept for
+/// it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionCodeNodeView {
+    pub node_id: NodeId,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    pub status: NodeRunStatus,
+    /// The round it is in or last ran (1 for a node outside a loop).
+    pub round: u32,
+    /// The round cap of the loop it sits in; `None` outside a loop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rounds: Option<u32>,
+    /// When it started; set while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub started_at_utc_ms: Option<i64>,
+    /// How long its last ended run took.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub last_ms: Option<u64>,
+    /// The median of its last successful runs in this project (`code_timing::typical_ms`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub typical_ms: Option<u64>,
+    /// How many runs `typical_ms` is read from.
+    pub samples: u32,
+    /// The last value read from what it printed, masked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Its last printed lines, masked, oldest first.
+    pub log: Vec<CodeLogLine>,
+}
+
+/// `GET /api/sessions/{id}/code-nodes`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]
+pub struct SessionCodeNodesResponse {
+    pub nodes: Vec<SessionCodeNodeView>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Type)]

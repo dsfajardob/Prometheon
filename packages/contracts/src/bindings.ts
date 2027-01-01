@@ -2484,7 +2484,26 @@ export type CleanCodeViolation = {
 	pattern: string,
 };
 
+/**
+ *  One named input of a Code node's program. The program reads it from the `in` object on its
+ *  stdin and from `PROMETHEON_IN_<NAME>`; never from its arguments.
+ */
+export type CodeInputDef = {
+	/**  What the program reads it as: `[A-Za-z_][A-Za-z0-9_]{0,63}`. */
+	name: string,
+	/**  A value fixed in the node; also the fallback when nothing handed names it. */
+	value?: Value | null,
+	/**  `None` means required. */
+	required?: boolean | null,
+};
+
 export type CodeLanguage = "Python" | "Shell";
+
+/**  One printed line of a Code node's program, masked. */
+export type CodeLogLine = {
+	stream: LogStream,
+	text: string,
+};
 
 export type CodeNodeStdinPayload = {
 	run_id: RunId,
@@ -2500,6 +2519,8 @@ export type CodeNodeStdinPayload = {
 	 *  run (the slug of its label), in the node's worktree of it.
 	 */
 	folders?: { [key in string]: string } | null,
+	/**  The program's named inputs by name (`CodeProgramDef::inputs`), written `"in"`. */
+	in?: { [key in string]: Value } | null,
 };
 
 export type CodeNodeTestRunRequest = {
@@ -2511,6 +2532,8 @@ export type CodeNodeTestRunRequest = {
 	timeout_secs?: number,
 	env_names?: string[],
 	inputs?: { [key in PortId]: FlowValue },
+	/**  See `NodeKind::Code::program`. */
+	program?: CodeProgramDef | null,
 };
 
 export type CodeNodeTestRunResponse = {
@@ -2524,6 +2547,36 @@ export type CodeNodeTestRunResponse = {
 	stderr: string,
 	error?: string | null,
 };
+
+/**
+ *  The program a Code node runs: a file of the project or the node's own text, how it is
+ *  started, the fixed words after it and its named inputs.
+ */
+export type CodeProgramDef = {
+	/**  A path inside the project folder; `None` runs the node's own text (`script`). */
+	file?: string | null,
+	/**  `None` starts it by the node's `language`, as before. */
+	runner?: CodeRunner | null,
+	/**  Fixed words of the flow's author after the file. An input never becomes one. */
+	args?: string[] | null,
+	inputs?: CodeInputDef[] | null,
+};
+
+/**
+ *  How a Code node's program is started. `None` on the node starts it by its `language`, as
+ *  before: Python through `uv`, Shell through the host's shell.
+ */
+export type CodeRunner = 
+/**  `python3 <file>` (`python` on Windows). */
+"Python" | 
+/**  `uv run --no-project --script <file>`. */
+"Uv" | 
+/**  `node <file>`. */
+"Node" | 
+/**  `sh <file>` (`cmd /C <file>` on Windows). */
+"Shell" | 
+/**  The file itself, which must be a program (an `.exe` on Windows). */
+"Direct";
 
 /**
  *  How long the session's cards stayed in one board column, counted from their recorded moves
@@ -4495,6 +4548,8 @@ export type FlowCodeBindingDef = {
 	 *  type fails the node. Fields beyond the list are kept.
 	 */
 	data_fields?: DataFieldDef[] | null,
+	/**  See `NodeKind::Code::program`. */
+	program?: CodeProgramDef | null,
 	turn_id?: StepId | null,
 	round_id?: string | null,
 	parent_loop_id?: NodeId | null,
@@ -7445,6 +7500,11 @@ export type NodeKind = ({ Start: Record<string, never> }) & { Agent?: never; Cod
 	 *  type fails the node. Fields beyond the list are kept.
 	 */
 	data_fields?: DataFieldDef[] | null,
+	/**
+	 *  The program it runs (a project file, its runner, fixed words, named inputs). `None`
+	 *  runs `script` by `language`, as before.
+	 */
+	program?: CodeProgramDef | null,
 } }) & { Agent?: never; End?: never; Harness?: never; Input?: never; LoopController?: never; Router?: never; Start?: never; SubFlow?: never } | ({ Harness: {
 	cli_bin: string,
 	args_template: string[],
@@ -11917,6 +11977,40 @@ export type SessionCheckpoint = {
 	/**  The same for each other writable Git folder of the run (folder id → commit). */
 	folder_bases?: { [key in string]: string } | null,
 	updated_at_utc_ms: number,
+};
+
+/**
+ *  A Code node of a session as its views show it: where it is, how long it takes here, what it
+ *  printed and what was read from it. Read from the project's stored events; nothing is kept for
+ *  it.
+ */
+export type SessionCodeNodeView = {
+	node_id: NodeId,
+	label: string,
+	turn_id?: TurnId | null,
+	status: NodeRunStatus,
+	/**  The round it is in or last ran (1 for a node outside a loop). */
+	round: number,
+	/**  The round cap of the loop it sits in; `None` outside a loop. */
+	max_rounds?: number | null,
+	/**  When it started; set while it runs. */
+	started_at_utc_ms?: number | null,
+	/**  How long its last ended run took. */
+	last_ms?: number | null,
+	/**  The median of its last successful runs in this project (`code_timing::typical_ms`). */
+	typical_ms?: number | null,
+	/**  How many runs `typical_ms` is read from. */
+	samples: number,
+	/**  The last value read from what it printed, masked. */
+	result?: Value | null,
+	error?: string | null,
+	/**  Its last printed lines, masked, oldest first. */
+	log: CodeLogLine[],
+};
+
+/**  `GET /api/sessions/{id}/code-nodes`. */
+export type SessionCodeNodesResponse = {
+	nodes: SessionCodeNodeView[],
 };
 
 /**

@@ -92,6 +92,7 @@ import { readAssetKind } from '@prometheon/contracts';
 import { createEventStreamClient } from './eventStreamClient';
 import type { EventStreamClient, EventStreamListener, SessionStreamHandle } from './eventStreamClient';
 import {
+  parseCodeProgramDef,
   parseDataFieldDef,
   parseDataFieldType,
   parseFallbackEntry,
@@ -727,6 +728,9 @@ export function parseNodeKind(value: unknown, field: string): NodeKind {
         ...(reviewed !== null ? { reviewed } : {}),
         ...(payload['data_fields'] !== undefined && payload['data_fields'] !== null
           ? { data_fields: expectArray(payload['data_fields'], `${field}.Code.data_fields`).map((item, idx) => parseDataFieldDef(item, `${field}.Code.data_fields[${String(idx)}]`)) }
+          : {}),
+        ...(payload['program'] !== undefined && payload['program'] !== null
+          ? { program: parseCodeProgramDef(payload['program'], `${field}.Code.program`) }
           : {}),
       },
     };

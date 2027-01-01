@@ -3200,6 +3200,7 @@ async fn epc003_project_settings_sync_folderless_sessions_and_clean_delete() -> 
         env_names: Vec::new(),
         reviewed: true,
         data_fields: None,
+        program: None,
     };
     let (code_i, code_o) = default_ports_for_kind(&code_kind);
     let custom_code_flow = FlowGraph {

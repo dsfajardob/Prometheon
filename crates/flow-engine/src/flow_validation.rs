@@ -3,10 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flow_contracts::{
-    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, EdgeInteraction, EdgeKind, FlowEdge,
-    FlowGraph, FlowNode, FlowNodeTurnTask, FlowTurnDef, FlowValue, HarnessDescriptor, HarnessId,
-    NodeId, NodeKind, OutputKind, OverrideLayer, PortDataType, StepId, StepMode,
-    ValidateFlowResponse, ValidationDiagnostic, ValidationError, ValidationSeverity, ports,
+    AgentId, AgentOverride, AgentProfile, AgentRuntimeConfig, CODE_TIMEOUT_MAX_SECS,
+    EdgeInteraction, EdgeKind, FlowEdge, FlowGraph, FlowNode, FlowNodeTurnTask, FlowTurnDef,
+    FlowValue, HarnessDescriptor, HarnessId, NodeId, NodeKind, OutputKind, OverrideLayer,
+    PortDataType, StepId, StepMode, ValidateFlowResponse, ValidationDiagnostic, ValidationError,
+    ValidationSeverity, ports,
 };
 use petgraph::{algo::tarjan_scc, graph::DiGraph};
 use serde_json::Value;
@@ -15,6 +16,7 @@ use crate::{
     agent_binding::resolve_agent,
     break_rules::break_rule_problems,
     catalog_rules::model_supports_vision,
+    code_program::{is_code_input_env_name, shown, validate_code_program},
     custom_program::is_valid_env_var_name,
     expr::{BinaryOp, Expr, ExprRoot, parse_expr},
     flow_context::node_contracts,
@@ -64,6 +66,16 @@ fn label_or_id(node: &FlowNode) -> &str {
         node.id.as_str()
     } else {
         &node.label
+    }
+}
+
+/// A node's trimmed label, else its id (the editor's `n.label.trim() || n.id`).
+fn trimmed_label(node: &FlowNode) -> &str {
+    let trimmed = node.label.trim();
+    if trimmed.is_empty() {
+        node.id.as_str()
+    } else {
+        trimmed
     }
 }
 
@@ -218,12 +230,22 @@ impl V<'_> {
                 NodeKind::Code {
                     timeout_secs,
                     env_names,
+                    script,
+                    program,
                     ..
                 } => {
                     if *timeout_secs == 0 {
                         self.err_node(
                             "invalid_code_timeout",
                             "Code node timeout_secs must be > 0",
+                            n,
+                        );
+                    } else if *timeout_secs > CODE_TIMEOUT_MAX_SECS {
+                        self.err_node(
+                            "invalid_code_timeout",
+                            format!(
+                                "Code node timeout_secs must be at most {CODE_TIMEOUT_MAX_SECS}"
+                            ),
                             n,
                         );
                     }
@@ -234,7 +256,20 @@ impl V<'_> {
                                 format!("Invalid env_names entry '{env_name}'"),
                                 n,
                             );
+                        } else if is_code_input_env_name(env_name) {
+                            self.err_node(
+                                "invalid_code_env_name",
+                                format!(
+                                    "env_names entry '{env_name}' is kept for the program's inputs"
+                                ),
+                                n,
+                            );
                         }
+                    }
+                    for problem in (program.iter())
+                        .flat_map(|p| validate_code_program(p, script, trimmed_label(n)))
+                    {
+                        self.err_node(problem.code, problem.message, n);
                     }
                 }
                 NodeKind::Agent { .. }
@@ -662,6 +697,7 @@ impl V<'_> {
             if lt.is_none() && mturns.len() > 1 {
                 err!(self, "loop_crosses_turns", "Spans steps", loop_id: Some(node.id.clone()), node_id: Some(node.id.clone()));
             }
+            self.check_loop_fields(node, policy.exit_when.as_deref(), &members);
             declared.insert(&node.id, members);
         }
         let mut g = DiGraph::<&NodeId, ()>::new();
@@ -718,6 +754,51 @@ impl V<'_> {
                     }
                 }
             }
+        }
+    }
+
+    /// A loop whose only member is a Code node that declares fields, stopping on an `output.`
+    /// field that node does not declare: a typo that would only show as a loop running to its
+    /// cap (`loop_field_unknown`, a warning).
+    fn check_loop_fields(
+        &mut self,
+        node: &FlowNode,
+        exit_when: Option<&str>,
+        members: &BTreeSet<&NodeId>,
+    ) {
+        let Some(expr) = exit_when.and_then(|w| parse_expr(w).ok()) else {
+            return;
+        };
+        let mut only = members.iter();
+        let (Some(member), None) = (only.next(), only.next()) else {
+            return;
+        };
+        let Some(code) = self.nodes.get(*member).copied() else {
+            return;
+        };
+        let NodeKind::Code {
+            data_fields: Some(fields),
+            ..
+        } = &code.kind
+        else {
+            return;
+        };
+        if fields.is_empty() {
+            return;
+        }
+        let mut read = Vec::new();
+        expr_output_fields(&expr, &mut read);
+        for field in read
+            .into_iter()
+            .filter(|f| !fields.iter().any(|d| &d.name == f))
+        {
+            let message = format!(
+                "Loop '{}' stops on the field '{}', which '{}' does not declare",
+                shown(trimmed_label(node)),
+                shown(&field),
+                shown(trimmed_label(code))
+            );
+            warn!(self, "loop_field_unknown", message, node_id: Some(node.id.clone()), loop_id: Some(node.id.clone()), turn_id: turn_of(node).cloned());
         }
     }
 
@@ -1176,6 +1257,29 @@ fn loop_members<'a>(ln: &'a FlowNode, g: &'a FlowGraph) -> BTreeSet<&'a NodeId> 
     }
     m
 }
+/// The first field of each `output.<field>` path `expr` reads, once each, in the order written.
+fn expr_output_fields(expr: &Expr, out: &mut Vec<String>) {
+    match expr {
+        Expr::Path {
+            root: ExprRoot::Output,
+            fields,
+        } => {
+            if let Some(first) = fields.first()
+                && !out.contains(first)
+            {
+                out.push(first.clone());
+            }
+        }
+        Expr::Path { .. } | Expr::Name(_) | Expr::Literal(_) => {}
+        Expr::List(xs) => xs.iter().for_each(|x| expr_output_fields(x, out)),
+        Expr::Not(inner) => expr_output_fields(inner, out),
+        Expr::Binary { left, right, .. } => {
+            expr_output_fields(left, out);
+            expr_output_fields(right, out);
+        }
+    }
+}
+
 fn expr_uses_verdict(expr: &Expr) -> bool {
     match expr {
         Expr::Path {
@@ -2125,6 +2229,91 @@ mod tests {
     }
 
     #[test]
+    fn a_code_program_is_checked_and_a_loop_stopping_on_an_undeclared_field_warns() {
+        let env = TestEnv::new();
+        let mut code = mk_node(
+            "fetch",
+            NodeKind::Code {
+                language: flow_contracts::CodeLanguage::Python,
+                script: String::new(),
+                output_kind: OutputKind::Data,
+                writes_code: false,
+                timeout_secs: CODE_TIMEOUT_MAX_SECS + 1,
+                env_names: vec!["prometheon_in_n".to_owned()],
+                reviewed: true,
+                data_fields: Some(vec![flow_contracts::projects_agents::DataFieldDef {
+                    name: "step".to_owned(),
+                    field_type: flow_contracts::projects_agents::DataFieldType::Number,
+                    required: true,
+                    description: None,
+                }]),
+                program: Some(flow_contracts::CodeProgramDef {
+                    file: Some("../loop.py".to_owned()),
+                    ..Default::default()
+                }),
+            },
+            Some("t1"),
+        );
+        code.label = "Fetch one".to_owned();
+        if let Some(m) = code.ui_meta.as_mut() {
+            m.parent_loop_id = Some(NodeId::from("loop1"));
+        }
+        let mut lc = mk_node(
+            "loop1",
+            NodeKind::LoopController {
+                policy: LoopPolicy {
+                    max_iterations: NonZeroU32::new(7).unwrap_or(NonZeroU32::MIN),
+                    max_duration_ms: None,
+                    max_loop_tokens: None,
+                    max_run_tokens: None,
+                    break_on_quota_warning: false,
+                    until_data: Vec::new(),
+                    exit_when: Some(
+                        "output.stepp > 5 or output.step > 9 or output.stepp < 0".to_owned(),
+                    ),
+                },
+            },
+            Some("t1"),
+        );
+        lc.label = "Fetch".to_owned();
+        let graph = FlowGraph {
+            id: FlowId::from("flow_code_program"),
+            name: "Code program".to_owned(),
+            description: String::new(),
+            nodes: vec![mk_node("start", NodeKind::Start {}, None), lc, code],
+            edges: Vec::new(),
+            ui_meta: Some(FlowGraphUiMeta {
+                turns: vec![mk_turn("t1", 1, Some("fetch"), Some(OutputKind::Data))],
+                ..Default::default()
+            }),
+        };
+        let found = validate_flow_diagnostics(&graph, &env.ctx());
+        let said = |list: &[ValidationDiagnostic], code: &str| -> Vec<String> {
+            (list.iter().filter(|d| d.code == code))
+                .map(|d| d.message.clone())
+                .collect()
+        };
+        assert_eq!(
+            said(&found.errors, "code_program_path_invalid"),
+            [
+                "Code node 'Fetch one': the program file '../loop.py' must be a relative path inside the project folder"
+            ]
+        );
+        assert_eq!(
+            said(&found.errors, "invalid_code_timeout"),
+            ["Code node timeout_secs must be at most 3600"]
+        );
+        assert_eq!(
+            said(&found.errors, "invalid_code_env_name"),
+            ["env_names entry 'prometheon_in_n' is kept for the program's inputs"]
+        );
+        assert_eq!(
+            said(&found.warnings, "loop_field_unknown"),
+            ["Loop 'Fetch' stops on the field 'stepp', which 'Fetch one' does not declare"]
+        );
+    }
+
+    #[test]
     fn code_node_validation_rules_and_turn_consistency() {
         let env = TestEnv::new();
         let make_code = |output_kind: OutputKind,
@@ -2142,6 +2331,7 @@ mod tests {
                     env_names: env_names.into_iter().map(str::to_owned).collect(),
                     reviewed: true,
                     data_fields: None,
+                    program: None,
                 },
                 turn,
             )

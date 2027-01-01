@@ -1211,6 +1211,7 @@ fn code_node(script: String, env_names: Vec<String>) -> FlowNode {
         env_names,
         reviewed: true,
         data_fields: None,
+        program: None,
     };
     let (inputs, outputs) = default_ports_for_kind(&kind);
     FlowNode {
@@ -1353,6 +1354,7 @@ async fn code_nodes_and_their_test_runs_inherit_only_their_basics_and_what_they_
         timeout_secs: 10,
         env_names: vec![token.clone()],
         inputs: BTreeMap::new(),
+        program: None,
     };
     let uri = "/api/flows/flow-env04b/nodes/code_env/test-run";
     let answer = client

@@ -189,6 +189,7 @@ mod tests {
                 env_names: Vec::new(),
                 reviewed: true,
                 data_fields: data_fields.clone(),
+                program: None,
             };
             let binding = FlowCodeBindingDef {
                 node_id: NodeId::from("code-1"),
@@ -206,6 +207,7 @@ mod tests {
                 parent_loop_id: None,
                 position: NodePosition { x: 0.0, y: 0.0 },
                 enabled: None,
+                program: None,
             };
             let (kind_wire, binding_wire) = (
                 serde_json::to_value(&kind)?,

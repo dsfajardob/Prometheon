@@ -540,6 +540,31 @@ pub fn prepare_flow_export(config: &FlowConfigFile) -> (FlowConfigFile, Vec<Expo
             &code.script,
             &mut warnings,
         );
+        let Some(program) = &code.program else {
+            continue;
+        };
+        if let Some(args) = program.args.as_ref().filter(|a| !a.is_empty()) {
+            push_warnings_for_text(
+                &format!("code_nodes.{}.program.args", code.node_id),
+                &args.join("\n"),
+                &mut warnings,
+            );
+        }
+        for input in program.inputs.iter().flatten() {
+            let text = match &input.value {
+                None => continue,
+                Some(serde_json::Value::String(text)) => text.clone(),
+                Some(other) => other.to_string(),
+            };
+            push_warnings_for_text(
+                &format!(
+                    "code_nodes.{}.program.inputs.{}.value",
+                    code.node_id, input.name
+                ),
+                &text,
+                &mut warnings,
+            );
+        }
     }
     for conn in &sanitized.connections {
         if let Some(when) = &conn.when {
@@ -793,6 +818,19 @@ mod tests {
             ],
             reviewed: true,
             data_fields: None,
+            program: Some(flow_contracts::CodeProgramDef {
+                file: Some("scripts/fetch.py".to_owned()),
+                runner: None,
+                args: Some(vec![
+                    "--token".to_owned(),
+                    "ghp_a1a1a1a1a1a1a1a1a1a1".to_owned(),
+                ]),
+                inputs: Some(vec![flow_contracts::CodeInputDef {
+                    name: "auth".to_owned(),
+                    value: Some(serde_json::json!({"key": "sk-live-a1a1a1a1a1a1a1a1a1a1"})),
+                    required: None,
+                }]),
+            }),
             turn_id: None,
             round_id: None,
             parent_loop_id: None,
@@ -836,6 +874,8 @@ mod tests {
         assert!(pairs.contains(&("code_nodes.code-1.script", "AIza*")));
         assert!(pairs.contains(&("code_nodes.code-1.script", "AKIA*")));
         assert!(pairs.contains(&("code_nodes.code-1.script", "env-assignment")));
+        assert!(pairs.contains(&("code_nodes.code-1.program.args", "ghp_*")));
+        assert!(pairs.contains(&("code_nodes.code-1.program.inputs.auth.value", "sk-*")));
     }
 
     #[test]
@@ -899,6 +939,7 @@ mod tests {
             parent_loop_id: None,
             position: NodePosition { x: 250.0, y: 100.0 },
             enabled: None,
+            program: None,
         }]);
 
         let (quarantined, report) = quarantine_imported_flow(&config);

@@ -103,6 +103,7 @@ import {
   parseToolPermissions,
 } from './spec002ApiClient';
 import { parseEntityVersionDetail, parseEntityVersionSummary } from './versionsApiClient';
+import { parseCodeProgramDef } from './wireParsers';
 import {
   expectArray,
   expectBoolean,
@@ -976,6 +977,7 @@ function parseFlowCodeBindingDef(value: unknown, field: string): FlowCodeBinding
     ...(rec['data_fields'] !== undefined && rec['data_fields'] !== null
       ? { data_fields: expectArray(rec['data_fields'], `${field}.data_fields`).map((item, idx) => parseDataFieldDef(item, `${field}.data_fields[${String(idx)}]`)) }
       : {}),
+    ...(rec['program'] !== undefined && rec['program'] !== null ? { program: parseCodeProgramDef(rec['program'], `${field}.program`) } : {}),
     ...(rec['turn_id'] !== undefined ? { turn_id: expectNullableString(rec['turn_id'], `${field}.turn_id`) } : {}),
     ...(rec['round_id'] !== undefined ? { round_id: expectNullableString(rec['round_id'], `${field}.round_id`) } : {}),
     ...(rec['parent_loop_id'] !== undefined
@@ -1200,6 +1202,13 @@ export function scanFlowConfigExportWarnings(
   }
   for (const code of config.code_nodes ?? []) {
     collectSecretWarningsForText(`code_nodes.${code.node_id}.script`, code.script, warnings);
+    const args = code.program?.args ?? [];
+    if (args.length > 0) collectSecretWarningsForText(`code_nodes.${code.node_id}.program.args`, args.join('\n'), warnings);
+    for (const input of code.program?.inputs ?? []) {
+      if (input.value === undefined || input.value === null) continue;
+      const shown = typeof input.value === 'string' ? input.value : JSON.stringify(input.value);
+      collectSecretWarningsForText(`code_nodes.${code.node_id}.program.inputs.${input.name}.value`, shown, warnings);
+    }
   }
   for (const sub of config.subflow_nodes ?? []) {
     collectSecretWarningsForText(`subflow_nodes.${sub.node_id}.input_template`, sub.input_template, warnings);

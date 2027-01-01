@@ -1170,6 +1170,7 @@ mod tests {
             env_names: Vec::new(),
             reviewed: true,
             data_fields: None,
+            program: None,
         };
         lint.nodes.push(node("lint", "build", code_kind()));
         lint.edges.push(edge("rt", "r_lint", "lint"));

@@ -1,6 +1,7 @@
 import { createDefaultPortsForKind, getFlowNodeAgentId } from '@prometheon/contracts';
 import type {
   AgentOverride,
+  CodeProgramDef,
   EdgeInteraction,
   FlowAgentBindingDef,
   FlowConfigFile,
@@ -34,6 +35,23 @@ export function cloneJsonValue(value: Value): Value {
     if (entry !== undefined) cloned[key] = cloneJsonValue(entry);
   }
   return cloned;
+}
+
+/** A copy of a Code node's program (`CodeProgramDef`), fields it does not hold left out. */
+export function cloneCodeProgram(program: CodeProgramDef): CodeProgramDef {
+  return {
+    ...(program.file !== undefined ? { file: program.file } : {}),
+    ...(program.runner !== undefined ? { runner: program.runner } : {}),
+    ...(program.args != null ? { args: [...program.args] } : {}),
+    ...(program.inputs != null
+      ? {
+          inputs: program.inputs.map((input) => ({
+            ...input,
+            ...(input.value != null ? { value: cloneJsonValue(input.value) } : {}),
+          })),
+        }
+      : {}),
+  };
 }
 
 export function cloneFlowValue(value: FlowValue): FlowValue {
