@@ -1,0 +1,69 @@
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { DeliveryWaitInfo, FolderDeliveryStatus, Session, SessionViewProps } from '@prometheon/contracts';
+import { useSessionStore } from '@prometheon/domain';
+import { makeCard, makeSession } from '@prometheon/domain/testing';
+import { BoardView } from './BoardView';
+import { cardLanding, cardStatusWords, deliveredToWords } from './cardLanding';
+
+const SID = 'ses_land';
+const done = makeCard({ id: 'crd_a', session_id: SID, code: 'A-1', column: 'Done', folder_id: 'fld_app' });
+const doing = makeCard({ id: 'crd_b', session_id: SID, code: 'A-2', column: 'InProgress', folder_id: 'fld_app' });
+const session: Session = makeSession({
+  id: SID, delivery_policy: 'AfterEachRoundIntegration', cards: [done, doing],
+  folder_bindings: [{ folder_id: 'fld_app', target_branch: 'main', session_branch: 'prometheon/session-1a2b3c4d' }],
+});
+const SHA = '8c228198089651d8f401fbdce66164981a231a07';
+const waiting = (wait: DeliveryWaitInfo): FolderDeliveryStatus => ({ folder_id: 'fld_app', delivered: [], undelivered: ['crd_a'], waiting: wait, unverified_by_integration: false });
+const delivered: FolderDeliveryStatus = {
+  folder_id: 'fld_app', delivered: ['crd_a'], undelivered: [], unverified_by_integration: false,
+  last_delivery: { target_branch: 'main', delivered_head: SHA, delivered_at_utc_ms: 9 },
+};
+
+describe('where a Done card lands', () => {
+  it.each([
+    [waiting({ wait: 'round_integration' }), 'waits', 'Done · lands on main after Integration'],
+    [waiting({ wait: 'you' }), 'waits', 'Done · lands on main when you deliver'],
+    [waiting({ wait: 'final_turn' }), 'waits', 'Done · lands on main after the last step'],
+    [waiting({ wait: 'review', turn_id: 'trn_1' }), 'waits', 'Done · lands on main after your review'],
+    [waiting({ wait: 'conflict', files: ['a.txt'] }), 'held', 'Done · not on main: it conflicts there'],
+    [delivered, 'on', 'Done · delivered to main · 8c22819'],
+  ] as const)('%j', (status, state, words) => {
+    expect(cardLanding(session, done, [status])?.state).toBe(state);
+    expect(cardStatusWords(session, done, [status])).toBe(words);
+  });
+
+  it('says nothing more for a card not Done, taken back, or before the status is read', () => {
+    expect(cardStatusWords(session, doing, [delivered])).toBe('In progress');
+    expect(cardLanding(session, { ...done, taken_back_delivery_id: 'dlv_1' }, [delivered])).toBeNull();
+    expect(cardLanding(session, done, null)).toBeNull();
+  });
+
+  it('the header names the target and the commit, or counts folders', () => {
+    expect(deliveredToWords([delivered])).toBe('Delivered to main · 8c22819');
+    expect(deliveredToWords([delivered, { ...delivered, folder_id: 'fld_api' }])).toBe('Delivered to 2 folders');
+    expect(deliveredToWords([waiting({ wait: 'you' })])).toBeNull();
+  });
+});
+
+describe('the Board shows where Done work lands', () => {
+  const props: SessionViewProps = {
+    session, agents: [], flows: [], selectedTurnId: null,
+    onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['board'], onAddTurn: () => {},
+  };
+  const serve = (folders: readonly FolderDeliveryStatus[]): void => {
+    useSessionStore.setState({ deliveries: { [SID]: { folders, error: null, notice: null, busy: false } } });
+  };
+  beforeEach(() => { useSessionStore.setState({ sessions: [session], gates: [] }); });
+  afterEach(() => { cleanup(); useSessionStore.getState().reset(); });
+
+  it('a Done card waiting for the round\'s Integration says so, then names the commit once delivered', () => {
+    serve([waiting({ wait: 'round_integration' })]);
+    const { rerender } = render(<BoardView {...props} />);
+    expect(screen.getByTestId('board-card-landing-A-1').textContent).toBe('lands on main after Integration');
+    expect(screen.queryByTestId('board-card-landing-A-2')).toBeNull();
+    serve([delivered]);
+    rerender(<BoardView {...props} />);
+    expect(screen.getByTestId('board-card-landing-A-1').textContent).toBe('delivered to main · 8c22819');
+  });
+});

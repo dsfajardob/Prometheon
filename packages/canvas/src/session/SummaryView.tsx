@@ -131,7 +131,9 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
       ) : null}
       <ul>
         {cards.map((card) => {
-          const branch = card.branch_name ?? `card/${session.id}/${card.code}`;
+          // A card never started has no branch: there is nothing to keep, and no branch to name.
+          const branch = card.branch_name ?? null;
+          const neverStarted = branch === null;
           const kept = card.keep_unfinished_branch === true;
           const inBacklog = card.column === 'Backlog';
           return (
@@ -144,9 +146,15 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                 <span className="mt-px w-10 shrink-0 font-mono text-xs text-muted-foreground">{card.code}</span>
                 <div className="min-w-0">
                   <p className="text-xs font-medium text-foreground">{card.title}</p>
-                  <p className="mt-0.5 truncate text-2xs tabular-nums text-muted-foreground" title={branch}>
-                    {tr('summary.branchLine', { project: session.project_name, branch, count: card.commits_count })}
-                  </p>
+                  {branch === null ? (
+                    <p data-testid={`summary-unstarted-${card.code}`} className="mt-0.5 truncate text-2xs text-muted-foreground">
+                      {tr('summary.neverStarted')}
+                    </p>
+                  ) : (
+                    <p className="mt-0.5 truncate text-2xs tabular-nums text-muted-foreground" title={branch}>
+                      {tr('summary.branchLine', { project: session.project_name, branch, count: card.commits_count })}
+                    </p>
+                  )}
                   {inBacklog ? null : (
                     <p data-testid={`summary-return-first-${card.code}`} className="mt-0.5 text-2xs text-muted-foreground">
                       {tr(kept ? 'summary.returnFirstToDelete' : 'summary.returnFirst', { backlog: tr('board.column.backlog') })}
@@ -159,7 +167,7 @@ function UnfinishedCards(props: { readonly session: Session; readonly cards: rea
                   <span data-testid={`summary-kept-${card.code}`} className="px-2 text-xs text-muted-foreground">
                     {tr('summary.branchKept')}
                   </span>
-                ) : inBacklog ? (
+                ) : inBacklog && !neverStarted ? (
                   <Button
                     variant="ghost"
                     size="sm"

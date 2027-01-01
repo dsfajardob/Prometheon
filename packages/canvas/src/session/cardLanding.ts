@@ -1,0 +1,90 @@
+import type { FolderDeliveryStatus, FolderLastDelivery, Session, SessionCard, SessionId } from '@prometheon/contracts';
+import { useSessionStore } from '@prometheon/domain';
+import { getLocale, translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
+import { formatBoardColumnLabel } from './sessionFormatters';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
+/** A commit as people read it: its first seven characters. */
+export function shortSha(sha: string): string {
+  return sha.trim().slice(0, 7);
+}
+
+/**
+ * Where a Done card's work stands against its target branch: `on` once a delivery brought it,
+ * `waits` while it lands later (the round's Integration, the last step, you), `held` while a
+ * conflict or a refused delivery keeps it off.
+ */
+export interface CardLanding {
+  readonly state: 'on' | 'waits' | 'held';
+  /** The phrase after the column, as "Done · lands on main after Integration" reads it. */
+  readonly text: string;
+}
+
+/** The branch the session's work in `folderId` goes to, as its binding recorded it at launch. */
+function targetOf(session: Session, folderId: string): string | null {
+  const bindings = session.folder_bindings ?? [];
+  const named = (b: { readonly target_branch?: string | null }): boolean => (b.target_branch ?? '').trim().length > 0;
+  const binding = bindings.find((b) => b.folder_id === folderId && named(b)) ?? bindings.find(named);
+  return binding?.target_branch?.trim() ?? null;
+}
+
+/** The delivery status of the card's folder (the only one when the card names none). */
+function folderOf(card: SessionCard, folders: readonly FolderDeliveryStatus[]): FolderDeliveryStatus | undefined {
+  return folders.find((f) => f.folder_id === card.folder_id) ?? (folders.length === 1 ? folders[0] : undefined);
+}
+
+/**
+ * Where the Done `card` stands against its target branch, from the delivery status the daemon
+ * read (`null` until it is read, for a card that is not Done or was taken back, and for a session
+ * inside another: its step delivers it).
+ */
+export function cardLanding(session: Session, card: SessionCard, folders: readonly FolderDeliveryStatus[] | null | undefined): CardLanding | null {
+  if (card.column !== 'Done' || card.taken_back_delivery_id != null || session.child_of != null || folders == null) return null;
+  const status = folderOf(card, folders);
+  if (status === undefined) return null;
+  if (status.delivered.includes(card.id)) {
+    const last = status.last_delivery ?? null;
+    const branch = last?.target_branch ?? targetOf(session, status.folder_id) ?? tr('landing.target');
+    return { state: 'on', text: last === null ? tr('landing.on', { branch }) : tr('landing.delivered', { branch, sha: shortSha(last.delivered_head) }) };
+  }
+  if (!status.undelivered.includes(card.id)) return null;
+  const branch = targetOf(session, status.folder_id) ?? tr('landing.target');
+  const wait = status.waiting ?? null;
+  if (wait === null) return { state: 'waits', text: tr('landing.notYet', { branch }) };
+  switch (wait.wait) {
+    case 'round_integration': return { state: 'waits', text: tr('landing.afterIntegration', { branch }) };
+    case 'due': return { state: 'waits', text: tr('landing.due', { branch }) };
+    case 'final_turn': return { state: 'waits', text: tr('landing.afterLastStep', { branch }) };
+    case 'you': return { state: 'waits', text: tr('landing.whenYouDeliver', { branch }) };
+    case 'review': return { state: 'waits', text: tr('landing.afterReview', { branch }) };
+    case 'conflict': return { state: 'held', text: tr('landing.conflict', { branch }) };
+    case 'refused': return { state: 'held', text: tr('landing.refused', { branch }) };
+    default: return wait satisfies never;
+  }
+}
+
+/** The card's status in words: its column, then where its work stands when it is Done. */
+export function cardStatusWords(session: Session, card: SessionCard, folders: readonly FolderDeliveryStatus[] | null | undefined): string {
+  const column = formatBoardColumnLabel(card.column);
+  const landing = cardLanding(session, card, folders);
+  return landing === null ? column : tr('landing.line', { column, landing: landing.text });
+}
+
+/** The session's delivery status per folder, as the store last read it; null until read. */
+export function useDeliveryFolders(sessionId: SessionId): readonly FolderDeliveryStatus[] | null {
+  return useSessionStore((s) => s.deliveries[sessionId]?.folders ?? null);
+}
+
+/**
+ * The header's delivery words: "Delivered to main · 8c22819" once a delivery not taken back went
+ * to one folder's target, "Delivered to 2 folders" for more; null before any.
+ */
+export function deliveredToWords(folders: readonly FolderDeliveryStatus[] | null | undefined): string | null {
+  const last: FolderLastDelivery[] = (folders ?? []).flatMap((f) => (f.last_delivery == null ? [] : [f.last_delivery]));
+  const [only] = last;
+  if (only === undefined) return null;
+  if (last.length > 1) return tr('session.deliveredToFolders', { count: last.length });
+  return tr('session.deliveredTo', { branch: only.target_branch, sha: shortSha(only.delivered_head) });
+}

@@ -1657,8 +1657,8 @@ describe('Summary: first version and the cards an ended session left', () => {
   const json = (body: unknown, status = 200): Response => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
   const start = Date.UTC(2026, 11, 18, 9, 0);
   const cardU = makeCard({ id: 'crd_u', session_id: 'ses_fv', code: 'U-1', column: 'InProgress', commits_count: 0 });
-  const cardC = makeCard({ id: 'crd_c', session_id: 'ses_fv', code: 'U-2', column: 'Backlog', commits_count: 2 });
-  const cardB = makeCard({ id: 'crd_b', session_id: 'ses_fv', code: 'U-3', column: 'Backlog', commits_count: 0 });
+  const cardC = makeCard({ id: 'crd_c', session_id: 'ses_fv', code: 'U-2', column: 'Backlog', commits_count: 2, branch_name: 'prometheon/card-0f0f0f0f-U-2' });
+  const cardB = makeCard({ id: 'crd_b', session_id: 'ses_fv', code: 'U-3', column: 'Backlog', commits_count: 0, branch_name: 'prometheon/card-0f0f0f0f-U-3' });
   const base = (over: Partial<Session> = {}): Session => makeSession({
     id: 'ses_fv', status: 'Completed', created_at_utc_ms: start, cards: [cardU, cardC, cardB], ...over,
   });
@@ -1711,6 +1711,15 @@ describe('Summary: first version and the cards an ended session left', () => {
     cleanup();
     render(<SummaryView session={base({ cards: [{ ...cardU, keep_unfinished_branch: true }] })} {...props} visibleViewIds={['summary']} />);
     expect(screen.getByTestId('summary-return-first-U-1').textContent).toBe('To delete it, return it to the Backlog on the Board first.');
+  });
+
+  it('a follow-up card never started names no branch and offers no Keep: there is nothing to keep', () => {
+    const followUp = makeCard({ id: 'crd_f', session_id: 'ses_fv', code: 'C-2', column: 'Backlog', commits_count: 0 });
+    render(<SummaryView session={base({ cards: [cardB, followUp] })} {...props} visibleViewIds={['summary']} />);
+    expect(screen.getByTestId('summary-unstarted-C-2').textContent).toBe('Not started: no branch yet');
+    expect(screen.queryByTestId('summary-keep-card-C-2')).toBeNull();
+    expect(screen.getByTestId('summary-card-menu-C-2')).toBeTruthy();
+    expect(screen.getByTestId('summary-unfinished-U-3').textContent).toContain('prometheon/card-0f0f0f0f-U-3');
   });
 
   it('Keep is saved on the daemon and the card then shows its branch kept', async () => {
