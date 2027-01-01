@@ -79,7 +79,7 @@ import {
 import { ExecutionDisclaimerPanel } from '../trust/ExecutionDisclaimerPanel';
 import { EnvironmentStartLine, sessionHarnessIds } from '../workspace/ProjectEnvironmentPanel';
 import { branchReadError, folderHasGit } from '../workspace/TargetBranchPicker';
-import { branchProblemText, newBranchProblem } from '../workspace/newBranchName';
+import { branchProblemText, composedBranchName, newBranchProblem } from '../workspace/newBranchName';
 import type { NewBranchDraft } from '../workspace/newBranchName';
 import { YoloSwitchesPopover } from './YoloSwitchesPopover';
 import { extractInputFields, formatLaunchSummary, isRepeatField, launchRepeat } from './launchFormHelpers';
@@ -115,6 +115,9 @@ export {
   attachmentKind,
   readAttachment,
 } from './newSession/newSessionHelpers';
+
+/** The field a refused new branch names: `folder_new_branches.<folder id>`. */
+const NEW_BRANCH_FIELD = 'folder_new_branches.';
 
 export interface NewSessionModalProps {
   readonly isOpen: boolean;
@@ -613,7 +616,7 @@ function NewSessionModalBody(
       }
     }
     const madeBranches: Record<string, NewTargetBranch> = Object.fromEntries(
-      newBranches.map((b) => [b.folder.id, { name: b.draft.name.trim(), start_from: b.draft.startFrom }]),
+      newBranches.map((b) => [b.folder.id, { name: composedBranchName(b.draft.name), start_from: b.draft.startFrom }]),
     );
     const { title: _title, brief: _brief, yolo_enabled: _yolo, turns: _turns, ...launchChoices } = choices;
 
@@ -778,6 +781,10 @@ function NewSessionModalBody(
       const fields = err instanceof Spec002ApiError ? err.fields : [];
       const atRepeat = fields.length > 0 && fields.every((f) => isRepeatField(f.field));
       setLaunchFields(fields);
+      // A branch the start would not make (one appeared, or its start went): read that folder's
+      // branches again so its picker checks the name against them.
+      const refusedNew = fields.flatMap((f) => (f.field.startsWith(NEW_BRANCH_FIELD) ? [f.field.slice(NEW_BRANCH_FIELD.length)] : []));
+      for (const folderId of new Set(refusedNew)) readBranches(folderId);
       if (atRepeat) setShowChange(true);
       else if (!refused || latest === null || latest.status.status === 'accepted') setLaunchError(err instanceof Error && err.message.length > 0 ? err.message : tr('newSession.startFailed'));
       setLaunchIdentityBlockers(gitIdentityBlockers(err));

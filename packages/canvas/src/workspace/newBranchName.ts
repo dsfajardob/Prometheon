@@ -1,3 +1,4 @@
+import type { LinkedFolder } from '@prometheon/contracts';
 import { getLocale, translate } from '@prometheon/ui';
 
 /** A branch to make when the session starts, as the new-session dialog holds it. */
@@ -19,6 +20,7 @@ export type BranchNameProblem =
   | { readonly kind: 'tooLong' }
   | { readonly kind: 'leadingDash' }
   | { readonly kind: 'space' }
+  | { readonly kind: 'invisible' }
   | { readonly kind: 'char'; readonly char: string }
   | { readonly kind: 'doubleDot' }
   | { readonly kind: 'slash' }
@@ -33,16 +35,34 @@ export type BranchNameProblem =
 const endsWithLock = (part: string): boolean => part.toLowerCase().endsWith('.lock');
 
 /**
- * Why `name` (trimmed) cannot be a branch, or null: Git's ref rules, a name never read as an
- * option, and never one of the app's own branches. The same rules as `branch_name_problem` in
- * the daemon, which checks again when the session starts.
+ * `name` trimmed and in Unicode's composed form (NFC), as the daemon makes the branch
+ * (`composed_branch_name`): Git on macOS composes names itself.
+ */
+export function composedBranchName(name: string): string {
+  return name.trim().normalize('NFC');
+}
+
+/**
+ * What two names are compared by (`branch_name_key` in the daemon): composed and in lower case,
+ * as a case- and normalisation-blind disk stores a branch's file, so `ÁREA` and `área` are one.
+ */
+export function branchNameKey(name: string): string {
+  return composedBranchName(name).toLowerCase().normalize('NFC');
+}
+
+/**
+ * Why `name` (trimmed and composed) cannot be a branch, or null: Git's ref rules, a name never
+ * read as an option, no invisible characters, and never one of the app's own branches. The same
+ * rules as `branch_name_problem` in the daemon, which checks again when the session starts.
  */
 export function branchNameProblem(raw: string): BranchNameProblem | null {
-  const name = raw.trim();
+  const name = composedBranchName(raw);
   const firstPart = name.split('/')[0] ?? '';
   if (name.length === 0) return { kind: 'empty' };
   if (new TextEncoder().encode(name).length > NEW_BRANCH_NAME_MAX_BYTES) return { kind: 'tooLong' };
   if (name.startsWith('-')) return { kind: 'leadingDash' };
+  // Format characters first: `\s` also matches the byte-order mark.
+  if (/\p{Cf}/u.test(name)) return { kind: 'invisible' };
   if (/[\s\p{Cc}]/u.test(name)) return { kind: 'space' };
   const forbidden = FORBIDDEN_REF_CHARS.map((ch) => ({ ch, at: name.indexOf(ch) }))
     .filter((f) => f.at >= 0)
@@ -59,20 +79,31 @@ export function branchNameProblem(raw: string): BranchNameProblem | null {
 
 /**
  * Why `draft` cannot be made among the folder's `existing` branches, or null: its name, a branch
- * of that name in any letter case, one whose name is a folder of the other's (`feature` and
- * `feature/login`), or a start that is not one of them.
+ * of that name in any letter case or Unicode form, one whose name is a folder of the other's
+ * (`feature` and `feature/login`), or a start that is not one of them.
  */
 export function newBranchProblem(draft: NewBranchDraft, existing: readonly string[]): BranchNameProblem | null {
   const named = branchNameProblem(draft.name);
   if (named !== null) return named;
-  const name = draft.name.trim().toLowerCase();
+  const name = branchNameKey(draft.name);
   for (const branch of existing) {
-    const other = branch.toLowerCase();
+    const other = branchNameKey(branch);
     if (other === name) return { kind: 'exists', branch };
     if (other.startsWith(`${name}/`) || name.startsWith(`${other}/`)) return { kind: 'clash', branch };
   }
   if (!existing.includes(draft.startFrom)) return { kind: 'noStart' };
   return null;
+}
+
+/**
+ * The branch a new branch starts from unless the person picks another: the one chosen in the
+ * same picker, the folder's current branch (not when detached or on one of the app's branches),
+ * its default target, `main` or `master`, else the first of `branches`; always one of them.
+ */
+export function defaultStartBranch(folder: LinkedFolder, chosen: string, branches: readonly string[]): string | undefined {
+  const usable = (b: string | null | undefined): b is string =>
+    b !== null && b !== undefined && b.length > 0 && branches.includes(b) && branchNameProblem(b) === null;
+  return [chosen, folder.git_branch, folder.default_target_branch, 'main', 'master'].find(usable) ?? branches.find(usable);
 }
 
 /** What is wrong with a new branch name, in the person's words. */
@@ -83,6 +114,7 @@ export function branchProblemText(problem: BranchNameProblem): string {
     case 'tooLong': return translate(locale, 'branchPicker.new.tooLong', { max: NEW_BRANCH_NAME_MAX_BYTES });
     case 'leadingDash': return translate(locale, 'branchPicker.new.leadingDash');
     case 'space': return translate(locale, 'branchPicker.new.space');
+    case 'invisible': return translate(locale, 'branchPicker.new.invisible');
     case 'char': return translate(locale, 'branchPicker.new.char', { char: problem.char });
     case 'doubleDot': return translate(locale, 'branchPicker.new.doubleDot');
     case 'slash': return translate(locale, 'branchPicker.new.slash');

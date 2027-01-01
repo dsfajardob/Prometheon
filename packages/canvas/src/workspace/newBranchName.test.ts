@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { NEW_BRANCH_NAME_MAX_BYTES, branchNameProblem, branchProblemText, newBranchProblem } from './newBranchName';
+import type { LinkedFolder } from '@prometheon/contracts';
+import { NEW_BRANCH_NAME_MAX_BYTES, branchNameProblem, branchProblemText, composedBranchName, defaultStartBranch, newBranchProblem } from './newBranchName';
 
 describe('new branch names', () => {
   it('refuses what Git, an option parser or the app would refuse', () => {
@@ -10,6 +11,12 @@ describe('new branch names', () => {
       ['--upload-pack=x', 'leadingDash'],
       ['my branch', 'space'],
       ['a\tb', 'space'],
+      ['zero\u200Bwidth', 'invisible'],
+      ['join\u200Der', 'invisible'],
+      ['bidi\u202Egol', 'invisible'],
+      ['iso\u2066late', 'invisible'],
+      ['byte\uFEFForder', 'invisible'],
+      ['soft\u00ADhyphen', 'invisible'],
       ['a~1', 'char'],
       ['a^', 'char'],
       ['a:b', 'char'],
@@ -52,5 +59,26 @@ describe('new branch names', () => {
     expect(newBranchProblem({ name: 'feature/signup', startFrom: 'gone' }, existing)).toEqual({ kind: 'noStart' });
     expect(newBranchProblem({ name: 'feature/signup', startFrom: 'main' }, existing)).toBeNull();
     expect(branchProblemText({ kind: 'exists', branch: 'main' })).toContain('"main" already exists');
+    // Any Unicode form, as a case-blind disk stores one file for both.
+    const accented = ['área', 'a\u0301rbol/x'];
+    expect(newBranchProblem({ name: 'ÁREA', startFrom: 'área' }, accented)).toEqual({ kind: 'exists', branch: 'área' });
+    expect(newBranchProblem({ name: 'A\u0301REA', startFrom: 'área' }, accented)).toEqual({ kind: 'exists', branch: 'área' });
+    expect(newBranchProblem({ name: 'Árbol', startFrom: 'área' }, accented)).toEqual({ kind: 'clash', branch: 'a\u0301rbol/x' });
+    expect(composedBranchName(' cafe\u0301 ')).toBe('café');
+  });
+
+  it('starts from the branch picked here, then a usable checkout, the default target, main or master', () => {
+    const at = (git_branch: string | null, default_target_branch: string | null = null): LinkedFolder => ({
+      id: 'fld', path: '/r', label: 'R', is_primary_output: true, access: 'ReadWrite', is_writable_on_disk: true,
+      git_branch, default_target_branch, is_git_repo: true, link_status: 'Ready', description: '',
+    });
+    const branches = ['develop', 'main', 'master', 'release', 'prometheon/session-1'];
+    expect(defaultStartBranch(at('develop'), 'release', branches)).toBe('release');
+    expect(defaultStartBranch(at('develop'), '', branches)).toBe('develop');
+    expect(defaultStartBranch(at('HEAD', 'release'), '', branches)).toBe('release');
+    expect(defaultStartBranch(at('prometheon/session-1'), '', branches)).toBe('main');
+    expect(defaultStartBranch(at(null), '', ['develop', 'master'])).toBe('master');
+    expect(defaultStartBranch(at(null), '', ['prometheon/session-1', 'develop'])).toBe('develop');
+    expect(defaultStartBranch(at(null), '', ['prometheon/session-1'])).toBeUndefined();
   });
 });

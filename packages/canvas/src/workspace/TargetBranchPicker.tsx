@@ -21,7 +21,7 @@ import {
   useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { branchProblemText, newBranchProblem } from './newBranchName';
+import { branchNameKey, branchProblemText, defaultStartBranch, newBranchProblem } from './newBranchName';
 import type { NewBranchDraft } from './newBranchName';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
@@ -132,6 +132,8 @@ function NewBranchFields(props: NewBranchFieldsProps): ReactElement {
           aria-describedby={hintId}
           data-testid={`${testIdPrefix}-new-name${testIdSuffix}`}
           onChange={(e): void => { onChange({ ...draft, name: e.currentTarget.value }); }}
+          // Enter never submits the form around it: starting a session is the Start button's.
+          onKeyDown={(e): void => { if (e.key === 'Enter') e.preventDefault(); }}
           className={cn(FIELD_CLASS, 'min-w-0 flex-1 font-mono', shownProblem !== null && 'border-status-error')}
         />
         <span className="shrink-0 text-2xs text-muted-foreground">{tr('branchPicker.new.from')}</span>
@@ -192,9 +194,8 @@ export function TargetBranchPicker(props: TargetBranchPickerProps): ReactElement
   const options = [...new Set([...branches, ...(value.length > 0 ? [value] : [])])];
   const typed = query.trim();
   const matches = options.filter((b) => b.toLowerCase().includes(typed.toLowerCase()));
-  // A new branch starts from the folder's current branch when it is one of its branches.
-  const startFrom = [folder.git_branch ?? '', value].find((b) => b.length > 0 && branches.includes(b)) ?? branches[0];
-  const offerCreate = onNewBranchChange !== undefined && startFrom !== undefined && !options.some((b) => b.toLowerCase() === typed.toLowerCase());
+  const startFrom = defaultStartBranch(folder, value, branches);
+  const offerCreate = onNewBranchChange !== undefined && startFrom !== undefined && !options.some((b) => branchNameKey(b) === branchNameKey(typed));
   const setOpenAndClear = (next: boolean): void => {
     setOpen(next);
     if (!next) setQuery('');
