@@ -52,8 +52,8 @@ export interface CardDetailDrawerProps {
   /** Opens one run in the run inspector. */
   readonly onInspectInvocation: (invocationId: string) => void;
   readonly onClose: () => void;
-  /** Opens the full diff with its comments; the store's card diff when left out. */
-  readonly onOpenChanges?: (() => void) | undefined;
+  /** Opens the reviewer with its comments, at `path` when a file was picked; the store's card diff when left out. */
+  readonly onOpenChanges?: ((path?: string) => void) | undefined;
   readonly initialTab?: CardDetailTab | undefined;
 }
 
@@ -222,7 +222,7 @@ function TimelineTab(props: { readonly timeline: CardTimelineResponse | null; re
   );
 }
 
-function ReviewTab(props: { readonly session: Session; readonly card: SessionCard; readonly client: Spec003ApiClient | null; readonly onOpenChanges: () => void }): ReactElement {
+function ReviewTab(props: { readonly session: Session; readonly card: SessionCard; readonly client: Spec003ApiClient | null; readonly onOpenChanges: (path?: string) => void }): ReactElement {
   const { session, card, client, onOpenChanges } = props;
   const gate = useSessionStore((s) =>
     s.gates?.find((g) => g.session_id === session.id && g.kind === 'approve_card' && g.card_id === card.id && (g.closed_note ?? null) === null) ?? null,
@@ -256,15 +256,26 @@ function ReviewTab(props: { readonly session: Session; readonly card: SessionCar
       <section aria-label={tr('cardDetail.changes')} className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <h3 className="font-medium text-foreground">{tr('cardDetail.changes')}</h3>
-          <Button variant="ghost" size="xs" testId="card-detail-open-changes" onClick={onOpenChanges}>{tr('cardDetail.openChanges')}</Button>
+          <Button variant="ghost" size="xs" testId="card-detail-open-changes" onClick={() => { onOpenChanges(); }}>{tr('cardDetail.openChanges')}</Button>
         </div>
         {diff === null ? <p className="text-muted-foreground">{tr('cardDetail.noChanges')}</p> : (
           <ul data-testid="card-detail-diff-files" className="space-y-0.5">
             {diff.files.map((file) => (
-              <li key={file.path} className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground">{file.path}</span>
-                <span className="shrink-0 tabular-nums text-status-success">{`+${String(file.insertions)}`}</span>
-                <span className="shrink-0 tabular-nums text-status-error">{`−${String(file.deletions)}`}</span>
+              <li key={file.path}>
+                {/* A file opens the reviewer at its diff, where its whole text is one switch away. */}
+                <button
+                  {...part('row')}
+                  type="button"
+                  data-testid={`card-detail-file-${file.path}`}
+                  aria-label={tr('cardDetail.openFile', { path: file.path })}
+                  title={file.path}
+                  onClick={() => { onOpenChanges(file.path); }}
+                  className="flex w-full items-center gap-2 rounded-sm px-1 py-0.5 text-left transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground">{file.path}</span>
+                  <span className="shrink-0 tabular-nums text-status-success">{`+${String(file.insertions)}`}</span>
+                  <span className="shrink-0 tabular-nums text-status-error">{`−${String(file.deletions)}`}</span>
+                </button>
               </li>
             ))}
           </ul>
@@ -363,7 +374,7 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
             {TABS.map((t) => <TabsTrigger key={t.id} value={t.id} testId={`card-detail-tab-${t.id}`}>{tr(t.label)}</TabsTrigger>)}
           </TabsList>
           <TabsContent value="timeline" testId="card-detail-panel-timeline"><TimelineTab timeline={timeline} onInspect={onInspectInvocation} invocations={invocations} readInside={client?.getInvocationInside ?? null} /></TabsContent>
-          <TabsContent value="review" testId="card-detail-panel-review"><ReviewTab session={session} card={card} client={client} onOpenChanges={props.onOpenChanges ?? ((): void => { useSessionStore.getState().openCardDiff(session.id, card.id); })} />
+          <TabsContent value="review" testId="card-detail-panel-review"><ReviewTab session={session} card={card} client={client} onOpenChanges={props.onOpenChanges ?? ((path?: string): void => { useSessionStore.getState().openCardDiff(session.id, card.id, path); })} />
             {artifactsClient !== null && shots.length > 0 ? (
               <section data-testid="card-detail-gallery" className="mt-4 space-y-2">
                 <h3 className="text-xs font-medium text-foreground">{tr('cardDetail.looksLike')}</h3>

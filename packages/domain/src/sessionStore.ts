@@ -131,6 +131,8 @@ export interface OpenCardDiff {
   readonly sessionId: SessionId;
   readonly cardId: CardId;
   readonly expanded: boolean;
+  /** The file the reviewer opens at, when one was asked for. */
+  readonly path?: string;
 }
 
 /**
@@ -490,10 +492,12 @@ export interface SessionStoreState extends SessionStoreData {
   ) => Promise<boolean>;
   /** Drops the gate notice; the view that showed it calls this when it goes away. */
   readonly clearGateNotice: () => void;
-  /** Opens the card's diff in the drawer. */
-  readonly openCardDiff: (sessionId: SessionId, cardId: CardId) => void;
+  /** Opens the card's diff in the reviewer, at `path` when given. */
+  readonly openCardDiff: (sessionId: SessionId, cardId: CardId, path?: string) => void;
   /** Shows the open diff as the full page (true) or in the drawer (false). */
   readonly expandCardDiff: (expanded: boolean) => void;
+  /** The file the review opened at was shown: a later view of the same review starts where the person is. */
+  readonly forgetCardDiffPath: () => void;
   readonly closeCardDiff: () => void;
   /**
    * Reads, resumes all of, or dismisses the sessions a restart or an emergency stop stopped;
@@ -2380,12 +2384,19 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       set({ gateNotice: null });
     },
 
-    openCardDiff(sessionId: SessionId, cardId: CardId): void {
-      set({ cardDiff: { sessionId, cardId, expanded: false } });
+    openCardDiff(sessionId: SessionId, cardId: CardId, path?: string): void {
+      set({ cardDiff: { sessionId, cardId, expanded: false, ...(path === undefined ? {} : { path }) } });
     },
 
     expandCardDiff(expanded: boolean): void {
       set((state) => (state.cardDiff === null ? {} : { cardDiff: { ...state.cardDiff, expanded } }));
+    },
+
+    forgetCardDiffPath(): void {
+      set((state) => {
+        const open = state.cardDiff;
+        return open?.path === undefined ? {} : { cardDiff: { sessionId: open.sessionId, cardId: open.cardId, expanded: open.expanded } };
+      });
     },
 
     closeCardDiff(): void {
