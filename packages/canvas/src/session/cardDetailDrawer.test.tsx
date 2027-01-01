@@ -101,7 +101,7 @@ describe('Card detail drawer (1440x900)', () => {
     );
     const drawer = screen.getByTestId('card-detail-drawer');
     await waitFor(() => { expect(screen.getByTestId('card-timeline-iteration-2')).toBeTruthy(); });
-    expect(within(screen.getByTestId('card-timeline-iteration-1')).getAllByRole('listitem').map((li) => li.getAttribute('data-kind'))).toEqual(['Moved', 'Invocation']);
+    expect(within(screen.getByTestId('card-timeline-iteration-1')).getAllByRole('listitem').map((li) => li.getAttribute('data-kind'))).toEqual(['Invocation', 'Moved']);
     fireEvent.click(within(screen.getByTestId('card-timeline-entry-2')).getByRole('button'));
     expect(onInspect).toHaveBeenLastCalledWith('inv_1');
 

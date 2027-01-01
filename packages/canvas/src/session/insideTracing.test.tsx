@@ -406,7 +406,8 @@ describe('sub-agents in a card\'s history and in the Summary (INSIDE-08B, 1440x9
     render(<div style={{ width: 1440, height: 900 }}><CardDetailDrawer session={session} card={CARD} client={client} artifactsClient={null} invocations={runs} onInspectInvocation={vi.fn()} onClose={vi.fn()} /></div>);
     const open = await screen.findByTestId(`card-timeline-sub-open-${INV}`);
     const order = Array.from(screen.getByTestId('card-timeline-iteration-1').querySelectorAll('ol > li')).map((li) => li.getAttribute('data-testid'));
-    expect(order).toEqual(['card-timeline-entry-1', 'card-timeline-entry-2', `card-timeline-sub-${INV}`, 'card-timeline-entry-3', 'card-timeline-entry-4']);
+    // Newest first; the sub-agent entry stays right under the line of its run.
+    expect(order).toEqual(['card-timeline-entry-4', 'card-timeline-entry-3', 'card-timeline-entry-2', `card-timeline-sub-${INV}`, 'card-timeline-entry-1']);
     expect(open.textContent).toBe('Architect started 3 sub-agents');
     expect(open.getAttribute('aria-expanded')).toBe('false');
     expect(readInside).not.toHaveBeenCalled();
