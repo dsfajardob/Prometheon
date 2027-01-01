@@ -12,7 +12,8 @@
 //! runs as a session over a copy of `examples/calculator-tdd`, its agents played by
 //! `tests/fixtures/fake-calculator-team.mjs` (never a real CLI): the tests are written, the
 //! project's own `run_tests.py` shows them failing, and the loop hands each test run to the
-//! implementer until no test fails. The Pokémon programs reach the network, so they are not run.
+//! implementer until no test fails. The Pokémon fetch runs against a local stand-in for the
+//! PokeAPI, never the network.
 
 mod support;
 
@@ -242,6 +243,150 @@ fn has_python3() -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// A stand-in for the PokeAPI on a local port, for the connections the test makes: `pikachu`
+/// (and `25`) is known, `blocked` and any request with Python's own User-Agent are refused
+/// (403, as the real service does), any other name is unknown (404).
+fn fake_pokeapi(connections: usize) -> TestResult<String> {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let base = format!("http://{}/api/v2", listener.local_addr()?);
+    std::thread::spawn(move || {
+        for stream in listener.incoming().take(connections).flatten() {
+            let mut reader = BufReader::new(&stream);
+            let (mut path, mut agent, mut line) = (String::new(), String::new(), String::new());
+            while reader.read_line(&mut line).is_ok_and(|n| n > 0) && line != "\r\n" {
+                let lower = line.to_ascii_lowercase();
+                if let Some(p) = line.strip_prefix("GET ") {
+                    p.split(' ')
+                        .next()
+                        .unwrap_or_default()
+                        .clone_into(&mut path);
+                } else if let Some(a) = lower.strip_prefix("user-agent:") {
+                    a.trim().clone_into(&mut agent);
+                }
+                line.clear();
+            }
+            let name = path.rsplit('/').next().unwrap_or_default();
+            let (status, body) = if agent.starts_with("python-urllib") || name == "blocked" {
+                ("403 Forbidden", String::new())
+            } else if name == "pikachu" || name == "25" {
+                let pikachu = json!({"name": "pikachu",
+                    "types": [{"type": {"name": "electric"}}],
+                    "abilities": [{"ability": {"name": "static"}}, {"ability": {"name": "lightning-rod"}}]});
+                ("200 OK", pikachu.to_string())
+            } else {
+                ("404 Not Found", String::new())
+            };
+            let _ = write!(
+                &stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    Ok(base)
+}
+
+/// The Pokémon "Fetch one" program, run as its node runs it (its text on python3, its inputs as
+/// JSON on stdin under `in`) against a local stand-in for the PokeAPI: never the network.
+/// Its exit status, stdout and stderr.
+fn fetch_one(base: &str, inputs: &Value) -> TestResult<(bool, String, String)> {
+    use std::io::Write as _;
+    let graph = compiled(POKEMON)?;
+    let node = list(&graph["nodes"]).find(|n| n["id"] == "code-fetch-one");
+    let script = node
+        .and_then(|n| n["kind"]["Code"]["script"].as_str())
+        .ok_or("no script")?;
+    let dir = tempfile::TempDir::new()?;
+    let file = dir.path().join("fetch_one.py");
+    std::fs::write(&file, script)?;
+    let mut child = std::process::Command::new("python3")
+        .arg(&file)
+        .current_dir(dir.path())
+        .env("POKEAPI_BASE_URL", base)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdin = json!({"in": inputs}).to_string();
+    child
+        .stdin
+        .take()
+        .ok_or("no stdin")?
+        .write_all(stdin.as_bytes())?;
+    let out = child.wait_with_output()?;
+    Ok((
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    ))
+}
+
+/// The values "Fetch one" printed, read against its own fields as the node reads them.
+fn fetched(stdout: &str) -> TestResult<Value> {
+    let graph = compiled(POKEMON)?;
+    let node = list(&graph["nodes"]).find(|n| n["id"] == "code-fetch-one");
+    let fields: Vec<flow_contracts::projects_agents::DataFieldDef> = serde_json::from_value(
+        node.map_or(Value::Null, |n| n["kind"]["Code"]["data_fields"].clone()),
+    )?;
+    let parsed = flow_engine::parse_code_stdout(
+        &flow_engine::mask_code_stdout(stdout),
+        flow_contracts::OutputKind::Data,
+        Some(&fields),
+    )?;
+    Ok(parsed.json)
+}
+
+/// A name the PokeAPI does not know is skipped and said why; any other refusal (403, which is
+/// what the real service answers Python's own User-Agent) fails the node with the reason. Names
+/// are cleaned first, and a Pokémon asked for by number is not asked for again.
+#[tokio::test]
+async fn the_pokemon_fetch_skips_unknown_names_and_fails_on_any_other_refusal() -> TestResult {
+    if !has_python3() {
+        eprintln!("skipped: no python3");
+        return Ok(());
+    }
+    let base = fake_pokeapi(4)?;
+    let start = json!({"names": ["Pikachu", "pikachu", "x y", "25", "nobody"], "pokemons": [],
+        "skipped": [], "times_asked": 0});
+    let (ok, stdout, _) = fetch_one(&base, &start)?;
+    assert!(ok, "{stdout}");
+    assert!(stdout.contains("Leaving out 'x y'"), "{stdout}");
+    let round_1 = fetched(&stdout)?;
+    assert_eq!(round_1["names"], json!(["pikachu", "25", "nobody"]));
+    assert_eq!(round_1["pokemons"][0]["types"], json!(["electric"]));
+
+    let (ok, stdout, _) = fetch_one(&base, &round_1)?;
+    assert!(ok, "{stdout}");
+    let round_2 = fetched(&stdout)?;
+    assert_eq!(round_2["pokemons"][1]["asked"], "25");
+
+    let (ok, stdout, _) = fetch_one(&base, &round_2)?;
+    assert!(ok, "{stdout}");
+    assert!(
+        stdout.contains("knows no Pokemon called nobody, skipping it"),
+        "{stdout}"
+    );
+    let round_3 = fetched(&stdout)?;
+    assert_eq!(
+        (
+            &round_3["skipped"],
+            &round_3["wanted"],
+            &round_3["fetched_pokemons"]
+        ),
+        (&json!(["nobody"]), &json!(2), &json!(2))
+    );
+
+    let blocked = json!({"names": ["blocked"], "pokemons": [], "skipped": [], "times_asked": 0});
+    let (ok, _, stderr) = fetch_one(&base, &blocked)?;
+    assert!(!ok);
+    assert!(
+        stderr.contains("answered 403 Forbidden for blocked"),
+        "{stderr}"
+    );
+    Ok(())
+}
+
 /// What a session's Code nodes printed and where its loop broke.
 #[derive(Default)]
 struct Seen {
@@ -253,7 +398,7 @@ struct Seen {
 /// The calculator example as a person runs it: the folder copied, `git init && git add -A &&
 /// git commit -m start`, a session of the template. Round 1 of the loop adds a naive division
 /// that still fails the division-by-zero test; told that test in round 2, the implementer adds
-/// the check, and the loop ends on `output.failed == 0`.
+/// the check, and the loop ends on `output.total > 0 and output.failed == 0`.
 #[tokio::test]
 async fn the_calculator_example_turns_its_failing_tests_green_in_a_loop() -> TestResult {
     if !has_python3() {

@@ -97,7 +97,7 @@
       "agent_id": "agt_starter_backend",
       "output_kind": "Code",
       "overrides": {
-        "main_prompt": "Make the failing tests of this calculator pass by implementing the operator / in calc.py, and change only calc.py: never edit a test. The last run of python3 run_tests.py printed:\n\n{{feedback}}\n\nRun python3 run_tests.py yourself when you are done, and commit calc.py.\n\n{{brief}}"
+        "main_prompt": "Make the failing tests of this calculator pass by implementing the operator / in calc.py, and change only calc.py: never edit a test. The last run of python3 run_tests.py printed:\n\n{{feedback}}\n\nDo not run the tests: the next node runs them and hands you the result. Commit calc.py when you are done.\n\n{{brief}}"
       },
       "turn_id": "turn_3_green",
       "round_id": null,
@@ -127,7 +127,7 @@
         "max_run_tokens": null,
         "break_on_quota_warning": true,
         "until_data": [],
-        "exit_when": "output.failed == 0"
+        "exit_when": "output.total > 0 and output.failed == 0"
       },
       "position": {
         "x": 1176,

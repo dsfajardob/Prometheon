@@ -43,7 +43,7 @@ flowchart LR
   Named inputs reach it as one JSON line on stdin (`"in"`) and as `PROMETHEON_IN_<NAME>`
   variables, never as arguments. What it prints is read as one JSON document, or line by line
   (JSON or Python-style objects, `key: value` for a declared field), checked against the node's
-  fields, streamed live and masked; a loop can break on those values (`output.failed == 0`).
+  fields, streamed live and masked; a loop can break on those values (`output.total > 0 and output.failed == 0`).
   `tpl_pokemon_team` and `tpl_calculator_tdd` (with `examples/calculator-tdd/`) are the shipped
   examples.
 - **Session:** a flow run on one workspace, turn by turn. The UI shows it in nine views:
