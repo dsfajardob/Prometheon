@@ -13257,11 +13257,11 @@ export type StepSkipCondition =
 "user_authored_cards";
 
 /**  Where a step stands for its time: it grows only while `Running` or `WaitingForYou`. */
-export type StepState =
+export type StepState = 
 /**  Ended (or the session did): its time stands. */
-"Done" | "Running" |
+"Done" | "Running" | 
 /**  Going on, waiting for the person: its time grows, no agent works. */
-"WaitingForYou" |
+"WaitingForYou" | 
 /**  Going on in a paused session: its time stands at the pause. */
 "Paused";
 
