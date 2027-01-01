@@ -6,7 +6,6 @@ import { Button, FIELD_CLASS, Icon, cn, getLocale, part, translate, useI18n } fr
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { formatBoardColumnLabel } from './sessionFormatters';
 import { CardEstimateCompare, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
-import { useRunningInvocations } from './LiveActivityLine';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -14,6 +13,8 @@ const tr = (key: MessageKey, params?: MessageParams): string => translate(getLoc
 const LIST_MARK = /^(?:[-*•+]\s+|\[[ xX]\]\s*|\d{1,2}[.)]\s+)/u;
 /** A Markdown heading line (`# Acceptance criteria`): not a criterion. */
 const HEADING = /^#{1,6}\s/u;
+/** A numbered list mark, to number a criterion added after it. */
+const NUMBERED = /^(\s*)(\d{1,2})([.)]\s+)$/u;
 
 /** One line without its list marks, however many lead it (`- [ ] It loads`). */
 function withoutMarks(line: string): string {
@@ -22,9 +23,32 @@ function withoutMarks(line: string): string {
   return text;
 }
 
+/** One line of the acceptance criteria as written: a heading, a blank line, or a criterion with the marks before it. */
+export type CriteriaRow =
+  | { readonly kind: 'heading'; readonly raw: string }
+  | { readonly kind: 'blank'; readonly raw: string }
+  | { readonly kind: 'item'; readonly raw: string; readonly prefix: string; readonly text: string };
+
+/** The acceptance criteria line by line, as written: each criterion apart from its list marks. */
+export function criteriaRows(text: string | null | undefined): CriteriaRow[] {
+  return (text ?? '').split('\n').map((raw): CriteriaRow => {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) return { kind: 'blank', raw };
+    if (HEADING.test(trimmed)) return { kind: 'heading', raw };
+    const body = withoutMarks(raw);
+    const end = raw.trimEnd();
+    return { kind: 'item', raw, prefix: end.slice(0, end.length - body.length), text: body };
+  });
+}
+
 /** The acceptance criteria as a list: one per line that holds text, its list marks and headings left out. */
 export function criteriaLines(text: string | null | undefined): string[] {
-  return (text ?? '').split('\n').filter((line) => !HEADING.test(line.trim())).map(withoutMarks).filter((line) => line.length > 0);
+  return criteriaRows(text).flatMap((row) => (row.kind === 'item' ? [row.text] : []));
+}
+
+/** A heading's words without its `#` marks. */
+function headingText(raw: string): string {
+  return raw.trim().replace(/^#{1,6}\s+/u, '');
 }
 
 /**
@@ -40,28 +64,36 @@ export function cardAskEdit(card: SessionCard): CardAskEdit {
 }
 
 /**
- * When a change to what a card out of the Backlog asks is worked to, as it stands: a run going
- * on does not see it and the card runs again after it; work waiting for review was done before
- * it; otherwise the card's next run reads it. Null for a Backlog or Done card.
+ * When a change to what a card out of the Backlog asks is worked to. The run holds the card
+ * from In progress to Human review, queued for a place or at a review of its own: the work
+ * going on does not see the change, and the card's next run reads it, whether this run passes
+ * (the card runs again before it is Done) or fails. Work waiting for the person's review was
+ * done before it; a Blocked card's next run reads it. Null for a Backlog or Done card.
  */
-export function askChangeNote(card: SessionCard, running: boolean): string | null {
-  if (cardAskEdit(card) !== 'later_run') return null;
-  if (running) return tr('cardPanel.changeLive');
-  return card.column === 'HumanReview' ? tr('cardPanel.changeReview') : tr('cardPanel.changeNextRun');
+export function askChangeNote(card: SessionCard): string | null {
+  switch (card.column) {
+    case 'InProgress':
+    case 'ToTest': return tr('cardPanel.changeLive');
+    case 'HumanReview': return tr('cardPanel.changeReview');
+    case 'Blocked': return tr('cardPanel.changeNextRun');
+    case 'Backlog':
+    case 'Done': return null;
+    default: return card.column satisfies never;
+  }
 }
 
-/** What the card's checks said, as one line: passed, approved though they did not pass, not passed; null while nothing checked it. */
+/**
+ * What the card's checks said, as one line: passed, approved though they did not pass, not
+ * passed (and that what it asks changed since); null while nothing checked it.
+ */
 export function checksVerdict(card: SessionCard): { readonly text: string; readonly passed: boolean } | null {
   if (card.qa_passed === true) return { text: tr('cardPanel.checksPassed'), passed: true };
   if (card.qa_passed !== false) return null;
-  if (card.column !== 'Done') return { text: tr('cardPanel.checksNotPassed'), passed: false };
+  if (card.column !== 'Done') {
+    const text = card.asks_changed === true ? tr('cardPanel.checksNotPassedChanged') : tr('cardPanel.checksNotPassed');
+    return { text, passed: false };
+  }
   return { text: card.auto_approved === true ? tr('cardPanel.approvedByYoloNotPassed') : tr('cardPanel.approvedNotPassed'), passed: false };
-}
-
-/** Whether a run of the card is going now. */
-function useCardRunning(session: Session, card: SessionCard): boolean {
-  const running = useRunningInvocations(session.id);
-  return running.some((run) => run.cardId === card.id);
 }
 
 /** The tinted pill of a card's column. */
@@ -105,104 +137,186 @@ export function CardPanelMeta(props: { readonly card: SessionCard }): ReactEleme
   );
 }
 
-function CriteriaList(props: { readonly lines: readonly string[] }): ReactElement {
-  const { lines } = props;
+function CriteriaList(props: { readonly rows: readonly CriteriaRow[] }): ReactElement {
+  const { rows } = props;
+  // Each criterion's number among the criteria alone.
+  const numbers = rows.map((_, i) => rows.slice(0, i).filter((row) => row.kind === 'item').length);
   return (
     <ul data-testid="card-panel-criteria" className="list-disc space-y-1 pl-4 text-sm leading-snug text-foreground marker:text-muted-foreground">
-      {lines.map((line, i) => (
+      {rows.map((row, i) => {
         // Two criteria may read the same: their place tells them apart.
-        <li key={`${String(i)}-${line}`} data-testid={`card-panel-criterion-${String(i)}`} className="whitespace-pre-line">{line}</li>
-      ))}
+        const key = `${String(i)}-${row.raw}`;
+        if (row.kind === 'blank') return null;
+        if (row.kind === 'heading') return <li key={key} data-testid="card-panel-criteria-heading" className="-ml-4 list-none pt-1 text-xs font-medium text-muted-foreground">{headingText(row.raw)}</li>;
+        const at = numbers[i] ?? 0;
+        return (
+          <li key={key} data-testid={`card-panel-criterion-${String(at)}`} className="whitespace-pre-line">{row.text}</li>
+        );
+      })}
     </ul>
   );
+}
+
+/** A row of the editor: a heading or blank line kept as written, or a criterion being edited (`raw`: as written, null for a new one). */
+interface ItemRow { readonly id: number; readonly kind: 'item'; readonly raw: string | null; readonly prefix: string; readonly text: string }
+type EditRow =
+  | { readonly id: number; readonly kind: 'heading'; readonly raw: string }
+  | { readonly id: number; readonly kind: 'blank'; readonly raw: string }
+  | ItemRow;
+
+/** What the editor holds: what the card asked when it opened, and the person's changes. */
+interface EditorDraft {
+  readonly opened: { readonly brief: string; readonly lines: readonly string[] };
+  readonly brief: string;
+  readonly rows: readonly EditRow[];
+}
+
+/**
+ * The open editors' drafts by card, so a draft outlives the panel while the review page takes
+ * its place and comes back with it; dropped once saved or cancelled.
+ */
+const drafts = new Map<string, EditorDraft>();
+/** Forgets every draft (tests start from none). */
+export function forgetCardDrafts(): void { drafts.clear(); }
+const draftKey = (session: Session, card: SessionCard): string => `${session.id}\n${card.id}`;
+let nextRowId = 0;
+const rowId = (): number => { nextRowId += 1; return nextRowId; };
+
+function freshDraft(card: SessionCard): EditorDraft {
+  const rows: EditRow[] = criteriaRows(card.acceptance_criteria).map((row) => ({ ...row, id: rowId() }));
+  if (card.acceptance_criteria == null || card.acceptance_criteria.trim() === '') rows.length = 0;
+  const lines = criteriaLines(card.acceptance_criteria);
+  return { opened: { brief: card.brief, lines }, brief: card.brief, rows: lines.length > 0 ? rows : [...rows, newItem('')] };
+}
+
+function newItem(prefix: string): ItemRow {
+  return { id: rowId(), kind: 'item', raw: null, prefix, text: '' };
+}
+
+/** The mark of a criterion added after one marked `prefix`: the same, or the next number. */
+function markAfter(prefix: string): string {
+  const numbered = NUMBERED.exec(prefix);
+  if (numbered === null) return prefix;
+  const [, lead = '', n = '0', tail = '. '] = numbered;
+  return `${lead}${String(Number(n) + 1)}${tail}`;
 }
 
 function sameLines(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((line, i) => line === b[i]);
 }
 
+/** The criteria text the editor's rows write: headings, blank lines and criteria left as they were, as written. */
+function rowsText(rows: readonly EditRow[]): string {
+  return rows.flatMap((row) => {
+    if (row.kind !== 'item') return [row.raw];
+    const text = row.text.trim();
+    if (text.length === 0) return [];
+    return [row.raw !== null && withoutMarks(row.raw) === text ? row.raw : `${row.prefix}${text}`];
+  }).join('\n');
+}
+
 /**
  * Edits the description and the acceptance criteria against what they read when it opened, and
- * sends only what the person changed. Escape closes it, not the panel.
+ * sends only what the person changed: a criterion changed is rewritten alone, with its mark,
+ * and headings stay. Escape closes it, not the panel.
  */
 function AboutEditor(props: {
   readonly session: Session;
   readonly card: SessionCard;
-  readonly running: boolean;
   readonly onDone: (savedNote: string | null) => void;
 }): ReactElement {
-  const { session, card, running, onDone } = props;
+  const { session, card, onDone } = props;
   const { t } = useI18n();
-  // What the card asked when the editor opened: the change is read against it, not the live card.
-  const [opened] = useState(() => ({ brief: card.brief, lines: criteriaLines(card.acceptance_criteria) }));
-  const [brief, setBrief] = useState(card.brief);
-  const [lines, setLines] = useState<readonly string[]>(() => (opened.lines.length > 0 ? opened.lines : ['']));
+  const key = draftKey(session, card);
+  const [draft, setDraft] = useState<EditorDraft>(() => drafts.get(key) ?? freshDraft(card));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const briefRef = useRef<HTMLTextAreaElement | null>(null);
-  const inputs = useRef<(HTMLInputElement | null)[]>([]);
+  const inputs = useRef(new Map<number, HTMLInputElement>());
   useEffect(() => { briefRef.current?.focus(); }, []);
+  useEffect(() => { drafts.set(key, draft); }, [key, draft]);
+  const { opened, brief, rows } = draft;
   const done = card.column === 'Done';
-  const note = askChangeNote(card, running);
-  const focusLater = (at: number): void => { requestAnimationFrame(() => { inputs.current[at]?.focus(); }); };
-  const setLine = (at: number, text: string): void => { setLines((prev) => prev.map((line, i) => (i === at ? text : line))); };
-  const addLine = (after: number): void => {
-    setLines((prev) => [...prev.slice(0, after + 1), '', ...prev.slice(after + 1)]);
-    focusLater(after + 1);
+  const note = askChangeNote(card);
+  const items = rows.filter((row): row is ItemRow => row.kind === 'item');
+  const finish = (savedNote: string | null): void => { drafts.delete(key); onDone(savedNote); };
+  const focusLater = (id: number | undefined): void => {
+    if (id !== undefined) requestAnimationFrame(() => { inputs.current.get(id)?.focus(); });
   };
-  const removeLine = (at: number): void => {
-    setLines((prev) => (prev.length <= 1 ? [''] : prev.filter((_, i) => i !== at)));
-    focusLater(Math.max(0, at - 1));
+  const setRows = (change: (prev: readonly EditRow[]) => readonly EditRow[]): void => { setDraft((d) => ({ ...d, rows: change(d.rows) })); };
+  const setText = (id: number, text: string): void => {
+    setRows((prev) => prev.map((row) => (row.id === id && row.kind === 'item' ? { ...row, text } : row)));
   };
-  const onLineKey = (at: number, event: KeyboardEvent<HTMLInputElement>): void => {
-    if (event.key === 'Enter') { event.preventDefault(); addLine(at); }
-    else if (event.key === 'Backspace' && (lines[at] ?? '').length === 0 && lines.length > 1) { event.preventDefault(); removeLine(at); }
+  const addAfter = (id: number | null): void => {
+    const at = id === null ? -1 : rows.findIndex((row) => row.id === id);
+    const before = at >= 0 ? rows[at] : items.at(-1);
+    const added = newItem(before?.kind === 'item' ? markAfter(before.prefix) : '');
+    setRows((prev) => (at >= 0 ? [...prev.slice(0, at + 1), added, ...prev.slice(at + 1)] : [...prev, added]));
+    focusLater(added.id);
+  };
+  const remove = (id: number): void => {
+    const at = items.findIndex((row) => row.id === id);
+    setRows((prev) => {
+      const kept = prev.filter((row) => row.id !== id);
+      return kept.some((row) => row.kind === 'item') ? kept : [...kept, newItem('')];
+    });
+    focusLater((items[at - 1] ?? items[at + 1])?.id);
+  };
+  const onLineKey = (id: number, text: string, event: KeyboardEvent<HTMLInputElement>): void => {
+    if (event.key === 'Enter') { event.preventDefault(); addAfter(id); }
+    else if (event.key === 'Backspace' && text.length === 0 && items.length > 1) { event.preventDefault(); remove(id); }
   };
   const save = async (): Promise<void> => {
     if (done) return;
-    const criteria = lines.map((line) => line.trim()).filter((line) => line.length > 0);
+    const criteria = items.map((row) => row.text.trim()).filter((line) => line.length > 0);
     const req: UpdateSessionCardRequest = {
       ...(brief.trim() !== opened.brief.trim() ? { brief: brief.trim() } : {}),
-      ...(!sameLines(criteria, opened.lines) ? { acceptance_criteria: criteria.join('\n') } : {}),
+      ...(!sameLines(criteria, opened.lines) ? { acceptance_criteria: rowsText(rows) } : {}),
     };
-    if (Object.keys(req).length === 0) { onDone(null); return; }
+    if (Object.keys(req).length === 0) { finish(null); return; }
     setBusy(true);
     setError(null);
     // Kept by the daemon or not at all: a refusal, or no daemon, leaves the card as it was.
     const refused = await useSessionStore.getState().saveCard(session.id, card.id, req);
     setBusy(false);
-    if (refused === null) onDone(note);
+    if (refused === null) finish(note);
     else setError(refused);
   };
   return (
     <form data-testid="card-panel-editor" className="space-y-3" onSubmit={(e) => { e.preventDefault(); void save(); }}
-      onKeyDown={(e) => { if (e.key === 'Escape' && !busy) { e.preventDefault(); onDone(null); } }}>
+      onKeyDown={(e) => { if (e.key === 'Escape' && !busy) { e.preventDefault(); finish(null); } }}>
       <label className="flex flex-col gap-1 text-xs font-medium text-foreground">
         {t('cardPanel.description')}
-        <textarea {...part('field')} ref={briefRef} data-testid="card-panel-edit-brief" rows={3} value={brief} disabled={busy || done} onChange={(e) => { setBrief(e.target.value); }}
+        <textarea {...part('field')} ref={briefRef} data-testid="card-panel-edit-brief" rows={3} value={brief} disabled={busy || done}
+          onChange={(e) => { const next = e.target.value; setDraft((d) => ({ ...d, brief: next })); }}
           placeholder={t('cardEdit.briefPlaceholder')} className={`${FIELD_CLASS} min-h-16 py-1.5 font-normal`} />
       </label>
       <fieldset className="space-y-1.5">
         <legend className="mb-1 text-xs font-medium text-foreground">{t('cardEdit.acceptance')}</legend>
-        {lines.map((line, i) => (
-          // A criterion being typed has no id but its place.
-          <div key={i} className="flex items-center gap-1.5">
-            <input {...part('field')} ref={(el) => { inputs.current[i] = el; }} data-testid={`card-panel-edit-criterion-${String(i)}`} value={line} disabled={busy || done}
-              aria-label={t('cardPanel.criterion', { n: i + 1 })} placeholder={t('cardPanel.criterionPlaceholder')}
-              onChange={(e) => { setLine(i, e.target.value); }} onKeyDown={(e) => { onLineKey(i, e); }} className={cn(FIELD_CLASS, 'min-w-0 flex-1')} />
-            <Button variant="ghost" size="icon-sm" testId={`card-panel-remove-criterion-${String(i)}`} ariaLabel={t('cardPanel.removeCriterion', { n: i + 1 })} disabled={busy || done} onClick={() => { removeLine(i); }}>
-              <Icon name="x" className="size-3.5" aria-hidden="true" />
-            </Button>
-          </div>
-        ))}
-        <Button variant="ghost" size="xs" testId="card-panel-add-criterion" disabled={busy || done} onClick={() => { addLine(lines.length - 1); }}>{t('cardPanel.addCriterion')}</Button>
+        {rows.map((row) => {
+          if (row.kind === 'blank') return null;
+          if (row.kind === 'heading') return <p key={row.id} data-testid="card-panel-edit-heading" className="pt-1 text-xs font-medium text-muted-foreground">{headingText(row.raw)}</p>;
+          const n = items.indexOf(row);
+          return (
+            <div key={row.id} className="flex items-center gap-1.5">
+              <input {...part('field')} ref={(el) => { if (el === null) inputs.current.delete(row.id); else inputs.current.set(row.id, el); }}
+                data-testid={`card-panel-edit-criterion-${String(n)}`} value={row.text} disabled={busy || done}
+                aria-label={t('cardPanel.criterion', { n: n + 1 })} placeholder={t('cardPanel.criterionPlaceholder')}
+                onChange={(e) => { setText(row.id, e.target.value); }} onKeyDown={(e) => { onLineKey(row.id, row.text, e); }} className={cn(FIELD_CLASS, 'min-w-0 flex-1')} />
+              <Button variant="ghost" size="icon-sm" testId={`card-panel-remove-criterion-${String(n)}`} ariaLabel={t('cardPanel.removeCriterion', { n: n + 1 })} disabled={busy || done} onClick={() => { remove(row.id); }}>
+                <Icon name="x" className="size-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          );
+        })}
+        <Button variant="ghost" size="xs" testId="card-panel-add-criterion" disabled={busy || done} onClick={() => { addAfter(items.at(-1)?.id ?? null); }}>{t('cardPanel.addCriterion')}</Button>
       </fieldset>
       {done ? <p role="status" data-testid="card-panel-done-now" className="text-xs text-muted-foreground">{t('cardPanel.doneNow')}</p> : null}
       {!done && note !== null ? <p data-testid="card-panel-change-note" className="text-xs text-muted-foreground">{note}</p> : null}
       {error !== null ? <p role="alert" data-testid="card-panel-edit-error" className="text-xs text-status-error">{error}</p> : null}
       <div className="flex items-center gap-2">
         <Button type="submit" variant="primary" size="sm" testId="card-panel-save" disabled={busy || done}>{t('plans.save')}</Button>
-        <Button variant="ghost" size="sm" testId="card-panel-cancel" disabled={busy} onClick={() => { onDone(null); }}>{done ? t('ui.common.close') : t('ui.common.cancel')}</Button>
+        <Button variant="ghost" size="sm" testId="card-panel-cancel" disabled={busy} onClick={() => { finish(null); }}>{done ? t('ui.common.close') : t('ui.common.cancel')}</Button>
       </div>
     </form>
   );
@@ -278,33 +392,34 @@ function CardPlanFacts(props: { readonly session: Session; readonly card: Sessio
 export function CardPanelAbout(props: { readonly session: Session; readonly card: SessionCard }): ReactElement {
   const { session, card } = props;
   const { t } = useI18n();
-  const running = useCardRunning(session, card);
-  const [editing, setEditing] = useState(false);
+  // An editor left open while the review page took the panel's place opens again with its draft.
+  const [editing, setEditing] = useState(() => drafts.has(draftKey(session, card)));
   // Once the editor closes the focus goes back to Edit.
   const [returnFocus, setReturnFocus] = useState(false);
   // A change saved out of the Backlog says once when it is worked to.
   const [savedNote, setSavedNote] = useState<string | null>(null);
   const edit = cardAskEdit(card);
-  const criteria = criteriaLines(card.acceptance_criteria);
+  const rows = criteriaRows(card.acceptance_criteria);
+  const count = rows.filter((row) => row.kind === 'item').length;
   const verdict = checksVerdict(card);
   return (
     <section data-testid="card-panel-about" aria-label={t('cardPanel.about')} className="mb-4 space-y-4 border-b border-border pb-4">
       {editing ? (
-        <AboutEditor session={session} card={card} running={running} onDone={(note) => { setEditing(false); setReturnFocus(true); setSavedNote(note); }} />
+        <AboutEditor session={session} card={card} onDone={(note) => { setEditing(false); setReturnFocus(true); setSavedNote(note); }} />
       ) : (
         <div className="space-y-3">
           {card.brief.trim().length > 0 ? <p data-testid="card-panel-brief" className="whitespace-pre-line text-sm leading-relaxed text-foreground">{card.brief}</p> : null}
           <div className="space-y-2">
             <div className="flex items-center gap-2">
               <h3 className="text-xs font-medium text-foreground">{t('cardEdit.acceptance')}</h3>
-              {criteria.length > 0 ? <span data-testid="card-panel-criteria-count" className="text-xs tabular-nums text-muted-foreground">{String(criteria.length)}</span> : null}
+              {count > 0 ? <span data-testid="card-panel-criteria-count" className="text-xs tabular-nums text-muted-foreground">{String(count)}</span> : null}
               {edit !== 'read_only' ? (
                 <Button variant="ghost" size="xs" testId="card-panel-edit" className="ml-auto" autoFocus={returnFocus} onClick={() => { setSavedNote(null); setEditing(true); }}>
                   <Icon name="pencil" className="size-3" aria-hidden="true" />{t('board.edit')}
                 </Button>
               ) : null}
             </div>
-            {criteria.length > 0 ? <CriteriaList lines={criteria} /> : <p data-testid="card-panel-no-criteria" className="text-xs text-muted-foreground">{t('cardPanel.noCriteria')}</p>}
+            {count > 0 ? <CriteriaList rows={rows} /> : <p data-testid="card-panel-no-criteria" className="text-xs text-muted-foreground">{t('cardPanel.noCriteria')}</p>}
             {verdict !== null ? (
               <p data-testid="card-panel-checks" className={cn('flex items-center gap-1.5 text-xs', verdict.passed ? 'text-status-success' : 'text-status-warning')}>
                 <Icon name={verdict.passed ? 'check' : 'alert-triangle'} className="size-3.5 shrink-0" aria-hidden="true" />{verdict.text}

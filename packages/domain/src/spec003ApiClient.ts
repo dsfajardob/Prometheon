@@ -1439,6 +1439,8 @@ function parseSessionCard(value: unknown, field: string): SessionCard {
     ...(rec['auto_approved'] !== undefined ? { auto_approved: parseNullableBoolean(rec['auto_approved'], `${field}.auto_approved`) } : {}),
     ...(rec['qa_passed'] !== undefined ? { qa_passed: parseNullableBoolean(rec['qa_passed'], `${field}.qa_passed`) } : {}),
     ...(rec['qa_not_passed_flag'] !== undefined ? { qa_not_passed_flag: parseNullableBoolean(rec['qa_not_passed_flag'], `${field}.qa_not_passed_flag`) } : {}),
+    // What the card asks changed after its last run read it (filled on the read).
+    ...(rec['asks_changed'] !== undefined ? { asks_changed: parseNullableBoolean(rec['asks_changed'], `${field}.asks_changed`) } : {}),
     total_tokens: expectNumber(rec['total_tokens'], `${field}.total_tokens`),
     updated_at_utc_ms: expectNumber(
       rec['updated_at_utc_ms'],

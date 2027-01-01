@@ -69,6 +69,15 @@ describe('cardKinds domain rules', () => {
   });
 });
 
+describe('parseSessionCard asks_changed', () => {
+  it('keeps whether what the card asks changed after its last run read it', () => {
+    expect(parseSession(wireWithCard({ asks_changed: true })).cards[0]?.asks_changed).toBe(true);
+    const omitted = parseSession(wireWithCard({})).cards[0];
+    expect(omitted !== undefined && 'asks_changed' in omitted).toBe(false);
+    expect(() => parseSession(wireWithCard({ asks_changed: 'yes' }))).toThrow('Session.cards[0].asks_changed');
+  });
+});
+
 describe('parseSession max_parallel_cards', () => {
   it('keeps the number of cards at once the person chose, and nothing when not chosen', () => {
     expect(parseSession({ ...makeSession({ id: 'ses_cap' }), max_parallel_cards: 5 }).max_parallel_cards).toBe(5);

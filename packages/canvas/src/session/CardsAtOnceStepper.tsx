@@ -81,7 +81,7 @@ export function CardsAtOnceStepper(props: CardsAtOnceStepperProps): ReactElement
       {agents !== null && shown > agents && !locked ? (
         <span data-testid="plan-cards-at-once-pool">
           {t('plan.cardsAtOncePool', { n: agents })}{' '}
-          <a {...part('link')} href={formatNavigationAddress({ kind: 'settings', sectionId: 'general' })} className="text-foreground underline underline-offset-2">{t('plan.cardsAtOncePoolLink')}</a>
+          <a {...part('link')} href={formatNavigationAddress({ kind: 'settings', sectionId: 'runtime' })} className="text-foreground underline underline-offset-2">{t('plan.cardsAtOncePoolLink')}</a>
         </span>
       ) : null}
       {refusal !== null ? <span role="alert" data-testid="plan-cards-at-once-error" className="text-status-error">{refusal}</span> : null}

@@ -299,7 +299,7 @@ describe('Plan view', () => {
     await waitFor(() => { expect(screen.getByTestId<HTMLButtonElement>('plan-cards-at-once-more').disabled).toBe(true); });
     const pool = screen.getByTestId('plan-cards-at-once-pool');
     expect(pool.textContent).toContain('Up to 4 agents run at once on this computer.');
-    expect(within(pool).getByRole('link').getAttribute('href')).toBe('#/settings/general');
+    expect(within(pool).getByRole('link').getAttribute('href')).toBe('#/settings/runtime');
     fireEvent.click(screen.getByTestId('plan-cards-at-once-fewer'));
     await waitFor(() => { expect(client.updateSession).toHaveBeenLastCalledWith(S, { max_parallel_cards: 7 }); });
     // Back to each step's own number.
