@@ -505,6 +505,8 @@ export interface FlowGraphStoreState {
   /** Deletes a step with the nodes only it holds, their edges and the other steps' entries for them; undoable. */
   readonly removeFlowTurn: (turnId: string) => void;
   readonly updateTalkLine: (fromNode: NodeId, toNode: NodeId, patch: TalkLinePatch) => void;
+  /** Takes the talk line `lineId` out of the flow. */
+  readonly removeTalkLine: (lineId: string) => void;
   readonly assignNodeToTurn: (nodeId: NodeId, turnId: string | null) => void;
   readonly moveTurnNodes: (turnId: string, dx: number, dy: number) => void;
   readonly autoLayoutGraph: () => void;
@@ -1544,6 +1546,22 @@ export const useFlowGraphStore: UseBoundStore<StoreApi<FlowGraphStoreState>> =
           },
           isDirty: true,
           undoStack: [...state.undoStack.slice(-14), snapshot],
+          redoStack: [],
+        };
+      });
+    },
+
+    removeTalkLine(lineId: string): void {
+      set((state) => {
+        const lines = state.flowUiMeta?.talk_lines ?? [];
+        if (state.flowUiMeta === null || !lines.some((line) => line.id === lineId)) {
+          return state;
+        }
+        const kept = lines.filter((line) => line.id !== lineId);
+        return {
+          flowUiMeta: { ...state.flowUiMeta, talk_lines: kept.length > 0 ? kept : null },
+          isDirty: true,
+          undoStack: [...state.undoStack.slice(-14), buildFlowGraph(state)],
           redoStack: [],
         };
       });

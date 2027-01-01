@@ -48,8 +48,12 @@ export function FlowStepRelations(props: FlowStepRelationsProps): ReactElement |
       setWhole: (row, whole) => { store().setEdgesHandoffMode([row.id], whole ? 'pass_through' : 'brief'); return Promise.resolve(null); },
       addTalk: (a, b) => { talkInStep(a, b, true); return Promise.resolve(null); },
       removeTalk: (row) => {
+        // As the daemon does: a line of this step alone goes; one shared with other steps is off here only.
+        const line = store().flowUiMeta?.talk_lines?.find((l) => l.id === row.id);
+        const shared = [row.a, row.b].some((n) => n.stepIds.some((id) => id !== stepId));
         if (row.named) store().toggleNodeConsultPartner(row.a.id, row.b.label, row.b.agentId);
         else if (store().edges.some((e) => e.id === row.id)) store().removeEdge(row.id);
+        else if (line !== undefined && (line.turn_id === stepId || !shared)) store().removeTalkLine(line.id);
         else talkInStep(row.a.id, row.b.id, false);
         return Promise.resolve(null);
       },

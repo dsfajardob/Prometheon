@@ -38,9 +38,9 @@ function handsWorkspace(node: FlowNode): boolean {
 
 /**
  * The ports a new handoff from `source` to `target` joins (`link_ports` in Rust): the target's
- * inputs ranked prompt, feedback, any other, workspace last (a workspace input's own workspace
- * first); the first of the source's outputs, in its order, that fits one of them. Null when none
- * fits.
+ * inputs by rank, prompt first, then feedback, any other, workspace last (a workspace input's own
+ * workspace first); into the first of them that one of the source's outputs fits, from the first
+ * such output. Null when none fits.
  */
 export function pickLinkPorts(source: FlowNode, target: FlowNode): { readonly sourcePort: PortId; readonly targetPort: PortId } | null {
   const workspace = handsWorkspace(source);
@@ -52,9 +52,9 @@ export function pickLinkPorts(source: FlowNode, target: FlowNode): { readonly so
     return 2;
   };
   const targets = target.inputs.filter((p) => !p.is_loop_feedback).sort((a, b) => rank(a.id, a.data_type) - rank(b.id, b.data_type));
-  for (const output of source.outputs) {
-    const input = targets.find((p) => isPortCompatible(output.data_type, p.data_type));
-    if (input !== undefined) return { sourcePort: output.id, targetPort: input.id };
+  for (const input of targets) {
+    const output = source.outputs.find((p) => isPortCompatible(p.data_type, input.data_type));
+    if (output !== undefined) return { sourcePort: output.id, targetPort: input.id };
   }
   return null;
 }

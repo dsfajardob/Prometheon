@@ -13,6 +13,7 @@ import type {
   StepInputDef,
   TalkDirection,
 } from '@prometheon/contracts';
+import { isFlowNodeDisabled } from '@prometheon/domain';
 
 /**
  * A step's neighbourhood in one shape for both places that change it: the flow as a session
@@ -36,6 +37,8 @@ export interface StepWorldNode {
   /** The steps it works in: its own first, then those of its other tasks. */
   readonly stepIds: readonly string[];
   readonly isAgent: boolean;
+  /** Switched off in the flow: it takes no part in a conversation. */
+  readonly enabled: boolean;
   /** A loop: a step with one holds no conversation. */
   readonly isLoop: boolean;
   /** The start or an input: what the session was given. */
@@ -128,22 +131,24 @@ const namesOf = (names: readonly string[] | null | undefined): string[] =>
 /** The neighbourhood model of a flow as a session launched it. */
 export function worldFromConfig(flow: FlowConfigFile): StepWorld {
   const nodes: StepWorldNode[] = [
-    { id: flow.start_node.node_id, label: flow.start_node.label, stepIds: [], isAgent: false, isLoop: false, isEntry: true, isStart: true, takesHandoff: false, agentId: null, askNames: [] },
-    { id: flow.end_node.node_id, label: flow.end_node.label, stepIds: [], isAgent: false, isLoop: false, isEntry: false, isStart: false, takesHandoff: false, agentId: null, askNames: [] },
+    { id: flow.start_node.node_id, label: flow.start_node.label, stepIds: [], isAgent: false, enabled: true, isLoop: false, isEntry: true, isStart: true, takesHandoff: false, agentId: null, askNames: [] },
+    { id: flow.end_node.node_id, label: flow.end_node.label, stepIds: [], isAgent: false, enabled: true, isLoop: false, isEntry: false, isStart: false, takesHandoff: false, agentId: null, askNames: [] },
   ];
   for (const input of flow.inputs) {
-    nodes.push({ id: input.node_id, label: input.label, stepIds: stepsOfNode(input.turn_id, null), isAgent: false, isLoop: false, isEntry: true, isStart: false, takesHandoff: false, agentId: null, askNames: [] });
+    nodes.push({ id: input.node_id, label: input.label, stepIds: stepsOfNode(input.turn_id, null), isAgent: false, enabled: true, isLoop: false, isEntry: true, isStart: false, takesHandoff: false, agentId: null, askNames: [] });
   }
   for (const agent of flow.agents) {
     nodes.push({
       id: agent.node_id, label: agent.label, stepIds: stepsOfNode(agent.turn_id, agent.turn_tasks), isAgent: true, isLoop: false, isEntry: false, isStart: false,
+      // As the engine reads it (`is_disabled`): off on the node, in its changes, or in its agent's.
+      enabled: agent.enabled !== false && agent.override_patch?.enabled !== false && agent.overrides?.enabled !== false,
       takesHandoff: true, agentId: agent.agent_id ?? null, askNames: namesOf(agent.consult_agent_names),
     });
   }
   const loops = new Set(flow.loops.map((l) => l.node_id));
   const others = [...flow.loops, ...(flow.routers ?? []), ...(flow.code_nodes ?? []), ...(flow.subflow_nodes ?? [])];
   for (const node of others) {
-    nodes.push({ id: node.node_id, label: node.label, stepIds: stepsOfNode(node.turn_id, null), isAgent: false, isLoop: loops.has(node.node_id), isEntry: false, isStart: false, takesHandoff: true, agentId: null, askNames: [] });
+    nodes.push({ id: node.node_id, label: node.label, stepIds: stepsOfNode(node.turn_id, null), isAgent: false, enabled: true, isLoop: loops.has(node.node_id), isEntry: false, isStart: false, takesHandoff: true, agentId: null, askNames: [] });
   }
   return {
     steps: flow.turns.map(stepOf),
@@ -169,6 +174,7 @@ export function worldFromGraph(input: {
         label: n.label,
         stepIds: stepsOfNode(n.ui_meta?.turn_id, n.ui_meta?.turn_tasks),
         isAgent: 'Agent' in n.kind,
+        enabled: !isFlowNodeDisabled(n),
         isLoop: 'LoopController' in n.kind,
         isEntry: entry,
         isStart: 'Start' in n.kind,
@@ -327,8 +333,9 @@ export function stepRelations(world: StepWorld, stepId: string): StepRelations |
 export function canConverse(relations: StepRelations): boolean {
   if (relations.step.perCard || relations.members.some((m) => m.isLoop)) return false;
   const speakers = new Set<string>();
+  // The step's own agents that are on, as the engine counts its speakers.
   for (const talk of relations.talks) {
-    if (talk.named || !talk.a.isAgent || !talk.b.isAgent) continue;
+    if (talk.named || !talk.a.isAgent || !talk.b.isAgent || !talk.a.enabled || !talk.b.enabled) continue;
     speakers.add(talk.a.id);
     speakers.add(talk.b.id);
   }
@@ -387,10 +394,15 @@ const neverRan = (turn: StepLockTurn): boolean =>
   turn.outputs.length === 0 && turn.agents.every((a) => a.duration_ms === 0 && a.tokens.input_tokens === 0 && a.tokens.output_tokens === 0);
 
 /** The daemon's `step_lock`: only a step that has not started, in a session that has not ended, changes. */
-export function sessionStepLock(
-  session: Pick<Session, 'status' | 'current_round'>,
-  turn: StepLockTurn,
-): SessionStepLock | null {
+/** What of a session says whether its steps may change. */
+export interface StepLockSession {
+  readonly status: Session['status'];
+  readonly current_round: number;
+  /** The flow as launched, and the repeat the start chose in place of the flow's: a session repeats with either. */
+  readonly launch_snapshot?: { readonly flow: Pick<FlowConfigFile, 'repeat'>; readonly repeat?: FlowConfigFile['repeat'] } | null | undefined;
+}
+
+export function sessionStepLock(session: StepLockSession, turn: StepLockTurn): SessionStepLock | null {
   switch (session.status) {
     case 'Completed':
     case 'Stopped':
@@ -408,8 +420,10 @@ export function sessionStepLock(
     default:
       session.status satisfies never;
   }
-  // A new round sets its steps back to pending: one that ran in an earlier round stays as it ran.
-  const earlier: SessionStepLock | null = session.current_round > 1 ? 'ran_earlier' : null;
+  // A new round of a repeating session sets its steps back to pending: one that ran in an
+  // earlier round stays as it ran. Elsewhere the turn's own status and start say it.
+  const repeats = (session.launch_snapshot?.repeat ?? session.launch_snapshot?.flow.repeat ?? null) !== null;
+  const earlier: SessionStepLock | null = repeats && session.current_round > 1 ? 'ran_earlier' : null;
   switch (turn.status) {
     case 'Skipped':
       return 'skipped';
@@ -438,21 +452,28 @@ export function inputTakeOf(inputs: readonly StepInputDef[] | null | undefined, 
   return { take: entry.mode, fields: entry.mode === 'selected_fields' ? entry.fields : [] };
 }
 
-/** `inputs` with `source` taken as `take`; a whole take drops the entry. */
+/** `inputs` with `source` taken as `take`, in its place when it had one; a whole take drops the entry. */
 export function withInputTake(
   inputs: readonly StepInputDef[] | null | undefined,
   source: string,
   take: InputTake,
   fields: readonly string[] = [],
 ): StepInputDef[] {
-  const rest = (inputs ?? []).filter((i) => i.source !== source);
+  const all = inputs ?? [];
+  const at = all.findIndex((i) => i.source === source);
+  const put = (entry: StepInputDef | null): StepInputDef[] => {
+    const rest = all.filter((i) => i.source !== source);
+    if (entry === null) return rest;
+    if (at < 0) return [...rest, entry];
+    return [...all.slice(0, at), entry, ...all.slice(at + 1)];
+  };
   switch (take) {
     case 'whole':
-      return rest;
+      return put(null);
     case 'none':
-      return [...rest, { mode: 'none', source }];
+      return put({ mode: 'none', source });
     case 'selected_fields':
-      return [...rest, { mode: 'selected_fields', source, fields: fields.map((f) => f.trim()).filter((f) => f.length > 0) }];
+      return put({ mode: 'selected_fields', source, fields: fields.map((f) => f.trim()).filter((f) => f.length > 0) });
     default:
       return take satisfies never;
   }

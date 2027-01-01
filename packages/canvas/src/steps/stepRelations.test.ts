@@ -145,9 +145,12 @@ describe('which steps of a session may still change', () => {
   });
 
   it('keeps a step that ran in an earlier round, and opens one whose attempt failed before it got going', () => {
-    const later = { status: 'Running', current_round: 2 } as const;
-    // A new round sets its steps back to pending; they ran in round 1 all the same.
-    expect(sessionStepLock(later, { outputs: [], agents: [], status: 'Pending', started_at_utc_ms: null })).toBe('ran_earlier');
+    const later = { status: 'Running', current_round: 2, launch_snapshot: { flow: {}, repeat: { mode: { kind: 'rounds', count: 3 } } } } as const;
+    const waiting = { outputs: [], agents: [], status: 'Pending', started_at_utc_ms: null } as const;
+    // A new round of a repeating session sets its steps back to pending; they ran in round 1 all the same.
+    expect(sessionStepLock(later, waiting)).toBe('ran_earlier');
+    // A session that does not repeat goes by the turn's own status and start.
+    expect(sessionStepLock({ status: 'Running', current_round: 2 }, waiting)).toBeNull();
     const exec = makeExec({ agent_name: 'PM', status: 'Failed', duration_ms: 0 });
     expect(sessionStepLock({ status: 'Failed', current_round: 1 }, { outputs: [], agents: [exec], status: 'Failed', started_at_utc_ms: 5 })).toBeNull();
     expect(sessionStepLock({ status: 'Failed', current_round: 1 }, { outputs: [], agents: [{ ...exec, duration_ms: 900 }], status: 'Failed', started_at_utc_ms: 5 })).toBe('finished');
