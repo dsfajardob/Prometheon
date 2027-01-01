@@ -52,6 +52,23 @@ describe('running lines reader (UIFIX-LIVE)', () => {
     expect(getWatchActive).toHaveBeenCalledTimes(1);
   });
 
+  it('is shared: a second start joins the running read, which stops when the last one releases', async () => {
+    vi.useFakeTimers();
+    const getWatchActive = vi.fn(() => answer([agent(1, 'ses_a')]));
+    const stream = spyStream();
+    const store = createRunningLinesStore();
+    const app = store.getState().start({ getWatchActive }, stream);
+    const home = store.getState().start({ getWatchActive: vi.fn(() => answer([])) }, spyStream());
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getWatchActive).toHaveBeenCalledTimes(1);
+    expect(stream.spies['subscribeGlobal']).toHaveBeenCalledTimes(1);
+    home();
+    home();
+    expect(Object.keys(store.getState().bySession)).toEqual(['ses_a']);
+    app();
+    expect([stream.global, store.getState().bySession]).toEqual([[], {}]);
+  });
+
   it('reads again on frames at most once a second, every few seconds while an agent works, and not when none does', async () => {
     vi.useFakeTimers();
     let list = [agent(1, 'ses_a')];
