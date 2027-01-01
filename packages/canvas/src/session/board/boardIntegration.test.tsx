@@ -169,6 +169,19 @@ describe('the Board with its panel and its keys', () => {
     expect(card('K-4').getAttribute('aria-current')).toBe('true');
   });
 
+  it('a held J moves the cursor at once and the open panel only once the key is let go', async () => {
+    await mountBoard();
+    cursorOn('K-1');
+    press(' ');
+    expect(panel()?.textContent).toContain('Join form');
+    fireEvent.keyDown(card('K-1'), { key: 'j', repeat: true });
+    expect(cursor()).toBe('K-2');
+    // The panel still shows the card it had while the key repeats.
+    expect(panel()?.textContent).toContain('Join form');
+    await waitFor(() => { expect(panel()?.textContent).toContain('Price table'); });
+    expect(card('K-2').getAttribute('aria-current')).toBe('true');
+  });
+
   it('a right-click lists the same items as the … button, each with its key', async () => {
     await mountBoard();
     fireEvent.contextMenu(card('K-3'), { clientX: 40, clientY: 60 });
