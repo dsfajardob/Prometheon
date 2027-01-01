@@ -1,5 +1,5 @@
 import type { ReactElement, ReactNode } from 'react';
-import type { AgentTime, StepTime, TimeFigures } from '@prometheon/contracts';
+import type { AgentTime, StepState, TimeFigures } from '@prometheon/contracts';
 import { averageStepMs, timesAt, timesGrow } from '@prometheon/domain';
 import {
   SectionHeading, StatTile, Tooltip, TooltipContent, TooltipTrigger, formatNumber, part, translate, useI18n,
@@ -42,11 +42,40 @@ function WorkTimeValue(props: { readonly ms: number; readonly locale: Locale }):
   );
 }
 
-/** The figures as they stand now, ticking each second while they still grow. */
-export function useTimesNow(figures: TimeFigures | null | undefined): TimeFigures | null {
+/**
+ * The figures as they stand now, ticking each second while they still grow: counted on from
+ * `readAtMs`, the moment the answer came on this screen's clock.
+ */
+export function useTimesNow(figures: TimeFigures | null | undefined, readAtMs: number): TimeFigures | null {
   const live = figures != null && timesGrow(figures);
   const now = useLiveClock(live);
-  return figures == null ? null : timesAt(figures, now);
+  return figures == null ? null : timesAt(figures, now - readAtMs);
+}
+
+/** How a figure that grows is marked beside it: an agent at work, a turn going on, waiting or paused. */
+export type TimeMark = 'running' | 'waiting' | 'paused';
+
+/** The mark of a step's state; none once done. */
+export function stepMark(state: StepState): TimeMark | null {
+  switch (state) {
+    case 'Running': return 'running';
+    case 'WaitingForYou': return 'waiting';
+    case 'Paused': return 'paused';
+    case 'Done': return null;
+    default: return state satisfies never;
+  }
+}
+
+/** A quiet mark beside a time: a pulsing dot while an agent runs, words for waiting or paused. */
+export function TimeMarkText(props: { readonly mark: TimeMark }): ReactElement {
+  const { t } = useI18n();
+  const words = { running: t('usage.time.running'), waiting: t('usage.time.waiting'), paused: t('usage.time.paused') }[props.mark];
+  return (
+    <span data-testid="usage-time-mark" className="mr-2 inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
+      {props.mark === 'running' ? <span aria-hidden="true" className="size-2 rounded-full bg-status-running motion-safe:animate-pulse" /> : null}
+      {words}
+    </span>
+  );
 }
 
 /**
@@ -79,43 +108,14 @@ function TipTile(props: {
   );
 }
 
-/** A quiet list of names and times, the running ones marked; not drawn when empty. */
-function TimeList(props: {
-  readonly title: string;
-  readonly testId: string;
-  readonly rows: readonly { readonly key: string; readonly name: ReactNode; readonly ms: number; readonly running: boolean }[];
-}): ReactElement | null {
-  const { locale, t } = useI18n();
-  if (props.rows.length === 0) return null;
-  return (
-    <section className="min-w-0 space-y-1" data-testid={props.testId}>
-      <SectionHeading title={props.title} count={props.rows.length} />
-      <ol className="text-xs">
-        {props.rows.map((row) => (
-          <li key={row.key} data-testid={`${props.testId}-${row.key}`} className="flex items-center gap-2 border-t border-border px-3 py-2 first:border-t-0">
-            <span className="min-w-0 flex-1 truncate font-medium text-foreground">{row.name}</span>
-            {row.running ? (
-              <span className="inline-flex items-center gap-1.5 text-2xs text-muted-foreground">
-                <span aria-hidden="true" className="size-2 rounded-full bg-status-running motion-safe:animate-pulse" />
-                {t('usage.time.running')}
-              </span>
-            ) : null}
-            <span className="tabular-nums text-foreground">{formatWorkTime(row.ms, locale)}</span>
-          </li>
-        ))}
-      </ol>
-    </section>
-  );
-}
-
 /** Whether a session's times say something: the daemon's once anything started, else a wall time of its own. */
 export function timesToDraw(figures: TimeFigures | null | undefined, fallbackWallMs: number): boolean {
   return figures != null && (figures.wall_ms != null || figures.agent_ms > 0) ? true : fallbackWallMs > 0;
 }
 
 export interface SessionTimesProps {
-  /** The daemon's figures; `null` before they are read or from an older daemon. */
-  readonly figures: TimeFigures | null | undefined;
+  /** The daemon's figures as they stand now (`useTimesNow`); `null` before they are read or from an older daemon. */
+  readonly times: TimeFigures | null;
   /** The wall time the session itself tells, drawn alone when the daemon's figures are missing. */
   readonly fallbackWallMs: number;
   /** An agent's name, from its id and the daemon's label. */
@@ -123,13 +123,13 @@ export interface SessionTimesProps {
 }
 
 /**
- * A session's times: the wall time, the worked time, every agent's time added up, the agent that
- * worked the longest and the average turn, each explained in one line, then the agents ranked and
- * the turns in order. It ticks while the session runs.
+ * A session's times in one row: the wall time, the worked time, every agent's time added up,
+ * the agent that worked the longest and the average turn, each explained in one line. Each
+ * agent's time is in the Agents table, each turn's in the Turns table.
  */
 export function SessionTimes(props: SessionTimesProps): ReactElement | null {
   const { locale, t } = useI18n();
-  const times = useTimesNow(props.figures);
+  const { times } = props;
   const started = times !== null && (times.wall_ms != null || times.agent_ms > 0);
   if (!started) {
     if (props.fallbackWallMs <= 0) return null;
@@ -143,12 +143,15 @@ export function SessionTimes(props: SessionTimesProps): ReactElement | null {
     );
   }
   const top = times.agents[0];
-  const runs = times.agents.reduce((n, a) => n + a.runs, 0);
   const average = averageStepMs(times.steps);
   const wall = times.wall_ms;
   const share = wall != null && wall > 0 ? Math.min(100, Math.round((times.worked_ms / wall) * 100)) : null;
+  const turns = times.steps.length;
+  const turnHint = times.steps_round == null
+    ? t(turns === 1 ? 'usage.time.turnHint.one' : 'usage.time.turnHint.other', { n: formatNumber(turns, locale) })
+    : t(turns === 1 ? 'usage.time.turnHint.round.one' : 'usage.time.turnHint.round.other', { n: formatNumber(turns, locale) });
   return (
-    <section className="space-y-4" data-testid="usage-times">
+    <section className="space-y-3" data-testid="usage-times">
       <SectionHeading title={t('usage.time')} />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         {wall != null ? (
@@ -160,7 +163,7 @@ export function SessionTimes(props: SessionTimesProps): ReactElement | null {
         />
         <TipTile
           testId="usage-time-agents" tip={t('usage.time.agentsTip')} label={t('usage.time.agents')} value={<WorkTimeValue ms={times.agent_ms} locale={locale} />}
-          hint={t(runs === 1 ? 'usage.time.runs.one' : 'usage.time.runs.other', { n: formatNumber(runs, locale) })} valueTestId="usage-agent-time"
+          hint={t(times.runs === 1 ? 'usage.time.runs.one' : 'usage.time.runs.other', { n: formatNumber(times.runs, locale) })} valueTestId="usage-agent-time"
         />
         {top !== undefined ? (
           <TipTile
@@ -171,20 +174,9 @@ export function SessionTimes(props: SessionTimesProps): ReactElement | null {
         {average !== null ? (
           <TipTile
             testId="usage-time-turn" tip={t('usage.time.turnTip')} label={t('usage.time.turn')} value={<WorkTimeValue ms={average} locale={locale} />}
-            hint={t(times.steps.length === 1 ? 'usage.time.turnHint.one' : 'usage.time.turnHint.other', { n: formatNumber(times.steps.length, locale) })}
-            valueTestId="usage-turn-time"
+            hint={turnHint} valueTestId="usage-turn-time"
           />
         ) : null}
-      </div>
-      <div className="grid gap-6 md:grid-cols-2">
-        <TimeList
-          title={t('usage.time.byAgent')} testId="usage-time-by-agent"
-          rows={times.agents.map((a) => ({ key: a.agent_id, name: props.agentName(a), ms: a.ms, running: a.running > 0 }))}
-        />
-        <TimeList
-          title={t('usage.time.byTurn')} testId="usage-time-by-turn"
-          rows={times.steps.map((s: StepTime) => ({ key: s.key, name: s.label, ms: s.ms, running: s.running }))}
-        />
       </div>
     </section>
   );
@@ -205,7 +197,7 @@ export function DashboardTimes(props: { readonly figures: TimeFigures | null | u
   const items: readonly { readonly key: string; readonly label: string; readonly tip: string; readonly value: string }[] = [
     { key: 'worked', label: t('usage.time.worked'), tip: t('usage.time.workedTip'), value: formatWorkTime(times.worked_ms, locale) },
     { key: 'agents', label: t('usage.time.agents'), tip: t('usage.time.agentsTip'), value: formatWorkTime(times.agent_ms, locale) },
-    ...(top === undefined ? [] : [{ key: 'single', label: t('usage.time.single'), tip: t('usage.time.singleTip'), value: `${name(top)} · ${formatWorkTime(top.ms, locale)}` }]),
+    ...(top === undefined ? [] : [{ key: 'single', label: t('usage.time.single'), tip: t('usage.time.singleTipAcross'), value: `${name(top)} · ${formatWorkTime(top.ms, locale)}` }]),
   ];
   const listed = times.agents.slice(0, TOP_AGENTS);
   return (

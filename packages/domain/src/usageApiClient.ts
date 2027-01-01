@@ -1,5 +1,5 @@
 import type {
-  AgentTime, BoardColumn, ColumnDuration, ConsultCell, GateWaitTime, InvocationRecord, ReportedTokens, SessionUsageReport, StepTime,
+  AgentTime, BoardColumn, ColumnDuration, ConsultCell, GateWaitTime, InvocationRecord, ReportedTokens, SessionUsageReport, StepState, StepTime,
   TimeFigures, UsageTotals,
 } from '@prometheon/contracts';
 import {
@@ -141,8 +141,16 @@ function parseStepTime(value: unknown, field: string): StepTime {
     key: expectString(rec['key'], `${field}.key`),
     label: expectString(rec['label'], `${field}.label`),
     ms: expectNumber(rec['ms'], `${field}.ms`),
-    running: expectBoolean(rec['running'], `${field}.running`),
+    state: oneOfStepStates(rec['state'], `${field}.state`),
   };
+}
+
+const STEP_STATES: readonly StepState[] = ['Done', 'Running', 'WaitingForYou', 'Paused'];
+
+function oneOfStepStates(value: unknown, field: string): StepState {
+  const found = STEP_STATES.find((s) => s === value);
+  if (found === undefined) throw new Error(`${field}: unexpected value ${JSON.stringify(value)}`);
+  return found;
 }
 
 /** Where some runs' time went; `null` from an older daemon, which sends none. */
@@ -153,12 +161,14 @@ export function parseTimeFigures(value: unknown, field: string): TimeFigures | n
   return {
     at_utc_ms: n('at_utc_ms'),
     wall_ms: expectNullableNumber(rec['wall_ms'], `${field}.wall_ms`),
-    open: expectBoolean(rec['open'], `${field}.open`),
+    ticking: expectBoolean(rec['ticking'], `${field}.ticking`),
     worked_ms: n('worked_ms'),
     agent_ms: n('agent_ms'),
+    runs: n('runs'),
     running: n('running'),
     agents: expectArray(rec['agents'], `${field}.agents`).map((v, i) => parseAgentTime(v, `${field}.agents[${String(i)}]`)),
     steps: expectArray(rec['steps'], `${field}.steps`).map((v, i) => parseStepTime(v, `${field}.steps[${String(i)}]`)),
+    steps_round: expectNullableNumber(rec['steps_round'], `${field}.steps_round`),
   };
 }
 

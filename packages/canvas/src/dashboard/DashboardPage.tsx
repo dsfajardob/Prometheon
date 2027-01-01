@@ -69,7 +69,7 @@ export function DashboardPage(props: DashboardPageProps): ReactElement {
     writeDashboardState(params);
     if (client === null || waiting) return undefined;
     let live = true;
-    client.dashboard(params).then(
+    client.dashboard({ ...params, with_times: true }).then(
       (r) => { if (live) { setResponse(r); setError(null); } },
       (err: unknown) => { if (live) setError(err instanceof Error ? err.message : translate(getLocale(), 'dashboard.readFailed')); },
     );

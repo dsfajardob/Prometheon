@@ -1,22 +1,28 @@
-import type { AgentTime, StepTime, TimeFigures } from '@prometheon/contracts';
+import type { AgentTime, StepState, StepTime, TimeFigures } from '@prometheon/contracts';
+
+/** Whether a step's time grows: while it runs or waits for the person, not paused or done. */
+export function stepGrows(state: StepState): boolean {
+  return state === 'Running' || state === 'WaitingForYou';
+}
 
 /**
- * The daemon's time figures as they stand at `nowMs`: what still grows when they were counted
- * grows by the time since, at its own pace. The wall time while the session is open, the worked
- * time while a run goes on, the agent time by each running run, an agent by each of its running
- * runs and a step while it goes on. Agents are ranked again, the longest first.
+ * The daemon's time figures `elapsedMs` after they were read (counted on the screen's own clock
+ * from the moment the answer came, never against the daemon's): what still grew then grows by
+ * that time, at its own pace. The wall time while the session ticks, the worked time while a run
+ * works, the agent time by each working run, an agent by each of its working runs and a step
+ * while it runs or waits for the person. Agents are ranked again, the longest first.
  */
-export function timesAt(figures: TimeFigures, nowMs: number): TimeFigures {
-  const since = Math.max(0, nowMs - figures.at_utc_ms);
+export function timesAt(figures: TimeFigures, elapsedMs: number): TimeFigures {
+  const since = Math.max(0, elapsedMs);
   if (since === 0) return figures;
   const agents: AgentTime[] = figures.agents
     .map((a) => (a.running > 0 ? { ...a, ms: a.ms + a.running * since } : a))
     .sort((a, b) => b.ms - a.ms || (a.agent_id < b.agent_id ? -1 : a.agent_id > b.agent_id ? 1 : 0));
-  const steps: StepTime[] = figures.steps.map((s) => (s.running ? { ...s, ms: s.ms + since } : s));
+  const steps: StepTime[] = figures.steps.map((s) => (stepGrows(s.state) ? { ...s, ms: s.ms + since } : s));
   return {
     ...figures,
-    at_utc_ms: nowMs,
-    wall_ms: figures.wall_ms == null ? null : figures.wall_ms + (figures.open ? since : 0),
+    at_utc_ms: figures.at_utc_ms + since,
+    wall_ms: figures.wall_ms == null ? null : figures.wall_ms + (figures.ticking ? since : 0),
     worked_ms: figures.worked_ms + (figures.running > 0 ? since : 0),
     agent_ms: figures.agent_ms + figures.running * since,
     agents,
@@ -24,9 +30,9 @@ export function timesAt(figures: TimeFigures, nowMs: number): TimeFigures {
   };
 }
 
-/** Whether the figures still grow: the session is open or a run goes on. */
+/** Whether the figures still grow: the session ticks, a run works or a step goes on. */
 export function timesGrow(figures: TimeFigures): boolean {
-  return figures.open || figures.running > 0 || figures.steps.some((s) => s.running);
+  return figures.ticking || figures.running > 0 || figures.steps.some((s) => stepGrows(s.state));
 }
 
 /** The average time of a step; `null` with no step started. */
