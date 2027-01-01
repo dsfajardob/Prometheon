@@ -2285,7 +2285,7 @@ mod tests {
             (db.get_session(&sid, None).await?).map(|s| s.delivered_round),
             Some(0)
         );
-        let record: flow_contracts::DeliveryRecord = serde_json::from_value(serde_json::json!({
+        let record: DeliveryRecord = serde_json::from_value(serde_json::json!({
             "delivery_id": "dlv_1", "repo": tmp.path(), "target_branch": "main",
             "previous_head": "a".repeat(40), "delivered_head": "b".repeat(40),
             "delivered_at_utc_ms": 9, "session_id": sid, "folder_id": "fld_1",

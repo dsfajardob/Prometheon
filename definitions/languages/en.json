@@ -5787,7 +5787,7 @@
   "summary.madeByApp": "Made by the app from what was stored, the same each time. Nothing in it was written by an agent.",
   "summary.mediaAssets": "Media assets",
   "summary.moreExport": "More export options",
-  "summary.neverStarted": "Never started: no branch holds any of it",
+  "summary.neverStarted": "Not started: no branch yet",
   "summary.nothingCompleted": "Nothing completed yet.",
   "summary.nothingRecorded": "No completed cards or turns recorded yet.",
   "summary.outcome.betweenRounds": "Between rounds",
