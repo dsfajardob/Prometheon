@@ -1456,6 +1456,7 @@ export const en = {
   'session.break.quotaWarning': 'Quota warning: {message}',
   'session.commitAuthorMode': 'Commit author mode',
   'session.lastKnown': 'Last known: {status}',
+  'session.folderUnavailable': "The folder of this session can't be opened right now.",
   'session.needsYouHint': 'What Home lists for this session under Needs you',
   'session.openTrigger': 'Open the trigger',
   'session.partialHint': 'Some cards have no estimate',

@@ -43,6 +43,14 @@ let replaceNext = false;
 /** Marks the history entries this page pushed (kept through a replace), as told from a reload's or a pasted link's. */
 const PUSHED_HERE = `prometheon-nav-${String(Date.now())}`;
 
+/** The gone session being taken back (its Back not landed yet): a second close of it does nothing. */
+let leaving: string | null = null;
+let leavingTimer: ReturnType<typeof setTimeout> | null = null;
+function leftSession(): void {
+  leaving = null;
+  if (leavingTimer !== null) { clearTimeout(leavingTimer); leavingTimer = null; }
+}
+
 /** Whether the current history entry was pushed by this page, since it loaded. */
 function pushedHere(): boolean {
   const state: unknown = window.history.state;
@@ -57,10 +65,14 @@ function pushedHere(): boolean {
  */
 export function leaveGoneSession(sessionId: string): void {
   const nav = useNavigationStore.getState();
-  if (nav.activeSessionId !== sessionId) return;
+  // Its page no longer shows, or its Back is on the way (its own read and the page's both say 404).
+  if (nav.activePage !== 'home' || nav.activeSessionId !== sessionId || leaving === sessionId) return;
   if (running !== null && pushedHere()) {
     const here = parseNavigationAddress(window.location.hash);
     if (here?.kind === 'session' && here.sessionId === sessionId) {
+      leaving = sessionId;
+      // The browser's Back lands as an address change; a Back that never lands frees it too.
+      leavingTimer = setTimeout(leftSession, 2_000);
       window.history.back();
       return;
     }
@@ -130,6 +142,7 @@ export function startNavigationAddressSync(): () => void {
 
   // The browser moved (Back, Forward, an edited address): move the store, then settle the address.
   const onAddress = (): void => {
+    leftSession();
     if (stopped) return;
     const address = parseNavigationAddress(window.location.hash);
     if (address === null) return;

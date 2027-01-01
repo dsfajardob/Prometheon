@@ -69,10 +69,16 @@ describe('the address follows the place (R7)', () => {
     await settle();
     nav().openSession('ses_gone');
     await settle();
+    // Its own read and the page's both find it gone: one Back, not two (out of the app).
+    leaveGoneSession('ses_gone');
     leaveGoneSession('ses_gone');
     await settle();
     expect([at(), nav().activePage]).toEqual(['#/sessions', 'sessions']);
     expect(entries() - before).toBe(2);
+    // On another page now: nothing happens.
+    leaveGoneSession('ses_gone');
+    await settle();
+    expect(at()).toBe('#/sessions');
     stop?.();
     stop = null;
 

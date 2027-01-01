@@ -375,7 +375,12 @@ export interface Spec003ApiClient {
   createSession(req: CreateSessionRequest): Promise<Session>;
   /** Checks a flow launch without starting it; the answer carries the prior session's choices. */
   preflightSession?: (req: CreateSessionRequest) => Promise<SessionPreflightResponse>;
-  getSession(sessionId: SessionId): Promise<Session>;
+  /**
+   * Reads one session. `projectId`, when the caller knows the session's project, makes the daemon
+   * look in that folder only: 404 when the session is not there, 409 workspace_unavailable only
+   * when that folder cannot be opened. Without it any folder that cannot be opened answers 409.
+   */
+  getSession(sessionId: SessionId, projectId?: string | null): Promise<Session>;
   updateSession(
     sessionId: SessionId,
     req: UpdateSessionRequest,
@@ -3000,9 +3005,10 @@ export function createSpec003ApiClient(
       );
     },
 
-    getSession(sessionId: SessionId): Promise<Session> {
+    getSession(sessionId: SessionId, projectId?: string | null): Promise<Session> {
+      const hint = projectId == null ? '' : `?project_id=${encodeURIComponent(projectId)}`;
       return fetchJson(
-        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}`,
+        `${normalizedBase}/api/sessions/${encodeURIComponent(sessionId)}${hint}`,
         { method: 'GET' },
         (raw) => parseSession(raw, 'Session'),
       );

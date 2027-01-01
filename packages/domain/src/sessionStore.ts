@@ -228,8 +228,8 @@ const deliveryReads = new Map<SessionId, { again: boolean; done: Promise<void> }
 let nextReadTicket = 0;
 /** The ticket of the newest `loadSessions` read: an older answer or error arriving later is dropped. */
 let sessionListRead = 0;
-/** The last `loadSessions` failed: its error shows until a read of the list answers (the app-wide watch's too). */
-let sessionListFailed = false;
+/** The error the last `loadSessions` left, if it failed: it shows until a read of the list answers (the app-wide watch's too). */
+let sessionListError: string | null = null;
 /** Reads the list again soon, while the app-wide watch runs (a session only it kept, whose watch ended, goes then). */
 let queueGlobalListRead: (() => void) | null = null;
 /** The ticket of each session's newest plan read: an older answer arriving later is dropped. */
@@ -580,6 +580,8 @@ let localIdCounter = 0;
 interface SessionWatch {
   count: number;
   readonly stop: () => void;
+  /** Reads the followed session again (soon): a 404 drops it and closes its page. */
+  readonly readAgain?: () => void;
 }
 
 const sessionWatches = new Map<SessionId, SessionWatch>();
@@ -1101,7 +1103,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         if (sessionListRead !== read) {
           return get().sessions;
         }
-        sessionListFailed = false;
+        sessionListError = null;
         set((state) => ({
           sessions: fetched.map((s) => keepReadValues(state.sessions.find((p) => p.id === s.id), s)),
           loading: false,
@@ -1112,7 +1114,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         if (sessionListRead !== read) {
           return get().sessions;
         }
-        sessionListFailed = true;
+        sessionListError = extractErrorMessage(err);
         set({
           loading: false,
           errorMessage: extractErrorMessage(err),
@@ -2157,7 +2159,9 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
         try {
           do {
             again = false;
-            const fresh = await client.getSession(sessionId);
+            // Told its project, the daemon looks in that folder only: a 404 then means gone.
+            const projectId = get().sessions.find((s) => s.id === sessionId)?.project_id ?? null;
+            const fresh = await client.getSession(sessionId, projectId);
             if (stopped) return;
             set((state) => (state.sessions.some((s) => s.id === fresh.id) ? { sessions: putSessionRead(state.sessions, fresh) } : {}));
           } while (again);
@@ -2232,6 +2236,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       });
       sessionWatches.set(sessionId, {
         count: 1,
+        readAgain: queueRefresh,
         stop: (): void => {
           stopped = true;
           cancelRefreshFrame?.();
@@ -2279,13 +2284,19 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
             const fetched = await activeClient.listSessions().catch(() => null);
             if (stopped) return;
             if (fetched !== null && sessionListRead <= started) {
-              // The list answers again: the error a failed `loadSessions` left goes, and only that one.
-              const cleared = sessionListFailed ? { errorMessage: null } : {};
-              sessionListFailed = false;
+              // The list answers again: the error a failed `loadSessions` left goes, only while it
+              // is still the one shown.
+              const listError = sessionListError;
+              sessionListError = null;
               set((state) => {
+                const cleared = listError !== null && state.errorMessage === listError ? { errorMessage: null } : {};
                 const merged = mergeWatchedSessionList(state.sessions, fetched, (id) => sessionWatches.has(id));
                 return merged === null ? cleared : { ...cleared, sessions: merged };
               });
+              // A followed session the list left out may be gone (deleted elsewhere), or in a
+              // folder that cannot be opened now: its own read tells (404 closes it).
+              const listed = new Set(fetched.map((session) => session.id));
+              for (const [id, watch] of sessionWatches) if (!listed.has(id)) watch.readAgain?.();
             }
           } while (again);
         }
@@ -2715,7 +2726,7 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       invocationFollowCounts.clear();
       deliveryReads.clear();
       sessionListRead = ++nextReadTicket;
-      sessionListFailed = false;
+      sessionListError = null;
       planReads.clear();
       heldBreakpointReads.clear();
       ownerRouteReads.clear();

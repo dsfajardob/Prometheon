@@ -437,6 +437,38 @@ describe('the session list after a watch ends, a gone session and a failed list 
     stopGlobal();
   });
 
+  it('reads a followed session the list leaves out again: gone (404) it closes, in a folder that cannot be opened (409) it stays', async () => {
+    vi.useFakeTimers();
+    const sockets: FakeEventSocket[] = [];
+    const handlers = new Map<SessionId, SessionEventHandlers>();
+    const ses = makeSession({ id: 'ses_f', status: 'Running', project_id: 'prj_a' });
+    let answer = new Spec002ApiError(409, 'Workspace folder is missing');
+    const getSession = vi.fn((_id: SessionId, _project?: string | null) => Promise.reject(answer));
+    useSessionStore.getState().setSessions([ses]);
+    useSessionStore.getState().setClient(makeClient({
+      listSessions: vi.fn(() => Promise.resolve([])), getSession, listAttention: vi.fn(() => Promise.resolve({ items: [], notices: [], activity: [] })),
+      connectSessionEvents: (sessionId, h): (() => void) => { handlers.set(sessionId, h); return (): void => { handlers.delete(sessionId); }; },
+    }));
+    useSessionStore.getState().setEventStreamClient(streamOf(sockets));
+    const stopGlobal = useSessionStore.getState().watchGlobalSessions();
+    sockets[0]?.open();
+    useNavigationStore.getState().openSession('ses_f');
+    const unwatch = useSessionStore.getState().watchSession('ses_f');
+    const frame = (seq: number): void => { sockets[0]?.emit({ seq, ts_utc_ms: 100, session_id: 'ses_x', payload: { stream: 'session', event: { type: 'session_paused' } } }); };
+    frame(1);
+    await vi.advanceTimersByTimeAsync(50);
+    // Its own read names its project, so a 404 there means gone; a 409 keeps it.
+    expect(getSession).toHaveBeenLastCalledWith('ses_f', 'prj_a');
+    expect([useSessionStore.getState().sessions.map((s) => s.id), useNavigationStore.getState().activeSessionId]).toEqual([['ses_f'], 'ses_f']);
+    answer = new Spec002ApiError(404, 'Session not found');
+    frame(2);
+    await vi.advanceTimersByTimeAsync(50);
+    expect(getSession).toHaveBeenCalledTimes(2);
+    expect([useSessionStore.getState().sessions, useNavigationStore.getState().activeSessionId]).toEqual([[], null]);
+    unwatch();
+    stopGlobal();
+  });
+
   it('keeps a failed list load\'s error until the list answers again, then clears only that one', async () => {
     vi.useFakeTimers();
     const sockets: FakeEventSocket[] = [];
@@ -453,6 +485,15 @@ describe('the session list after a watch ends, a gone session and a failed list 
     await vi.advanceTimersByTimeAsync(50);
     expect(listSessions).toHaveBeenCalledTimes(2);
     expect(useSessionStore.getState().errorMessage).toBeNull();
+    // A list error replaced by another one: the list answering again leaves the other one.
+    fail = true;
+    await useSessionStore.getState().loadSessions();
+    useSessionStore.setState({ errorMessage: 'Could not move the card' });
+    fail = false;
+    sockets[0]?.emit({ seq: 2, ts_utc_ms: 200, session_id: 'ses_x', payload: { stream: 'session', event: { type: 'session_resumed' } } });
+    await vi.advanceTimersByTimeAsync(50);
+    expect(listSessions).toHaveBeenCalledTimes(4);
+    expect(useSessionStore.getState().errorMessage).toBe('Could not move the card');
     stopGlobal();
   });
 });
