@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { NeedsYouStop, ShortcutKeyInput } from './keyboardShortcuts';
-import { KEYBOARD_SHORTCUTS, nextNeedsYouItem, resolveShortcut } from './keyboardShortcuts';
+import { KEYBOARD_SHORTCUTS, nextNeedsYouItem, resolveShortcut, shortcutsByScope } from './keyboardShortcuts';
 
 const press = (key: string, extra: Partial<ShortcutKeyInput> = {}): ShortcutKeyInput => ({
   key, metaKey: false, ctrlKey: false, altKey: false, editable: false, dialogOpen: false, ...extra,
@@ -55,5 +55,20 @@ describe('g n: the next thing that needs you', () => {
     expect(nextNeedsYouItem([], item('b', 20))).toBeNull();
     // Two items that waited from the same moment keep one order.
     expect(nextNeedsYouItem([item('q', 10), item('p', 10)], null)?.id).toBe('p');
+  });
+});
+
+describe('the Board’s keys in the registry (W8-BOARD §5.7)', () => {
+  it('lists them in their own scope after the session’s, each id once, answered by the Board itself', () => {
+    expect(shortcutsByScope().map((group) => group.scope)).toEqual(['everywhere', 'go-to', 'session', 'board', 'canvas']);
+    const board = KEYBOARD_SHORTCUTS.filter((s) => s.scope === 'board');
+    expect(board.map((s) => s.keys.join(' '))).toEqual(['J', 'K', 'L', 'H', 'Enter', 'Space', 'X', 'N', 'E', 'D', 'B', 'M', 'F', '⇧ F', '⇧ V']);
+    expect(board.every((s) => s.action === undefined)).toBe(true);
+    // Letters obey the single-key setting; Enter and Space always work.
+    expect(board.filter((s) => !s.singleKey).map((s) => s.id)).toEqual(['board-open', 'board-peek']);
+    const ids = KEYBOARD_SHORTCUTS.map((s) => s.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    // The shell answers none of them, so they reach the Board.
+    for (const key of ['j', 'k', 'l', 'h', 'x', 'n', 'e', 'd', 'b', 'm', 'f']) expect(resolveShortcut(press(key), false, true).action).toBeNull();
   });
 });

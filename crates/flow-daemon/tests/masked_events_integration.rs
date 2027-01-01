@@ -677,6 +677,7 @@ async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_ne
             .fetch_all(ws_db.pool())
             .await?;
     let mut joined_chunks = String::new();
+    let mut joined_stdout = String::new();
     let mut sealed_hash: Option<Blake3Hash> = None;
     let mut saw_output = false;
     for (kind, payload_json) in &rows {
@@ -689,8 +690,23 @@ async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_ne
         let parsed: EventPayload = serde_json::from_str(payload_json)?;
         if let EventPayload::Run(ev) = parsed {
             match ev {
-                RunEvent::NodeLogChunk { node_id, text, .. } if node_id.as_str() == "producer" => {
+                // The printed lines stream live too (masked, checked by `assert_clean` on the
+                // output); this test pins the stderr stream, split across writes.
+                RunEvent::NodeLogChunk {
+                    node_id,
+                    text,
+                    stream,
+                    ..
+                } if node_id.as_str() == "producer" && stream == LogStream::Stderr => {
                     joined_chunks.push_str(&text);
+                }
+                RunEvent::NodeLogChunk {
+                    node_id,
+                    text,
+                    stream,
+                    ..
+                } if node_id.as_str() == "producer" && stream == LogStream::Stdout => {
+                    joined_stdout.push_str(&text);
                 }
                 RunEvent::NodeLogSealed {
                     node_id, log_asset, ..
@@ -723,17 +739,27 @@ async fn code_node_masks_two_write_stderr_key_sealed_log_and_stdout_handed_to_ne
         format!("stderr split {SECRET_REMOVED_MARK} finished\n")
     );
     assert_clean("joined log chunk events", &joined_chunks, &secrets, true);
+    assert!(
+        !joined_stdout.is_empty(),
+        "expected the printed lines to stream live"
+    );
+    assert_clean("joined stdout chunk events", &joined_stdout, &secrets, true);
 
-    // 3. Sealed stderr CAS log carries the mark.
+    // 3. The sealed CAS log carries the mark. It keeps both streams in the order they arrived
+    // (the printed lines and the stderr split across writes), so only each line is pinned.
     let hash = sealed_hash.ok_or("missing producer NodeLogSealed")?;
     let (_, asset_bytes) =
         send_http(&daemon, Method::GET, &format!("/api/assets/{hash}"), None).await?;
     let sealed_text = String::from_utf8(asset_bytes)?;
-    assert_eq!(
-        sealed_text,
-        format!("stderr split {SECRET_REMOVED_MARK} finished\n")
+    assert!(
+        sealed_text.contains(&format!("stderr split {SECRET_REMOVED_MARK} finished\n")),
+        "sealed log lacks the masked stderr line: {sealed_text:?}"
     );
-    assert_clean("sealed stderr CAS log", &sealed_text, &secrets, true);
+    assert!(
+        sealed_text.contains(&format!("\"text\":\"produced {SECRET_REMOVED_MARK}\"")),
+        "sealed log lacks the masked printed line: {sealed_text:?}"
+    );
+    assert_clean("sealed CAS log", &sealed_text, &secrets, true);
 
     ws_db.pool().close().await;
     daemon.shutdown().await;
