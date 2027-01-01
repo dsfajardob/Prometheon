@@ -7,6 +7,9 @@ import { DeliveryTimingSelect, TargetBranchPicker, deliveryTimingLabel, folderHa
 import type { NewBranchDraft } from '../../workspace/newBranchName';
 import { isUsableTargetBranch } from './newSessionHelpers';
 
+/** Where a launch's delivery timing comes from when the person did not choose it here. */
+export type DeliveryTimingSource = 'project' | 'template' | null;
+
 export interface NewSessionFoldersSectionProps {
   readonly chosenProject: Project | undefined;
   readonly selectedFlowProducesCode: boolean;
@@ -14,6 +17,7 @@ export interface NewSessionFoldersSectionProps {
   readonly folderIdentityOverview: IdentityOverview | null;
   readonly folderScopeError: string | null;
   readonly shownTiming: DeliveryPolicy;
+  readonly timingSource: DeliveryTimingSource;
   readonly targetBranchByFolderId: Readonly<Record<string, string>>;
   readonly localBranchesByFolderId: Readonly<Record<string, readonly string[]>>;
   readonly storeFolderBranches: Readonly<Record<string, readonly string[]>>;
@@ -39,6 +43,7 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
     folderIdentityOverview,
     folderScopeError,
     shownTiming,
+    timingSource,
     targetBranchByFolderId,
     localBranchesByFolderId,
     storeFolderBranches,
@@ -147,7 +152,14 @@ export function NewSessionFoldersSection(props: NewSessionFoldersSectionProps): 
             <div {...part('panel')} className="space-y-2 rounded-md bg-muted/50 p-3 text-xs">
               <label className="flex items-center justify-between gap-3">
                 <span className="text-muted-foreground"><TermHint term="delivery" /></span>
-                <DeliveryTimingSelect value={shownTiming} testId="new-session-delivery-timing" onChange={onChangeTiming} />
+                <span className="flex items-center gap-2">
+                  {timingSource !== null ? (
+                    <span data-testid="new-session-delivery-timing-source" className="text-2xs text-muted-foreground">
+                      {tr(timingSource === 'project' ? 'newSession.timingFromProject' : 'newSession.timingFromTemplate')}
+                    </span>
+                  ) : null}
+                  <DeliveryTimingSelect value={shownTiming} testId="new-session-delivery-timing" onChange={onChangeTiming} />
+                </span>
               </label>
               {chosenProject.linked_folders.filter((f) => checkedFolderIds.has(f.id)).map((folder) => {
                 const making = newBranchByFolderId[folder.id] !== undefined && folder.access === 'ReadWrite' && folderHasGit(folder);

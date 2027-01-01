@@ -6,8 +6,9 @@
 )]
 #![cfg(unix)]
 
-//! Review advisers in a card-gating step (ADVICE-02): two advisers run once per card before its
-//! gate opens. A rejection by an adviser whose `stops_yolo` switch is on stops YOLO (sent back
+//! Review advisers in a card-gating step (ADVICE-02), on the Standard team's earlier shape with a
+//! separate Review step (`tests/fixtures/flows/standard-team-v8.json`): two advisers run once per
+//! card before its gate opens. A rejection by an adviser whose `stops_yolo` switch is on stops YOLO (sent back
 //! once with its finding, then held open and flagged); a rejection by one whose switch is off
 //! lets YOLO approve on the card's own checks; `GET /api/sessions/{id}/cards/{card_id}/advice`
 //! reports both advisers apart from QA; and a person can approve whatever the advisers said.
@@ -203,7 +204,7 @@ async fn advisers_enforce_stops_yolo_serve_advice_route_and_allow_human_approval
 
     let outcome = async {
         let tpl = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../definitions/flows/tpl_software_factory.json");
+            .join("../../tests/fixtures/flows/standard-team-v8.json");
         let mut flow: Value = serde_json::from_str(&std::fs::read_to_string(tpl)?)?;
         flow["flow_id"] = json!("flw_advisers");
         flow["is_template"] = json!(false);
@@ -501,7 +502,7 @@ async fn code_adviser_stops_yolo_and_unreadable_last_adviser_or_failed_read_spen
 
     let outcome = async {
         let tpl = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../definitions/flows/tpl_software_factory.json");
+            .join("../../tests/fixtures/flows/standard-team-v8.json");
         let mut flow: Value = serde_json::from_str(&std::fs::read_to_string(tpl)?)?;
         flow["flow_id"] = json!("flw_code_adv");
         flow["is_template"] = json!(false);

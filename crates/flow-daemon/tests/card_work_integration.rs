@@ -154,7 +154,7 @@ async fn start(b: &Bench) -> TestResult<RunningDaemon> {
     Ok(flow_daemon::start_daemon_with_detector(support::accepted(config), detector).await?)
 }
 
-/// A copy of the shipped team whose implementation step holds each card at a review gate,
+/// A copy of the shipped team (its implementation step holds each card at a review gate),
 /// changed by `change`.
 fn gated_team(change: impl FnOnce(&mut Value)) -> TestResult<Value> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -162,12 +162,27 @@ fn gated_team(change: impl FnOnce(&mut Value)) -> TestResult<Value> {
     let mut flow: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
     flow["flow_id"] = json!("flw_team_copy");
     flow["is_template"] = json!(false);
-    flow["turns"][2]["gate"] = json!({"kind": "approve_card"});
+    change(&mut flow);
+    Ok(flow)
+}
+
+/// The team's earlier shape with a separate Review step
+/// (`tests/fixtures/flows/standard-team-v8.json`), copied with no card gate: its Review step is
+/// one whole review by the person at a `HumanReview` node.
+fn whole_review_team() -> TestResult<Value> {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/flows/standard-team-v8.json");
+    let mut flow: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+    flow["flow_id"] = json!("flw_team_copy");
     if let Some(review) = flow["turns"][3].as_object_mut() {
         review.remove("step_mode");
         review.remove("gate");
     }
-    change(&mut flow);
+    for a in (flow["agents"].as_array_mut().into_iter().flatten())
+        .filter(|a| a["node_id"] == "agent-review-gate")
+    {
+        a["gate_role"] = json!("HumanReview");
+    }
     Ok(flow)
 }
 
@@ -733,13 +748,13 @@ async fn a_card_whose_checker_is_off_runs_once_unchecked_and_yolo_leaves_it() ->
     outcome
 }
 
-/// The shipped team, unchanged (no card gate): QA never approves R, so after the loop's 3 rounds
-/// it goes back to the Backlog as not passed while A waits for the review in Human review and C
-/// (its developer cannot build it) holds the review back. After a restart C is returned and the
+/// A team with one whole review and no card gate ([`whole_review_team`]): QA never approves R,
+/// so after the loop's 3 rounds it goes back to the Backlog as not passed while A waits for the
+/// review in Human review and C (its developer cannot build it) holds the review back. After a restart C is returned and the
 /// review approved: A ends Done and merged, R (its rejection rebuilt from the store) neither.
 #[tokio::test]
-async fn on_the_shipped_team_a_card_qa_never_approves_is_never_merged_across_a_restart()
--> TestResult {
+async fn at_a_whole_review_a_card_qa_never_approves_is_never_merged_across_a_restart() -> TestResult
+{
     let b = bench()?;
     let d = start(&b).await?;
     let cards = [
@@ -753,19 +768,7 @@ async fn on_the_shipped_team_a_card_qa_never_approves_is_never_merged_across_a_r
         at("A", BoardColumn::HumanReview) && at("C", BoardColumn::Blocked) && r_done
     };
     let outcome = async {
-        let whole_review = gated_team(|f| {
-            if let Some(build) = f["turns"][2].as_object_mut() {
-                build.remove("gate");
-            }
-            if let Some(agents) = f["agents"].as_array_mut() {
-                for a in agents
-                    .iter_mut()
-                    .filter(|a| a["node_id"] == "agent-review-gate")
-                {
-                    a["gate_role"] = json!("HumanReview");
-                }
-            }
-        })?;
+        let whole_review = whole_review_team()?;
         let (sid, _) = launch(&d, &b.ws, Some(whole_review), json!({}), &cards).await?;
         let s = wait_for(&d, &sid, left).await?;
         let all = moves_of(&d, &b.ws, &s).await?;
