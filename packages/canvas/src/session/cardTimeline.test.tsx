@@ -79,6 +79,11 @@ describe('the card timeline while its agent works (1440x900)', () => {
     expect([now.getAttribute('data-quiet'), within(now).getByTestId('card-live-silence').textContent]).toEqual(['true', 'Quiet for 3 min, still running']);
     expect(within(now).getByTestId('card-live-silence').className).toContain('text-status-warning');
     expect(within(now).getByTestId('card-live-elapsed').textContent).toBe('4:07');
+    // The first words of its answer a follow brings are no sign of life; more thinking is.
+    socket().emit(frame({ type: 'text_delta', text: 'Here is the form.' }));
+    expect(within(now).getByTestId('card-live-silence').textContent).toBe('Quiet for 3 min, still running');
+    socket().emit(frame({ type: 'reasoning_delta', text: '\nThe tests pass.' }));
+    expect([now.getAttribute('data-quiet'), within(now).getByTestId('card-live-silence').textContent]).toEqual([null, 'Updated just now']);
 
     // Its checkpoints: passed Backlog, in progress now, the rest to come.
     const marks = screen.getByTestId('card-checkpoints');

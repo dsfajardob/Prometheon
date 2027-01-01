@@ -121,14 +121,20 @@ function CheckpointStepper(props: { readonly marks: readonly Checkpoint[]; reado
 
 // ─── Now ────────────────────────────────────────────────────────────────────
 
-/** The local time the streamed text last grew; the text a follow brings at first is no sign of life. */
-function useTextGrowth(length: number): number | null {
-  const seen = useRef<number | null>(null);
+/**
+ * The local time the streamed thinking or answer last grew. The first of each seen is no sign of
+ * life: a follow brings what was said so far in one piece (and a new run's first words come with
+ * a state change, which dates itself).
+ */
+function useTextGrowth(reasoning: number, answer: number): number | null {
+  const seen = useRef<{ reasoning: number | null; answer: number | null }>({ reasoning: null, answer: null });
   const [grownAt, setGrownAt] = useState<number | null>(null);
   useEffect(() => {
-    if (seen.current === null) { seen.current = length; return; }
-    if (length > seen.current) { seen.current = length; setGrownAt(Date.now()); }
-  }, [length]);
+    const was = seen.current;
+    const grew = (was.reasoning !== null && reasoning > was.reasoning) || (was.answer !== null && answer > was.answer);
+    seen.current = { reasoning: reasoning > 0 ? reasoning : was.reasoning, answer: answer > 0 ? answer : was.answer };
+    if (grew) setGrownAt(Date.now());
+  }, [reasoning, answer]);
   return grownAt;
 }
 
@@ -153,7 +159,7 @@ function CardLiveNow(props: LiveNowProps): ReactElement {
   const text = useRunTelemetryStore(selectLiveText(invocationId));
   const nowMs = useLiveClock(true);
   const reasoning = text?.reasoning ?? '', answer = text?.text ?? '';
-  const grownAt = useTextGrowth(reasoning.length + answer.length);
+  const grownAt = useTextGrowth(reasoning.length, answer.length);
   const state = view?.state ?? null;
   const stuck = state?.kind === 'stuck';
   const lastSign = Math.max(view?.changedAtMs ?? Number.NEGATIVE_INFINITY, grownAt ?? Number.NEGATIVE_INFINITY);
@@ -266,7 +272,10 @@ export function cardEntryTitle(entry: CardTimelineEntry): string {
       return label.length > 0 ? label : tr(entry.succeeded === false ? 'cardTimeline.integrationFailed' : 'cardTimeline.integrationPassed');
     case 'Invocation':
       return label.length > 0 ? label : tr(entry.succeeded === false ? 'cardTimeline.runFailed' : 'cardTimeline.ran');
-    case 'Consult': case 'Brief': case 'Artifact': case 'Error':
+    case 'Brief':
+      // A hand-off of data (a workspace, a list) is named, never printed raw.
+      return label.length === 0 || label.startsWith('{') || label.startsWith('[') ? tr('cardTimeline.brief') : label;
+    case 'Consult': case 'Artifact': case 'Error':
       return label;
     default:
       return entry.kind satisfies never;

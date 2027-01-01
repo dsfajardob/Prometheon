@@ -2823,6 +2823,7 @@ export const en = {
   'timeline.tone.error': 'Failed',
   'timeline.tone.warning': 'Warning',
   'cardTimeline.beingChecked': 'being checked',
+  'cardTimeline.brief': 'Its brief was handed over',
   'cardTimeline.checkFailed': 'The output did not pass its check',
   'cardTimeline.checkPassed': 'Output check passed',
   'cardTimeline.checkpoints': 'Where the card is',
