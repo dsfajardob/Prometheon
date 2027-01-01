@@ -15,6 +15,8 @@ use flow_contracts::{
 };
 use serde_json::{Map, Value};
 
+use crate::agent_profile_rules::is_valid_data_field_name;
+
 /// The most named inputs of one Code node.
 pub const CODE_INPUTS_MAX: usize = 32;
 /// The most characters of an input's name.
@@ -23,8 +25,12 @@ pub const CODE_INPUT_NAME_MAX_CHARS: usize = 64;
 pub const CODE_ARGS_MAX: usize = 16;
 /// The most characters of one fixed word.
 pub const CODE_ARG_MAX_CHARS: usize = 512;
-/// The most bytes of one input's value in the environment; a longer one is only on stdin.
-pub const CODE_INPUT_ENV_MAX_BYTES: usize = 32 * 1024;
+/// The most bytes of one input's value in the environment (what Windows holds); a longer one is
+/// only on stdin.
+pub const CODE_INPUT_ENV_MAX_BYTES: usize = 32 * 1024 - 1;
+/// The most bytes of all inputs' values in the environment together; past it an input is only on
+/// stdin.
+pub const CODE_INPUT_ENV_TOTAL_MAX_BYTES: usize = 256 * 1024;
 
 /// One thing a flow's Code node program breaks, with the sentence a person reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -51,15 +57,11 @@ pub fn is_code_input_env_name(name: &str) -> bool {
         .is_some_and(|start| start.eq_ignore_ascii_case(CODE_INPUT_ENV_PREFIX))
 }
 
-/// `[A-Za-z_][A-Za-z0-9_]{0,63}`: what a program reads an input as.
+/// `[a-z][a-z0-9_]{0,63}`: the shape of a data field's name, so an input and the field of the
+/// same name that a loop hands back always match.
 #[must_use]
 pub fn is_valid_code_input_name(name: &str) -> bool {
-    let mut bytes = name.bytes();
-    name.len() <= CODE_INPUT_NAME_MAX_CHARS
-        && bytes
-            .next()
-            .is_some_and(|c| c.is_ascii_alphabetic() || c == b'_')
-        && bytes.all(|c| c.is_ascii_alphanumeric() || c == b'_')
+    name.len() <= CODE_INPUT_NAME_MAX_CHARS && is_valid_data_field_name(name)
 }
 
 /// What the fixed words break: more than [`CODE_ARGS_MAX`], one over [`CODE_ARG_MAX_CHARS`]
@@ -88,8 +90,8 @@ fn args_problems(label: &str, args: &[String]) -> Vec<String> {
 }
 
 /// What `program` breaks, as a flow is written: a file path that is empty, absolute, holds `..`
-/// or a NUL; no file and blank `script`; `Direct` with no file; a bad, repeated (ignoring case)
-/// or 33rd input name; bad fixed words. `label` names the node (its id when empty).
+/// or a NUL; no file and blank `script`; `Direct` with no file; a bad or repeated input name, or
+/// a 33rd input; bad fixed words. `label` names the node (its id when empty).
 #[must_use]
 pub fn validate_code_program(
     program: &CodeProgramDef,
@@ -138,11 +140,11 @@ pub fn validate_code_program(
             push(
                 "code_input_invalid",
                 format!(
-                    "Code node '{label}': the input name '{}' must start with a letter or '_' and hold only letters, digits and '_', at most {CODE_INPUT_NAME_MAX_CHARS}",
+                    "Code node '{label}': the input name '{}' must start with a small letter and hold only small letters, digits and '_', at most {CODE_INPUT_NAME_MAX_CHARS}",
                     shown(&input.name)
                 ),
             );
-        } else if !seen.insert(input.name.to_ascii_lowercase()) {
+        } else if !seen.insert(input.name.as_str()) {
             push(
                 "code_input_invalid",
                 format!("Code node '{label}' names the input '{}' twice", input.name),
@@ -212,15 +214,32 @@ pub struct CodeInputEnv {
     /// `PROMETHEON_IN_<NAME>` (the name in capitals) and its value: a text is the text itself,
     /// any other value its JSON.
     pub vars: Vec<(String, String)>,
-    /// Inputs only on stdin: a value over [`CODE_INPUT_ENV_MAX_BYTES`] bytes, or one holding a
-    /// NUL, which no environment can carry.
+    /// Inputs only on stdin: a value over [`CODE_INPUT_ENV_MAX_BYTES`] bytes, one holding a NUL,
+    /// which no environment can carry, or one past [`CODE_INPUT_ENV_TOTAL_MAX_BYTES`] of values
+    /// together (inputs in name order).
     pub left_out: Vec<String>,
+}
+
+impl CodeInputEnv {
+    /// One sentence per input left out, naming it, for the node's log.
+    #[must_use]
+    pub fn notes(&self) -> Vec<String> {
+        (self.left_out.iter())
+            .map(|name| {
+                format!(
+                    "Input '{}' is only on stdin: the environment cannot carry its value",
+                    shown(name)
+                )
+            })
+            .collect()
+    }
 }
 
 /// The environment variables of `named` ([`CodeInputEnv`]).
 #[must_use]
 pub fn code_input_env(named: &BTreeMap<String, Value>) -> CodeInputEnv {
     let mut env = CodeInputEnv::default();
+    let mut total = 0usize;
     for (name, value) in named {
         let text = match value {
             Value::String(text) => text.clone(),
@@ -230,9 +249,13 @@ pub fn code_input_env(named: &BTreeMap<String, Value>) -> CodeInputEnv {
             | Value::Array(_)
             | Value::Object(_) => value.to_string(),
         };
-        if text.len() > CODE_INPUT_ENV_MAX_BYTES || text.contains('\0') {
+        if text.len() > CODE_INPUT_ENV_MAX_BYTES
+            || text.contains('\0')
+            || total + text.len() > CODE_INPUT_ENV_TOTAL_MAX_BYTES
+        {
             env.left_out.push(name.clone());
         } else {
+            total += text.len();
             let var = format!("{CODE_INPUT_ENV_PREFIX}{}", name.to_ascii_uppercase());
             env.vars.push((var, text));
         }
@@ -315,7 +338,8 @@ pub const fn effective_runner(runner: Option<CodeRunner>, language: CodeLanguage
 pub const fn inline_script_extension(runner: CodeRunner, os: CodeHostOs) -> Option<&'static str> {
     match (runner, os) {
         (CodeRunner::Python | CodeRunner::Uv, _) => Some("py"),
-        (CodeRunner::Node, _) => Some("js"),
+        // Not `.js`: the project's `package.json` would decide between `require` and `import`.
+        (CodeRunner::Node, _) => Some("cjs"),
         (CodeRunner::Shell, CodeHostOs::Unix) => Some("sh"),
         (CodeRunner::Shell, CodeHostOs::Windows) => Some("cmd"),
         (CodeRunner::Direct, _) => None,
@@ -446,17 +470,23 @@ mod tests {
         let mut named = program(Some("a.py"), None);
         named.inputs = Some(vec![
             input("n", None, None),
-            input("N", None, None),
+            input("n", None, None),
+            input("Step", None, None),
+            input("_n", None, None),
             input("9lives", None, None),
             input("with-dash", None, None),
             input(&"a".repeat(65), None, None),
             input(&"a".repeat(64), None, None),
         ]);
         let found = validate_code_program(&named, "", "Loop");
-        assert_eq!(codes(&found), ["code_input_invalid"; 4]);
+        assert_eq!(codes(&found), ["code_input_invalid"; 6]);
         assert_eq!(
             found[0].message,
-            "Code node 'Loop' names the input 'N' twice"
+            "Code node 'Loop' names the input 'n' twice"
+        );
+        assert_eq!(
+            found[1].message,
+            "Code node 'Loop': the input name 'Step' must start with a small letter and hold only small letters, digits and '_', at most 64"
         );
         named.inputs = Some(
             (0..33)
@@ -565,7 +595,32 @@ mod tests {
                 json!("x".repeat(CODE_INPUT_ENV_MAX_BYTES + 1)),
             ),
             ("nul".to_owned(), json!("a\0b")),
+            (
+                "edge".to_owned(),
+                json!("x".repeat(CODE_INPUT_ENV_MAX_BYTES)),
+            ),
         ]);
+        let env = code_input_env(&named);
+        assert_eq!(env.vars.len(), 4);
+        assert_eq!(env.left_out, ["big", "nul"]);
+        assert_eq!(
+            env.notes()[0],
+            "Input 'big' is only on stdin: the environment cannot carry its value"
+        );
+        // Past the total, the next inputs in name order stay on stdin only.
+        let many: BTreeMap<String, Value> = (0..9)
+            .map(|i| {
+                (
+                    format!("part{i}"),
+                    json!("y".repeat(CODE_INPUT_ENV_MAX_BYTES)),
+                )
+            })
+            .collect();
+        let env = code_input_env(&many);
+        assert_eq!(env.vars.len(), 8);
+        assert_eq!(env.left_out, ["part8"]);
+        let named: BTreeMap<String, Value> =
+            (named.into_iter()).filter(|(n, _)| n != "edge").collect();
         let env = code_input_env(&named);
         assert_eq!(
             env.vars,
@@ -644,7 +699,7 @@ mod tests {
         );
         assert_eq!(
             inline_script_extension(CodeRunner::Node, CodeHostOs::Unix),
-            Some("js")
+            Some("cjs")
         );
         assert_eq!(
             inline_script_extension(CodeRunner::Direct, CodeHostOs::Unix),

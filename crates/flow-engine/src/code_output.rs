@@ -6,12 +6,16 @@
 //! any other line is a log line, never an error.
 
 use std::borrow::Cow;
+use std::collections::BTreeMap;
 
-use flow_contracts::{FlowValue, OutputKind, projects_agents::DataFieldDef};
+use flow_contracts::{
+    FlowValue, OutputKind,
+    projects_agents::{DataFieldDef, DataFieldType},
+};
 use serde::Deserialize;
 use serde_json::{Map, Number, Value, json};
 
-use crate::{mask_json_text, output_checks::data_field_findings};
+use crate::{mask_json_text, mask_secrets, output_checks::data_field_findings};
 
 /// Normalized output parsed from a `NodeKind::Code` stdout JSON document.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,8 +50,9 @@ pub fn parse_code_output(
 /// What a program printed ([`read_code_stdout`]), shaped for `expected_kind` as
 /// [`parse_code_output`] shapes one document, then, for `Data` with declared `fields`, checked
 /// against them: a missing required field or a wrong type fails, naming the field
-/// (`Required field 'step' is missing.`). Fields beyond the list are kept. `stdout` is read as it
-/// is given: mask it first ([`mask_code_stdout`]).
+/// (`Required field 'step' is missing.`). Fields beyond the list are kept. A `key: value` line of
+/// a `text` field keeps the text printed (`zip: 90210` is `"90210"`), without one pair of quotes
+/// around it. `stdout` is read as it is given: mask it first ([`mask_code_stdout`]).
 ///
 /// # Errors
 /// [`NO_VALUES_PRINTED`], a shape problem, or the field findings joined by a space.
@@ -60,7 +65,11 @@ pub fn parse_code_stdout(
     let declared: Vec<&str> = (fields.into_iter().flatten())
         .map(|f| f.name.as_str())
         .collect();
-    let raw = read_code_stdout(stdout, &declared)?;
+    let text_fields: Vec<&str> = (fields.into_iter().flatten())
+        .filter(|f| f.field_type == DataFieldType::Text)
+        .map(|f| f.name.as_str())
+        .collect();
+    let raw = read_printed(stdout, &declared, &text_fields)?;
     let parsed = shape_code_output(raw.clone(), expected_kind)?;
     if let Some(fields) = fields.filter(|f| !f.is_empty()) {
         let findings = data_field_findings(fields, &raw);
@@ -73,23 +82,41 @@ pub fn parse_code_stdout(
 }
 
 /// The values a program printed. A stdout that is, as a whole, one JSON document is that
-/// document, as before. Otherwise each line that gives values ([`read_code_line`]) is merged
-/// into one object: a key printed again replaces the earlier value (shallow, lists do not pile
-/// up). `declared` are the field names the node declares.
+/// document, as before. Otherwise what gives values is merged into one object, a key printed
+/// again replacing the earlier value (shallow, lists do not pile up): an object printed over
+/// several lines (a line that is only `{` up to the line that is only `}` at the same indent,
+/// read as one object and never line by line, as `console.log` and `json.dumps(indent=2)` print
+/// it), and each other line that gives values ([`read_code_line`]). `declared` are the field
+/// names the node declares. One byte order mark at the start is left out.
 ///
 /// # Errors
-/// [`NO_VALUES_PRINTED`] when no line gave a key.
+/// [`NO_VALUES_PRINTED`] when nothing gave a key.
 pub fn read_code_stdout(stdout: &str, declared: &[&str]) -> Result<Value, String> {
-    let trimmed = stdout.trim();
-    let mut de = serde_json::Deserializer::from_str(trimmed);
+    read_printed(stdout, declared, &[])
+}
+
+/// [`read_code_stdout`], a `key: value` line of a field in `text_fields` keeping its text.
+fn read_printed(stdout: &str, declared: &[&str], text_fields: &[&str]) -> Result<Value, String> {
+    let stdout = without_bom(stdout);
+    let mut de = serde_json::Deserializer::from_str(stdout.trim());
     if let Ok(whole) = Value::deserialize(&mut de)
         && de.end().is_ok()
     {
         return Ok(whole);
     }
+    let lines: Vec<&str> = stdout.lines().collect();
+    let ends = block_ends(&lines);
     let mut merged = Map::new();
-    for line in stdout.lines() {
-        merged.extend(read_code_line(line, declared).into_iter().flatten());
+    let mut at = 0;
+    while let Some(line) = lines.get(at) {
+        if let Some(&Some(end)) = ends.get(at) {
+            let block = lines.get(at..=end).unwrap_or_default().join("\n");
+            merged.extend(read_object(&block).into_iter().flatten());
+            at = end + 1;
+            continue;
+        }
+        merged.extend(read_line(line, declared, text_fields).into_iter().flatten());
+        at += 1;
     }
     if merged.is_empty() {
         return Err(NO_VALUES_PRINTED.to_owned());
@@ -97,21 +124,62 @@ pub fn read_code_stdout(stdout: &str, declared: &[&str]) -> Result<Value, String
     Ok(Value::Object(merged))
 }
 
+/// `text` without one byte order mark at its start.
+fn without_bom(text: &str) -> &str {
+    text.strip_prefix('\u{feff}').unwrap_or(text)
+}
+
+/// The white space at the start of `line`.
+fn indent_of(line: &str) -> &str {
+    line.get(..line.len() - line.trim_start().len())
+        .unwrap_or_default()
+}
+
+/// For each line that is only `{`: the first line after it that is only `}` at the same indent.
+fn block_ends(lines: &[&str]) -> Vec<Option<usize>> {
+    let mut next_close: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut ends = vec![None; lines.len()];
+    for (at, line) in lines.iter().enumerate().rev() {
+        match line.trim() {
+            "{" => {
+                if let Some(end) = ends.get_mut(at) {
+                    *end = next_close.get(indent_of(line)).copied();
+                }
+            }
+            "}" => {
+                next_close.insert(indent_of(line), at);
+            }
+            _ => {}
+        }
+    }
+    ends
+}
+
+/// The object `text` is as a whole: JSON, else loose ([`read_code_line`]).
+fn read_object(text: &str) -> Option<Map<String, Value>> {
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(text) {
+        return Some(map);
+    }
+    match Loose::read(text) {
+        Some(Value::Object(map)) => Some(map),
+        Some(_) | None => None,
+    }
+}
+
 /// The values of one printed line, the first that reads: a JSON object; a loose object (single
 /// quotes, `True` / `False` / `None`, bare word keys, a trailing comma, nested the same way);
-/// `key: value` or `key = value` when `key` is in `declared`, the value read as JSON when it is
-/// JSON, else as text. `None` is a log line.
+/// `key: value` or `key = value` when `key` is in `declared`, the value read as JSON, else as a
+/// loose value (`True`, `['a', 'b']`, `'pikachu'`), else as the text. `None` is a log line.
 #[must_use]
 pub fn read_code_line(line: &str, declared: &[&str]) -> Option<Map<String, Value>> {
-    let line = line.trim();
+    read_line(line, declared, &[])
+}
+
+/// [`read_code_line`], the value of a field in `text_fields` kept as the text printed.
+fn read_line(line: &str, declared: &[&str], text_fields: &[&str]) -> Option<Map<String, Value>> {
+    let line = without_bom(line).trim();
     if line.starts_with('{') {
-        if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(line) {
-            return Some(map);
-        }
-        return match Loose::read(line) {
-            Some(Value::Object(map)) => Some(map),
-            Some(_) | None => None,
-        };
+        return read_object(line);
     }
     let sep = line.find([':', '='])?;
     let key = unquoted(line.get(..sep)?.trim());
@@ -119,8 +187,13 @@ pub fn read_code_line(line: &str, declared: &[&str]) -> Option<Map<String, Value
         return None;
     }
     let text = line.get(sep + 1..)?.trim();
-    let value =
-        serde_json::from_str::<Value>(text).unwrap_or_else(|_| Value::String(text.to_owned()));
+    let value = if text_fields.contains(&key) {
+        Value::String(unquoted(text).to_owned())
+    } else {
+        (serde_json::from_str::<Value>(text).ok())
+            .or_else(|| Loose::read(text))
+            .unwrap_or_else(|| Value::String(text.to_owned()))
+    };
     Some(Map::from_iter([(key.to_owned(), value)]))
 }
 
@@ -132,28 +205,39 @@ fn unquoted(text: &str) -> &str {
         .unwrap_or(text)
 }
 
-/// A program's stdout with each key-shaped value replaced by the mark, as a JSON answer is
-/// masked ([`mask_json_text`]): the whole of it when it is one JSON document, else line by line,
-/// so each line still reads as it did.
+/// A program's stdout with each key-shaped value replaced by the mark: the whole of it as a JSON
+/// answer is masked ([`mask_json_text`]) when it is one JSON document; else as one text, so a
+/// private key printed over several lines goes whole, then each line that is a JSON object and
+/// held a key is masked again as JSON, so it still reads.
 #[must_use]
 pub fn mask_code_stdout(raw: &str) -> Cow<'_, str> {
-    if serde_json::from_str::<Value>(raw.trim()).is_ok() {
+    if serde_json::from_str::<Value>(without_bom(raw).trim()).is_ok() {
         return mask_json_text(raw);
     }
-    let mut out = String::with_capacity(raw.len());
-    let mut changed = false;
-    for piece in raw.split_inclusive('\n') {
+    let Cow::Owned(whole) = mask_secrets(raw) else {
+        return Cow::Borrowed(raw);
+    };
+    // The mark keeps each line break, so line `n` of both is the same line; else keep the text.
+    if raw.matches('\n').count() != whole.matches('\n').count() {
+        return Cow::Owned(whole);
+    }
+    let mut out = String::with_capacity(whole.len());
+    for (piece, masked) in raw.split_inclusive('\n').zip(whole.split_inclusive('\n')) {
         let line = piece.trim_end_matches(['\n', '\r']);
-        let masked = mask_json_text(line);
-        changed |= matches!(masked, Cow::Owned(_));
-        out.push_str(&masked);
-        out.push_str(&piece[line.len()..]);
+        let is_object = || {
+            without_bom(line).trim_start().starts_with('{')
+                && matches!(serde_json::from_str::<Value>(line), Ok(Value::Object(_)))
+        };
+        let again = (piece != masked && is_object()).then(|| mask_json_text(line));
+        match again {
+            Some(Cow::Owned(again)) => {
+                out.push_str(&again);
+                out.push_str(piece.get(line.len()..).unwrap_or_default());
+            }
+            Some(Cow::Borrowed(_)) | None => out.push_str(masked),
+        }
     }
-    if changed {
-        Cow::Owned(out)
-    } else {
-        Cow::Borrowed(raw)
-    }
+    Cow::Owned(out)
 }
 
 /// The deepest a loose value nests.
@@ -242,7 +326,7 @@ impl Loose {
             self.space();
             let key = match self.peek()? {
                 '\'' | '"' => self.string()?,
-                c if c.is_ascii_digit() || c == '-' => self.number()?.to_string(),
+                c if c.is_ascii_digit() || c == '-' => self.whole_number_key()?,
                 _ => self.word()?,
             };
             if !self.eat(':') {
@@ -291,7 +375,8 @@ impl Loose {
             .map(|_| word)
     }
 
-    fn number(&mut self) -> Option<Value> {
+    /// The characters a number may hold, as they come.
+    fn number_text(&mut self) -> Option<String> {
         let start = self.at;
         while self
             .peek()
@@ -299,7 +384,15 @@ impl Loose {
         {
             self.at += 1;
         }
-        let text: String = self.chars.get(start..self.at)?.iter().collect();
+        Some(self.chars.get(start..self.at)?.iter().collect())
+    }
+
+    /// A number: `[+-]?(1|1.|1.5|.5)`, then `e[+-]?7` at will; a finite one.
+    fn number(&mut self) -> Option<Value> {
+        let text = self.number_text()?;
+        if !is_loose_number(&text) {
+            return None;
+        }
         let text = text.strip_prefix('+').unwrap_or(&text);
         if let Ok(value @ Value::Number(_)) = serde_json::from_str::<Value>(text) {
             return Some(value);
@@ -308,8 +401,19 @@ impl Loose {
         Number::from_f64(float).map(Value::Number)
     }
 
+    /// An object key that is a whole number (`{1: 'a'}`), kept as written; `{1.0: 'a'}` is not one.
+    fn whole_number_key(&mut self) -> Option<String> {
+        let text = self.number_text()?;
+        let digits = text.strip_prefix('-').unwrap_or(&text);
+        (!digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())).then_some(text)
+    }
+
+    /// `digits` hexadecimal digits, no sign.
     fn hex(&mut self, digits: usize) -> Option<u32> {
         let text: String = (0..digits).map(|_| self.bump()).collect::<Option<_>>()?;
+        if !text.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
         u32::from_str_radix(&text, 16).ok()
     }
 
@@ -354,6 +458,25 @@ impl Loose {
             }
         }
     }
+}
+
+/// `[+-]?(D+|D+.D*|D*.D+)([eE][+-]?D+)?`: a number as a loose value writes it.
+fn is_loose_number(text: &str) -> bool {
+    fn unsigned(part: &str) -> &str {
+        part.strip_prefix(['+', '-']).unwrap_or(part)
+    }
+    fn digits(part: &str) -> bool {
+        part.bytes().all(|b| b.is_ascii_digit())
+    }
+    let (mantissa, exponent) = match unsigned(text).split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(unsigned(e))),
+        None => (unsigned(text), None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    digits(whole)
+        && digits(fraction)
+        && (!whole.is_empty() || !fraction.is_empty())
+        && exponent.is_none_or(|e| !e.is_empty() && digits(e))
 }
 
 /// `raw` shaped for `expected_kind`, with its optional `brief`.
@@ -660,6 +783,7 @@ fn parse_asset_output(raw: Value) -> Result<ParsedCodeOutput, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SECRET_REMOVED_MARK;
 
     const CASES: &str = include_str!("../../../tests/fixtures/code-output-cases.json");
 
@@ -716,17 +840,40 @@ mod tests {
     }
 
     #[test]
-    fn a_key_printed_by_the_program_is_masked_line_by_line_and_each_line_still_reads() {
+    fn a_key_printed_by_the_program_is_masked_and_each_line_still_reads() {
         let key = format!("sk-{}", "a1".repeat(12));
-        let raw = format!("using {key}\n{{'token': '{key}', 'step': 2}}\nstep: 3\n");
+        let raw = format!(
+            "using {key}\n{{'token': '{key}', 'step': 2}}\n{{\"token\": \"{key}\", \"n\": 1}}\nstep: 3\n"
+        );
         let masked = mask_code_stdout(&raw);
         assert!(!masked.contains(&key), "{masked}");
-        assert_eq!(masked.lines().count(), 3);
+        assert_eq!(masked.lines().count(), 4);
         assert_eq!(
-            read_code_stdout(&masked, &["step"]).map(|v| v["step"].clone()),
-            Ok(json!(3))
+            read_code_stdout(&masked, &["step"]),
+            Ok(json!({"token": SECRET_REMOVED_MARK, "step": 3, "n": 1}))
         );
         assert!(matches!(mask_code_stdout("step: 3\n"), Cow::Borrowed(_)));
+    }
+
+    #[test]
+    fn a_private_key_printed_over_several_lines_is_masked_whole() {
+        // Built here, so no key block sits in the source.
+        let body = format!("MIIEvQIBADANBgkqhkiG9w0BAQEFAASC{}", "Ab12".repeat(8));
+        let tail = format!("{}/+Qz9", "xY7w".repeat(10));
+        let block = format!(
+            "-----BEGIN RSA {k}\n{body}\n{tail}\n-----END RSA {k}",
+            k = "PRIVATE KEY-----"
+        );
+        let raw = format!("key read\n{block}\nstep: 4\n{{\"done\": true}}\n");
+        let masked = mask_code_stdout(&raw);
+        assert!(
+            !masked.contains(&body) && !masked.contains(&tail),
+            "{masked}"
+        );
+        assert_eq!(
+            read_code_stdout(&masked, &["step"]),
+            Ok(json!({"step": 4, "done": true}))
+        );
     }
 
     #[test]
