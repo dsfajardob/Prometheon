@@ -25,7 +25,7 @@ export interface FolderPickerModalProps {
   readonly requireWritable?: boolean | undefined;
   /** When true, asks `onCreateFolder` to initialize newly created empty folders as a Git repo (`init_git: true`). */
   readonly initGitOnCreate?: boolean | undefined;
-  /** Pick a file instead of a folder: folders open on a click, files are chosen. */
+  /** Pick a file instead of a folder: a folder opens on a double-click or Enter, a file is chosen and picked. */
   readonly pickFile?: boolean | undefined;
   readonly onBrowse: (
     path?: string,
@@ -209,6 +209,7 @@ function FolderPickerDialogContent(
         setResponse(nextResponse);
         setPathInput(nextResponse.current_path);
         setSelectedEntry(null);
+        setSelectedFile(null);
         setCheckedNonWritablePath(null);
         setIsLoading(false);
       },
@@ -622,12 +623,12 @@ function FolderPickerDialogContent(
                 type="text"
                 {...part('field', { size: 'sm' })}
                 data-testid="folder-picker-filter"
-                aria-label={t('ui.folder.filter')}
+                aria-label={t(pickFile ? 'ui.file.filter' : 'ui.folder.filter')}
                 value={filterQuery}
                 onChange={(event): void => {
                   setFilterQuery(event.currentTarget.value);
                 }}
-                placeholder={t('ui.folder.filterPlaceholder')}
+                placeholder={t(pickFile ? 'ui.file.filterPlaceholder' : 'ui.folder.filterPlaceholder')}
                 className="h-7 min-w-[160px] flex-1 rounded-md border border-input bg-field px-2.5 text-xs text-card-foreground placeholder:text-muted-foreground focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
               />
 
@@ -732,9 +733,11 @@ function FolderPickerDialogContent(
                           {...part('row', { state: { selected: isSelected } })}
                           tabIndex={0}
                           aria-pressed={isSelected}
-                          onClick={(): void => {
-                            if (pickFile) void loadDirectory(entry.path, includeHidden);
-                            else handleSelectEntry(entry);
+                          onClick={(event): void => {
+                            // The second click of a double-click opens the folder (below); it never lands on the next listing.
+                            if (event.detail > 1) return;
+                            handleSelectEntry(entry);
+                            if (pickFile) setSelectedFile(null);
                           }}
                           onDoubleClick={(): void => {
                             void loadDirectory(entry.path, includeHidden);
@@ -827,11 +830,16 @@ function FolderPickerDialogContent(
                           tabIndex={0}
                           aria-pressed={isPicked}
                           data-testid={`folder-picker-file-${file.name}`}
-                          onClick={(): void => { setSelectedFile(file); }}
-                          onDoubleClick={(): void => { onSelect(file.path, file.name); }}
+                          onClick={(event): void => {
+                            // A later click of a double-click picks only a file the first click chose.
+                            if (event.detail > 1 && !isPicked) return;
+                            setSelectedEntry(null);
+                            setSelectedFile(file);
+                          }}
+                          onDoubleClick={(): void => { if (isPicked) onSelect(file.path, file.name); }}
                           onKeyDown={(event): void => {
                             if (event.key === 'Enter') { event.preventDefault(); onSelect(file.path, file.name); }
-                            else if (event.key === ' ') { event.preventDefault(); setSelectedFile(file); }
+                            else if (event.key === ' ') { event.preventDefault(); setSelectedEntry(null); setSelectedFile(file); }
                           }}
                           className={cn(
                             'flex cursor-pointer items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition-colors',

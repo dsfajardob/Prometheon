@@ -3384,8 +3384,10 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
   const handoverChips = useMemo(() => handoverChipsByTurn(session, handoverByChild), [session, handoverByChild]);
   const exitEdges = useMemo(() => handoverExitEdges(topology, handoverChips), [topology, handoverChips]);
   const sessionCodeNodes = useSessionCodeNodes(session);
+  const launchSnapshot = session.launch_snapshot;
+  const timeouts = useMemo(() => codeTimeouts(launchSnapshot), [launchSnapshot]);
+  // The views array stays the same while the answers are equal, so the step cards keep theirs.
   const codeNodesByTurn = useMemo(() => {
-    const timeouts = codeTimeouts(session);
     const byTurn = new Map<string, GraphCodeNode[]>();
     for (const view of sessionCodeNodes.views) {
       if (view.turn_id == null) continue;
@@ -3394,7 +3396,7 @@ export function SessionGraphView(props: SessionGraphViewProps): ReactElement {
       byTurn.set(view.turn_id, list);
     }
     return byTurn;
-  }, [session, sessionCodeNodes.views]);
+  }, [timeouts, sessionCodeNodes.views]);
   const shownTopology = useMemo<GraphTopology>(() => {
     const base: GraphTopology = handoverChips.size === 0 && codeNodesByTurn.size === 0 ? topology : {
       nodes: topology.nodes.map((n) => {

@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultPortsForKind } from '@prometheon/contracts';
 import type { FlowGraph, FlowNode, NodeKind, Session, SessionCodeNodeView, SessionCodeNodesResponse } from '@prometheon/contracts';
@@ -101,6 +101,42 @@ describe('Code nodes in the session views (1440x900)', () => {
     expect(screen.getByTestId('turn-code-output-fetch-value-step').textContent).toBe('stepthree');
     expect(screen.getByTestId('turn-code-output-fetch-value-fetched').textContent).toBe('fetched2');
     expect(screen.getByTestId('turn-code-output-fetch-error').textContent).toBe("Field 'step' must be a number.");
+  });
+
+  it('reads one answer at a time, applies a slow one, polls 1.5 s after each answer while a node runs, and shares one reader', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(NOW);
+    const answers: ((value: SessionCodeNodesResponse) => void)[] = [];
+    const client: CodeNodesApiClient & { readonly listSessionCodeNodes: ReturnType<typeof vi.fn<(id: string) => Promise<SessionCodeNodesResponse>>> } = {
+      listSessionCodeNodes: vi.fn<(id: string) => Promise<SessionCodeNodesResponse>>().mockImplementation(() => new Promise((resolve) => { answers.push(resolve); })),
+      browseFiles: vi.fn(),
+    };
+    const tick = async (ms: number): Promise<void> => { await act(async () => { await vi.advanceTimersByTimeAsync(ms); }); };
+    render(withClient(client, (
+      <>
+        <SessionGraphView session={SESSION} agents={roster} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenTurnTab={vi.fn()} onOpenAddTurn={vi.fn()} />
+        <TurnView session={SESSION} agents={roster} flows={[]} selectedTurnId="trn_fetch" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />
+      </>
+    )));
+    await tick(0);
+    // Both views, one reader: one request.
+    expect(client.listSessionCodeNodes).toHaveBeenCalledTimes(1);
+    // A slow answer: nothing else goes out meanwhile, and it is still applied.
+    await tick(5_000);
+    expect(client.listSessionCodeNodes).toHaveBeenCalledTimes(1);
+    await act(async () => { answers[0]?.({ nodes: [running] }); await Promise.resolve(); });
+    expect(screen.getByTestId('graph-turn-code-trn_fetch-fetch')).toBeTruthy();
+    expect(screen.getByTestId('turn-code-fetch')).toBeTruthy();
+    // Running: the next read goes 1.5 s after the answer, not before.
+    await tick(1_400);
+    expect(client.listSessionCodeNodes).toHaveBeenCalledTimes(1);
+    await tick(200);
+    expect(client.listSessionCodeNodes).toHaveBeenCalledTimes(2);
+    // Done: no more reads.
+    await act(async () => { answers[1]?.({ nodes: [failed] }); await Promise.resolve(); });
+    await tick(10_000);
+    expect(client.listSessionCodeNodes).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId('turn-code-output-fetch-error')).toBeTruthy();
   });
 
   it('asks nothing for a session whose flow has no Code node', async () => {

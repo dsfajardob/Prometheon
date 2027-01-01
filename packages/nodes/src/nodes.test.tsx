@@ -792,7 +792,7 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     }
   });
 
-  it('writes a loop\'s own stop condition, with one chip per field its Code node declares', () => {
+  it('writes a loop\'s own stop condition once it is chosen, with one chip per field of the Code node feeding it back', () => {
     const Editor = loopControllerNodePlugin.ConfigEditorComponent;
     if (Editor === undefined) throw new Error('missing LoopController ConfigEditor');
     const ConfigEditor: ComponentType<NodeConfigEditorProps> = Editor;
@@ -802,10 +802,17 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     const exitOf = (node: FlowNode): string | null | undefined => ('LoopController' in node.kind ? node.kind.LoopController.policy.exit_when : undefined);
     function Harness(): ReactElement {
       const [node, setNode] = useState<FlowNode>(current);
-      return <ConfigEditor node={node} loopFields={['step', 'wanted']} onChange={(next): void => { current = next; setNode(next); }} />;
+      return <ConfigEditor node={node} loopFields={['step', 'wanted']} loopCheckedFields={['step', 'wanted']} onChange={(next): void => { current = next; setNode(next); }} />;
     }
     render(<Harness />);
 
+    // No field until its own condition is chosen.
+    expect(screen.queryByTestId('loop-exit-when-input')).toBeNull();
+    fireEvent.click(screen.getByTestId('loop-exit-when-toggle'));
+    expect(exitOf(current)).toBe('approved == true');
+    expect(screen.queryByTestId('loop-exit-when-input')).toBeNull();
+    fireEvent.click(screen.getByTestId('loop-exit-when-write-own'));
+    expect(exitOf(current)).toBeNull();
     const field = screen.getByTestId<HTMLInputElement>('loop-exit-when-input');
     expect(field.getAttribute('placeholder')).toBe('output.step > 5');
     fireEvent.change(field, { target: { value: 'output.step > 5' } });
@@ -819,13 +826,23 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(exitOf(current)).toBe('output.step >= output.wanted');
     expect(screen.queryByTestId('loop-exit-when-unknown')).toBeNull();
 
-    // A field no Code node declares is named; the loop would only run to its cap.
+    // A field the Code node does not declare is named; the loop would only run to its cap.
     fireEvent.change(field, { target: { value: 'output.stpe > 5' } });
     expect(screen.getByTestId('loop-exit-when-unknown').textContent).toContain('stpe');
 
-    // Emptied, it has no condition of its own.
+    // A condition that can't be read is named once the person leaves the field, not while typing.
+    fireEvent.change(field, { target: { value: "output.step >= (5 and verdict == 'ok" } });
+    expect(screen.queryByTestId('loop-exit-when-broken')).toBeNull();
+    fireEvent.blur(field);
+    expect(screen.getByTestId('loop-exit-when-broken').textContent).toContain("can't be read");
+    fireEvent.change(field, { target: { value: "not (output.step >= 5) or verdict == 'ok'" } });
+    fireEvent.blur(field);
+    expect(screen.queryByTestId('loop-exit-when-broken')).toBeNull();
+
+    // Emptied, it has no condition of its own, and the field stays for the next try.
     fireEvent.change(field, { target: { value: '   ' } });
     expect(exitOf(current)).toBeNull();
+    expect(screen.getByTestId('loop-exit-when-input')).toBeTruthy();
   });
 
   it('renders LoopPackageContainer execution grid, empty-grid hint, packaged step count, iteration progress bar, canonical/custom handles, and + Add Step callback', () => {
@@ -1963,17 +1980,13 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
         nodeId: 'code_file', status: 'Running', iteration: 3, tokenUsage: { input_tokens: 0, output_tokens: 0 }, quotaStatus: 'Healthy',
         breakReason: null, outputs: {}, logAsset: null, error: null, startedAtMs: now - 2_000,
       };
-      const { rerender } = renderInReactFlow(<CodeCard node={node} selected={false} runtime={runtime} codeTiming={{ maxRounds: 7, typicalMs: 4_000 }} />);
+      const { rerender } = renderInReactFlow(<CodeCard node={node} selected={false} runtime={runtime} codeTiming={{ maxRounds: 7 }} />);
       expect(screen.getByTestId('code-node-program-code_file').textContent).toBe('scripts/loop.mjs');
       expect(screen.getByTestId('code-node-runner-badge-code_file').textContent).toBe('Node');
       const line = screen.getByTestId('code-node-latency-code_file');
       expect(line.className).toContain('tabular-nums');
-      // Round 3 of 7 at 0:02: this round and the four after it at about 4 s, less the 2 s gone.
-      expect(line.textContent).toBe('0:02 · about 18 s left at most');
-
-      // Outside a loop with no history asked: the clock and when it is stopped.
-      rerender(<ReactFlowProvider><CodeCard node={node} selected={false} runtime={{ ...runtime, iteration: 1 }} /></ReactFlowProvider>);
-      expect(screen.getByTestId('code-node-latency-code_file').textContent).toBe('0:02 · stops after 60 s');
+      // The editor has no history of the project: the live clock and when the round is stopped.
+      expect(line.textContent).toBe('0:02 · stops after 60 s');
 
       // Ended: how long the round took.
       rerender(<ReactFlowProvider><CodeCard node={node} selected={false} runtime={{ ...runtime, status: 'Succeeded', lastMs: 3_200 }} /></ReactFlowProvider>);

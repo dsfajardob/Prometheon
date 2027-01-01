@@ -38,7 +38,6 @@ function CodeLatencyLine(props: {
     round: Math.max(1, runtime?.iteration ?? 1),
     maxRounds: timing?.maxRounds ?? null,
     lastMs: runtime?.lastMs ?? null,
-    typicalMs: timing?.typicalMs,
     timeoutSecs,
   }, { sayRound: false, locale });
   return (

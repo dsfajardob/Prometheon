@@ -433,9 +433,10 @@ describe('CodeNodeInspector: the program a Code node runs', () => {
     fireEvent.change(screen.getByTestId('code-node-args-input'), { target: { value: '--fast\n\nsmall' } });
     expect(programOf(latest)).toEqual({ file: 'scripts/loop.py', runner: 'Direct', args: ['--fast', 'small'] });
 
-    // Back to text: a program that starts by itself needs a file, so it starts with Python again.
+    // Back to text: the fixed words go with the file, and a program that starts by itself needs a
+    // file, so it starts with Python again.
     fireEvent.click(screen.getByTestId('code-node-program-source-text'));
-    expect(programOf(latest)).toEqual({ runner: 'Python', args: ['--fast', 'small'] });
+    expect(programOf(latest)).toEqual({ runner: 'Python' });
   });
 
   it('picks the file in the project folder and keeps its path relative; a file outside is refused', async () => {
@@ -465,6 +466,15 @@ describe('CodeNodeInspector: the program a Code node runs', () => {
     fireEvent.click(screen.getByTestId('folder-picker-confirm'));
     expect(screen.getByTestId('code-node-program-pick-error').textContent).toContain('outside the project folder');
     expect(programOf(latest)).toEqual({ file: 'run_tests.py' });
+
+    // A typed path whose folder does not exist: the picker opens the project folder instead.
+    browseFiles.mockClear();
+    browseFiles.mockImplementationOnce(() => Promise.reject(new Error('No such folder')));
+    fireEvent.change(screen.getByTestId('code-node-program-file-input'), { target: { value: 'gone/run.py' } });
+    fireEvent.click(screen.getByTestId('code-node-program-browse'));
+    await waitFor(() => { expect(screen.getByTestId('folder-picker-file-run_tests.py')).toBeTruthy(); });
+    expect(browseFiles.mock.calls.map((call) => call[0])).toEqual([`${root}/gone`, root]);
+    expect(screen.queryByText('No such folder')).toBeNull();
   });
 
   it('keeps named inputs as rows of name, fixed value and required, and names a bad name', () => {
@@ -472,7 +482,12 @@ describe('CodeNodeInspector: the program a Code node runs', () => {
     render(<Editable start={makeCodeNode()} onNode={(next): void => { latest = next; }} />);
     expect(screen.getByTestId('code-node-inputs-panel').textContent).toContain('No named inputs');
 
+    // A new row's empty name is not wrong until the person leaves it.
     fireEvent.click(screen.getByTestId('code-node-input-add'));
+    expect(screen.queryByTestId('code-node-input-error')).toBeNull();
+    expect(screen.getByTestId('code-node-input-name-0').getAttribute('aria-invalid')).toBe('false');
+    fireEvent.blur(screen.getByTestId('code-node-input-name-0'));
+    expect(screen.getByTestId('code-node-input-error').textContent).toContain("the input name '' must start with a small letter");
     fireEvent.change(screen.getByTestId('code-node-input-name-0'), { target: { value: 'wanted' } });
     fireEvent.change(screen.getByTestId('code-node-input-value-0'), { target: { value: '7' } });
     fireEvent.click(screen.getByTestId('code-node-input-required-0'));
@@ -516,20 +531,39 @@ describe('CodeNodeInspector: the program a Code node runs', () => {
       <CodeNodeInspector
         node={node} runtime={runtime} apiBaseUrl="http://127.0.0.1:4310" onClose={vi.fn()}
         logs={[
-          { stream: 'Stdout', text: 'starting the fetch', timestampUnixMs: 1 },
-          { stream: 'Stdout', text: 'step: six', timestampUnixMs: 2 },
-          { stream: 'Stdout', text: '{"fetched": 3}', timestampUnixMs: 3 },
-          { stream: 'Stderr', text: 'warning: slow', timestampUnixMs: 4 },
+          // The stream sends pieces: several lines in one, and a stderr line cut in two.
+          { stream: 'Stdout', text: 'starting the fetch\nstep: six\n', timestampUnixMs: 1 },
+          { stream: 'Stderr', text: 'warning: sl', timestampUnixMs: 2 },
+          { stream: 'Stdout', text: '{"fetched": 3}\n', timestampUnixMs: 3 },
+          { stream: 'Stderr', text: 'ow\n', timestampUnixMs: 4 },
         ]}
       />,
     );
+    // The time line shows once, in the last run's head.
     expect(screen.getByTestId('code-node-last-run-latency').textContent).toBe('Took 3.2s');
+    expect(screen.queryByTestId('code-node-inspector-latency')).toBeNull();
     const lines = screen.getByTestId('code-node-last-run-output-lines').children;
+    expect(Array.from(lines).map((row) => row.textContent)).toEqual(['starting the fetch', 'step: six', '{"fetched": 3}', 'warning: slow']);
     expect(Array.from(lines).map((row) => row.getAttribute('data-line-kind'))).toEqual(['log', 'value', 'value', 'log']);
     expect(lines[1]?.className).toContain('font-semibold');
     expect(screen.getByTestId('code-node-last-run-output-value-step').textContent).toBe('stepsix');
     expect(screen.getByTestId('code-node-last-run-output-value-fetched').textContent).toBe('fetched3');
     expect(screen.getByTestId('code-node-last-run-output-error').textContent).toBe("Field 'step' must be a number.");
+  });
+
+  it('has no last run before the node starts, and keeps the last 200 printed lines', () => {
+    const node = makeCodeNode({});
+    const pending: NodeRuntimeState = {
+      nodeId: 'code_1', status: 'Pending', iteration: 1, tokenUsage: { input_tokens: 0, output_tokens: 0 }, quotaStatus: 'Healthy',
+      breakReason: null, outputs: {}, logAsset: null, error: null,
+    };
+    const { rerender } = render(<CodeNodeInspector node={node} runtime={pending} apiBaseUrl="http://127.0.0.1:4310" onClose={vi.fn()} logs={[]} />);
+    expect(screen.queryByTestId('code-node-last-run')).toBeNull();
+    expect(screen.getByTestId('code-node-inspector-latency').textContent).toBe('Stops after 2 min');
+    const many = Array.from({ length: 250 }, (_, i) => `line ${String(i)}`).join('\n');
+    rerender(<CodeNodeInspector node={node} runtime={{ ...pending, status: 'Running', startedAtMs: Date.now() }} apiBaseUrl="http://127.0.0.1:4310" onClose={vi.fn()} logs={[{ stream: 'Stdout', text: many, timestampUnixMs: 1 }]} />);
+    const lines = screen.getByTestId('code-node-last-run-output-lines').children;
+    expect([lines.length, lines[0]?.textContent, lines[199]?.textContent]).toEqual([200, 'line 50', 'line 249']);
   });
 
   it('marks the lines that gave values as the stdout reader reads them, an object over several lines included', () => {

@@ -893,7 +893,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
 
   // A block per Code node of this turn: its time line, what it printed and the values it gave.
   const turnCodeViews = (props.codeNodes?.views ?? []).filter((view) => view.turn_id === turn.id);
-  const codeTimeoutsByNode = codeTimeouts(session);
+  const codeTimeoutsByNode = codeTimeouts(session.launch_snapshot);
   const codeSection = turnCodeViews.length > 0 ? (
     <section data-testid="turn-code-section" className="space-y-2">
       <SectionHeading title={t('turnCode.title')} count={turnCodeViews.length} />

@@ -817,6 +817,7 @@ export function LazyInspectorHost(
                 rosterAgents={resolvedRosterAgents}
                 isReviewAdviser={mayCarryStopsYolo(resolvedGraph, node)}
                 loopFields={loopFacts?.fields}
+                loopCheckedFields={loopFacts?.checkedFields}
                 onStopsYoloChange={(stops): void => {
                   if (graph === undefined) {
                     useFlowGraphStore.getState().setNodeStopsYolo(node.id, stops);

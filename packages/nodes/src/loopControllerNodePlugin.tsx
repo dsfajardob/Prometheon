@@ -22,6 +22,7 @@ import type {
 import { Button, FIELD_CLASS, FieldDescription, Icon, getLocale, joinClassNames, part, translate, useI18n } from '@prometheon/ui';
 import { parseContractJson } from './jsonValue';
 import { LoopPackageContainer } from './LoopPackageContainer';
+import { loopConditionLooksBroken } from './loopConditionCheck';
 import { loopEndConditionText } from './loopEndConditionText';
 
 const LOOP_ACCENT_CLASS: string =
@@ -449,19 +450,23 @@ function PredicateRowEditor(props: PredicateRowEditorProps): ReactElement {
 
 /**
  * A loop's own stop condition, typed: `output.step > 5` reads the round's result. One chip per
- * field the loop's Code nodes declare writes `output.<field>` for the person; a field none of them
- * declares is named quietly (the save check warns too: `loop_field_unknown`).
+ * field of the Code node whose result comes back to the loop writes `output.<field>` for the
+ * person. A field the save check would warn on (`loop_field_unknown`) is named quietly, and a
+ * condition that cannot be read is named once the person leaves the field.
  */
 function StopWhenField(props: {
   readonly nodeId: NodeId;
   readonly value: string;
   readonly fields: readonly string[];
+  readonly checkedFields: readonly string[] | null;
   readonly inputRef: RefObject<HTMLInputElement | null>;
   readonly onChange: (next: string) => void;
 }): ReactElement {
-  const { nodeId, value, fields, inputRef, onChange } = props;
+  const { nodeId, value, fields, checkedFields, inputRef, onChange } = props;
   const { t } = useI18n();
-  const unknown = fields.length > 0 ? exitWhenOutputFields(value).filter((field) => !fields.includes(field)) : [];
+  const [left, setLeft] = useState(false);
+  const unknown = checkedFields !== null ? exitWhenOutputFields(value).filter((field) => !checkedFields.includes(field)) : [];
+  const broken = left && loopConditionLooksBroken(value);
   const insert = (field: string): void => {
     const word = `output.${field}`;
     const input = inputRef.current;
@@ -486,7 +491,9 @@ function StopWhenField(props: {
         spellCheck={false}
         value={value}
         placeholder="output.step > 5"
-        onChange={(event): void => { onChange(event.target.value); }}
+        aria-invalid={broken}
+        onChange={(event): void => { setLeft(false); onChange(event.target.value); }}
+        onBlur={(): void => { setLeft(true); }}
         className={joinClassNames(FIELD_CLASS, 'w-full font-mono')}
       />
       {fields.length > 0 ? (
@@ -499,12 +506,14 @@ function StopWhenField(props: {
               data-testid={`loop-exit-when-field-${field}`}
               aria-label={t('nodes.loopEdit.insertField', { field })}
               onClick={(): void => { insert(field); }}
-              className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+              className="rounded-sm bg-muted px-1.5 py-0.5 font-mono text-2xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
             >{`output.${field}`}</button>
           ))}
         </div>
       ) : null}
-      {unknown.length > 0 ? (
+      {broken ? (
+        <p data-testid="loop-exit-when-broken" className="text-2xs text-status-warning">{t('nodes.loopEdit.conditionBroken')}</p>
+      ) : unknown.length > 0 ? (
         <p data-testid="loop-exit-when-unknown" className="text-2xs text-status-warning">
           {t('nodes.loopEdit.unknownField', { field: unknown.join(', ') })}
         </p>
@@ -528,9 +537,11 @@ interface LoopPolicyPatch {
 function LoopControllerNodeConfigEditor(
   props: NodeConfigEditorProps,
 ): ReactElement {
-  const { node, onChange, loopFields = [] } = props;
+  const { node, onChange, loopFields = [], loopCheckedFields = null } = props;
   const { t } = useI18n();
   const exitInputRef = useRef<HTMLInputElement | null>(null);
+  // The loop this editor opened its own condition for (kept while the field is emptied).
+  const [ownFor, setOwnFor] = useState<NodeId | null>(null);
   const loopKind =
     'LoopController' in node.kind ? node.kind.LoopController : null;
   const predicateCount = loopKind !== null ? loopKind.policy.until_data.length : 0;
@@ -563,6 +574,7 @@ function LoopControllerNodeConfigEditor(
 
   const currentPolicy = loopKind.policy;
   const endCondition = describeLoopEndCondition(currentPolicy);
+  const ownCondition = (endCondition.hasExitWhen && !endCondition.isCheckerApproval) || ownFor === node.id;
 
   function emitPolicyUpdate(patch: LoopPolicyPatch): void {
     const nextPolicy: LoopPolicy = {
@@ -790,14 +802,15 @@ function LoopControllerNodeConfigEditor(
           className="flex cursor-pointer items-center gap-2 text-xs text-foreground"
         >
           <input
-            {...part('switch', { state: { checked: endCondition.hasExitWhen } })}
+            {...part('switch', { state: { checked: endCondition.hasExitWhen || ownCondition } })}
             id={`loop-exit-when-approve-${node.id}`}
             data-testid="loop-exit-when-toggle"
             type="checkbox"
             role="switch"
-            aria-checked={endCondition.hasExitWhen}
-            checked={endCondition.hasExitWhen}
+            aria-checked={endCondition.hasExitWhen || ownCondition}
+            checked={endCondition.hasExitWhen || ownCondition}
             onChange={(event) => {
+              setOwnFor(null);
               emitPolicyUpdate({
                 exit_when: event.target.checked
                   ? CHECKER_APPROVED_EXIT_WHEN
@@ -807,21 +820,33 @@ function LoopControllerNodeConfigEditor(
             className="h-3.5 w-3.5 rounded-sm border-input bg-muted accent-primary focus:ring-ring"
           />
           <span>
-            {endCondition.hasExitWhen && !endCondition.isCheckerApproval
-              ? t('nodes.loopEdit.ownCondition')
-              : t('nodes.loopEdit.checker')}
+            {ownCondition ? t('nodes.loopEdit.ownCondition') : t('nodes.loopEdit.checker')}
           </span>
         </label>
-        {!endCondition.isCheckerApproval ? (
+        {ownCondition ? (
           <StopWhenField
             nodeId={node.id}
             value={currentPolicy.exit_when ?? ''}
             fields={loopFields}
+            checkedFields={loopCheckedFields}
             inputRef={exitInputRef}
             onChange={(next): void => {
+              setOwnFor(node.id);
               emitPolicyUpdate({ exit_when: next.trim().length > 0 ? next : null });
             }}
           />
+        ) : endCondition.isCheckerApproval ? (
+          <button
+            {...part('button', { variant: 'ghost', size: 'xs' })}
+            type="button"
+            data-testid="loop-exit-when-write-own"
+            onClick={(): void => {
+              setOwnFor(node.id);
+              emitPolicyUpdate({ exit_when: null });
+              requestAnimationFrame(() => { exitInputRef.current?.focus(); });
+            }}
+            className="ml-5.5 rounded-sm text-2xs text-muted-foreground underline-offset-2 transition-colors hover:text-foreground hover:underline"
+          >{t('nodes.loopEdit.writeOwn')}</button>
         ) : null}
       </div>
 

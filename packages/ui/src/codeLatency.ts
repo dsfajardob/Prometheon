@@ -88,14 +88,17 @@ export function codeLatencyText(facts: CodeLatencyFacts, options: CodeLatencyOpt
     case 'running': {
       const elapsed = facts.nowMs - (facts.startedAtMs ?? facts.nowMs);
       const clock = formatElapsedClock(elapsed);
+      // Past the usual time (less than a second left) nothing is left to say of it: the plain line.
+      const left = typical !== null && loop !== null ? codeRoundsLeftMs(typical, loop, facts.round, elapsed) : 0;
+      const sayLeft = left >= 1_000;
       if (loop !== null && !sayRound) {
-        return typical !== null
-          ? translate(locale, 'codeLatency.runningLeft', { clock, left: about(codeRoundsLeftMs(typical, loop, facts.round, elapsed)) })
+        return sayLeft
+          ? translate(locale, 'codeLatency.runningLeft', { clock, left: about(left) })
           : translate(locale, 'codeLatency.runningPlain', { clock, timeout });
       }
       if (loop !== null) {
-        return typical !== null
-          ? translate(locale, 'codeLatency.runningRound', { n: facts.round, max: loop, clock, left: about(codeRoundsLeftMs(typical, loop, facts.round, elapsed)) })
+        return sayLeft
+          ? translate(locale, 'codeLatency.runningRound', { n: facts.round, max: loop, clock, left: about(left) })
           : translate(locale, 'codeLatency.runningRoundPlain', { n: facts.round, max: loop, clock });
       }
       return typical !== null

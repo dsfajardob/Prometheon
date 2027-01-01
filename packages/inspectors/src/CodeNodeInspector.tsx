@@ -3,7 +3,7 @@ import type { ReactElement } from 'react';
 import { CODE_TIMEOUT_MAX_SECS, clearPluginSwitch, getPluginSwitchValue, setPluginSwitch } from '@prometheon/contracts';
 import type {
   AgentOverride, CodeNodeTestRunRequest, CodeNodeTestRunResponse, DataFieldDef, FlowGraph,
-  FlowId, FlowNodeUiMeta, FlowValue, InspectorPanelProps, OutputKind, PluginId, PortId, Value,
+  FlowId, FlowNodeUiMeta, FlowValue, InspectorPanelProps, NodeRuntimeState, OutputKind, PluginId, PortId, Value,
 } from '@prometheon/contracts';
 import {
   Badge, Button, DataFieldsEditor, DrawerShell, ErrorBanner, FIELD_CLASS, Icon, Panel, cn, codeLatencyText, codeProgramFile, codeRunnerLabel,
@@ -11,7 +11,7 @@ import {
 } from '@prometheon/ui';
 import { CodeArgsField, CodeProgramSection } from './CodeProgramSection';
 import type { CodeKindPayload } from './CodeProgramSection';
-import { CodeRunOutput } from './CodeRunOutput';
+import { CodeRunOutput, codeRunLines } from './CodeRunOutput';
 import { getHighlightTokenClassName, tokenizeCode } from './codeHighlight';
 import { dataFieldErrors } from './dataFieldWords';
 
@@ -126,13 +126,35 @@ function parseApiTestRunResponse(raw: unknown): CodeNodeTestRunResponse {
   };
 }
 
+/** The node's time line; only this leaf ticks with the live clock while a round runs. */
+function CodeInspectorLatency(props: {
+  readonly runtime: NodeRuntimeState | undefined;
+  readonly maxRounds: number | null;
+  readonly timeoutSecs: number;
+  readonly testId: string;
+  readonly className: string;
+}): ReactElement {
+  const { runtime, maxRounds, timeoutSecs, testId, className } = props;
+  const { locale } = useI18n();
+  const nowMs = useLiveClock(runtime?.status === 'Running');
+  const text = codeLatencyText({
+    status: runtime?.status ?? null,
+    startedAtMs: runtime?.startedAtMs ?? null,
+    nowMs,
+    round: Math.max(1, runtime?.iteration ?? 1),
+    maxRounds,
+    lastMs: runtime?.lastMs ?? null,
+    timeoutSecs,
+  }, { locale });
+  return <span data-testid={testId} className={className}>{text}</span>;
+}
+
 export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const {
     node, runtime, logs, apiBaseUrl, onClose, onUpdateNode, graph, flowId, onTestRunCodeNode,
     onMarkCodeNodeReviewed, workspaceRoot, pluginSwitches = [], projectRoot, browseFiles, loopMaxRounds,
   } = props;
   const { t, locale } = useI18n();
-  const nowMs = useLiveClock(runtime?.status === 'Running');
   const [envDraft, setEnvDraft] = useState<string>('');
   const [envError, setEnvError] = useState<string | null>(null);
   const [stdinDraft, setStdinDraft] = useState<string>(DEFAULT_SAMPLE_STDIN);
@@ -157,6 +179,10 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
 
   const code: CodeKindPayload | null = 'Code' in node.kind ? node.kind.Code : null;
   const highlightedLines = useMemo(() => (code !== null ? tokenizeCode(code.script, code.language) : []), [code]);
+  // The stream sends pieces: one line may come in several and one piece may hold several lines.
+  const printed = useMemo(() => codeRunLines(logs), [logs]);
+  const dataFieldsOfCode = code?.data_fields;
+  const declaredFields = useMemo(() => (dataFieldsOfCode ?? []).map((field) => field.name), [dataFieldsOfCode]);
 
   if (code === null) {
     return (
@@ -170,25 +196,16 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
   const envNames = code.env_names ?? [];
   const timeoutSecs = code.timeout_secs ?? 300;
   const timeoutHigh = timeoutSecs > CODE_TIMEOUT_MAX_SECS;
-  const latency = codeLatencyText({
-    status: runtime?.status ?? null,
-    startedAtMs: runtime?.startedAtMs ?? null,
-    nowMs,
-    round: Math.max(1, runtime?.iteration ?? 1),
-    maxRounds: loopMaxRounds ?? null,
-    lastMs: runtime?.lastMs ?? null,
-    typicalMs: undefined,
-    timeoutSecs: timeoutHigh ? CODE_TIMEOUT_MAX_SECS : timeoutSecs,
-  }, { locale });
+  const latencyFacts = { runtime, maxRounds: loopMaxRounds ?? null, timeoutSecs: timeoutHigh ? CODE_TIMEOUT_MAX_SECS : timeoutSecs };
   const programFile = codeProgramFile(code.program);
   const runnerName = codeRunnerLabel(effectiveCodeRunner(code.program?.runner, code.language), locale);
   const runResult = runtime?.outputs['result'];
   const lastResult: Value | null = runResult !== undefined && runResult !== 'Skip' && 'Json' in runResult && runResult.Json !== undefined ? runResult.Json : null;
-  const hasLastRun = runtime !== undefined || logs.length > 0;
+  // A node that has not started yet has no last run to show (its time line sits under Output).
+  const hasLastRun = printed.length > 0 || lastResult !== null || (runtime?.error ?? null) !== null || (runtime !== undefined && runtime.status !== 'Pending');
   const writesCode = code.writes_code ?? false;
   const overridePatch = node.ui_meta?.override_patch ?? null;
   const dataFields: readonly DataFieldDef[] = code.data_fields ?? [];
-  const declaredFields = dataFields.map((field) => field.name);
   const liveDataErrors: Record<string, string> =
     code.output_kind === 'Data' && dataFields.length > 0 ? dataFieldErrors(dataFields) : {};
   const updateCode = (patch: Partial<CodeKindPayload>): void => {
@@ -361,7 +378,9 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
             {timeoutHigh ? (
               <p role="alert" data-testid="code-node-timeout-error" className="col-span-2 text-2xs text-status-error">{t('validation.code_timeout_high', { max: CODE_TIMEOUT_MAX_SECS })}</p>
             ) : null}
-            <p data-testid="code-node-inspector-latency" className="col-span-2 text-2xs tabular-nums text-muted-foreground">{latency}</p>
+            {hasLastRun ? null : (
+              <CodeInspectorLatency {...latencyFacts} testId="code-node-inspector-latency" className="col-span-2 text-2xs tabular-nums text-muted-foreground" />
+            )}
           </div>
         </Panel>
 
@@ -471,10 +490,10 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
 
         {hasLastRun ? (
           <Panel title={t('codeInspector.lastRun')} testId="code-node-last-run"
-            headerRight={<span data-testid="code-node-last-run-latency" className="text-2xs tabular-nums text-muted-foreground">{latency}</span>}
+            headerRight={<CodeInspectorLatency {...latencyFacts} testId="code-node-last-run-latency" className="text-2xs tabular-nums text-muted-foreground" />}
           >
             <CodeRunOutput
-              lines={logs}
+              lines={printed}
               result={lastResult}
               error={runtime?.error ?? null}
               declared={declaredFields}

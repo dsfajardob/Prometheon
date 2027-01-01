@@ -1,11 +1,11 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
 import { CODE_ARGS_MAX, CODE_INPUTS_MAX, codeProgramProblems, isValidCodeInputName } from '@prometheon/contracts';
 import type {
   BrowseWithFilesResponse, CodeInputDef, CodeProgramDef, CodeProgramWordsKey, CodeRunner, FlowNode, Value,
 } from '@prometheon/contracts';
 import {
-  Button, CODE_RUNNERS, FIELD_CLASS, FolderPickerModal, Icon, Panel, ToggleGroup, ToggleGroupItem, cn, codeProgramFile,
+  Button, CODE_RUNNERS, FIELD_CLASS, FolderPickerModal, Icon, Panel, ToggleGroup, ToggleGroupItem, cn,
   effectiveCodeRunner, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -106,6 +106,22 @@ export function CodeProgramSection(props: CodeProgramSectionProps): ReactElement
   const [pickerOpen, setPickerOpen] = useState<boolean>(false);
   const [pickError, setPickError] = useState<string | null>(null);
   const [valueDrafts, setValueDrafts] = useState<Readonly<Record<number, string>>>({});
+  // The name fields the person has left: an empty new name is not wrong until then.
+  const [leftNames, setLeftNames] = useState<ReadonlySet<number>>(() => new Set());
+  const root = projectRoot?.replace(/[\\/]+$/u, '') ?? '';
+  const startFolder = file !== null && file.trim().length > 0 ? parentOf(`${root}/${file}`) : (projectRoot ?? '');
+  // The picker opens in the file's folder; a folder that does not exist (a path still typed) opens the project.
+  const browseForPicker = useMemo(() => {
+    if (browseFiles == null || projectRoot === undefined) return null;
+    return async (path?: string, includeHidden?: boolean): Promise<BrowseWithFilesResponse> => {
+      try {
+        return await browseFiles(path, includeHidden);
+      } catch (err: unknown) {
+        if (path === startFolder && startFolder !== projectRoot) return browseFiles(projectRoot, includeHidden);
+        throw err;
+      }
+    };
+  }, [browseFiles, projectRoot, startFolder]);
 
   // The rules a flow is checked by when it is saved (`codeProgramRules`), said where the field is.
   const problems = code.program != null ? codeProgramProblems(code.program, code.script, label) : [];
@@ -113,7 +129,10 @@ export function CodeProgramSection(props: CodeProgramSectionProps): ReactElement
     problems.filter((p) => keys.includes(p.key)).map((p) => translate(locale, `validation.${p.key}`, p.params));
   // An empty path field only asks for a file yet: it is said on save, not while the field is fresh.
   const fileProblems = problemText((file ?? '').trim().length === 0 ? ['code_program_empty', 'code_runner_needs_file'] : ['code_program_path', 'code_program_empty', 'code_runner_needs_file']);
-  const inputProblems = problemText(['code_inputs_many', 'code_input_name', 'code_input_twice']);
+  const emptyNameShown = inputs.some((input, index) => input.name.length === 0 && leftNames.has(index));
+  const inputProblems = problems
+    .filter((p) => (p.key === 'code_input_name' ? p.params['name'] !== '' || emptyNameShown : p.key === 'code_inputs_many' || p.key === 'code_input_twice'))
+    .map((p) => translate(locale, `validation.${p.key}`, p.params));
 
   const updateProgram = (patch: Partial<CodeProgramDef>, codePatch: Partial<CodeKindPayload> = {}): void => {
     updateCode({ ...codePatch, program: patchCodeProgram(program, patch) });
@@ -125,8 +144,9 @@ export function CodeProgramSection(props: CodeProgramSectionProps): ReactElement
   };
   const setSource = (next: string): void => {
     if (next === 'file' && !fromFile) updateProgram({ file: '' });
-    // A program that starts by itself needs a file: back to its text, it starts with Python.
-    if (next === 'text' && fromFile) updateProgram(runner === 'Direct' ? { file: null, runner: 'Python' } : { file: null });
+    // Back to its text: the fixed words went to the file (and hide with it), and a program that
+    // starts by itself needs a file, so it starts with Python.
+    if (next === 'text' && fromFile) updateProgram(runner === 'Direct' ? { file: null, args: null, runner: 'Python' } : { file: null, args: null });
   };
   const setInputs = (next: readonly CodeInputDef[]): void => { updateProgram({ inputs: next.length > 0 ? [...next] : null }); };
   const patchInput = (index: number, patch: Partial<CodeInputDef>): void => {
@@ -196,13 +216,14 @@ export function CodeProgramSection(props: CodeProgramSectionProps): ReactElement
           {inputs.length === 0 ? <p className="text-2xs text-muted-foreground">{t('codeInspector.inputs.none')}</p> : (
             <ul className="space-y-1.5" data-testid="code-node-input-rows">
               {inputs.map((input, index) => {
-                const nameBad = input.name.length > 0 && !isValidCodeInputName(input.name);
+                const nameBad = (input.name.length > 0 || leftNames.has(index)) && !isValidCodeInputName(input.name);
                 return (
                   // Rows keep their order while they are edited; the index is the row.
                   <li key={String(index)} className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)_auto_auto] items-center gap-1.5">
                     <input {...part('field')} type="text" aria-label={t('codeInspector.inputs.name')} placeholder={t('codeInspector.inputs.name')}
                       data-testid={`code-node-input-name-${String(index)}`} value={input.name} spellCheck={false} aria-invalid={nameBad}
                       onChange={(e): void => { patchInput(index, { name: e.currentTarget.value }); }}
+                      onBlur={(): void => { if (!leftNames.has(index)) setLeftNames(new Set([...leftNames, index])); }}
                       className={cn(FIELD_CLASS, 'font-mono', nameBad ? 'border-status-error' : '')}
                     />
                     <input {...part('field')} type="text" aria-label={t('codeInspector.inputs.value')} placeholder={t('codeInspector.inputs.value')}
@@ -216,7 +237,7 @@ export function CodeProgramSection(props: CodeProgramSectionProps): ReactElement
                       />{t('codeInspector.inputs.required')}
                     </label>
                     <Button variant="ghost" size="icon-sm" ariaLabel={t('codeInspector.inputs.remove', { name: input.name })} testId={`code-node-input-remove-${String(index)}`}
-                      onClick={(): void => { setValueDrafts({}); setInputs(inputs.filter((_, i) => i !== index)); }}
+                      onClick={(): void => { setValueDrafts({}); setLeftNames(new Set()); setInputs(inputs.filter((_, i) => i !== index)); }}
                     ><Icon name="x" className="h-3 w-3" aria-hidden="true" /></Button>
                   </li>
                 );
@@ -228,12 +249,12 @@ export function CodeProgramSection(props: CodeProgramSectionProps): ReactElement
         </div>
       </Panel>
 
-      {browseFiles != null && projectRoot !== undefined ? (
+      {browseForPicker !== null && projectRoot !== undefined ? (
         <FolderPickerModal
           isOpen={pickerOpen}
           pickFile
-          initialPath={codeProgramFile(program) !== null ? parentOf(`${projectRoot.replace(/[\\/]+$/u, '')}/${file ?? ''}`) : projectRoot}
-          onBrowse={browseFiles}
+          initialPath={startFolder}
+          onBrowse={browseForPicker}
           onClose={(): void => { setPickerOpen(false); }}
           onSelect={(picked): void => {
             setPickerOpen(false);

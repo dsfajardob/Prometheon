@@ -52,16 +52,22 @@ describe('the Code node in the domain', () => {
     expect(runtime()?.lastMs).toBe(2_500);
   });
 
-  it('reads the round cap of the loop around a Code node, and the fields a loop\'s Code nodes declare', () => {
-    const nodes = [loop('loop', 7), code('fetch', ['step', 'wanted']), code('count', ['wanted', 'total']), code('outside')];
+  it('reads the round cap of the loop around a Code node, the fields its stop condition reads, and when the save check holds it to them', () => {
+    const withMeta = (n: FlowNode, meta: NonNullable<FlowNode['ui_meta']>): FlowNode => ({ ...n, ui_meta: meta });
+    const nodes = [withMeta(loop('loop', 7), { loop_member_ids: ['fetch', 'count'] }), code('fetch', ['step', 'wanted']), code('count', ['wanted', 'total']), code('outside')];
     const edges = [
       edge('e1', 'loop', 'continue', 'fetch', 'feedback'),
       edge('e2', 'fetch', 'result', 'count', 'feedback'),
       edge('e3', 'count', 'result', 'loop', 'feedback', 'LoopBack'),
     ];
-    expect(codeLoopFacts(nodes, edges, 'fetch')).toEqual({ maxRounds: 7, fields: [] });
-    expect(codeLoopFacts(nodes, edges, 'loop')).toEqual({ maxRounds: null, fields: ['step', 'wanted', 'total'] });
-    expect(codeLoopFacts(nodes, edges, 'outside')).toEqual({ maxRounds: null, fields: [] });
+    expect(codeLoopFacts(nodes, edges, 'fetch')).toEqual({ maxRounds: 7, fields: [], checkedFields: null });
+    // The chips come from the member whose result goes back to the loop; two members: no check.
+    expect(codeLoopFacts(nodes, edges, 'loop')).toEqual({ maxRounds: null, fields: ['wanted', 'total'], checkedFields: null });
+    expect(codeLoopFacts(nodes, edges, 'outside')).toEqual({ maxRounds: null, fields: [], checkedFields: null });
+    // A loop around one Code node only: the check holds the condition to that node's fields.
+    const one = [withMeta(loop('loop', 3), {}), withMeta(code('count', ['wanted', 'total']), { parent_loop_id: 'loop' })];
+    const oneEdges = [edge('e1', 'loop', 'continue', 'count', 'feedback'), edge('e2', 'count', 'result', 'loop', 'feedback', 'LoopBack')];
+    expect(codeLoopFacts(one, oneEdges, 'loop')).toEqual({ maxRounds: null, fields: ['wanted', 'total'], checkedFields: ['wanted', 'total'] });
   });
 
   it('lands a link into a Code node on feedback, from the structured result', () => {

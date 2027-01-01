@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import type { ReactElement } from 'react';
 import { readCodeLine, readCodeStdout } from '@prometheon/contracts';
 import type { LogStream, Value } from '@prometheon/contracts';
@@ -19,6 +20,36 @@ export interface CodeRunOutputProps {
   /** The field names its output declares: a `key: value` line of one of them gives a value. */
   readonly declared: readonly string[];
   readonly testId: string;
+}
+
+/** How many printed lines a Code node's output shows: the last ones (the session view keeps as many). */
+export const CODE_RUN_LINES_MAX = 200;
+
+const STREAM_ORDER: readonly LogStream[] = ['Stdout', 'Stderr', 'System'];
+
+/**
+ * The printed lines of a run from the pieces its stream sent, as the session view reads them
+ * (`GET /api/sessions/{id}/code-nodes`): each stream's pieces joined and cut at each newline, in the
+ * order lines end; what is left unended closes each stream; the last `CODE_RUN_LINES_MAX` lines.
+ */
+export function codeRunLines(chunks: readonly CodeRunLine[]): readonly CodeRunLine[] {
+  const lines: CodeRunLine[] = [];
+  const open = new Map<LogStream, string>();
+  for (const chunk of chunks) {
+    let pending = (open.get(chunk.stream) ?? '') + chunk.text;
+    let end = pending.indexOf('\n');
+    while (end !== -1) {
+      lines.push({ stream: chunk.stream, text: pending.slice(0, end).replace(/\r+$/u, '') });
+      pending = pending.slice(end + 1);
+      end = pending.indexOf('\n');
+    }
+    open.set(chunk.stream, pending);
+  }
+  for (const stream of STREAM_ORDER) {
+    const rest = open.get(stream) ?? '';
+    if (rest.length > 0) lines.push({ stream, text: rest });
+  }
+  return lines.slice(Math.max(0, lines.length - CODE_RUN_LINES_MAX));
 }
 
 const isRecordValue = (value: Value): value is { [key in string]: Value } => typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -74,7 +105,7 @@ export function CodeRunOutput(props: CodeRunOutputProps): ReactElement | null {
   const { t } = useI18n();
   const entries = result !== null && isRecordValue(result) ? Object.entries(result) : [];
   const plain = result !== null && !isRecordValue(result) ? shown(result) : null;
-  const valueLines = codeValueLines(lines, declared);
+  const valueLines = useMemo(() => codeValueLines(lines, declared), [lines, declared]);
   if (lines.length === 0 && result === null && (error === null || error.trim().length === 0)) return null;
   return (
     <div data-testid={testId} className="space-y-2 text-2xs">

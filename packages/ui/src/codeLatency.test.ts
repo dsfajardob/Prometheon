@@ -16,6 +16,10 @@ describe('the Code node time line', () => {
     expect(say({ status: 'Running', startedAtMs: 93_000, typicalMs: 4_000 })).toBe('0:07 · usually about 4 s');
     expect(say({ status: 'Running', startedAtMs: 98_000, typicalMs: 4_000, maxRounds: 7, round: 3 }))
       .toBe('Round 3 of up to 7 · 0:02 · about 18 s left at most');
+    // Past the usual time of the last round: no time left to promise, the plain line.
+    expect(say({ status: 'Running', startedAtMs: 91_000, typicalMs: 4_000, maxRounds: 7, round: 7 })).toBe('Round 7 of up to 7 · 0:09');
+    expect(codeLatencyText({ ...idle, status: 'Running', startedAtMs: 91_000, typicalMs: 4_000, maxRounds: 7, round: 7 }, { locale: 'en', sayRound: false }))
+      .toBe('0:09 · stops after 5 min');
     expect(say({ status: 'Succeeded', lastMs: 3_200 })).toBe('Took 3.2s');
     expect(say({ status: 'Succeeded', lastMs: 3_200, maxRounds: 7, round: 5 })).toBe('5 rounds · the last took 3.2s');
   });

@@ -77,13 +77,12 @@ export interface NodeRuntimeState {
 }
 
 /**
- * What a Code node's card knows of its time besides its run: the round cap of the loop it sits in
- * and, when a project's history was read (`GET /api/sessions/{id}/code-nodes`), how long it usually
- * takes there. The flow editor has no project's history: `typicalMs` stays unset.
+ * What a Code node's card knows of its time besides its run: the round cap of the loop it sits in.
+ * The flow editor has no project's history, so the card says no usual time (the session views do,
+ * from `GET /api/sessions/{id}/code-nodes`).
  */
 export interface CodeNodeTiming {
   readonly maxRounds: number | null;
-  readonly typicalMs?: number | null | undefined;
 }
 
 /**
@@ -126,8 +125,10 @@ export interface NodeConfigEditorProps {
   readonly isReviewAdviser?: boolean | undefined;
   /** Updates `stops_yolo` for an adviser node (e.g. undoable store mutation). */
   readonly onStopsYoloChange?: ((stopsYolo: boolean) => void) | undefined;
-  /** A loop's editor: the fields its Code nodes declare, for the chips of its stop condition. */
+  /** A loop's editor: the fields of the Code node whose result comes back to it, for the chips of its stop condition. */
   readonly loopFields?: readonly string[] | undefined;
+  /** A loop's editor: the fields the save check holds its stop condition to (its only member is a Code node declaring them). */
+  readonly loopCheckedFields?: readonly string[] | null | undefined;
 }
 
 export interface NodePlugin {

@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import type { NodeRunStatus, Session, SessionCodeNodeView } from '@prometheon/contracts';
+import type { NodeRunStatus, SessionCodeNodeView, SessionLaunchSnapshot } from '@prometheon/contracts';
 import { CodeRunOutput } from '@prometheon/inspectors';
 import { StatusIndicator, codeLatencyText, part, useI18n, useLiveClock } from '@prometheon/ui';
 import type { CodeLatencyFacts, StatusShape } from '@prometheon/ui';
@@ -19,9 +19,9 @@ function nodeStatusShape(status: NodeRunStatus): StatusShape {
   }
 }
 
-/** When each Code node of the session's flow is stopped, in seconds, by node id. */
-export function codeTimeouts(session: Session): ReadonlyMap<string, number> {
-  return new Map((session.launch_snapshot?.flow.code_nodes ?? []).map((node) => [node.node_id, node.timeout_secs ?? 300]));
+/** When each Code node of the flow a session launched is stopped, in seconds, by node id. */
+export function codeTimeouts(snapshot: SessionLaunchSnapshot | null | undefined): ReadonlyMap<string, number> {
+  return new Map((snapshot?.flow.code_nodes ?? []).map((node) => [node.node_id, node.timeout_secs ?? 300]));
 }
 
 /** A session view of a Code node, read as the time line's facts (the project's history was asked). */
