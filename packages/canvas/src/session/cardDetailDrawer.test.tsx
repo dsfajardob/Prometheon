@@ -112,6 +112,8 @@ describe('Card detail drawer (1440x900)', () => {
     fireEvent.click(screen.getByTestId('card-detail-tab-conversation'));
     await waitFor(() => { expect(screen.getByTestId('card-detail-message-m2').textContent).toContain('Only on submit.'); });
     expect(screen.getByTestId('card-detail-message-m1').textContent).toContain('Developer asked Tester');
+    // Newest first: the answer above its question.
+    expect(within(screen.getByTestId('card-detail-conversation')).getAllByRole('listitem').map((li) => li.dataset['testid'])).toEqual(['card-detail-message-m2', 'card-detail-message-m1']);
     fireEvent.click(screen.getByTestId('card-detail-tab-invocations'));
     expect(screen.queryByTestId('card-detail-invocation-inv_other')).toBeNull();
     // A consultation says so instead of looking like a work run (night 2026-12-30 notes).

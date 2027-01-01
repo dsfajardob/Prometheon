@@ -18,6 +18,8 @@ import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { buildConversationLabeler, conversationAgentOf, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
 import { AgentFace } from './talk/AgentFace';
 import { CardTimeline } from './CardTimeline';
+import { newestFirst } from './timelineTone';
+import { useKeepReadingPlace } from './useKeepReadingPlace';
 import { formatClockTime, formatDurationCompact, formatTokensCompact } from './sessionFormatters';
 import { ScreenshotGallery } from './ScreenshotGallery';
 import { consultAskers, consultRunWords } from './inspectorFacts';
@@ -149,14 +151,19 @@ function ReviewTab(props: { readonly session: Session; readonly card: SessionCar
   );
 }
 
+/** What the agents said about the card, newest first, as every timeline reads; the reader keeps their place when more comes. */
 function ConversationTab(props: { readonly session: Session; readonly card: SessionCard }): ReactElement {
   const { session, card } = props;
   const listing = useConversations({ sessionId: session.id, cardId: card.id }, session.status === 'Running');
+  const listRef = useRef<HTMLOListElement>(null);
+  const said = listing === null ? [] : groupConversationThreads(listing).flatMap(({ conversation, threads }) => threads.flatMap((thread) => thread.messages.map((message) => ({ conversation, message }))));
+  const newest = newestFirst(said, ({ message }) => message.created_at_utc_ms);
+  useKeepReadingPlace(listRef, `${String(newest.length)}|${newest[0]?.message.id ?? ''}`);
   if (listing === null || listing.conversations.length === 0) return <p className="text-xs text-muted-foreground">{tr('cardDetail.noTalk')}</p>;
   const labelFor = buildConversationLabeler(session.turns.flatMap((t) => t.agents));
   return (
-    <ol data-testid="card-detail-conversation" className="space-y-2.5 text-xs">
-      {groupConversationThreads(listing).flatMap(({ conversation, threads }) => threads.flatMap((thread) => thread.messages.map((message) => {
+    <ol ref={listRef} data-testid="card-detail-conversation" className="space-y-2.5 text-xs">
+      {newest.map(({ conversation, message }) => {
         const name = labelFor(conversation, message.sender);
         return (
           <li key={message.id} data-testid={`card-detail-message-${message.id}`} className="flex items-start gap-2">
@@ -171,7 +178,7 @@ function ConversationTab(props: { readonly session: Session; readonly card: Sess
             </span>
           </li>
         );
-      })))}
+      })}
     </ol>
   );
 }

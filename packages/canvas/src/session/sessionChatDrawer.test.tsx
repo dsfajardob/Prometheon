@@ -194,7 +194,7 @@ describe('Session chat drawer (1440x900)', () => {
     expect(notice.className).toContain('line-clamp-3');
     expect(notice.className).not.toContain('truncate');
     // Laid over the feed (nothing moves) in the warning tone, apart from the grey status line.
-    expect(notice.className.split(' ')).toEqual(expect.arrayContaining(['absolute', 'bottom-full', 'text-status-warning']));
+    expect(notice.className.split(' ')).toEqual(expect.arrayContaining(['absolute', 'top-full', 'text-status-warning']));
     expect(client.postMessage).not.toHaveBeenCalled();
     fireEvent.keyDown(type('the daemon knows more shapes'), { key: 'Enter' });
     // A field outside the chat keeps the focus the person gave it while the message was on its way.
@@ -544,7 +544,8 @@ describe('Session chat drawer (1440x900)', () => {
     expect(screen.getByTestId('chat-attribution-cmg_a').textContent).toBe('Developer · Other CLI · big-2');
     expect(screen.getByTestId('chat-attribution-cmg_a').tagName).toBe('SPAN');
     // A person's message and a note carry no such line.
-    expect(screen.queryAllByTestId(/^chat-attribution-/).map((el) => el.dataset['testid'])).toEqual(['chat-attribution-cmg_o', 'chat-attribution-cmg_a']);
+    // Newest first: the agent's later message above the orchestrator's.
+    expect(screen.queryAllByTestId(/^chat-attribution-/).map((el) => el.dataset['testid'])).toEqual(['chat-attribution-cmg_a', 'chat-attribution-cmg_o']);
 
     for (const link of ['chat-responder-link', 'chat-attribution-cmg_o']) {
       useNavigationStore.getState().resetNavigation();

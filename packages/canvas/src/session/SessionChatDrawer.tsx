@@ -27,6 +27,7 @@ import {
   useAttachmentHost,
   useI18n,
 } from '@prometheon/ui';
+import { useKeepReadingPlace } from './useKeepReadingPlace';
 import type { AttachmentUpload, Locale, MessageKey, MessageParams, PastedAttachment } from '@prometheon/ui';
 import { readAttachment } from './NewSessionModal';
 import { OfflineGuard } from '../ConnectionStatusStrip';
@@ -373,8 +374,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
-  const followRef = useRef(true);
-  const lastFeedScrollKeyRef = useRef<string | null>(null);
+  const feedListRef = useRef<HTMLDivElement>(null);
   // A reopened draft gets its caret at the end.
   const pendingCaret = useRef<{ readonly pos: number; readonly forKey: string } | null>({
     pos: draft.length,
@@ -452,13 +452,9 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const footer = lastSent?.chatId !== chatId ? null : awaiting ? words.waiting : lastSent.unanswered ? words.noReply : null;
   const caretKey = `${draft}\0${String(caret)}`;
   const feedScrollKey = `${String(messages.length)}\0${messages.at(-1)?.id ?? ''}\0${footer ?? ''}\0${feedState ?? ''}`;
-  // Follow the newest message only when feed content/status changes while the reader is at the bottom.
-  useLayoutEffect(() => {
-    if (lastFeedScrollKeyRef.current === feedScrollKey) return;
-    lastFeedScrollKeyRef.current = feedScrollKey;
-    const feed = feedRef.current;
-    if (feed !== null && followRef.current) feed.scrollTop = feed.scrollHeight;
-  }, [feedScrollKey]);
+  // Newest on top: a reader at the top sees what comes; one reading further down keeps their place.
+  useKeepReadingPlace(feedListRef, feedScrollKey);
+  const showNewest = (): void => { if (feedRef.current !== null) feedRef.current.scrollTop = 0; };
   // Put the caret after a reopened draft or a mention just chosen.
   useLayoutEffect(() => {
     const composer = composerRef.current;
@@ -487,7 +483,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
   const active = Math.min(mentionIndex, candidates.length - 1);
 
   const switchThread = (id: ChatId): void => {
-    followRef.current = true;
+    showNewest();
     setChosenId(id);
   };
   const createThread = async (): Promise<void> => {
@@ -571,7 +567,7 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
         return;
       }
       back = null;
-      followRef.current = true;
+      showNewest();
       editDraft('', 0);
       setFiles([]);
       setPictures([]);
@@ -656,33 +652,10 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
             ) : null}
           </div>
         )}
-        <div
-          ref={feedRef}
-          role="log"
-          aria-label={words.feed}
-          data-testid="chat-feed"
-          onScroll={(event) => { const el = event.currentTarget; followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 32; }}
-          className="min-h-0 flex-1 space-y-3 overflow-y-auto"
-        >
-          {feedState === null ? null : <p role={feedState === words.loadFailed ? 'alert' : 'status'} className="text-xs text-muted-foreground">{feedState}</p>}
-          {messages.map((message) => (
-            <MessageItem
-              key={message.id}
-              message={message}
-              label={roleLabel(message, targets, words)}
-              attribution={message.role === 'orchestrator' || message.role === 'agent' ? attributionText(message.attribution, harnesses, words) : null}
-              fileNames={fileNames}
-              artifacts={artifacts}
-              explainsRole={message.id === firstOrchestratorId}
-            />
-          ))}
-          {/* A notice is laid over this line's place: the line steps aside for it, so the two never overlap. */}
-          {footer === null ? null : <p role="status" data-testid="chat-reply-state" className={`px-1 text-2xs text-muted-foreground${notice === null ? '' : ' invisible'}`}>{footer}</p>}
-        </div>
-
-        <div className="relative mt-3 flex flex-col gap-2">
+        {/* The box first, as in Talk: the newest message is right under it. */}
+        <div className="relative mb-3 flex flex-col gap-2">
           {listOpen ? (
-            <ul {...part('popover', { state: 'open' })} id={listId} role="listbox" aria-label={words.mentions} data-testid="chat-mention-list" className="absolute inset-x-0 bottom-full z-10 mb-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-pop">
+            <ul {...part('popover', { state: 'open' })} id={listId} role="listbox" aria-label={words.mentions} data-testid="chat-mention-list" className="absolute inset-x-0 top-full z-10 mt-1 max-h-48 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-pop">
               {candidates.map((target, index) => (
                 <li
                   key={target.node_id}
@@ -717,9 +690,9 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
               ))}
             </ul>
           )}
-          {/* Laid over the bottom of the feed, above the composer: neither moves when it comes and goes. */}
+          {/* Laid over the top of the feed, under the composer: neither moves when it comes and goes. */}
           {notice === null ? null : (
-            <p role="alert" data-testid="chat-composer-notice" title={notice} className="absolute inset-x-0 bottom-full mb-1 line-clamp-3 break-words bg-background text-2xs text-status-warning">{notice}</p>
+            <p role="alert" data-testid="chat-composer-notice" title={notice} className="absolute inset-x-0 top-full mt-1 line-clamp-3 break-words bg-background text-2xs text-status-warning">{notice}</p>
           )}
           <AttachmentPasteZone upload={uploadPicture} attachments={pictures} onAttachmentsChange={setPictures} disabled={sending} testId="chat-pictures">
           <textarea
@@ -763,6 +736,33 @@ export function SessionChatDrawer(props: SessionChatDrawerProps): ReactElement {
             )}</OfflineGuard>
           </div>
         </div>
+        <div
+          ref={feedRef}
+          role="log"
+          aria-label={words.feed}
+          data-testid="chat-feed"
+          // The browser's own anchoring would hide a new message above a reader at the top.
+          style={{ overflowAnchor: 'none' }}
+          className="min-h-0 flex-1 overflow-y-auto"
+        >
+          <div ref={feedListRef} className="space-y-3">
+          {feedState === null ? null : <p role={feedState === words.loadFailed ? 'alert' : 'status'} className="text-xs text-muted-foreground">{feedState}</p>}
+          {/* A notice is laid over this line's place: the line steps aside for it, so the two never overlap. */}
+          {footer === null ? null : <p role="status" data-testid="chat-reply-state" className={`px-1 text-2xs text-muted-foreground${notice === null ? '' : ' invisible'}`}>{footer}</p>}
+          {messages.toReversed().map((message) => (
+            <MessageItem
+              key={message.id}
+              message={message}
+              label={roleLabel(message, targets, words)}
+              attribution={message.role === 'orchestrator' || message.role === 'agent' ? attributionText(message.attribution, harnesses, words) : null}
+              fileNames={fileNames}
+              artifacts={artifacts}
+              explainsRole={message.id === firstOrchestratorId}
+            />
+          ))}
+          </div>
+        </div>
+
       </div>
     </DrawerShell>
   );
