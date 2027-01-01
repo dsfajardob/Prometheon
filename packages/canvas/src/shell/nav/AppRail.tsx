@@ -1,7 +1,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactElement } from 'react';
 import {
-  APP_PAGES, selectAttentionCount, useAttentionStore, useNavigationStore, useRunTelemetryStore,
+  APP_PAGES, selectAttentionCount, useAttentionStore,
 } from '@prometheon/domain';
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator,
@@ -14,7 +14,7 @@ import { NavBrand } from './NavBrand';
 import { NavStopAlert, NavStopButton } from './NavFooterActions';
 import { NavPluginPageDialog } from './NavPluginPages';
 import { useOpenProject } from './NavProjects';
-import { getNavPageMeta, goToNavPage, navItemClassName } from './navPageMeta';
+import { getNavPageMeta, goToNavPage, navItemClassName, useNavSection, useWorkGoesOn } from './navPageMeta';
 import { moveRovingFocus } from './rovingFocus';
 import { usePluginPageDialog } from './usePluginPageDialog';
 import { useStopEverything } from './useStopEverything';
@@ -31,13 +31,13 @@ function measureHeight(el: HTMLElement): number {
 }
 
 // Isolated subscriber so 30 Hz run telemetry never re-renders the rail shell.
-function RailWatchLiveDot(props: { readonly inline?: boolean | undefined }): ReactElement | null {
-  const isRunning = useRunTelemetryStore((s) => s.runStatus === 'Running');
+function RailSessionsLiveDot(props: { readonly inline?: boolean | undefined }): ReactElement | null {
+  const isRunning = useWorkGoesOn();
   const { t } = useI18n();
   if (!isRunning) return null;
   return (
     <span
-      data-testid="nav-watch-live-dot"
+      data-testid="nav-sessions-live-dot"
       aria-label={t('shell.sidebar.runActive')}
       className={
         props.inline === true
@@ -56,7 +56,7 @@ interface RailPlace {
   readonly icon: ReactElement;
   readonly isActive: boolean;
   readonly attentionCount: number;
-  readonly isWatch: boolean;
+  readonly isSessions: boolean;
   readonly onSelect: () => void;
 }
 
@@ -71,7 +71,7 @@ export function AppRail(props: AppSidebarProps): ReactElement {
   const navSide = useThemeSlot('nav.side');
   // Read outside `<Protected>` so a theme requesting `stop.model: round` styles the rail footer trigger.
   const stopModel = useThemeSlot('stop.model');
-  const activePage = useNavigationStore((s) => s.activePage);
+  const section = useNavSection();
   const attentionCount = useAttentionStore(selectAttentionCount);
   const pluginPages = usePluginPageDialog(pluginsClient);
   const stop = useStopEverything(recoveryClient);
@@ -88,9 +88,9 @@ export function AppRail(props: AppSidebarProps): ReactElement {
         label: t(meta.label),
         testId: meta.testId,
         icon: meta.icon,
-        isActive: activePage === page,
+        isActive: section === page,
         attentionCount: page === 'home' ? attentionCount : 0,
-        isWatch: page === 'watch',
+        isSessions: page === 'sessions',
         onSelect: (): void => { goToNavPage(page, openProject); },
       };
     }),
@@ -102,10 +102,10 @@ export function AppRail(props: AppSidebarProps): ReactElement {
       icon: <Icon name="puzzle" className="h-4 w-4 shrink-0" aria-hidden="true" />,
       isActive: pluginPages.shown?.entry.manifest.plugin_id === entry.manifest.plugin_id && pluginPages.shown.surface.id === surface.id,
       attentionCount: 0,
-      isWatch: false,
+      isSessions: false,
       onSelect: (): void => { pluginPages.open(entry.manifest.plugin_id, surface.id); },
     })),
-  ], [activePage, attentionCount, openProject, pluginPages, t]);
+  ], [section, attentionCount, openProject, pluginPages, t]);
 
   const navRef = useRef<HTMLElement>(null);
   const measureColRef = useRef<HTMLDivElement>(null);
@@ -195,7 +195,7 @@ export function AppRail(props: AppSidebarProps): ReactElement {
           {String(place.attentionCount)}
         </span>
       ) : null}
-      {place.isWatch ? <RailWatchLiveDot inline /> : null}
+      {place.isSessions ? <RailSessionsLiveDot inline /> : null}
     </button>
   );
 
@@ -270,7 +270,7 @@ export function AppRail(props: AppSidebarProps): ReactElement {
                     {String(place.attentionCount)}
                   </span>
                 ) : null}
-                {place.isWatch ? <RailWatchLiveDot /> : null}
+                {place.isSessions ? <RailSessionsLiveDot /> : null}
               </button>
             ))}
 

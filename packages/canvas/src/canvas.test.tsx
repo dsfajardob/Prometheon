@@ -717,7 +717,7 @@ describe('@prometheon/canvas FlowWorkbench (1440x900 desktop baseline)', () => {
         label: 'Dashboard',
         pageTestId: 'page-dashboard',
       },
-      { testId: 'nav-item-watch', label: 'Watch', pageTestId: 'page-watch' },
+      { testId: 'nav-item-sessions', label: 'Sessions', pageTestId: 'page-sessions' },
       { testId: 'nav-item-agents', label: 'Agents', pageTestId: 'page-agents' },
       {
         testId: 'nav-item-library',

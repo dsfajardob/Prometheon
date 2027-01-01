@@ -1,7 +1,7 @@
 import { useContext, useState } from 'react';
 import type { ReactElement } from 'react';
 import type { AppSettings, ConfirmableAction, DateStyle, HourCycle, SettingsSectionProps, StartPage } from '@prometheon/contracts';
-import { shouldConfirm, useAppSettingsStore, withConfirmation } from '@prometheon/domain';
+import { shouldConfirm, startPageToAppPage, useAppSettingsStore, withConfirmation } from '@prometheon/domain';
 import { FIELD_CLASS, SectionHeading, SettingRow, formatDate, part, setLocale, useI18n } from '@prometheon/ui';
 import type { Locale, MessageKey, SettingRowControlProps } from '@prometheon/ui';
 import { LanguageControl, LanguagePacksPanel } from './LanguagePacksPanel';
@@ -12,7 +12,7 @@ const DISPLAY_NAME_MAX = 80;
 interface Choice<T extends string> { readonly value: T; readonly label: string }
 
 const HOUR_CYCLES: readonly HourCycle[] = ['h24', 'h12'];
-/** Under the labels the sidebar gives these screens. */
+/** Under the labels the navigation gives these screens (the file's `watch` is Sessions). */
 const START_PAGES: readonly StartPage[] = ['home', 'dashboard', 'watch', 'agents', 'library', 'flows', 'builder'];
 
 /** The actions that may go ahead without asking, each with the way to undo it (D-069): `settings.personal.ask.<action>` and its `.hint`. */
@@ -134,7 +134,7 @@ export default function PersonalSection(props: SettingsSectionProps): ReactEleme
         {(control) => (
           <ChoiceSelect
             control={control} testId="settings-start-screen-select" disabled={disabled} value={startPage ?? 'home'}
-            options={options(START_PAGES, (page) => `shell.page.${page}`)} onChange={(value): void => { save({ start_page: value }); }}
+            options={options(START_PAGES, (page) => `shell.page.${startPageToAppPage(page)}`)} onChange={(value): void => { save({ start_page: value }); }}
           />
         )}
       </SettingRow>

@@ -6,6 +6,7 @@ import {
   APP_PAGES, useAttentionStore, useConnectionStore, useNavigationStore,
   usePlanMeterStore, usePluginsStore, useProjectStore, useRunTelemetryStore, useSessionStore,
 } from '@prometheon/domain';
+import { makeSession } from '@prometheon/domain/testing';
 import {
   Dialog, DialogContent, DialogHeader, DialogTitle, Toaster,
   clearActiveThemePack, clearToasts, setActiveThemePack, toast,
@@ -113,7 +114,7 @@ describe('AppDock pure helpers and NavSectionProps labels', () => {
 });
 
 describe('AppDock rendering, labels, More overflow and keyboard navigation (1440x900)', () => {
-  it('renders all 8 APP_PAGES with matching testids, attention badge, watch dot and plugin pages under More', () => {
+  it('renders all 8 APP_PAGES with matching testids, attention badge, sessions dot and plugin pages under More', () => {
     const onSelectProject = vi.fn();
     useAttentionStore.setState({
       items: [{
@@ -148,7 +149,7 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
     // A themable warning badge whose number reads in the foreground ink (the warning colour alone read 3-4:1).
     expect(screen.getByTestId('nav-home-attention-count').getAttribute('data-part')).toBe('badge');
     expect(screen.getByTestId('nav-home-attention-count').className).toContain('text-foreground');
-    expect(screen.getByTestId('nav-watch-live-dot')).toBeTruthy();
+    expect(screen.getByTestId('nav-sessions-live-dot')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('nav-item-flows'));
     expect(useNavigationStore.getState().activePage).toBe('flows');
@@ -182,6 +183,25 @@ describe('AppDock rendering, labels, More overflow and keyboard navigation (1440
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByTestId('plugin-page')).toBeNull();
     expect(document.activeElement).toBe(moreTrigger);
+  });
+
+  it('lights the section of the page shown: Sessions for a session opened from Home, Projects on a project (W7-LIVE)', () => {
+    useSessionStore.setState({ sessions: [makeSession({ id: 'ses_run', status: 'Running', title: 'Run' })] });
+    render(<AppDock savedFlows={[]} activeFlowId="flow_1" onSelectFlow={vi.fn()} />);
+    const current = (): string[] => APP_PAGES.filter((page) => screen.getByTestId(`nav-item-${page}`).getAttribute('aria-current') === 'page');
+    expect(current()).toEqual(['home']);
+    // A session is open inside Home ("Running now"): the dock says Sessions.
+    act(() => { useNavigationStore.getState().openSession('ses_run'); });
+    expect(current()).toEqual(['sessions']);
+    expect(screen.getByTestId('nav-sessions-live-dot')).toBeTruthy();
+    act(() => { useNavigationStore.getState().setActivePage('projects'); });
+    expect(current()).toEqual(['projects']);
+    act(() => { useNavigationStore.getState().setActivePage('flows'); });
+    expect(current()).toEqual(['flows']);
+    // Pressing Sessions opens the list of every session.
+    fireEvent.click(screen.getByTestId('nav-item-sessions'));
+    expect(useNavigationStore.getState().activePage).toBe('sessions');
+    expect(current()).toEqual(['sessions']);
   });
 
   it('honours dock.labels (always, current, none) with accessible names when hidden', () => {
@@ -377,7 +397,7 @@ describe('Dock integration in ShellLayout, NavPrimaryItems/NavPluginPages labels
     expect(home.className).toContain('flex-col');
     expect(home.textContent).toContain('Home');
     expect(screen.getByTestId('nav-home-attention-count').textContent).toBe('1');
-    expect(screen.getByTestId('nav-watch-live-dot')).toBeTruthy();
+    expect(screen.getByTestId('nav-sessions-live-dot')).toBeTruthy();
 
     const pluginBtn = screen.getByTestId('nav-item-plugin-acme_docs-wiki');
     expect(pluginBtn.getAttribute('data-variant')).toBe('rail');
