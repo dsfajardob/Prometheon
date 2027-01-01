@@ -3548,6 +3548,12 @@ export type DeliverResponse = {
 	results: FolderDeliveryResult[],
 };
 
+/**  A delivered card and the commit its delivery left on the target branch. */
+export type DeliveredCardHead = {
+	card_id: CardId,
+	delivered_head: string,
+};
+
 export type DeliveryId = string;
 
 /**  How a delivery into the user's branch ended. */
@@ -5128,6 +5134,11 @@ export type FolderDeliveryStatus = {
 	unverified_by_integration: boolean,
 	/**  The folder's latest delivery that was not taken back; absent before the first. */
 	last_delivery?: FolderLastDelivery | null,
+	/**
+	 *  The commit each delivered card landed in: the head its delivery not taken back left on
+	 *  the target. Absent before the first delivery.
+	 */
+	card_heads?: DeliveredCardHead[] | null,
 };
 
 /**

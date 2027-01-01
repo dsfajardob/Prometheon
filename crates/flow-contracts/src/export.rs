@@ -526,6 +526,7 @@ pub fn collect_types() -> Types {
         .register::<crate::DeliveryWaitInfo>()
         .register::<crate::FolderDeliveryStatus>()
         .register::<crate::FolderLastDelivery>()
+        .register::<crate::DeliveredCardHead>()
         .register::<TakeBackOutcome>()
         .register::<crate::PullRequestOutcome>()
         .register::<crate::OpenInEditorRequest>()

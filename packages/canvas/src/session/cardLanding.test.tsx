@@ -26,11 +26,21 @@ describe('where a Done card lands', () => {
     [waiting({ wait: 'you' }), 'waits', 'Done · lands on main when you deliver'],
     [waiting({ wait: 'final_turn' }), 'waits', 'Done · lands on main after the last step'],
     [waiting({ wait: 'review', turn_id: 'trn_1' }), 'waits', 'Done · lands on main after your review'],
-    [waiting({ wait: 'conflict', files: ['a.txt'] }), 'held', 'Done · not on main: it conflicts there'],
+    [waiting({ wait: 'conflict', files: ['a.txt'] }), 'held', 'Done · not on main: it conflicts there; bring main in to fix it'],
     [delivered, 'on', 'Done · delivered to main · 8c22819'],
   ] as const)('%j', (status, state, words) => {
     expect(cardLanding(session, done, [status])?.state).toBe(state);
     expect(cardStatusWords(session, done, [status])).toBe(words);
+  });
+
+  it('names the commit each card landed in, one per card', () => {
+    const second = makeCard({ id: 'crd_c', session_id: SID, code: 'A-3', column: 'Done', folder_id: 'fld_app' });
+    const both: FolderDeliveryStatus = {
+      ...delivered, delivered: ['crd_a', 'crd_c'],
+      card_heads: [{ card_id: 'crd_a', delivered_head: 'aaaaaaa1111' }, { card_id: 'crd_c', delivered_head: SHA }],
+    };
+    expect(cardLanding(session, done, [both])?.text).toBe('delivered to main · aaaaaaa');
+    expect(cardLanding(session, second, [both])?.text).toBe('delivered to main · 8c22819');
   });
 
   it('says nothing more for a card not Done, taken back, or before the status is read', () => {

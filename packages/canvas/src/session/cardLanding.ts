@@ -47,7 +47,9 @@ export function cardLanding(session: Session, card: SessionCard, folders: readon
   if (status.delivered.includes(card.id)) {
     const last = status.last_delivery ?? null;
     const branch = last?.target_branch ?? targetOf(session, status.folder_id) ?? tr('landing.target');
-    return { state: 'on', text: last === null ? tr('landing.on', { branch }) : tr('landing.delivered', { branch, sha: shortSha(last.delivered_head) }) };
+    // The commit its own landing left; the folder's latest when the daemon did not name it.
+    const head = status.card_heads?.find((h) => h.card_id === card.id)?.delivered_head ?? last?.delivered_head ?? null;
+    return { state: 'on', text: head === null ? tr('landing.on', { branch }) : tr('landing.delivered', { branch, sha: shortSha(head) }) };
   }
   if (!status.undelivered.includes(card.id)) return null;
   const branch = targetOf(session, status.folder_id) ?? tr('landing.target');

@@ -620,6 +620,17 @@ pub struct FolderDeliveryStatus {
     /// The folder's latest delivery that was not taken back; absent before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_delivery: Option<FolderLastDelivery>,
+    /// The commit each delivered card landed in: the head its delivery not taken back left on
+    /// the target. Absent before the first delivery.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_heads: Option<Vec<DeliveredCardHead>>,
+}
+
+/// A delivered card and the commit its delivery left on the target branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct DeliveredCardHead {
+    pub card_id: CardId,
+    pub delivered_head: String,
 }
 
 /// Where a folder's latest delivery that was not taken back went: its target branch and the

@@ -119,9 +119,9 @@ pub use coordinator::{
 };
 pub use delivery::{
     APP_BRANCH_PREFIX, CardDiffFile, CardDiffResponse, CardWorktree, CleanCodeCheck,
-    CleanCodeViolation, DEFAULT_DOCUMENTS_PATH, DeliverRequest, DeliverResponse, DeliveryRecord,
-    DeliveryWaitInfo, DiffFileStat, DiffFileStatus, DiffHunk, DiffLinesResponse, DiffSummary,
-    DocumentSyncDirection, FolderDeliveryResult, FolderDeliveryStatus, FolderIdentity,
+    CleanCodeViolation, DEFAULT_DOCUMENTS_PATH, DeliverRequest, DeliverResponse, DeliveredCardHead,
+    DeliveryRecord, DeliveryWaitInfo, DiffFileStat, DiffFileStatus, DiffHunk, DiffLinesResponse,
+    DiffSummary, DocumentSyncDirection, FolderDeliveryResult, FolderDeliveryStatus, FolderIdentity,
     FolderLastDelivery, GitIdentity, GitIdentityReading, GitIdentitySource, IdentityOverview,
     MergeCardRequest, MergeOutcome, MissingGitIdentity, OpenInEditorRequest, OpenInEditorResponse,
     ProjectDocumentsSettings, PullRequestOutcome, RequeueTakenBackRequest, SessionBranch,

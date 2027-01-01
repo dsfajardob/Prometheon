@@ -3950,7 +3950,7 @@ export const en = {
   'landing.afterIntegration': 'lands on {branch} after Integration',
   'landing.afterLastStep': 'lands on {branch} after the last step',
   'landing.afterReview': 'lands on {branch} after your review',
-  'landing.conflict': 'not on {branch}: it conflicts there',
+  'landing.conflict': 'not on {branch}: it conflicts there; bring {branch} in to fix it',
   'landing.delivered': 'delivered to {branch} · {sha}',
   'landing.due': 'ready to land on {branch}',
   'landing.line': '{column} · {landing}',
