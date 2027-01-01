@@ -79,11 +79,11 @@ import {
 
 /**
  * The shipped team flow with the talk the canvas chips read and the flow itself no longer has
- * (it declares talk lines): Conversation edges Architect-PM in Spec and Backend-Frontend in
- * Implementation, and consult names on both developers and on Integration's Backend Dev.
+ * (it declares talk lines): Conversation edges from the Spec PM to the Backend Dev and
+ * Backend-Frontend in Implementation, and consult names on both developers.
  */
 function withConversationsAndConsults(graph: FlowGraph): FlowGraph {
-  const consulting = new Set(['agent-backend-dev', 'agent-frontend-dev', 'agent-backend-int']);
+  const consulting = new Set(['agent-backend-dev', 'agent-frontend-dev']);
   const talk = (id: string, source: string, target: string): FlowGraph['edges'][number] => ({
     id,
     source_node: source,
@@ -102,11 +102,19 @@ function withConversationsAndConsults(graph: FlowGraph): FlowGraph {
     ),
     edges: [
       ...graph.edges,
-      talk('edge-sf-arch-pm-spec-talk', 'agent-architect', 'agent-pm-spec'),
+      talk('edge-sf-pm-spec-dev-talk', 'agent-pm-spec', 'agent-backend-dev'),
       talk('edge-sf-dev-talk', 'agent-backend-dev', 'agent-frontend-dev'),
     ],
   };
 }
+
+/** The frozen old team (definition 8), whose Review and Integration steps follow Code and Verdict. */
+const TEAM_V8_FIXTURE: unknown = Object.values(
+  import.meta.glob<unknown>('../../../../tests/fixtures/flows/standard-team-v8.json', {
+    import: 'default',
+    eager: true,
+  }),
+)[0];
 
 function makeCreatedParallelFlow(): FlowGraph {
   const tpl = findBuiltInFlowGraphTemplate('tpl_parallel_fanout');
@@ -577,7 +585,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       'Valid',
     );
 
-    // Upper Step DAG Timeline displays Steps 1..5 with named & typed outputs (no outer TurnRound)
+    // Upper Step DAG Timeline displays Steps 1..3 with named & typed outputs (no outer TurnRound)
     const upperTimeline = screen.getByTestId('flow-upper-timeline');
     expect(upperTimeline.textContent).toContain('Step DAG');
     expect(
@@ -589,12 +597,6 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(upperTimeline).getByTestId('timeline-turn-turn_3_impl').textContent,
     ).toContain('implementation · Code');
-    expect(
-      within(upperTimeline).getByTestId('timeline-turn-turn_4_assets').textContent,
-    ).toContain('review_verdict · Verdict');
-    expect(
-      within(upperTimeline).getByTestId('timeline-turn-turn_5_ship').textContent,
-    ).toContain('integration · Any');
     expect(
       within(upperTimeline).queryByTestId('timeline-add-round'),
     ).toBeNull();
@@ -609,9 +611,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
         .textContent,
     ).toContain('1 Spec');
     expect(
-      within(upperTimeline).getByTestId('timeline-turn-label-turn_4_assets')
+      within(upperTimeline).getByTestId('timeline-turn-label-turn_3_impl')
         .textContent,
-    ).toContain('4 Review');
+    ).toContain('3 Implementation');
 
     // Start, Entry Inputs frame, End, Step Group Containers, and Agent/Loop nodes render on canvas
     const canvas = screen.getByTestId('flow-canvas');
@@ -623,7 +625,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       within(canvas).getByTestId('turn-group-container-turn_1_spec'),
     ).toBeTruthy();
-    // Spec runs PM then Architect once each; a step that declares conversation turns shows them.
+    // Spec runs the PM once; a step that declares conversation turns shows them.
     expect(
       within(canvas).queryByTestId('step-conversation-badge-turn_1_spec'),
     ).toBeNull();
@@ -1173,16 +1175,16 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     expect(await screen.findByTestId('dedicated-flow-graph-view')).toBeTruthy();
 
-    // 1. All steps badge shows 5 steps, and timeline steps show clean step names
+    // 1. All steps badge shows 3 steps, and timeline steps show clean step names
     expect(screen.getByTestId('flow-turn-filter-all-count').textContent).toBe(
-      '5',
+      '3',
     );
     expect(
       screen.getByTestId('timeline-turn-label-turn_1_spec').textContent,
     ).toBe('1 Spec');
     expect(
-      screen.getByTestId('timeline-turn-label-turn_4_assets').textContent,
-    ).toBe('4 Review');
+      screen.getByTestId('timeline-turn-label-turn_3_impl').textContent,
+    ).toBe('3 Implementation');
 
     // 2. Interactive Step Output Popover on Step 1 ("Out: spec · Text") renames output, changes type & conversation turns, and supports 1-click Undo
     const canvas = screen.getByTestId('flow-canvas');
@@ -1218,7 +1220,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // Consumer PM card in Step 2 immediately reflects renamed Step 1 output "product_spec · Data"!
     expect(
-      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-architect')
+      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-pm-spec')
         .textContent,
     ).toContain('product_spec · Data');
     expect(
@@ -1231,7 +1233,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     fireEvent.click(screen.getByTestId('flow-canvas-undo'));
     fireEvent.click(screen.getByTestId('flow-canvas-undo'));
     expect(
-      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-architect')
+      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-pm-spec')
         .textContent,
     ).toContain('spec · Text');
 
@@ -1843,21 +1845,14 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       within(canvas).queryByTestId('visual-consult-chip-turn_1_spec-backend-dev'),
     ).toBeNull();
     expect(
-      within(canvas).getByTestId('node-can-talk-trigger-agent-architect')
-        .textContent,
-    ).toBe('Talks to 1');
-    expect(
       within(canvas).getByTestId('node-can-talk-trigger-agent-pm-spec')
         .textContent,
     ).toBe('Talks to 1');
+    // The Backend Dev's PM, named and talked to, counts once.
     expect(
       within(canvas).getByTestId('node-can-talk-trigger-agent-backend-dev')
         .textContent,
     ).toBe('Talks to 3');
-    expect(
-      within(canvas).getByTestId('node-can-talk-trigger-agent-backend-int')
-        .textContent,
-    ).toBe('Talks to 2');
 
     const srConsultsTurn3 = within(canvas).getByTestId(
       'turn-group-consults-turn_3_impl',
@@ -1865,27 +1860,28 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(srConsultsTurn3.className).toContain('sr-only');
     expect(srConsultsTurn3.textContent).toContain('Architect');
 
-    // 3. Selecting agent-pm opens inspector with "Same agent · 4 turns" badge and no floating quick-bar
+    // 3. Selecting agent-pm opens inspector with "Same agent · 3 turns" badge and no floating quick-bar
     fireEvent.click(within(canvas).getByTestId('node-card-agent-pm'));
     const pmDrawer = screen.getByTestId('lazy-inspector-host');
     expect(screen.queryByTestId('flow-node-quick-bar')).toBeNull();
     expect(
       within(pmDrawer).getByTestId('same-agent-multi-turn-badge').textContent,
-    ).toBe('Same agent · 4 turns');
+    ).toBe('Same agent · 3 turns');
 
     // 4. On a card with consult partners and no data inputs (non-compact), clicking a partner pill highlights same-agent pills and sets flowCheckNotice without mutating graph
-    // Integration's Backend Dev takes the review's data directly and through its loop: both go.
+    // The Backend Dev takes Planning's data directly (the PM's workspace) and through its loop
+    // (the cards): both go.
     act(() => {
       useFlowGraphStore.getState().selectNode(null);
       useFlowGraphStore
         .getState()
-        .toggleWirelessDataLink('agent-review-gate', 'agent-backend-int');
+        .toggleWirelessDataLink('agent-pm', 'agent-backend-dev');
       useFlowGraphStore
         .getState()
-        .toggleWirelessDataLink('agent-review-gate', 'int-loop');
+        .toggleWirelessDataLink('agent-pm', 'dev-loop');
     });
     const chipWriterPm = within(canvas).getByTestId(
-      'node-can-talk-partner-agent-backend-int-pm',
+      'node-can-talk-partner-agent-backend-dev-pm',
     );
     const nodeCountBeforeChipClick = useFlowGraphStore.getState().nodes.length;
     const edgeCountBeforeChipClick = useFlowGraphStore.getState().edges.length;
@@ -1898,9 +1894,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
     const checkChip = screen.getByTestId('flow-canvas-check-chip');
     expect(checkChip.textContent).toContain('Same agent: PM');
-    expect(checkChip.textContent).toContain('4 turns');
+    expect(checkChip.textContent).toContain('3 turns');
     expect(chipWriterPm.getAttribute('data-same-agent-highlight')).toBe('true');
-    // Restore Integration Backend Dev's data links before remaining assertions
+    // Restore the Backend Dev's data links before remaining assertions
     fireEvent.click(screen.getByTestId('flow-canvas-undo'));
     fireEvent.click(screen.getByTestId('flow-canvas-undo'));
 
@@ -1954,11 +1950,12 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       within(canvas).getByTestId('node-data-in-trigger-agent-pm-spec')
         .textContent,
     ).toBe('⇥ 2');
-    // The Architect takes only the brief from outside Spec; the PM's text reaches it within Spec.
+    // Implementation's QA takes the developers' and the Breaker's work within its step, drawn as
+    // wires: its card shows no data inputs.
+    expect(within(canvas).getByTestId('node-card-agent-qa')).toBeTruthy();
     expect(
-      within(canvas).getByTestId('node-data-in-trigger-agent-architect')
-        .textContent,
-    ).toBe('⇥ 1');
+      within(canvas).queryByTestId('node-data-in-trigger-agent-qa'),
+    ).toBeNull();
     expect(
       within(canvas).getByTestId('node-data-in-trigger-agent-backend-dev')
         .textContent,
@@ -1967,32 +1964,24 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       within(canvas).getByTestId('node-data-in-trigger-agent-frontend-dev')
         .textContent,
     ).toBe('⇥ 1');
-    expect(
-      within(canvas).getByTestId('node-data-in-trigger-agent-backend-int')
-        .textContent,
-    ).toBe('⇥ 1');
 
     // Close inspector so PM has only Data inputs footer (non-compact) and shows "spec · Text" directly
     act(() => {
       useFlowGraphStore.getState().selectNode(null);
     });
+    // The Spec PM hands over its text and its workspace: one step output.
     expect(
-      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-architect')
+      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-pm-spec')
         .textContent,
     ).toBe('spec · Text');
-    expect(
-      within(canvas).queryByTestId(
-        'node-data-in-source-agent-pm-agent-pm-spec',
-      ),
-    ).toBeNull();
 
     // Clicking an inbound wireless Step output pill focuses the upstream producer node and shows explicit provenance notice
     fireEvent.click(
       within(canvas).getByTestId(
-        'node-data-in-source-agent-pm-agent-architect',
+        'node-data-in-source-agent-pm-agent-pm-spec',
       ),
     );
-    expect(useFlowGraphStore.getState().selectedNodeId).toBe('agent-architect');
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe('agent-pm-spec');
     expect(screen.getByTestId('flow-canvas-check-chip').textContent).toContain(
       'Data input: spec (Text) → PM',
     );
@@ -2028,7 +2017,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toContain('Feeds 2');
     fireEvent.click(screen.getByTestId('flow-canvas-undo'));
     expect(
-      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-architect')
+      within(canvas).getByTestId('node-data-in-source-agent-pm-agent-pm-spec')
         .textContent,
     ).toBe('spec · Text');
     expect(
@@ -2046,7 +2035,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     const wrappedGraph: FlowGraph = {
       ...sfGraph,
       nodes: sfGraph.nodes.map((node) =>
-        node.ui_meta?.turn_id === 'turn_5_ship'
+        node.ui_meta?.turn_id === 'turn_3_impl'
           ? {
               ...node,
               position: { x: node.position.x - 3000, y: node.position.y + 420 },
@@ -2106,11 +2095,11 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(
       readableTopology.rfEdges.some((e) => e.id === 'edge-sf-qa-loopback'),
     ).toBe(true);
-    // Macro Step-DAG Spine arrows connect Start -> Inputs -> Step 1 -> Step 2 -> Step 3 -> (row-wrap) -> Step 4 -> Step 5 -> End
+    // Macro Step-DAG Spine arrows connect Start -> Inputs -> Step 1 -> Step 2 -> (row-wrap) -> Step 3 -> End
     const spineEdges = readableTopology.rfEdges.filter((e) =>
       e.id.startsWith('__visual_spine__'),
     );
-    expect(spineEdges.length).toBeGreaterThanOrEqual(6);
+    expect(spineEdges.length).toBeGreaterThanOrEqual(4);
     expect(
       spineEdges.some((e) => e.target === '__visual_inputs_group__'),
     ).toBe(true);
@@ -2126,8 +2115,33 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       .filter((label): label is string => typeof label === 'string');
     expect(spinePayloadLabels).toContain('Text');
     expect(spinePayloadLabels).toContain('Cards');
-    expect(spinePayloadLabels).toContain('Code');
-    expect(spinePayloadLabels).toContain('Verdict');
+    // The team's last step hands to End, so Code and Verdict pills are read on the old team.
+    const teamV8 = turnRoundFlowEngine.compileConfigToGraph(parseFlowConfigFile(TEAM_V8_FIXTURE));
+    const v8LoopGroups = detectLoopExecutionGroups(teamV8.nodes, teamV8.edges);
+    const v8SpineLabels = buildFlowCanvasTopology({
+      graph: teamV8,
+      turnContainers: turnRoundFlowEngine.computeTurnGroupContainers(teamV8),
+      endTerminationTurnId: deriveEndTerminationTurnId(teamV8),
+      loopGroups: v8LoopGroups,
+      loopGroupByControllerId: new Map(v8LoopGroups.map((g) => [g.loopNodeId, g] as const)),
+      loopParentMap: getLoopParentMap(v8LoopGroups),
+      internalLoopEdgeIds: new Set(v8LoopGroups.flatMap((g) => g.internalEdgeIds)),
+      availableAgents: starterAgents,
+      liveTurnPositions: new Map(),
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      highlightedAgentId: null,
+      activeRound: null,
+      roundTurnSet: new Set(),
+      hideTalkLines: false,
+      heatMode: 'none',
+      registry: createDefaultPluginRegistry(),
+    })
+      .rfEdges.filter((e) => e.id.startsWith('__visual_spine__'))
+      .map((e) => e.label)
+      .filter((label): label is string => typeof label === 'string');
+    expect(v8SpineLabels).toContain('Code');
+    expect(v8SpineLabels).toContain('Verdict');
     // Readable topology emits zero synthetic hover/consult curves and hides raw Conversation wires (represented cleanly by On-Card "Can talk" chips)
     expect(
       readableTopology.rfEdges.some(
@@ -2147,9 +2161,9 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       internalLoopEdgeIds: internalLoopIds,
       availableAgents: starterAgents,
       liveTurnPositions: new Map(),
-      selectedNodeId: 'agent-architect',
+      selectedNodeId: 'agent-pm-spec',
       selectedEdgeId: null,
-      highlightedAgentId: 'agt_starter_architect',
+      highlightedAgentId: 'agt_starter_pm',
       activeRound: null,
       roundTurnSet: new Set(),
       hideTalkLines: false,
@@ -2435,10 +2449,10 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
 
     // 3. Clicking an agent inside StepInspectorDrawer switches side panel to that Agent's inspector
     fireEvent.click(
-      within(stepDrawer).getByTestId('step-inspector-member-agent-architect'),
+      within(stepDrawer).getByTestId('step-inspector-member-agent-pm-spec'),
     );
     expect(screen.queryByTestId('step-inspector-drawer')).toBeNull();
-    expect(useFlowGraphStore.getState().selectedNodeId).toBe('agent-architect');
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe('agent-pm-spec');
 
     // 4. Clicking Step 3 in the upper timeline opens Step 3 in StepInspectorDrawer with inner loop jump
     fireEvent.click(screen.getByTestId('timeline-turn-turn_3_impl'));
@@ -2935,7 +2949,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     ).toBe('true');
     expect(
       within(canvas)
-        .getByTestId('node-card-agent-architect')
+        .getByTestId('node-card-agent-pm-spec')
         .closest('[data-turn-faded]')
         ?.getAttribute('data-turn-faded'),
     ).toBe('true');
@@ -3040,7 +3054,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       ...base,
       nodes: [
         ...base.nodes.map((node) =>
-          node.id === 'agent-architect'
+          node.id === 'agent-pm-spec'
             ? {
                 ...node,
                 ui_meta: {
@@ -3079,7 +3093,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
           id: 'edge_cond_fanout',
           source_node: 'router-verdict',
           source_port: 'out',
-          target_node: 'agent-architect',
+          target_node: 'agent-pm-spec',
           target_port: 'in',
           kind: 'Forward',
           interaction: 'OutputHandoff',
@@ -3113,7 +3127,7 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     );
 
     const listView = screen.getByTestId('flow-graph-list-view');
-    const sharedNodeId = 'agent-architect';
+    const sharedNodeId = 'agent-pm-spec';
     expect(
       within(listView).getByTestId(`flow-list-node-disabled-${sharedNodeId}`).textContent,
     ).toBe('Disabled');
@@ -3168,8 +3182,8 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
     expect(screen.queryByTestId('flow-canvas-auto-layout')).toBeNull();
 
     // Selecting a node still works in live mode, while Delete and '/' quick-add are blocked
-    fireEvent.click(screen.getByTestId('node-card-agent-architect'));
-    expect(useFlowGraphStore.getState().selectedNodeId).toBe('agent-architect');
+    fireEvent.click(screen.getByTestId('node-card-agent-pm-spec'));
+    expect(useFlowGraphStore.getState().selectedNodeId).toBe('agent-pm-spec');
 
     fireEvent.keyDown(window, { key: 'Delete' });
     fireEvent.keyDown(window, { key: '/' });

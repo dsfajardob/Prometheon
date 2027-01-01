@@ -84,6 +84,12 @@ fn build_config(
     if config.name.is_empty() {
         return Err(invalid("name", "A trigger needs a name.".to_owned()));
     }
+    // Each firing would make the branch again: a trigger's sessions target branches that exist.
+    if (config.launch.folder_new_branches.as_ref()).is_some_and(|asked| !asked.is_empty()) {
+        let message = "A trigger cannot make a new branch each time it starts a session. Make the \
+                       branch first, then choose it as the folder's target.";
+        return Err(invalid("launch.folder_new_branches", message.to_owned()));
+    }
     validate_trigger_config(&config).map_err(|err| invalid("kind", err.to_string()))?;
     ensure_no_secret(&config)?;
     Ok(config)

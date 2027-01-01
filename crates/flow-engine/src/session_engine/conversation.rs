@@ -128,6 +128,17 @@ pub fn speakers(graph: &FlowGraph, step: &FlowTurnDef) -> Vec<NodeId> {
     if out.len() < 2 { Vec::new() } else { out }
 }
 
+/// Whether `step` of `graph` (the whole flow or its slice) holds a conversation when it asks for
+/// turns: it runs once, no loop is among its nodes, and at least two of its agents may talk.
+#[must_use]
+pub fn can_converse(graph: &FlowGraph, step: &FlowTurnDef) -> bool {
+    let looped = (graph.nodes.iter())
+        .any(|n| in_step(n, step) && matches!(n.kind, NodeKind::LoopController { .. }));
+    step.step_mode.unwrap_or_default() == StepMode::Standard
+        && !looped
+        && speakers(graph, step).len() >= 2
+}
+
 /// The turns of `step` among `speakers`: none when the step asks fewer than two turns or has
 /// fewer than two speakers.
 #[must_use]

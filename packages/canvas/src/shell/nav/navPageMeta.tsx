@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react';
-import { flowRunGoesOn, selectNavSection, sessionHasEnded, sessionsGroupOf, useNavigationStore, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
+import { flowRunGoesOn, selectNavSection, useNavigationStore, useRunTelemetryStore, useRunningLinesStore } from '@prometheon/domain';
 import type { AppPage } from '@prometheon/domain';
 import { Icon } from '@prometheon/ui';
 import type { MessageKey } from '@prometheon/ui';
@@ -23,17 +23,15 @@ export function useNavSection(): AppPage {
 }
 
 /**
- * Whether work goes on now, read from the app-wide session list on every page: a session runs, a
- * step of a session not ended runs (in a session waiting for the person too), or a flow run waits
- * or runs. Sessions' live dot reads it; each read is a boolean, so an update re-renders the dot
- * only when this answer changes.
+ * Whether work goes on now: an agent really works in some session (the agents at work the app
+ * reads app-wide, current ones only; a step left Running while its cards wait for a review, or a
+ * paused session, has none), or a flow run waits or runs. Sessions' live dot reads it; each read
+ * is a boolean, so an update re-renders the dot only when this answer changes.
  */
 export function useWorkGoesOn(): boolean {
   const runGoesOn = useRunTelemetryStore((state) => flowRunGoesOn(state.runStatus));
-  const sessionWorks = useSessionStore((state) => state.sessions.some((session) =>
-    session.deleted_at_utc_ms == null && !sessionHasEnded(session.status)
-    && ((session.child_of == null && sessionsGroupOf(session.status) === 'running') || session.turns.some((turn) => turn.status === 'Running'))));
-  return runGoesOn || sessionWorks;
+  const agentsWork = useRunningLinesStore((state) => !state.stale && Object.values(state.bySession).some((agents) => agents.length > 0));
+  return runGoesOn || agentsWork;
 }
 
 /** How a navigation lays out its sections: a column (sidebar, rail) or a bar (top bar, dock). */

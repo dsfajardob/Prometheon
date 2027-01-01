@@ -30,7 +30,9 @@ use flow_engine::{
         delivery::{DeliveryTrigger, round_integrated_trigger, round_left},
         gates::cards_under_review,
         integration::IntegrationEnd,
-        lifecycle::{GuardUsage, Lifecycle, LifecycleRequest, is_ended, transition},
+        lifecycle::{
+            GuardUsage, Lifecycle, LifecycleRequest, is_ended, transition, work_stopped_at,
+        },
         next_round_wait_ms,
         restore::checkpoint_unit,
         rounds::{AfterStep, RoundPlan, StepFacts, after_step, limit_reason, round_ending},
@@ -79,6 +81,10 @@ impl Driver {
             Box::pin(self.serve()).await;
             if self.asks.rebuilding() {
                 return Ok(());
+            }
+            // A person changed a step that has not started: the pass plans with it from here.
+            if self.asks.reload_asked() {
+                Box::pin(self.reload_steps()).await?;
             }
             self.card_starts().await?;
             // A paused or ended session starts nothing: the runs going finish (or were cut),
@@ -358,6 +364,10 @@ impl Driver {
             }
             s.status = next.status;
             s.finishing_runs_count = count;
+            // Its last run finished: the session's work stopped now, later than the pause was asked.
+            if next.status == SessionStatus::Paused {
+                s.work_stopped_at_utc_ms = Some(now_utc_ms());
+            }
             paused = (next.pause_reason.clone()).filter(|_| next.status == SessionStatus::Paused);
             fewer = (next.pause_reason.zip(count)).filter(|_| paused.is_none());
             Ok(true)
@@ -1435,6 +1445,12 @@ impl Driver {
                 let Some(_starting) = self.may_start().await? else {
                     return Ok(false);
                 };
+                // A step changed while this command was planned: nothing starts on the flow
+                // as it was; the pass reads the change and plans again.
+                if self.asks.reload_asked() {
+                    self.replan = true;
+                    return Ok(true);
+                }
                 if self.state.integration_turn.as_ref() == Some(&key.turn_id) {
                     Box::pin(self.ensure_integration_card(&key.turn_id, round)).await?;
                 }
@@ -1985,9 +2001,12 @@ impl Driver {
             let Some(next) = moved.clone() else {
                 return Ok(false);
             };
+            let now = now_utc_ms();
+            s.work_stopped_at_utc_ms =
+                work_stopped_at(s.status, next.status, s.work_stopped_at_utc_ms, now);
             s.status = next.status;
             s.pause_reason.clone_from(&next.pause_reason);
-            s.paused_at_utc_ms = Some(now_utc_ms());
+            s.paused_at_utc_ms = Some(now);
             s.finishing_runs_count =
                 (next.status == SessionStatus::Pausing).then_some(next.finishing_runs);
             Ok(true)

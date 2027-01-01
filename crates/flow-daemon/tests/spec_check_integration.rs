@@ -316,6 +316,79 @@ async fn a_failed_check_revises_then_locks_the_document_a_later_step_may_not_cha
     Ok(())
 }
 
+/// A person changes the build step while the spec step's checker runs: the live session reads
+/// the change and goes on, with no second checker and one check in the log (W7-STEP).
+#[tokio::test]
+async fn a_step_changed_while_a_checker_runs_starts_no_second_checker() -> TestResult {
+    let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let script = format!(
+        "#!/bin/sh\nd='{}'\ncase \"$*\" in\n*CHECK_SPEC*) echo x >> \"$d/checks\"; sleep 2; echo approved ;;\n\
+         *WRITE_SPEC*) printf '# Spec\\n' > spec.md; echo written ;;\n\
+         *BUILD*) echo build >> \"$d/build.log\"; echo built ;;\nesac\n",
+        dirs.2.path().display()
+    );
+    let d = boot_with(&dirs, &script).await?;
+    let sid = launch(&d, &dirs, None, false).await?;
+    let state = dirs.2.path();
+    for _ in 0..300 {
+        if count(state, "checks") > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(count(state, "checks"), 1, "the checker never started");
+    let uri = format!("/api/sessions/{sid}/steps/build");
+    ok(
+        &d,
+        Method::PATCH,
+        &uri,
+        json!({"output_name": "built_notes"}),
+    )
+    .await?;
+    let s = wait_for(&d, &sid, |s| s.status == SessionStatus::Completed).await?;
+    assert_eq!((count(state, "checks"), count(state, "build.log")), (1, 1));
+    let build = s
+        .turns
+        .iter()
+        .find(|t| t.title == "build")
+        .ok_or("no build turn")?;
+    assert!(
+        build
+            .activity
+            .iter()
+            .any(|a| a.text.starts_with("Changed before it ran"))
+    );
+    let snap = s.launch_snapshot.as_ref().ok_or("no snapshot")?;
+    let step = snap
+        .flow
+        .turns
+        .iter()
+        .find(|t| t.id.as_str() == "build")
+        .ok_or("no step")?;
+    assert_eq!(step.output_name.as_deref(), Some("built_notes"));
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(dirs.1.path()).await? else {
+        return Err("workspace not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(s.id.clone()),
+        run_id: None,
+    };
+    let stored = store
+        .db()
+        .event_store()
+        .replay(&filter, 0, u32::MAX)
+        .await?;
+    let checks = stored.iter().filter(|e| {
+        matches!(
+            e.payload,
+            EventPayload::Session(SessionEvent::SpecChecked { .. })
+        )
+    });
+    assert_eq!(checks.count(), 1);
+    d.shutdown().await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn exhausted_checks_hold_yolo_and_go_on_anyway_after_a_restart() -> TestResult {
     let dirs: Dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);

@@ -1447,6 +1447,8 @@ struct PreparedLaunchInputs {
     flow_graph: Option<FlowGraph>,
     resolved_bindings: Vec<SessionFolderBinding>,
     started_as: Vec<(String, flow_contracts::GitIdentity)>,
+    /// The branches the start makes for the person, right before the session is written.
+    new_branches: Vec<super::new_branch::BranchToMake>,
 }
 
 /// Phase 2: opens the workspace store, runs flow preflight, freezes any subflow tree, pins the
@@ -1585,10 +1587,20 @@ async fn prepare_launch_inputs(
         flow_returns_code,
     )
     .await?;
-    let resolved_bindings = apply_folder_target_branches(
-        validated_bindings,
-        req.folder_target_branches.take(),
+    let chosen_targets = req.folder_target_branches.take();
+    let chosen_folders: BTreeSet<String> = chosen_targets
+        .iter()
+        .flatten()
+        .map(|(f, _)| f.clone())
+        .collect();
+    let mut resolved_bindings =
+        apply_folder_target_branches(validated_bindings, chosen_targets, &linked_folders).await?;
+    let new_branches = super::new_branch::plan_new_target_branches(
+        &mut resolved_bindings,
+        req.folder_new_branches.take(),
+        &chosen_folders,
         &linked_folders,
+        store.db(),
     )
     .await?;
     let started_as = if flow_returns_code {
@@ -1611,6 +1623,7 @@ async fn prepare_launch_inputs(
         flow_graph,
         resolved_bindings,
         started_as,
+        new_branches,
     })
 }
 
@@ -1817,6 +1830,7 @@ async fn build_launched_session(
         settings_snapshot,
         pause_reason: None,
         paused_at_utc_ms: None,
+        work_stopped_at_utc_ms: None,
         finishing_runs_count: None,
         finished_by_user_at_utc_ms: None,
         guard_limits,
@@ -1916,12 +1930,20 @@ pub(crate) async fn launch_session(
     }
 
     let handles = blobs.as_ref().map_or(&[][..], |b| b.handles.as_slice());
-    let created = match prepared
-        .store
-        .db()
-        .create_launched_session(&session, handles, prepared.promote_spec_to_in_progress)
-        .await
-    {
+    // The person's new branches are made last, so a refused start leaves none behind.
+    let saved = match super::new_branch::make_branches(&prepared.new_branches).await {
+        Ok(()) => {
+            let db = prepared.store.db();
+            let promote = prepared.promote_spec_to_in_progress;
+            let saved = db.create_launched_session(&session, handles, promote).await;
+            if saved.is_err() {
+                super::new_branch::take_back(&prepared.new_branches).await;
+            }
+            saved.map_err(Spec002ApiError::from)
+        }
+        Err(err) => Err(err),
+    };
+    let created = match saved {
         Ok(saved) => saved,
         Err(err) => {
             if docs_to_materialize.is_some()
@@ -1930,7 +1952,7 @@ pub(crate) async fn launch_session(
             {
                 let _ = tokio::fs::remove_dir_all(session_dir).await;
             }
-            return Err(err.into());
+            return Err(err);
         }
     };
     state

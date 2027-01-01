@@ -6,13 +6,14 @@
 )]
 #![cfg(unix)]
 
-//! The shipped Standard product team (`tpl_software_factory`) reviews each card at `4 Review`
+//! The shipped Standard product team (`tpl_software_factory`) has the person approve each card
+//! at `3 Implementation` itself, right after QA's check and with no second review agent
 //! (REVIEW-04): with two person-written cards over the fake team (`tests/fixtures/fake-standard-
-//! team.mjs`), `3 Implementation` completes on its own when both leave the loop, both wait in
-//! Human Review each with its own `ApproveCard` gate; approving one merges it and marks it Done
-//! at once with exactly one `CardMerged::Merged` (no `NothingToMerge` after it); sending the
-//! other back with a note runs its loop again with the note in the developer's prompt, then
-//! approving it merges it, marks it Done, and completes the session.
+//! team.mjs`), both leave the loop and wait in Human Review, each with its own `ApproveCard` gate
+//! on `3 Implementation`; approving one merges it and marks it Done at once with exactly one
+//! `CardMerged::Merged` (no `NothingToMerge` after it); sending the other back with a note runs
+//! its loop again with the note in the developer's prompt, then approving it merges it, marks it
+//! Done, and completes the session with no step after `3 Implementation`.
 
 mod support;
 
@@ -298,24 +299,30 @@ async fn standard_team_reviews_each_card_individually_and_completes() -> TestRes
 }
 
 async fn run_review_flow(b: &Bench) -> TestResult {
-    // 1. Implementation completes on its own when both leave the loop; both wait in Human Review
-    //    with their own open ApproveCard gate on 4 Review.
+    // 1. Both leave the loop and wait in Human Review with their own open ApproveCard gate on
+    //    3 Implementation, which waits for the person.
     let both_waiting = |s: &Session, g: &[OpenGate]| {
-        turn_status(s, "3 Implementation") == Some(TurnStatus::Done)
-            && s.cards.iter().all(|c| {
-                c.column == BoardColumn::HumanReview
-                    && gate_of(g, c).is_some_and(|gate| gate.kind == GateKind::ApproveCard)
-            })
+        s.cards.iter().all(|c| {
+            c.column == BoardColumn::HumanReview
+                && gate_of(g, c).is_some_and(|gate| gate.kind == GateKind::ApproveCard)
+        })
     };
     let (s, gates) = b.wait(both_waiting).await?;
     let review_turn_id = s
         .turns
         .iter()
-        .find(|t| t.title == "4 Review")
-        .ok_or("no 4 Review turn")?
+        .find(|t| t.title == "3 Implementation")
+        .ok_or("no 3 Implementation turn")?
         .id
         .clone();
-    assert_eq!(turn_status(&s, "4 Review"), Some(TurnStatus::WaitingForYou));
+    assert!(
+        s.turns.iter().all(|t| t.title != "4 Review"),
+        "no separate review step"
+    );
+    assert_eq!(
+        turn_status(&s, "3 Implementation"),
+        Some(TurnStatus::WaitingForYou)
+    );
     for c in &s.cards {
         let g = gate_of(&gates, c).ok_or("missing card gate")?;
         assert_eq!(g.turn_id.as_ref(), Some(&review_turn_id));
@@ -385,16 +392,25 @@ async fn run_review_flow(b: &Bench) -> TestResult {
         "developer prompt did not carry the send-back note"
     );
 
-    // 4. Approving B merges it, marks it Done, and the session completes through 5 Integration.
+    // 4. Approving B merges it, marks it Done, and the session completes: no step comes after.
     let b_second_gate = gate_of(&gates, &bc).ok_or("no second B gate")?.clone();
     b.decide(&b_second_gate, GateDecision::Approve).await?;
     let completed = |s: &Session, _: &[OpenGate]| s.status == SessionStatus::Completed;
     let (s, _) = b.wait(completed).await?;
     assert_eq!(card(&s, "A")?.column, BoardColumn::Done);
     assert_eq!(card(&s, "B")?.column, BoardColumn::Done);
-    assert_eq!(turn_status(&s, "3 Implementation"), Some(TurnStatus::Done));
-    assert_eq!(turn_status(&s, "4 Review"), Some(TurnStatus::Done));
-    assert_eq!(turn_status(&s, "5 Integration"), Some(TurnStatus::Done));
+    let steps: Vec<(&str, TurnStatus)> = (s.turns.iter())
+        .map(|t| (t.title.as_str(), t.status))
+        .collect();
+    let (done, skipped) = (TurnStatus::Done, TurnStatus::Skipped);
+    assert_eq!(
+        steps,
+        [
+            ("1 Spec", done),
+            ("2 Planning", skipped),
+            ("3 Implementation", done)
+        ]
+    );
 
     // Final log check: exactly one CardMerged::Merged per card (never NothingToMerge), no
     // NodeHumanReview gate opened, and B's send-back move carried the note.
@@ -426,7 +442,7 @@ async fn run_review_flow(b: &Bench) -> TestResult {
     });
     assert!(
         !node_gates,
-        "4 Review should not open a NodeHumanReview gate"
+        "the card gate should not open a NodeHumanReview gate"
     );
     let sent_back = log.iter().any(|e| {
         matches!(

@@ -289,6 +289,13 @@ async fn pause_drains_the_running_step_and_resume_runs_the_next() -> TestResult 
     let statuses: Vec<_> = paused.turns.iter().map(|t| t.status).collect();
     assert_eq!(statuses, [TurnStatus::Done, TurnStatus::Pending]);
     assert_eq!(paused.pause_reason, Some(PauseReason::User));
+    // Its work stopped when the drained step ended, after the pause was asked (which stays put).
+    let step_end = paused.turns.first().and_then(|t| t.ended_at_utc_ms);
+    let (asked, stopped) = (paused.paused_at_utc_ms, paused.work_stopped_at_utc_ms);
+    assert!(
+        asked.is_some() && step_end.is_some() && stopped >= step_end && stopped >= asked,
+        "asked {asked:?}, step ended {step_end:?}, work stopped {stopped:?}"
+    );
     let log = events(&d, dirs.1.path(), &s.id).await?;
     let at = |want: fn(&SessionEvent) -> bool| log.iter().position(want);
     let finished = at(|e| matches!(e, SessionEvent::TurnFinished { .. }));
@@ -302,8 +309,12 @@ async fn pause_drains_the_running_step_and_resume_runs_the_next() -> TestResult 
     let done = wait(&d, &s.id, |s| s.status == SessionStatus::Completed).await?;
     // Paused once and then completed on its own: not finished by the user.
     assert_eq!(
-        (done.finished_by_user_at_utc_ms, done.finishing_runs_count),
-        (None, None)
+        (
+            done.finished_by_user_at_utc_ms,
+            done.finishing_runs_count,
+            done.work_stopped_at_utc_ms
+        ),
+        (None, None, None)
     );
     let log = events(&d, dirs.1.path(), &s.id).await?;
     assert!(log.contains(&SessionEvent::SessionPausing {

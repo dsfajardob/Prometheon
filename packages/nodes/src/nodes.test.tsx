@@ -1086,6 +1086,21 @@ describe('@prometheon/nodes plugins (1440x900 desktop baseline)', () => {
     expect(screen.queryByTestId('node-telemetry-arch')).toBeNull();
     expect(screen.getByTestId('node-card-arch').textContent).toContain('→ Text');
     expect(screen.getByTestId('node-card-arch').textContent).toContain('1.5k');
+
+    // An agent on its CLI's own default model says so in the model's place.
+    if (agent.runtime.runtime_kind !== 'cli_harness') throw new Error('fixture');
+    const onDefault: AgentProfile = { ...agent, runtime: { ...agent.runtime, model: '' } };
+    rerender(
+      <ReactFlowProvider>
+        <ZoomAt zoom={1} />
+        <NodeHarnessesProvider harnesses={[CLAUDE]}>
+          <FlowStepsProvider steps={STEPS}>
+            <Card node={node} selected={false} runtime={running} rosterAgents={[onDefault]} />
+          </FlowStepsProvider>
+        </NodeHarnessesProvider>
+      </ReactFlowProvider>,
+    );
+    expect(visible('agent-node-cli-arch').textContent).toBe('Claude Code · default model · High');
   });
 
   it('Agent ConfigEditor updates Step ID without a legacy OutputKind select', () => {

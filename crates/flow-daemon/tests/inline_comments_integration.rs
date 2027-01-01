@@ -168,12 +168,6 @@ impl Bench {
         let mut flow: Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
         flow["flow_id"] = json!("flw_comments_test");
         flow["is_template"] = json!(false);
-        flow["turns"][2]["gate"] = json!({"kind": "approve_card"});
-        if let Some(review) = flow["turns"][3].as_object_mut() {
-            review.insert("output_kind".to_owned(), json!("Any"));
-            review.remove("step_mode");
-            review.remove("gate");
-        }
         let config: FlowConfigFile = serde_json::from_value(flow)?;
         let graph = flow_engine::TurnRoundFlowEngine.compile_config_to_graph(&config)?;
         send(&d, Method::POST, "/api/flows", serde_json::to_value(graph)?).await?;

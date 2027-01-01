@@ -247,6 +247,11 @@ async fn interrupted_sessions_pause_for_the_restart_and_resume_from_the_cut_run(
             (paused.status, paused.pause_reason.clone()),
             (SessionStatus::Paused, Some(PauseReason::Restart))
         );
+        // A clean shutdown stops the work as it pauses the session.
+        assert_eq!(
+            paused.work_stopped_at_utc_ms,
+            Some(paused.updated_at_utc_ms)
+        );
         let notices: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM recovery_notices WHERE resolved_at_utc_ms IS NULL",
         )
@@ -268,7 +273,8 @@ async fn interrupted_sessions_pause_for_the_restart_and_resume_from_the_cut_run(
                 running.status,
                 running.pause_reason,
                 running.paused_at_utc_ms,
-            ) = (SessionStatus::Running, None, None);
+                running.work_stopped_at_utc_ms,
+            ) = (SessionStatus::Running, None, None, None);
             db.update_session(&running, paused.updated_at_utc_ms)
                 .await?;
         }
@@ -509,6 +515,43 @@ async fn the_banner_lists_restart_paused_sessions_and_resume_all_resumes_them() 
         assert_eq!(person, by_person.then_some(true));
         d.shutdown().await;
     }
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_crash_stops_the_work_at_its_last_change_not_at_the_restart() -> TestResult {
+    let dirs = (TempDir::new()?, TempDir::new()?, TempDir::new()?);
+    let (d, s) = launch_until_cut(&dirs).await?;
+    d.shutdown().await;
+    let db = WorkspaceDb::connect(&WorkspacePaths::of(dirs.1.path()).store_db).await?;
+    // What a daemon killed mid-run leaves: the session and its run still running.
+    for sql in [
+        "DELETE FROM cut_runs",
+        "DELETE FROM recovery_notices",
+        "UPDATE runs SET status = 'Running'",
+        "UPDATE node_runs SET status = 'Running' WHERE node_id = 'n_b'",
+    ] {
+        sqlx::query(sql).execute(db.pool()).await?;
+    }
+    let paused = db.get_session(&s.id, None).await?.ok_or("no session")?;
+    let mut running = paused.clone();
+    (
+        running.status,
+        running.pause_reason,
+        running.paused_at_utc_ms,
+        running.work_stopped_at_utc_ms,
+    ) = (SessionStatus::Running, None, None, None);
+    db.update_session(&running, paused.updated_at_utc_ms)
+        .await?;
+    let last_change = (db.get_session(&s.id, None).await?.ok_or("no session")?).updated_at_utc_ms;
+    db.pool().close().await;
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let d = boot(&dirs).await?;
+    let got = wait_status(&d, &s, SessionStatus::Paused).await?;
+    assert_eq!(got.pause_reason, Some(PauseReason::Restart));
+    assert_eq!(got.work_stopped_at_utc_ms, Some(last_change));
+    assert!(got.paused_at_utc_ms > Some(last_change));
+    d.shutdown().await;
     Ok(())
 }
 

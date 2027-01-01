@@ -2493,22 +2493,16 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
 
     let slot_keys = [
         "agent-pm-spec",
-        "agent-architect",
-        "agent-qa-spec",
         "agent-pm",
         "agent-backend-dev",
         "agent-frontend-dev",
         "agent-breaker",
         "agent-qa",
-        "agent-review-gate",
-        "agent-backend-int",
-        "agent-frontend-int",
-        "agent-qa-int",
     ];
     let slots = slot_keys
         .into_iter()
         .map(|slot| {
-            let chosen = if slot == "agent-frontend-dev" || slot == "agent-frontend-int" {
+            let chosen = if slot == "agent-frontend-dev" {
                 frontend_agent.id.clone()
             } else {
                 universal_agent.id.clone()
@@ -2570,17 +2564,17 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
         route("frontend").is_none_or(flow_contracts::FlowValue::is_skip),
         "{router:?}"
     );
-    // The run ends in Integration's QA, which carries all the work; the Spec checker, which a
-    // whole-flow run runs as a node of its own with no node after it, publishes its own branch.
+    // The run ends in Implementation's QA, the one node with no node after it, which carries all
+    // the work.
     let published = details
         .result_branches
         .as_ref()
         .ok_or("expected published result branch on software factory run")?;
     let ends: Vec<&str> = published.iter().map(|b| b.node_id.as_str()).collect();
-    assert_eq!(ends, ["agent-qa-int", "agent-qa-spec"]);
+    assert_eq!(ends, ["agent-qa"]);
     let last = published
         .iter()
-        .find(|b| b.node_id.as_str() == "agent-qa-int")
+        .find(|b| b.node_id.as_str() == "agent-qa")
         .ok_or("no branch of the last node")?;
     let last_output = run_git_stdout(
         &project.root_path,
@@ -2588,7 +2582,7 @@ async fn project_run_of_tpl_software_factory_executes_all_steps_to_completion() 
     )
     .await?;
     let expected_last_wt = WorkspacePaths::of(&tokio::fs::canonicalize(&project.root_path).await?)
-        .run_worktree(&started.run_id, &NodeId::from("agent-qa-int"))
+        .run_worktree(&started.run_id, &NodeId::from("agent-qa"))
         .ok_or("last node wt")?;
     assert!(
         last_output.contains(&format!("Root path: `{}`", expected_last_wt.display())),
@@ -4016,6 +4010,7 @@ async fn ac_spec02_multidoc_import_diff_progress_and_folder_copy() -> TestResult
         settings_snapshot: None,
         pause_reason: None,
         paused_at_utc_ms: None,
+        work_stopped_at_utc_ms: None,
         finishing_runs_count: None,
         finished_by_user_at_utc_ms: None,
         guard_limits: None,
