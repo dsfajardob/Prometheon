@@ -59,6 +59,8 @@ struct ReplayedLog {
     opened_in: BTreeMap<GateId, u32>,
     spent_gates: BTreeMap<GateId, String>,
     fix_notes: BTreeMap<CardId, String>,
+    /// The re-tests the log still owes (W7-RETEST), folded with each event's card.
+    retest_owed: BTreeMap<(CardId, String), flow_engine::session_engine::retest::RetestEntry>,
 }
 
 struct ReplayedCheckpoints {
@@ -257,6 +259,8 @@ async fn replay_session_log(
             .seq;
     }
 
+    let scoped = log.iter().zip(scopes.iter().map(Option::as_ref));
+    let retest_owed = flow_engine::session_engine::retest::retest_owed(scoped);
     Ok(ReplayedLog {
         settings,
         seen,
@@ -266,6 +270,7 @@ async fn replay_session_log(
         opened_in,
         spent_gates,
         fix_notes,
+        retest_owed,
     })
 }
 
@@ -657,7 +662,7 @@ impl Driver {
             card_notes: BTreeMap::new(),
             merged_pairs: BTreeMap::new(),
             retest_sendbacks: Vec::new(),
-            retest_owed: flow_engine::session_engine::retest::retest_owed(&replayed.log),
+            retest_owed: std::mem::take(&mut replayed.retest_owed),
             first_bases: BTreeMap::new(),
             asks: Arc::clone(asks),
             reopened_at: replayed.reopened_at,

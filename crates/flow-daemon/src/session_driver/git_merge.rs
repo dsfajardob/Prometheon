@@ -77,6 +77,9 @@ impl Driver {
         let delivery = self.runs.delivery_driver();
         let merged = merge_all_or_none(&delivery, &merges, &patterns, self).await;
         let (refused, mut notes, commits, outcomes) = merged;
+        if refused.is_empty() {
+            Box::pin(self.refresh_check_offers(&merges)).await?;
+        }
         for (card_id, pair) in self.merged_pairs_of(&outcomes) {
             let kept = self.merged_pairs.entry(card_id).or_default();
             *kept = carry_pairs(std::mem::take(kept), std::slice::from_ref(&pair));
@@ -121,6 +124,9 @@ impl Driver {
         // Re-tested right before it lands, with what landed while it was built or reviewed.
         let merged = merge_all_or_none(&delivery, &merges, &patterns, self).await;
         let (refused, notes, commits, outcomes) = merged;
+        if refused.is_empty() {
+            Box::pin(self.refresh_check_offers(&merges)).await?;
+        }
         let carried = self.merged_pairs.get(card_id).cloned().unwrap_or_default();
         let resolved = self.resolve_merge_outcomes(card_id, outcomes, &carried);
         let (events, pairs) = resolved.await?;

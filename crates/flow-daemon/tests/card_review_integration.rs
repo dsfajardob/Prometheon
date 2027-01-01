@@ -921,20 +921,38 @@ fn worktree_of(repo: &Path, branch: &str) -> TestResult<PathBuf> {
 #[tokio::test]
 async fn a_failed_retest_at_the_reviewers_verdict_sends_the_card_back_before_its_gate() -> TestResult
 {
+    retest_at_a_verdict(true).await
+}
+
+/// W7-RETEST where an ungated line ends at QA's Verdict: QA approves B in To test, its check
+/// fails with A's work in, and B moves from To test back to its builder with the brief on the
+/// move (kept in the log for a restart), its one retry spent; its fix passes and B lands.
+#[tokio::test]
+async fn a_failed_retest_at_the_end_of_an_ungated_line_sends_the_card_back_from_to_test()
+-> TestResult {
+    retest_at_a_verdict(false).await
+}
+
+async fn retest_at_a_verdict(gated: bool) -> TestResult {
     let go_dir = tempfile::TempDir::new()?;
     let go = std::fs::canonicalize(go_dir.path())?.join("go");
     let wait_for_go = format!("Build once {} exists.", go.display());
     let check = "test \"$(ls work | wc -l)\" -lt 2 -o -f ok.txt";
     let cards = [("A", "Any."), ("B", wait_for_go.as_str())];
-    // Only the review step holds a card at a gate.
+    // Only the review step may hold a card at a gate.
     let review_gates = |f: &mut Value| {
         if let Some(build) = f["turns"][2].as_object_mut() {
             build.remove("gate");
         }
+        if !gated && let Some(review) = f["turns"][3].as_object_mut() {
+            review.remove("gate");
+        }
     };
     let yolo = |req: &mut Value| {
-        req["yolo_enabled"] = json!(true);
-        req["yolo"] = json!({"auto_resolve_gates": ["approve_card"]});
+        if gated {
+            req["yolo_enabled"] = json!(true);
+            req["yolo"] = json!({"auto_resolve_gates": ["approve_card"]});
+        }
     };
     let b = bench_checked(review_gates, yolo, Some(check), &cards).await?;
     let outcome = async {
@@ -956,19 +974,149 @@ async fn a_failed_retest_at_the_reviewers_verdict_sends_the_card_back_before_its
             log.iter().position(gate).is_none_or(|g| g > back),
             "B's gate opened before its fix: {log:?}"
         );
+        if !gated {
+            assert!(log.iter().position(gate).is_none(), "no gate: {log:?}");
+        }
         let back: Vec<Move> = (moves(&log, &bc).into_iter())
             .filter(|m| m.2 == Some(CardMoveReason::SentBackToFix))
             .collect();
         assert_eq!(back.len(), 1, "{:?}", moves(&log, &bc));
+        if !gated {
+            assert_eq!(back.first().map(|m| m.0), Some(BoardColumn::ToTest), "{back:?}");
+        }
         let brief = back.first().and_then(|m| m.3.clone()).unwrap_or_default();
         assert!(
             brief.contains("not together with the work that landed while it was built: A"),
             "{brief}"
         );
-        // QA approved it: no review is counted.
+        // QA approved it: no review is counted, and its one retry is spent.
         assert_eq!(bc.sent_back_count, 0);
+        assert_eq!(bc.conflict_retry_used, Some(true));
         let branch = session_branch_name(&s.id);
         assert_eq!(git(&b.ws, &["show", &format!("{branch}:ok.txt")])?, "ok");
+        Ok(())
+    }
+    .await;
+    b.d.shutdown().await;
+    outcome
+}
+
+/// How many runs of an agent started for card `c`.
+fn invocations_of(log: &[SessionEvent], c: &SessionCard) -> usize {
+    (log.iter())
+        .filter(|e| {
+            matches!(e, SessionEvent::InvocationStarted { card_id: Some(id), .. } if id == &c.id)
+        })
+        .count()
+}
+
+/// W7-RETEST across a restart at a card's merge: A lands; B, approved at its gate, is re-tested
+/// with A, and the daemon stops while the check runs on the combined code. Started again, B's
+/// builder does not run again and B is not landed untested: the re-test the log owes runs once
+/// more, named for A, passes, and only then is B merged.
+#[tokio::test]
+async fn a_retest_cut_by_a_restart_at_the_merge_runs_again_before_the_card_lands() -> TestResult {
+    let marks = tempfile::TempDir::new()?;
+    let marks = std::fs::canonicalize(marks.path())?;
+    let (slept, runs) = (marks.join("slept"), marks.join("runs.log"));
+    // On the combined code the check notes each run; the first one hangs past the stop.
+    let check = format!(
+        "if test -f a.txt -a -f b.txt; then echo ran >> '{}'; if test ! -f '{}'; then touch '{}'; sleep 30; fi; fi; true",
+        runs.display(),
+        slept.display(),
+        slept.display()
+    );
+    let cards = [("A", "Also write a.txt."), ("B", "Also write b.txt.")];
+    let b = bench_checked(no_review, |_| {}, Some(&check), &cards).await?;
+    let before = async {
+        let all = |s: &Session, g: &[OpenGate]| s.cards.iter().all(|c| gate_of(g, c).is_some());
+        let (s, gates) = b.wait(false, all).await?;
+        let (a, bc) = (card(&s, "A")?.clone(), card(&s, "B")?.clone());
+        b.decide(
+            gate_of(&gates, &a).ok_or("no gate A")?,
+            GateDecision::Approve,
+        )
+        .await?;
+        let (_, gates) = b.wait(false, done("A")).await?;
+        b.decide(
+            gate_of(&gates, &bc).ok_or("no gate B")?,
+            GateDecision::Approve,
+        )
+        .await?;
+        let start = Instant::now();
+        while !slept.exists() {
+            assert!(
+                start.elapsed() < WAIT,
+                "the check never ran on the combined code"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let log = b.events().await?;
+        assert_eq!(retests_started(&log, &bc), 1, "{log:?}");
+        assert_eq!(retests_of(&log, &bc), [], "cut before it ended: {log:?}");
+        Ok::<_, Box<dyn std::error::Error>>((bc.clone(), invocations_of(&log, &bc)))
+    }
+    .await;
+    let Bench {
+        _tmp,
+        root,
+        ws,
+        d,
+        sid,
+    } = b;
+    d.shutdown().await;
+    let (bc, ran_before) = before?;
+    std::fs::write(
+        root.join("data").join("settings.json"),
+        r#"{"after_restart":"auto_resume"}"#,
+    )?;
+    let config = DaemonConfig {
+        data_dir: root.join("data"),
+        port: 0,
+        git_config_global: support::test_git_config(),
+        ..DaemonConfig::default()
+    };
+    let detector = Arc::new(FakeTeam(root.join("bin")));
+    let d = flow_daemon::start_daemon_with_detector(support::accepted(config), detector).await?;
+    let b = Bench {
+        _tmp,
+        root,
+        ws,
+        d,
+        sid,
+    };
+    let outcome = async {
+        let start = Instant::now();
+        let s = loop {
+            let (s, _) = b.wait(true, |_, _| true).await?;
+            if card(&s, "B")?.column == BoardColumn::Done {
+                break s;
+            }
+            if start.elapsed() > WAIT {
+                let log = b.events().await?;
+                let status = (s.status, &s.pause_reason);
+                return Err(format!("B never landed: {status:?} {:?} {log:?}", card(&s, "B")?).into());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let log = b.events().await?;
+        assert_eq!(retests_started(&log, &bc), 2, "{log:?}");
+        let with_a: &[String] = &["A".to_owned()];
+        assert_eq!(retests_of(&log, &bc), [(with_a, true)], "{log:?}");
+        assert_eq!(invocations_of(&log, &bc), ran_before, "B's builder never ran again");
+        assert_eq!(std::fs::read_to_string(&runs)?.lines().count(), 2);
+        let passed = (log.iter()).position(|e| {
+            matches!(e, SessionEvent::CardRetestFinished { card_id, outcome: RetestOutcome::Passed, .. } if card_id == &bc.id)
+        });
+        let merged: Vec<usize> = (log.iter().enumerate())
+            .filter(|(_, e)| {
+                matches!(e, SessionEvent::CardMerged { card_id, outcome: MergeOutcome::Merged { .. } } if card_id == &bc.id)
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let passed = passed.ok_or("no pass")?;
+        assert!(!merged.is_empty() && merged.iter().all(|m| *m > passed), "{log:?}");
+        assert_eq!(card(&s, "B")?.retest, None);
         Ok(())
     }
     .await;

@@ -101,7 +101,7 @@ async fn heads(m: &CardMerge, known: Option<&str>) -> Result<Option<(String, Str
 
 /// The check command `m`'s folder is offered: the one test command the README.md on its session
 /// branch names ([`readme_test_command`]), when it holds no secret. Read only, never run.
-async fn readme_offer(m: &CardMerge) -> Option<SessionFolderOffer> {
+pub(super) async fn readme_offer(m: &CardMerge) -> Option<SessionFolderOffer> {
     let readme = format!("refs/heads/{}:README.md", m.session_branch);
     let text = git_text(&m.repo, &["show", &readme]).await.ok()?;
     let command = readme_test_command(&text)?;
@@ -110,6 +110,22 @@ async fn readme_offer(m: &CardMerge) -> Option<SessionFolderOffer> {
         folder_id: m.folder_id.clone(),
         check_command: command,
     })
+}
+
+/// Puts `offer` as the check command offered for `folder_id` (`None`: none is), in place of the
+/// one it had; `false` when that changes nothing.
+fn put_offer(s: &mut Session, folder_id: &str, offer: Option<&SessionFolderOffer>) -> bool {
+    let had = (s.check_offers.as_deref().into_iter().flatten()).find(|o| o.folder_id == folder_id);
+    if had == offer {
+        return false;
+    }
+    let offers = s.check_offers.get_or_insert_with(Box::default);
+    offers.retain(|o| o.folder_id != folder_id);
+    offers.extend(offer.cloned());
+    if offers.is_empty() {
+        s.check_offers = None;
+    }
+    true
 }
 
 /// Whether `a` is `b` or an ancestor of it.
@@ -270,7 +286,21 @@ impl Driver {
             return Ok(lands);
         }
         let session = self.session().await?;
-        let with_cards = self.landed_since(m, &session, &base, &session_head).await;
+        let mut with_cards = self.landed_since(m, &session, &base, &session_head).await;
+        // Owed from before a restart, on a branch that already holds the landed work: still
+        // named for the cards it was started for.
+        if with_cards.is_empty()
+            && let Some(
+                RetestEntry::Pending {
+                    with_cards: owed, ..
+                }
+                | RetestEntry::Failed {
+                    with_cards: owed, ..
+                },
+            ) = &entry
+        {
+            with_cards.clone_from(owed);
+        }
         let folder = self.linked_folder(&m.folder_id).await?;
         let command = (folder.as_ref())
             .and_then(|f| f.check_command.as_deref())
@@ -444,6 +474,7 @@ impl Driver {
         let pending = RetestEntry::Pending {
             session_head: session_head.clone(),
             card_head: card_head.clone(),
+            with_cards: with_cards.clone(),
         };
         self.retest_owed.insert(key.clone(), pending);
 
@@ -587,9 +618,10 @@ impl Driver {
             with_cards: with_cards.to_vec(),
             outcome: RetestOutcome::NotRun { reason },
         };
-        // With no check command, the one test command the folder's README names is offered.
+        // With no check command, the one test command the folder's README names is offered (and
+        // one it no longer names is taken back).
         let offer = if reason == RetestNotRun::NoCheckCommand {
-            Box::pin(readme_offer(m)).await
+            Some((m.folder_id.as_str(), Box::pin(readme_offer(m)).await))
         } else {
             None
         };
@@ -633,15 +665,15 @@ impl Driver {
     }
 
     /// One store write: the re-test's event (on the card, and on `line`'s turn), the card's
-    /// Board line (`shown`; `None` clears it), the turn's line and a check command offered for
-    /// the folder (`offer`, in place of the one it had).
+    /// Board line (`shown`; `None` clears it), the turn's line and the check command offered for
+    /// a folder (`offer`: the folder, and its offer in place of the one it had, or none).
     async fn retest_write(
         &self,
         card_id: &CardId,
         event: SessionEvent,
         shown: Option<CardRetest>,
         line: Option<(TurnId, String)>,
-        offer: Option<SessionFolderOffer>,
+        offer: Option<(&str, Option<SessionFolderOffer>)>,
     ) -> Result<(), DaemonError> {
         let turn = line.as_ref().map(|(t, _)| t);
         // A re-test that failed or did not run is worth a look; one that started or passed is not.
@@ -671,14 +703,47 @@ impl Driver {
                 t.activity
                     .push(make_activity_item_at(level, text.clone(), now));
             }
-            if let Some(offer) = &offer {
-                let offers = s.check_offers.get_or_insert_with(Box::default);
-                offers.retain(|o| o.folder_id != offer.folder_id);
-                offers.push(offer.clone());
+            if let Some((folder_id, offer)) = &offer {
+                put_offer(s, folder_id, offer.as_ref());
             }
             Ok(Some(vec![new.clone()]))
         })
         .await
+    }
+
+    /// After cards landed (`merges`): each of their folders with no check command of its own is
+    /// offered the one test command its README on the session branch names now, or nothing when
+    /// it names none. Read only, never run; the store is written only when an offer changes.
+    pub(super) async fn refresh_check_offers(
+        &self,
+        merges: &[CardMerge],
+    ) -> Result<(), DaemonError> {
+        let mut read: Vec<(String, Option<SessionFolderOffer>)> = Vec::new();
+        for m in merges {
+            if read.iter().any(|(f, _)| f == &m.folder_id) {
+                continue;
+            }
+            let folder = self.linked_folder(&m.folder_id).await?;
+            let has_check = (folder.as_ref().and_then(|f| f.check_command.as_deref()))
+                .is_some_and(|c| !c.trim().is_empty());
+            let offer = if has_check {
+                None
+            } else {
+                Box::pin(readme_offer(m)).await
+            };
+            read.push((m.folder_id.clone(), offer));
+        }
+        let mut probe = self.session().await?;
+        let changes = (read.iter()).any(|(f, o)| put_offer(&mut probe, f, o.as_ref()));
+        if changes {
+            self.edit(|s| {
+                for (folder_id, offer) in &read {
+                    put_offer(s, folder_id, offer.as_ref());
+                }
+            })
+            .await?;
+        }
+        Ok(())
     }
 
     /// The codes of the cards that landed on the session branch since `base`, oldest first.
@@ -745,12 +810,14 @@ impl Driver {
                 && let RetestEntry::Failed {
                     session_head,
                     card_head,
+                    with_cards,
                     ..
                 } = entry
             {
                 *entry = RetestEntry::Pending {
                     session_head: session_head.clone(),
                     card_head: card_head.clone(),
+                    with_cards: with_cards.clone(),
                 };
             }
         }

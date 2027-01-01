@@ -8,9 +8,7 @@
 
 use std::collections::BTreeMap;
 
-use flow_contracts::{
-    BoardColumn, CardId, CheckCommandEvidence, RetestNotRun, RetestOutcome, SessionEvent,
-};
+use flow_contracts::{CardId, CheckCommandEvidence, RetestNotRun, RetestOutcome, SessionEvent};
 
 use crate::mask_secrets;
 
@@ -25,6 +23,9 @@ pub enum RetestEntry {
     Pending {
         session_head: String,
         card_head: String,
+        /// The cards it was started for: its brief names them when it runs again on a branch
+        /// that already holds their work.
+        with_cards: Vec<String>,
     },
     /// Failed on `commit` (the card's branch with the landed work in; `None`: nothing needed
     /// merging, it ran on `card_head`), the session branch at `session_head`.
@@ -42,18 +43,19 @@ pub enum RetestEntry {
     },
 }
 
-/// The re-test state of each (card, folder) the log has re-test events of: entered by a
-/// `CardRetestStarted`, settled by its `CardRetestFinished` (a pass forgets it), and forgotten
-/// as the card goes back to work (its own check then tests what it lands).
+/// The re-test state of each (card, folder) the log has re-test events of, each event with the
+/// card it was logged for: entered by a `CardRetestStarted`, settled by its
+/// `CardRetestFinished` (a pass forgets it), and forgotten as a run of the card starts (a
+/// `StepRunStarted` logged for it: its own check then tests what it lands), as the driver
+/// forgets it live.
 #[must_use]
-pub fn retest_owed(log: &[SessionEvent]) -> BTreeMap<(CardId, String), RetestEntry> {
+pub fn retest_owed<'a>(
+    log: impl IntoIterator<Item = (&'a SessionEvent, Option<&'a CardId>)>,
+) -> BTreeMap<(CardId, String), RetestEntry> {
     let mut owed = BTreeMap::new();
-    for event in log {
-        if let SessionEvent::CardMoved {
-            card_id,
-            to: BoardColumn::InProgress,
-            ..
-        } = event
+    for (event, scope) in log {
+        if let SessionEvent::StepRunStarted { .. } = event
+            && let Some(card_id) = scope
         {
             owed.retain(|(card, _): &(CardId, String), _| card != card_id);
         } else if let SessionEvent::CardRetestStarted {
@@ -61,12 +63,13 @@ pub fn retest_owed(log: &[SessionEvent]) -> BTreeMap<(CardId, String), RetestEnt
             folder_id,
             session_head,
             card_head,
-            ..
+            with_cards,
         } = event
         {
             let entry = RetestEntry::Pending {
                 session_head: session_head.clone(),
                 card_head: card_head.clone(),
+                with_cards: with_cards.clone(),
             };
             owed.insert((card_id.clone(), folder_id.clone()), entry);
         } else if let SessionEvent::CardRetestFinished {
@@ -82,6 +85,7 @@ pub fn retest_owed(log: &[SessionEvent]) -> BTreeMap<(CardId, String), RetestEnt
                     Some(RetestEntry::Pending {
                         session_head,
                         card_head,
+                        ..
                     }) => Some((session_head, card_head)),
                     Some(RetestEntry::Failed { .. } | RetestEntry::NotRun { .. }) | None => None,
                 };
@@ -400,6 +404,13 @@ mod tests {
         }
     }
 
+    fn run_started() -> SessionEvent {
+        SessionEvent::StepRunStarted {
+            turn_id: flow_contracts::TurnId::new("t"),
+            run_id: flow_contracts::RunId::new("r"),
+        }
+    }
+
     fn finished(card: &str, outcome: RetestOutcome) -> SessionEvent {
         SessionEvent::CardRetestFinished {
             card_id: CardId::new(card),
@@ -410,8 +421,8 @@ mod tests {
     }
 
     /// Started and never finished is owed; a pass forgets it; a failure keeps the heads it
-    /// was tested on; a later start takes over from an earlier failure; a card that goes back
-    /// to work is forgotten in every folder.
+    /// was tested on; a later start takes over from an earlier failure; a card a run of which
+    /// starts is forgotten in every folder.
     #[test]
     fn the_log_says_which_retests_are_owed() {
         let key = |c: &str| (CardId::new(c), "f".to_owned());
@@ -429,16 +440,11 @@ mod tests {
             finished("d", failed.clone()),
             started("d", "s2", "d3"),
             started("g", "s1", "g1"),
-            finished("g", failed),
-            SessionEvent::CardMoved {
-                card_id: CardId::new("g"),
-                from: BoardColumn::HumanReview,
-                to: BoardColumn::InProgress,
-                by: flow_contracts::Actor::System,
-                previous_branch_head: None,
-                reason: Some(flow_contracts::CardMoveReason::SentBackToFix),
-                comment: None,
-            },
+            finished("g", failed.clone()),
+            run_started(),
+            started("h", "s1", "h1"),
+            finished("h", failed),
+            run_started(),
             finished(
                 "e",
                 RetestOutcome::NotRun {
@@ -446,10 +452,16 @@ mod tests {
                 },
             ),
         ];
-        let owed = retest_owed(&log);
+        // The first run start is logged for g (its builder's run, say); the second for no card.
+        let g = CardId::new("g");
+        let first_run = log.iter().position(|e| *e == run_started());
+        let scoped =
+            (log.iter().enumerate()).map(|(i, e)| (e, (Some(i) == first_run).then_some(&g)));
+        let owed = retest_owed(scoped);
         let pending = |s: &str, c: &str| RetestEntry::Pending {
             session_head: s.to_owned(),
             card_head: c.to_owned(),
+            with_cards: vec!["K-1".to_owned()],
         };
         assert_eq!(owed.get(&key("a")), Some(&pending("s1", "c1")));
         assert_eq!(owed.get(&key("b")), None);
@@ -464,7 +476,11 @@ mod tests {
             })
         );
         assert_eq!(owed.get(&key("d")), Some(&pending("s2", "d3")));
-        assert_eq!(owed.get(&key("g")), None, "it went back to work");
+        assert_eq!(owed.get(&key("g")), None, "a run of it started");
+        assert!(
+            matches!(owed.get(&key("h")), Some(RetestEntry::Failed { .. })),
+            "no run of h started"
+        );
         assert!(matches!(
             owed.get(&key("e")),
             Some(RetestEntry::NotRun {
@@ -516,6 +532,7 @@ mod tests {
         let pending = RetestEntry::Pending {
             session_head: "s1".to_owned(),
             card_head: "c1".to_owned(),
+            with_cards: k1.clone(),
         };
         assert_eq!(
             retest_plan(&facts(false, true, true, Some(&pending))),

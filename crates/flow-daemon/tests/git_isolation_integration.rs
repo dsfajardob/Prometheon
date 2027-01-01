@@ -1940,10 +1940,11 @@ async fn a_failed_retest_on_a_line_that_writes_no_code_holds_nothing() -> TestRe
     outcome
 }
 
-/// W7-RETEST across a restart: the daemon stops while K-2's re-test runs its check on the
-/// combined code. Started again, the card is not landed untested: the check runs once more on
-/// the combined code first, the Board's "running" line does not stay, and the session ends with
-/// both cards in.
+/// W7-RETEST across a restart at the end of K-2's build: the daemon stops while K-2's re-test
+/// runs its check on the combined code. Started again, K-2's builder runs again on its branch,
+/// which already holds K-1, and its own check runs there: the card is not landed untested, the
+/// Board's "running" line does not stay, and the session ends with both cards in. (A re-test
+/// owed at a card's merge: `card_review_integration`.)
 #[tokio::test]
 async fn a_retest_cut_by_a_restart_runs_again_before_the_card_lands() -> TestResult {
     if !isolated_git("a_retest_cut_by_a_restart_runs_again_before_the_card_lands")? {
@@ -2006,17 +2007,76 @@ async fn a_retest_cut_by_a_restart_runs_again_before_the_card_lands() -> TestRes
             [("K-1", BoardColumn::Done), ("K-2", BoardColumn::Done)]
         );
         let ran = std::fs::read_to_string(&runs)?.lines().count();
-        assert!(
-            ran >= 2,
-            "the check ran {ran} time(s) on the combined code: {log:?}"
+        assert_eq!(
+            ran, 2,
+            "the check on the combined code, cut then again: {log:?}"
         );
         assert!(
             session.cards.iter().all(|c| c.retest.is_none()),
             "{:?}",
             session.cards
         );
-        let (started, _) = retests_in(&log, &session, "K-2");
-        assert!(started >= 1, "{log:?}");
+        // The cut re-test is owed no longer once K-2's builder runs again after the restart (a
+        // run of the card starts): its own check then runs on its branch, which holds K-1.
+        assert_eq!(retests_in(&log, &session, "K-2"), (1, vec![]), "{log:?}");
+        assert_eq!(retests_in(&log, &session, "K-1"), (0, vec![]), "{log:?}");
+        Ok::<_, Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
+/// W7-RETEST's offer as cards land, re-tested or not: K-1 writes the README's test command and
+/// lands with nothing to re-test, and the folder, which has no check command, is offered that
+/// command at once (never run). K-2, built on top of K-1, rewrites the README without one: as
+/// it lands the offer is taken back.
+#[tokio::test]
+async fn a_landed_readme_offers_its_test_command_and_a_later_one_takes_it_back() -> TestResult {
+    if !isolated_git("a_landed_readme_offers_its_test_command_and_a_later_one_takes_it_back")? {
+        return Ok(());
+    }
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let ws = user_repo(&root, true)?;
+    let (ran, go) = (root.join("ran"), root.join("go"));
+    let offered = format!("touch {}", ran.display());
+    let arms = r#"*"Card K-1:"*) echo one > one.txt; printf '%s\n' '# App' '' '## How to run' '' 'Test:' '' '```sh' 'OFFERED' '```' > README.md; c one ;; *"Card K-2:"*) i=0; while [ ! -f 'GO' ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done; printf '%s\n' '# App' '' 'Nothing to run yet.' > README.md; c two ;;"#;
+    let arms = (arms.replace("OFFERED", &offered))
+        .replace("GO", &go.display().to_string())
+        .replace(
+            " c ",
+            " git add -A && git -c user.name=F -c user.email=f@x.invalid commit -q -m ",
+        );
+    let extra = json!({ "k2_after_k1": true });
+    let (d, s, _project, _store) = cards_session(&root, &ws, &arms, &["build"], extra).await?;
+    let outcome = async {
+        let status_uri = format!("/api/sessions/{}/delivery-status", s.id);
+        let mut seen = Value::Null;
+        for _ in 0..600 {
+            let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+            if status[0]["check_offer"] == json!(offered) {
+                seen = status;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(seen[0]["check_offer"], json!(offered), "never offered");
+        let uri = format!("/api/sessions/{}", s.id);
+        let now: Session = serde_json::from_value(send(&d, Method::GET, &uri, None).await?.1)?;
+        let k2 = (now.cards.iter())
+            .find(|c| c.code == "K-2")
+            .ok_or("no K-2")?;
+        assert_ne!(k2.column, BoardColumn::Done, "offered before K-2 landed");
+        std::fs::write(&go, "")?;
+        let session = completed(&d, &s).await?;
+        let (_, status) = send(&d, Method::GET, &status_uri, None).await?;
+        assert_eq!(status[0].get("check_offer"), None, "{status}");
+        assert!(session.check_offers.as_deref().is_none_or(Vec::is_empty));
+        assert!(
+            !ran.exists(),
+            "an offered command never runs before it is taken"
+        );
         Ok::<_, Box<dyn std::error::Error>>(())
     }
     .await;
