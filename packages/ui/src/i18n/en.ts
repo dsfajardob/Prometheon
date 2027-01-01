@@ -4036,6 +4036,8 @@ export const en = {
   'cardPanel.changeReview': 'The work waiting for your review was done before this change: after your review the card runs again with it.',
   'cardPanel.checksNotPassed': 'Checks not passed',
   'cardPanel.checksNotPassedChanged': 'Checks not passed · criteria changed since the checks ran',
+  'cardPanel.asksChangedReview': 'Criteria changed after this work was done: approving runs it again with the new text.',
+  'cardPanel.asksChangedRun': 'Criteria changed after its run read them: it runs again with the new text.',
   'cardPanel.checksPassed': 'Checks passed',
   'cardPanel.criterion': 'Criterion {n}',
   'cardPanel.criterionPlaceholder': 'What must be true when it is done',

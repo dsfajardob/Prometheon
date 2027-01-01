@@ -25,7 +25,7 @@ import { formatClockTime, formatDurationCompact, formatStartedSubAgents, formatS
 import { ScreenshotGallery } from './ScreenshotGallery';
 import { consultAskers, consultRunWords } from './inspectorFacts';
 import { OfflineGuard } from '../ConnectionStatusStrip';
-import { CardPanelAbout, CardPanelMeta } from './CardPanelAbout';
+import { CardPanelAbout, CardPanelMeta, forgetCardDraft } from './CardPanelAbout';
 
 export { CardDetailContext } from './cardDetailContext';
 
@@ -373,7 +373,7 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
   const runs = invocations.filter((run) => run.card_id === card.id).toSorted((a, b) => b.started_at_utc_ms - a.started_at_utc_ms);
   return (
     <DrawerLayer>
-      <DrawerShell title={card.title} subtitle={card.code} meta={<CardPanelMeta session={session} card={card} />} onClose={onClose} testId="card-detail-drawer" defaultWidth={560} minWidth={420} maxWidth={900} storageKey={CARD_DETAIL_DRAWER_KEY}>
+      <DrawerShell title={card.title} subtitle={card.code} meta={<CardPanelMeta session={session} card={card} />} onClose={() => { forgetCardDraft(session, card); onClose(); }} testId="card-detail-drawer" defaultWidth={560} minWidth={420} maxWidth={900} storageKey={CARD_DETAIL_DRAWER_KEY}>
         <CardPanelAbout session={session} card={card} />
         <Tabs value={tab} onValueChange={(next) => { const found = TABS.find((t) => t.id === next); if (found !== undefined) setTab(found.id); }} className="flex min-h-0 flex-1 flex-col gap-3">
           <TabsList ariaLabel={tr('cardDetail.about', { code: card.code })}>

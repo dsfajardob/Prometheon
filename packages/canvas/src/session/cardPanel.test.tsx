@@ -16,7 +16,7 @@ const SESSION = makeSession({ id: S, cards: [
   makeCard({ id: 'crd_2', session_id: S, code: 'A-2', title: 'Profile', brief: 'A profile page.', column: 'InProgress', acceptance_criteria: 'Loads fast' }),
   makeCard({ id: 'crd_3', session_id: S, code: 'A-3', title: 'Logo', brief: 'The logo.', column: 'Done', acceptance_criteria: '1. Shows the logo', qa_passed: true }),
   makeCard({ id: 'crd_4', session_id: S, code: 'A-4', title: 'Footer', brief: 'The footer.', column: 'Done', acceptance_criteria: 'Has links', qa_passed: false }),
-  makeCard({ id: 'crd_5', session_id: S, code: 'A-5', title: 'Search', brief: 'Search.', column: 'HumanReview', acceptance_criteria: 'Finds' }),
+  makeCard({ id: 'crd_5', session_id: S, code: 'A-5', title: 'Search', brief: 'Search.', column: 'HumanReview', acceptance_criteria: 'Finds', asks_changed: true }),
   makeCard({ id: 'crd_6', session_id: S, code: 'A-6', title: 'Later', brief: 'Later.', column: 'Backlog', later: true }),
   makeCard({ id: 'crd_7', session_id: S, code: 'A-7', title: 'Export', brief: 'Export.', column: 'InProgress', acceptance_criteria: '## Must\n- [ ] Saves a file\n- [ ] Names it\n\n## Nice\n1. Opens it', qa_passed: false, asks_changed: true }),
   makeCard({ id: 'crd_8', session_id: S, code: 'A-8', title: 'Import', brief: 'Import.', column: 'Blocked', acceptance_criteria: 'Reads a file' }),
@@ -174,6 +174,51 @@ describe('The card panel Board and Plan share', () => {
     render(<Host view="board" />);
     fireEvent.click(screen.getByTestId('board-card-open-A-1'));
     expect(screen.queryByTestId('card-panel-editor')).toBeNull();
+  });
+
+  it('keeps no draft of an editor left as it was, and none once the panel is closed', () => {
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-1'));
+    fireEvent.click(screen.getByTestId('card-panel-edit'));
+    cleanup();
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-1'));
+    expect(screen.queryByTestId('card-panel-editor')).toBeNull();
+
+    fireEvent.click(screen.getByTestId('card-panel-edit'));
+    fireEvent.change(screen.getByTestId('card-panel-edit-criterion-0'), { target: { value: 'Logs in fast' } });
+    fireEvent.click(within(panel()).getByRole('button', { name: 'Close drawer' }));
+    cleanup();
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-1'));
+    expect(screen.queryByTestId('card-panel-editor')).toBeNull();
+  });
+
+  it('rebases a kept draft on what the card says now, keeping only what the person changed', () => {
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-1'));
+    fireEvent.click(screen.getByTestId('card-panel-edit'));
+    fireEvent.change(screen.getByTestId('card-panel-edit-criterion-0'), { target: { value: 'Logs in fast' } });
+    cleanup();
+    act(() => { useSessionStore.setState({ sessions: [{ ...SESSION, cards: SESSION.cards.map((c) => (c.id === 'crd_1' ? { ...c, brief: 'Sign in, now with a code.' } : c)) }] }); });
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-1'));
+    expect(screen.getByTestId<HTMLTextAreaElement>('card-panel-edit-brief').value).toBe('Sign in, now with a code.');
+    expect(screen.getByTestId<HTMLInputElement>('card-panel-edit-criterion-0').value).toBe('Logs in fast');
+  });
+
+  it('says what approving does once what the card asks changed after its work read it', () => {
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-5'));
+    expect(within(panel()).getByTestId('card-panel-asks-changed').textContent).toBe('Criteria changed after this work was done: approving runs it again with the new text.');
+    cleanup();
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-7'));
+    expect(within(panel()).getByTestId('card-panel-asks-changed').textContent).toBe('Criteria changed after its run read them: it runs again with the new text.');
+    cleanup();
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-1'));
+    expect(within(panel()).queryByTestId('card-panel-asks-changed')).toBeNull();
   });
 
   it('keeps nothing unless the daemon kept it, and shows its refusal in place', async () => {

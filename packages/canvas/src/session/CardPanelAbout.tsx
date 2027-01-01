@@ -97,6 +97,16 @@ export function checksVerdict(card: SessionCard): { readonly text: string; reado
   return { text: card.auto_approved === true ? tr('cardPanel.approvedByYoloNotPassed') : tr('cardPanel.approvedNotPassed'), passed: false };
 }
 
+/**
+ * What happens to a card whose brief or criteria changed after its work read them: approved at
+ * its review, it runs again with the new text instead of going Done; anywhere else its next run
+ * reads them. Null when nothing changed since.
+ */
+export function asksChangedLine(card: SessionCard): string | null {
+  if (card.asks_changed !== true) return null;
+  return card.column === 'HumanReview' ? tr('cardPanel.asksChangedReview') : tr('cardPanel.asksChangedRun');
+}
+
 /** The tinted pill of a card's column. */
 export function cardColumnPillClass(card: SessionCard): string {
   switch (card.column) {
@@ -183,6 +193,8 @@ const drafts = new Map<string, EditorDraft>();
 /** Forgets every draft (tests start from none). */
 export function forgetCardDrafts(): void { drafts.clear(); }
 const draftKey = (session: Session, card: SessionCard): string => `${session.id}\n${card.id}`;
+/** Forgets the card's draft: the person closed its panel. */
+export function forgetCardDraft(session: Session, card: SessionCard): void { drafts.delete(draftKey(session, card)); }
 let nextRowId = 0;
 const rowId = (): number => { nextRowId += 1; return nextRowId; };
 
@@ -209,6 +221,33 @@ function sameLines(a: readonly string[], b: readonly string[]): boolean {
   return a.length === b.length && a.every((line, i) => line === b[i]);
 }
 
+/** The criteria the editor's rows hold, as the list reads them. */
+function itemTexts(rows: readonly EditRow[]): string[] {
+  return rows.flatMap((row) => (row.kind === 'item' && row.text.trim().length > 0 ? [row.text.trim()] : []));
+}
+
+/** Whether the person changed anything in the editor since it opened. */
+function edited(draft: EditorDraft): boolean {
+  return draft.brief.trim() !== draft.opened.brief.trim() || !sameLines(itemTexts(draft.rows), draft.opened.lines);
+}
+
+/**
+ * The editor for `card`: its kept draft, or a fresh one. A draft opened over text the card no
+ * longer holds (its run or someone else changed it meanwhile) is rebased: what the person did
+ * not change takes the card's text as it is now, and what they changed stays theirs.
+ */
+function draftFor(key: string, card: SessionCard): EditorDraft {
+  const kept = drafts.get(key);
+  const now = freshDraft(card);
+  if (kept === undefined) return now;
+  const briefMoved = card.brief !== kept.opened.brief;
+  const linesMoved = !sameLines(now.opened.lines, kept.opened.lines);
+  if (!briefMoved && !linesMoved) return kept;
+  const briefEdited = kept.brief.trim() !== kept.opened.brief.trim();
+  const linesEdited = !sameLines(itemTexts(kept.rows), kept.opened.lines);
+  return { opened: now.opened, brief: briefEdited ? kept.brief : now.brief, rows: linesEdited ? kept.rows : now.rows };
+}
+
 /** The criteria text the editor's rows write: headings, blank lines and criteria left as they were, as written. */
 function rowsText(rows: readonly EditRow[]): string {
   return rows.flatMap((row) => {
@@ -232,13 +271,14 @@ function AboutEditor(props: {
   const { session, card, onDone } = props;
   const { t } = useI18n();
   const key = draftKey(session, card);
-  const [draft, setDraft] = useState<EditorDraft>(() => drafts.get(key) ?? freshDraft(card));
+  const [draft, setDraft] = useState<EditorDraft>(() => draftFor(key, card));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const briefRef = useRef<HTMLTextAreaElement | null>(null);
   const inputs = useRef(new Map<number, HTMLInputElement>());
   useEffect(() => { briefRef.current?.focus(); }, []);
-  useEffect(() => { drafts.set(key, draft); }, [key, draft]);
+  // Kept only once it holds a change: an editor opened and left as it was keeps nothing.
+  useEffect(() => { if (edited(draft)) drafts.set(key, draft); else drafts.delete(key); }, [key, draft]);
   const { opened, brief, rows } = draft;
   const done = card.column === 'Done';
   const note = askChangeNote(card);
@@ -272,7 +312,7 @@ function AboutEditor(props: {
   };
   const save = async (): Promise<void> => {
     if (done) return;
-    const criteria = items.map((row) => row.text.trim()).filter((line) => line.length > 0);
+    const criteria = itemTexts(rows);
     const req: UpdateSessionCardRequest = {
       ...(brief.trim() !== opened.brief.trim() ? { brief: brief.trim() } : {}),
       ...(!sameLines(criteria, opened.lines) ? { acceptance_criteria: rowsText(rows) } : {}),
@@ -406,6 +446,7 @@ export function CardPanelAbout(props: { readonly session: Session; readonly card
   const rows = criteriaRows(card.acceptance_criteria);
   const count = rows.filter((row) => row.kind === 'item').length;
   const verdict = checksVerdict(card);
+  const changed = asksChangedLine(card);
   return (
     <section data-testid="card-panel-about" aria-label={t('cardPanel.about')} className="mb-4 space-y-4 border-b border-border pb-4">
       {editing ? (
@@ -429,6 +470,7 @@ export function CardPanelAbout(props: { readonly session: Session; readonly card
                 <Icon name={verdict.passed ? 'check' : 'alert-triangle'} className="size-3.5 shrink-0" aria-hidden="true" />{verdict.text}
               </p>
             ) : null}
+            {changed !== null ? <p data-testid="card-panel-asks-changed" className="text-xs text-status-warning">{changed}</p> : null}
             {savedNote !== null ? <p data-testid="card-panel-saved" className="text-xs text-muted-foreground">{t('cardPanel.saved', { note: savedNote })}</p> : null}
           </div>
         </div>

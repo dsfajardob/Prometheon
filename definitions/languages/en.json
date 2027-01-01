@@ -795,6 +795,8 @@
   "cardPanel.addCriterion": "+ Add a criterion",
   "cardPanel.approvedByYoloNotPassed": "Approved by YOLO, checks not passed",
   "cardPanel.approvedNotPassed": "Approved by you, checks not passed",
+  "cardPanel.asksChangedReview": "Criteria changed after this work was done: approving runs it again with the new text.",
+  "cardPanel.asksChangedRun": "Criteria changed after its run read them: it runs again with the new text.",
   "cardPanel.changeLive": "The work going on now doesn't see this change: the card's next run reads it, when this run ends.",
   "cardPanel.changeNextRun": "The card's next run reads this change.",
   "cardPanel.changeReview": "The work waiting for your review was done before this change: after your review the card runs again with it.",
