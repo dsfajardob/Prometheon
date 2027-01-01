@@ -118,6 +118,8 @@ describe('usage times', () => {
 
   it('reads the report again when a run of the session starts, and every little while as it goes on', async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
+    // At the start of a while: the clock's turn to the next one is no read the start made.
+    vi.setSystemTime(1_800_000_000_000);
     const sessionUsage = vi.fn(() => Promise.resolve(reportOf(alfredito)));
     render(<UsageView session={makeSession({ id: 'ses_alf' })} usageClient={{ sessionUsage }} />);
     await screen.findByTestId('usage-times');
