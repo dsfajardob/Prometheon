@@ -263,8 +263,9 @@ pub fn delivery_status(view: &DeliveryView) -> DeliveryStatus {
 }
 
 /// The latest round whose work a delivery of `session` that was not taken back brought into a
-/// target branch: for each such record, the latest round of the cards it brought, or, when it
-/// brought none (a step's change sets only), the round the session was in when it was made.
+/// target branch: for each such record, the later of the latest round of the cards it brought
+/// and the round the session was in when it was made (a card carried into a later round is
+/// delivered in that round).
 /// Read from the records alone, so a session delivered before the stored field was kept reads
 /// right without a write. `None` while the session has no delivery record at all (the stored
 /// value stands); `Some(0)` once every delivery was taken back.
@@ -281,9 +282,8 @@ pub fn delivered_round(session: &Session, records: &[DeliveryRecord]) -> Option<
             .max()
     };
     let round_of = |r: &DeliveryRecord| {
-        (r.cards.iter().flatten().filter_map(card_round).max())
-            .or_else(|| round_at(r.delivered_at_utc_ms))
-            .unwrap_or(0)
+        let cards = r.cards.iter().flatten().filter_map(card_round).max();
+        cards.max(round_at(r.delivered_at_utc_ms)).unwrap_or(0)
     };
     Some(
         records
@@ -1557,6 +1557,24 @@ mod tests {
             Some(1)
         );
         assert_eq!(delivered_round(&session, &[gone]), Some(0));
+        // A card made in round 1 and delivered while round 2 ran is delivered in round 2; one
+        // brought in round 1 stays there.
+        let mut carried: Session = session.clone();
+        let card: flow_contracts::SessionCard =
+            serde_json::from_value(json!({"id": "crd_a", "session_id": "ses_1",
+            "code": "A", "title": "A", "brief": "", "column": "Done", "tags": [],
+            "depends_on_codes": [], "author_name": "Person", "round": 1, "iteration": 1,
+            "max_iterations": 3, "size": "M", "commits_count": 1, "passed_qa_first_try": true,
+            "sent_back_count": 0, "total_tokens": 0, "updated_at_utc_ms": 0}))?;
+        carried.cards.push(card);
+        let mut late = record("dlv_3", 90, false)?;
+        late.cards = Some(vec![CardId::new("crd_a")]);
+        assert_eq!(
+            delivered_round(&carried, std::slice::from_ref(&late)),
+            Some(2)
+        );
+        late.delivered_at_utc_ms = 40;
+        assert_eq!(delivered_round(&carried, &[late]), Some(1));
         Ok(())
     }
 }

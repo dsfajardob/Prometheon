@@ -163,6 +163,31 @@ fn apply_delivered_round(session: &mut Session, records: &[DeliveryRecord]) {
     }
 }
 
+impl WorkspaceDb {
+    /// Reads the `delivered_round` of each of `sessions` from its delivery records (see
+    /// [`apply_delivered_round`]), one read per session: for the few sessions a reader returns
+    /// whole outside the session list.
+    pub(crate) async fn apply_delivered_rounds(
+        &self,
+        sessions: &mut [Session],
+    ) -> Result<(), sqlx::Error> {
+        for session in sessions {
+            let rows: Vec<String> = sqlx::query_scalar(
+                "SELECT record_json FROM deliveries WHERE session_id = ?1
+                 ORDER BY delivered_at_utc_ms, delivery_id",
+            )
+            .bind(session.id.as_str())
+            .fetch_all(self.pool())
+            .await?;
+            let records: Vec<DeliveryRecord> = (rows.iter())
+                .filter_map(|json| serde_json::from_str(json).ok())
+                .collect();
+            apply_delivered_round(session, &records);
+        }
+        Ok(())
+    }
+}
+
 /// The keyset of a page of sessions: those after the `(updated_at_utc_ms, id)` bound to `?1`
 /// and `?2` in [`WorkspaceDb::list_sessions`] order (no bound: from the newest).
 const PAGE_AFTER: &str =
@@ -766,17 +791,8 @@ impl WorkspaceDb {
             )
             .collect();
         apply_session_folder_bindings(&mut session, Some(bindings));
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT record_json FROM deliveries WHERE session_id = ?1
-             ORDER BY delivered_at_utc_ms, delivery_id",
-        )
-        .bind(id.as_str())
-        .fetch_all(self.pool())
-        .await?;
-        let records: Vec<DeliveryRecord> = (rows.iter())
-            .filter_map(|json| serde_json::from_str(json).ok())
-            .collect();
-        apply_delivered_round(&mut session, &records);
+        self.apply_delivered_rounds(std::slice::from_mut(&mut session))
+            .await?;
         Ok(Some(session))
     }
 
