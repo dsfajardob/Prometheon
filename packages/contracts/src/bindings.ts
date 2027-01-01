@@ -3570,6 +3570,12 @@ export type DeliverResponse = {
 	results: FolderDeliveryResult[],
 };
 
+/**  A delivered card and the commit its delivery left on the target branch. */
+export type DeliveredCardHead = {
+	card_id: CardId,
+	delivered_head: string,
+};
+
 export type DeliveryId = string;
 
 /**  How a delivery into the user's branch ended. */
@@ -5153,6 +5159,13 @@ export type FolderDeliveryStatus = {
 	waiting?: DeliveryWaitInfo | null,
 	/**  Some delivered work has not been through a clean Integration pass yet. */
 	unverified_by_integration: boolean,
+	/**  The folder's latest delivery that was not taken back; absent before the first. */
+	last_delivery?: FolderLastDelivery | null,
+	/**
+	 *  The commit each delivered card landed in: the head its delivery not taken back left on
+	 *  the target. Absent before the first delivery.
+	 */
+	card_heads?: DeliveredCardHead[] | null,
 };
 
 /**
@@ -5173,6 +5186,16 @@ export type FolderIdentity = {
 	 *  there, not that nobody looked.
 	 */
 	read?: boolean,
+};
+
+/**
+ *  Where a folder's latest delivery that was not taken back went: its target branch and the
+ *  commit it left there (the squash commit it made).
+ */
+export type FolderLastDelivery = {
+	target_branch: string,
+	delivered_head: string,
+	delivered_at_utc_ms: number,
 };
 
 export type FolderLinkStatus = "Ready" | "NotFound" | "NotWritable" | "NonGit";
@@ -12167,6 +12190,11 @@ folder_id: string; target_branch: string } |
  *  a new delivery.
  */
 { type: "delivery_finished"; delivery_id: DeliveryId; outcome: DeliveryOutcome } | 
+/**
+ *  The record of a delivery that moved its target was kept, after its `DeliveryFinished`:
+ *  what it brought reads from the store from now on (a status read then sees it).
+ */
+{ type: "delivery_recorded"; delivery_id: DeliveryId } | 
 /**
  *  Taking the delivery back is about to write Git: a stop before its record is kept is
  *  reconciled from this at the next start.

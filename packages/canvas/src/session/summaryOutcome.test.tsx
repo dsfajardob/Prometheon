@@ -150,9 +150,9 @@ describe('SummaryOutcome: where the work is', () => {
     expect(screen.queryByTestId('summary-outcome-branch-fld_root')).toBeNull();
   });
 
-  it('says where the work was delivered from the delivery records, a taken-back one left out', () => {
-    show(session(), { report: report([{ target_branch: 'main', folder_id: 'fld_root', delivered_head: 'abc', delivered_at_utc_ms: START, taken_back: false }]) });
-    expect(screen.getByTestId('summary-outcome-delivered-fld_root').textContent).toBe('Delivered to main');
+  it('says where the work was delivered and the commit it left, from the delivery records, a taken-back one left out', () => {
+    show(session(), { report: report([{ target_branch: 'main', folder_id: 'fld_root', delivered_head: '8c2281980896', delivered_at_utc_ms: START, taken_back: false }]) });
+    expect(screen.getByTestId('summary-outcome-delivered-fld_root').textContent).toBe('Delivered to main · 8c22819');
     cleanup();
     show(session(), { report: report([{ target_branch: 'main', folder_id: 'fld_root', delivered_head: 'abc', delivered_at_utc_ms: START, taken_back: true }]) });
     expect(screen.queryByTestId('summary-outcome-delivered-fld_root')).toBeNull();

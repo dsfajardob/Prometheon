@@ -21,11 +21,13 @@ export interface PlanCardDrawerProps {
   /** Its forecast, first estimate and actual; `hasForecast` when the session has a forecast at all. */
   readonly numbers: CardNumbers;
   readonly hasForecast: boolean;
+  /** Its status in words when more than its column ("Done · lands on main after Integration"). */
+  readonly statusWords?: string;
 }
 
 /** One card of the plan in full, with what it waits for and what waits for it. */
 export function PlanCardDrawer(props: PlanCardDrawerProps): ReactElement {
-  const { card, waitsFor, neededBy, missingCodes, onRemoveMissing, folderLabel, laterReason, onSetLater, onClose, numbers, hasForecast } = props;
+  const { card, waitsFor, neededBy, missingCodes, onRemoveMissing, folderLabel, laterReason, onSetLater, onClose, numbers, hasForecast, statusWords } = props;
   const { t } = useI18n();
   const row = (label: string, value: string): ReactElement => (
     <div className="flex gap-3"><dt className="w-24 shrink-0 text-muted-foreground">{label}</dt><dd className="min-w-0 text-foreground">{value}</dd></div>
@@ -39,7 +41,7 @@ export function PlanCardDrawer(props: PlanCardDrawerProps): ReactElement {
             <p className="text-muted-foreground">{card.acceptance_criteria}</p>
           ) : null}
           <dl className="space-y-1.5 text-xs">
-            {row(t('workspacePages.col.status'), formatBoardColumnLabel(card.column))}
+            {row(t('workspacePages.col.status'), statusWords ?? formatBoardColumnLabel(card.column))}
             {row(t('planCard.waitsFor'), waitsFor.length > 0 ? waitsFor.join(', ') : t('planCard.nothing'))}
             {row(t('planCard.neededBy'), neededBy.length > 0 ? neededBy.join(', ') : t('planCard.nothing'))}
             {folderLabel !== null ? row(t('dashboard.folder'), folderLabel) : null}

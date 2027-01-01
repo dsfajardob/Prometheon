@@ -99,6 +99,7 @@ pub const fn event_kind_label(payload: &EventPayload) -> &'static str {
             SessionEvent::ChangeSetRecorded { .. } => "session.change_set_recorded",
             SessionEvent::DeliveryStarted { .. } => "session.delivery_started",
             SessionEvent::DeliveryFinished { .. } => "session.delivery_finished",
+            SessionEvent::DeliveryRecorded { .. } => "session.delivery_recorded",
             SessionEvent::DeliveryTakeBackStarted { .. } => "session.delivery_take_back_started",
             SessionEvent::DeliveryTakenBack { .. } => "session.delivery_taken_back",
             SessionEvent::TargetBroughtIn { .. } => "session.target_brought_in",
