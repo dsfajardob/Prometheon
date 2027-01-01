@@ -472,11 +472,20 @@ async fn a_burst_of_stream_events_sends_at_most_two_frames_a_second_and_stores_n
         }
     };
     let first = frames.first().cloned().ok_or("no frame")?;
-    // A socket that follows late is sent the last picture first.
+    // A socket that follows late is sent the last picture last, its time counted on to now and
+    // how long the run has been still.
     let (snapshot, _) = events.follow_invocation("inv_burst");
     let catchup = snapshot.ok_or("the stream ended early")?.catchup_events(0);
-    let progress = EphemeralPayload::Progress(last.clone());
-    assert_eq!(catchup.last().map(|e| &e.payload), Some(&progress));
+    let Some(EphemeralPayload::Progress(caught_up)) = catchup.last().map(|e| &e.payload) else {
+        return Err("the catch-up does not end with the picture".into());
+    };
+    assert!(caught_up.elapsed_ms >= last.elapsed_ms && caught_up.quiet_ms.is_some());
+    let progress = InvocationProgressEvent {
+        elapsed_ms: caught_up.elapsed_ms,
+        quiet_ms: caught_up.quiet_ms,
+        ..last.clone()
+    };
+    assert_eq!(caught_up, &progress);
     let result = run.await?;
     assert_eq!(result.error_class, None, "{:?}", result.error_message);
     while let Ok(event) = rx.try_recv() {
