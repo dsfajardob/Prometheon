@@ -108,6 +108,14 @@ function withConversationsAndConsults(graph: FlowGraph): FlowGraph {
   };
 }
 
+/** The frozen old team (definition 8), whose Review and Integration steps follow Code and Verdict. */
+const TEAM_V8_FIXTURE: unknown = Object.values(
+  import.meta.glob<unknown>('../../../../tests/fixtures/flows/standard-team-v8.json', {
+    import: 'default',
+    eager: true,
+  }),
+)[0];
+
 function makeCreatedParallelFlow(): FlowGraph {
   const tpl = findBuiltInFlowGraphTemplate('tpl_parallel_fanout');
   return {
@@ -2107,6 +2115,33 @@ describe('Flows Overview Directory, Confirmation Modals, Dedicated Graph View, a
       .filter((label): label is string => typeof label === 'string');
     expect(spinePayloadLabels).toContain('Text');
     expect(spinePayloadLabels).toContain('Cards');
+    // The team's last step hands to End, so Code and Verdict pills are read on the old team.
+    const teamV8 = turnRoundFlowEngine.compileConfigToGraph(parseFlowConfigFile(TEAM_V8_FIXTURE));
+    const v8LoopGroups = detectLoopExecutionGroups(teamV8.nodes, teamV8.edges);
+    const v8SpineLabels = buildFlowCanvasTopology({
+      graph: teamV8,
+      turnContainers: turnRoundFlowEngine.computeTurnGroupContainers(teamV8),
+      endTerminationTurnId: deriveEndTerminationTurnId(teamV8),
+      loopGroups: v8LoopGroups,
+      loopGroupByControllerId: new Map(v8LoopGroups.map((g) => [g.loopNodeId, g] as const)),
+      loopParentMap: getLoopParentMap(v8LoopGroups),
+      internalLoopEdgeIds: new Set(v8LoopGroups.flatMap((g) => g.internalEdgeIds)),
+      availableAgents: starterAgents,
+      liveTurnPositions: new Map(),
+      selectedNodeId: null,
+      selectedEdgeId: null,
+      highlightedAgentId: null,
+      activeRound: null,
+      roundTurnSet: new Set(),
+      hideTalkLines: false,
+      heatMode: 'none',
+      registry: createDefaultPluginRegistry(),
+    })
+      .rfEdges.filter((e) => e.id.startsWith('__visual_spine__'))
+      .map((e) => e.label)
+      .filter((label): label is string => typeof label === 'string');
+    expect(v8SpineLabels).toContain('Code');
+    expect(v8SpineLabels).toContain('Verdict');
     // Readable topology emits zero synthetic hover/consult curves and hides raw Conversation wires (represented cleanly by On-Card "Can talk" chips)
     expect(
       readableTopology.rfEdges.some(

@@ -13,8 +13,8 @@
 //! Then real sessions run the shipped flow over one fake CLI (`tests/fixtures/fake-standard-
 //! team.mjs`, standing in for `claude` and `codex`, never a real one): Spec written once by the
 //! PM alone, Planning held to the appetite the PM named and repaired, the selection gate and the
-//! round team it leaves, and the two ways a session skips a step (a finished spec, cards the
-//! person writes). A checked Spec step (its revision nobody asks for, the documents it locks and
+//! round team it leaves, the first card's docs landing on the project's branch once approved,
+//! and the two ways a session skips a step (a finished spec, cards the person writes). A checked Spec step (its revision nobody asks for, the documents it locks and
 //! questions along talk lines) runs on the team's earlier shape kept as a test fixture
 //! (`tests/fixtures/flows/standard-team-v8.json`), since the shipped team no longer checks its
 //! spec.
@@ -538,7 +538,8 @@ async fn waves(d: &RunningDaemon, sid: &str) -> TestResult<(Value, Vec<Vec<Strin
 /// `GET .../routes` resolves to the backend developer, and `frontend` to the frontend developer.
 /// When the per-card step starts on the selection, the round team names who works on which card.
 ///
-/// Spec is one run of the PM, with no check, nothing locked and nobody consulted.
+/// Spec is one run of the PM, with no check, nothing locked and nobody consulted. K-1, the first
+/// card, carries the docs line that creates README.md's "How to run"; approved, it lands on main.
 #[tokio::test]
 async fn the_team_specs_plans_to_the_named_size_and_starts_the_round_the_person_selects()
 -> TestResult {
@@ -709,6 +710,31 @@ async fn spec_plan_and_select(d: &RunningDaemon, project: &Value, ws: &Path) -> 
     // Nobody was consulted: no agent of this run asked another anything.
     let talks = get(d, &format!("/api/conversations?session_id={sid}")).await?;
     assert_eq!(talks["conversations"], json!([]));
+
+    // Docs come with the cards: K-1, the first card, creates README.md's "How to run", and the
+    // card the person approves lands on the project's branch with it.
+    let criteria = (s.cards.iter())
+        .find(|c| c.code == "K-1")
+        .and_then(|c| c.acceptance_criteria.clone())
+        .unwrap_or_default();
+    assert!(
+        criteria.contains("Docs: creates README.md with \"How to run\""),
+        "{criteria}"
+    );
+    let items = asks(d, &sid).await?;
+    let gate = (items.iter())
+        .map(|i| &i["gate"])
+        .find(|g| g["kind"] == "approve_card")
+        .ok_or("no card gate")?;
+    let gate_id = gate["gate_id"].as_str().ok_or("no gate id")?;
+    let approve = json!({"expected_version": gate["version"], "decision": {"decision": "approve"}});
+    let uri = format!("/api/sessions/{sid}/gates/{gate_id}/decide");
+    let (status, body) = send(d, Method::POST, &uri, approve).await?;
+    assert!(status.is_success(), "{body}");
+    wait_for(d, &sid, "K-1 on main with its docs", |_, _| {
+        git(ws, &["show", "main:README.md"]).is_ok_and(|r| r.contains("## How to run"))
+    })
+    .await?;
     Ok(())
 }
 

@@ -34,9 +34,9 @@
 // - A developer whose prompt holds `Write shared.txt with: <line>` also writes `<line>` to
 //   shared.txt; when asked to bring a session branch into its branch, it merges that branch and
 //   resolves shared.txt unless its prompt holds KEEP_CONFLICT.
-// - A planner asked to end each card's criteria with its docs adds DOCS_CRITERION to each card's
-//   acceptance criteria; a developer whose card holds it writes the section "How to run" into
-//   README.md (creating it when missing) unless README.md already has one.
+// - A planner asked for docs ends K-1's acceptance criteria with DOCS_CRITERION and the other
+//   cards' with FEATURE_DOCS; a developer whose card holds DOCS_CRITERION writes the section
+//   "How to run" into README.md (creating it when missing) unless README.md already has one.
 // - In Integration, the fixers leave the repository untouched unless QA reported
 //   INTEGRATION_FINDING or a person sent the Integration card back with feedback; Integration QA
 //   approves at once by default, asks for a fix once when the prompt holds INTEGRATION_ASK_FIX,
@@ -79,7 +79,8 @@ const BREAKER_ONCE = 'The Breaker finds a failing test once.';
 const BREAKER_FINDING = 'BREAKER-FAIL: saving an empty note is accepted.';
 const BREAKER_TEST = 'tests/adversarial/empty-note.test.mjs';
 const BREAKER_FAILED = `FAILED ${BREAKER_TEST}`;
-const DOCS_CRITERION = 'Docs: README.md\'s "How to run" stays true with this card in.';
+const DOCS_CRITERION = 'Docs: creates README.md with "How to run" (install, run, test).';
+const FEATURE_DOCS = 'Docs: describes the feature in its own file under docs/.';
 const HOW_TO_RUN = [
   '## How to run',
   '',
@@ -89,11 +90,11 @@ const HOW_TO_RUN = [
   '',
 ].join('\n');
 
-const card = (code, title, tag, size, depends, later, quote = '', docs = false) => ({
+const card = (code, title, tag, size, depends, later, quote = '', docs = '') => ({
   code,
   title,
   brief: quote ? `${title}, end to end. From the brief: ${quote}` : `${title}, end to end.`,
-  acceptance_criteria: `${title} works and is covered by a test.${docs ? `\n${DOCS_CRITERION}` : ''}`,
+  acceptance_criteria: `${title} works and is covered by a test.${docs ? `\n${docs}` : ''}`,
   size,
   depends_on_codes: depends,
   tags: [tag],
@@ -288,11 +289,13 @@ async function play(prompt) {
   if (prompt.includes('into a plan of cards')) {
     const quote = briefProse(prompt);
     const later = refusedCodes(prompt);
-    const docs = prompt.includes('acceptance criteria with its docs');
+    // Asked for docs, the first card creates README.md's "How to run" and the others, which
+    // depend on it, document their feature under docs/ (which this fake leaves to the criteria).
+    const docs = prompt.includes('the first card creates README.md');
     const cards = [
-      card('K-1', 'Save a note', 'backend', 'M', [], later.includes('K-1'), quote, docs),
-      card('K-2', 'Show the saved note', 'frontend', 'M', ['K-1'], later.includes('K-2'), '', docs),
-      card('K-3', 'Search the notes', 'backend', 'L', ['K-2'], later.includes('K-3'), '', docs),
+      card('K-1', 'Save a note', 'backend', 'M', [], later.includes('K-1'), quote, docs ? DOCS_CRITERION : ''),
+      card('K-2', 'Show the saved note', 'frontend', 'M', ['K-1'], later.includes('K-2'), '', docs ? FEATURE_DOCS : ''),
+      card('K-3', 'Search the notes', 'backend', 'L', ['K-2'], later.includes('K-3'), '', docs ? FEATURE_DOCS : ''),
     ];
     return JSON.stringify({ cards });
   }

@@ -1,3 +1,7 @@
+/// <reference types="node" />
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import {
   CANONICAL_PORTS,
@@ -24,6 +28,7 @@ import {
   turnRoundFlowEngine,
 } from './flowEngineClass';
 import type { TurnContainerLayout } from './flowEngineClass';
+import { parseFlowConfigFile } from './harnessApiClient';
 import {
   createBlankTurnAwareFlow,
   findBuiltInFlowGraphTemplate,
@@ -605,6 +610,15 @@ describe('Visual layout invariants & multi-resolution anti-clipping guarantees',
         ?.consultAgentNames,
     ).toEqual(['Architect', 'PM']);
     expect(countContainerRows(sfContainers)).toBe(1);
+    // A flow wraps to a second row: the frozen old team, whose Integration step sits below.
+    const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+    const teamV8 = turnRoundFlowEngine.compileConfigToGraph(
+      parseFlowConfigFile(
+        JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'flows', 'standard-team-v8.json'), 'utf8')) as unknown,
+      ),
+    );
+    assertGraphVisualInvariants('Standard product team v8', teamV8);
+    expect(countContainerRows(turnRoundFlowEngine.computeTurnGroupContainers(teamV8))).toBe(2);
 
     expect(
       turnRoundFlowEngine.computeTurnGroupContainers(
