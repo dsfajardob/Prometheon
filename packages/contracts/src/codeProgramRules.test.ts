@@ -3,7 +3,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { CodeInputDef, CodeProgramDef, CodeRunner, Value } from './bindings';
-import { codeProgramProblems, exitWhenOutputFields, isCodeInputEnvName, readCodeLine, readCodeStdout } from './codeProgramRules';
+import { codeProgramProblems, exitWhenOutputFields, isCodeInputEnvName, isValidCodeInputName, readCodeLine, readCodeStdout } from './codeProgramRules';
 
 // `tests/fixtures/code-output-cases.json` is the file the engine's `flow_engine::code_output` and
 // `flow_engine::code_program` tests read too; its `about` says how a case is read.
@@ -78,6 +78,8 @@ describe('code node program rules (twin of flow_engine::code_program and code_ou
     expect(exitWhenOutputFields("output.fetched_pokemons >= output.wanted or output.times_asked >= 7 or output.wanted == 'output.x'")).toEqual(['fetched_pokemons', 'wanted', 'times_asked']);
     expect(exitWhenOutputFields('previous.output.step > 1')).toEqual([]);
     expect(isCodeInputEnvName('prometheon_in_n')).toBe(true);
+    expect(['step', 'fetched_pokemons', 'n2'].every(isValidCodeInputName)).toBe(true);
+    expect(['Step', '_n', '2nd', 'a-b', 'a'.repeat(65)].some(isValidCodeInputName)).toBe(false);
     expect(isCodeInputEnvName('PROMETHEON_INPUT')).toBe(false);
   });
 });

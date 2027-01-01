@@ -6867,7 +6867,7 @@
   "validation.code_env_invalid": "The variable name '{name}' is not a valid name",
   "validation.code_env_reserved": "The variable name '{name}' is kept for the program's inputs",
   "validation.code_fields_without_data": "The code node '{label}' lists fields but does not return data",
-  "validation.code_input_name": "Code node '{label}': the input name '{name}' must start with a letter or '_' and hold only letters, digits and '_', at most {max}",
+  "validation.code_input_name": "Code node '{label}': the input name '{name}' must start with a small letter and hold only small letters, digits and '_', at most {max}",
   "validation.code_input_twice": "Code node '{label}' names the input '{name}' twice",
   "validation.code_inputs_many": "Code node '{label}' has more than {max} inputs",
   "validation.code_program_empty": "Code node '{label}' has no program: pick a file or write its text",
