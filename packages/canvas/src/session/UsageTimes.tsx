@@ -7,14 +7,39 @@ import {
 import type { Locale } from '@prometheon/ui';
 import { useLiveClock } from './useLiveClock';
 
+/** The words of a work time and the numbers that go in them. */
+function workTimeWords(ms: number, locale: Locale): { readonly key: 'usage.time.s' | 'usage.time.min' | 'usage.time.h'; readonly values: Readonly<Record<string, string>> } {
+  const seconds = Math.max(0, ms) / 1_000;
+  if (seconds < 59.5) return { key: 'usage.time.s', values: { n: formatNumber(Math.round(seconds), locale) } };
+  const minutes = Math.round(seconds / 6) / 10;
+  if (minutes < 60) return { key: 'usage.time.min', values: { n: formatNumber(minutes, locale, { maximumFractionDigits: 1 }) } };
+  const whole = Math.round(seconds / 60);
+  return { key: 'usage.time.h', values: { h: formatNumber(Math.floor(whole / 60), locale), m: formatNumber(whole % 60, locale) } };
+}
+
 /** A span of work time: "45 s", "8.4 min", "1 h 20 min". Under an hour it moves every six seconds. */
 export function formatWorkTime(ms: number, locale: Locale): string {
-  const seconds = Math.max(0, ms) / 1_000;
-  if (seconds < 59.5) return translate(locale, 'usage.time.s', { n: formatNumber(Math.round(seconds), locale) });
-  const minutes = Math.round(seconds / 6) / 10;
-  if (minutes < 60) return translate(locale, 'usage.time.min', { n: formatNumber(minutes, locale, { maximumFractionDigits: 1 }) });
-  const whole = Math.round(seconds / 60);
-  return translate(locale, 'usage.time.h', { h: formatNumber(Math.floor(whole / 60), locale), m: formatNumber(whole % 60, locale) });
+  const words = workTimeWords(ms, locale);
+  return translate(locale, words.key, words.values);
+}
+
+/**
+ * A work time as a tile's value: its numbers at the tile's size, its units at half of it, in the
+ * order the language puts them, so it reads as `formatWorkTime`. It wraps at its spaces rather
+ * than be cut.
+ */
+function WorkTimeValue(props: { readonly ms: number; readonly locale: Locale }): ReactElement {
+  const words = workTimeWords(props.ms, props.locale);
+  const names = Object.keys(words.values);
+  const marked = translate(props.locale, words.key, Object.fromEntries(names.map((name, i) => [name, `\u0000${i}\u0000`])));
+  return (
+    <span className="block whitespace-normal">
+      {marked.split('\u0000').map((piece, i) => {
+        if (i % 2 === 1) return <span key={i}>{words.values[names[Number(piece)] ?? ''] ?? ''}</span>;
+        return piece === '' ? null : <span key={i} className="text-[0.5em] font-normal text-muted-foreground">{piece}</span>;
+      })}
+    </span>
+  );
 }
 
 /** The figures as they stand now, ticking each second while they still grow. */
@@ -24,19 +49,27 @@ export function useTimesNow(figures: TimeFigures | null | undefined): TimeFigure
   return figures == null ? null : timesAt(figures, now);
 }
 
+/**
+ * The theme's display sizes, kept as they are (on the trigger) and then held to the tile's width
+ * (inside it): a theme that draws a tile's numerals large keeps "1 h 20 min" whole in a row of
+ * five, as the Home hero does with its own line.
+ */
+const KEEP_DISPLAY_SIZES = '[--time-display-1:var(--text-display-1)] [--time-display-2:var(--text-display-2)] [--time-display-3:var(--text-display-3)]';
+const FIT_DISPLAY_SIZES = '@container [--text-display-1:min(var(--time-display-1),18cqi)] [--text-display-2:min(var(--time-display-2),18cqi)] [--text-display-3:min(var(--time-display-3),18cqi)]';
+
 /** A tile explained in one line on hover or focus. */
 function TipTile(props: {
   readonly tip: string;
   readonly label: string;
-  readonly value: string;
+  readonly value: ReactNode;
   readonly hint?: string | undefined;
   readonly valueTestId?: string | undefined;
   readonly testId: string;
 }): ReactElement {
   return (
     <Tooltip>
-      <TooltipTrigger className="w-full">
-        <div tabIndex={0} data-testid={props.testId} className="w-full min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+      <TooltipTrigger className={`w-full ${KEEP_DISPLAY_SIZES}`}>
+        <div tabIndex={0} data-testid={props.testId} className={`${FIT_DISPLAY_SIZES} w-full min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40`}>
           <StatTile label={props.label} value={props.value} hint={props.hint} valueTestId={props.valueTestId} className="h-full" />
           <span className="sr-only">{props.tip}</span>
         </div>
@@ -104,7 +137,7 @@ export function SessionTimes(props: SessionTimesProps): ReactElement | null {
       <section className="space-y-3" data-testid="usage-times">
         <SectionHeading title={t('usage.time')} />
         <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
-          <TipTile testId="usage-time-wall" tip={t('usage.time.wallTip')} label={t('usage.wallTime')} value={formatWorkTime(props.fallbackWallMs, locale)} valueTestId="usage-total-time" />
+          <TipTile testId="usage-time-wall" tip={t('usage.time.wallTip')} label={t('usage.wallTime')} value={<WorkTimeValue ms={props.fallbackWallMs} locale={locale} />} valueTestId="usage-total-time" />
         </div>
       </section>
     );
@@ -119,25 +152,25 @@ export function SessionTimes(props: SessionTimesProps): ReactElement | null {
       <SectionHeading title={t('usage.time')} />
       <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
         {wall != null ? (
-          <TipTile testId="usage-time-wall" tip={t('usage.time.wallTip')} label={t('usage.wallTime')} value={formatWorkTime(wall, locale)} valueTestId="usage-total-time" />
+          <TipTile testId="usage-time-wall" tip={t('usage.time.wallTip')} label={t('usage.wallTime')} value={<WorkTimeValue ms={wall} locale={locale} />} valueTestId="usage-total-time" />
         ) : null}
         <TipTile
-          testId="usage-time-worked" tip={t('usage.time.workedTip')} label={t('usage.time.worked')} value={formatWorkTime(times.worked_ms, locale)}
+          testId="usage-time-worked" tip={t('usage.time.workedTip')} label={t('usage.time.worked')} value={<WorkTimeValue ms={times.worked_ms} locale={locale} />}
           hint={share === null ? undefined : t('usage.time.workedHint', { pct: formatNumber(share, locale) })} valueTestId="usage-worked-time"
         />
         <TipTile
-          testId="usage-time-agents" tip={t('usage.time.agentsTip')} label={t('usage.time.agents')} value={formatWorkTime(times.agent_ms, locale)}
+          testId="usage-time-agents" tip={t('usage.time.agentsTip')} label={t('usage.time.agents')} value={<WorkTimeValue ms={times.agent_ms} locale={locale} />}
           hint={t(runs === 1 ? 'usage.time.runs.one' : 'usage.time.runs.other', { n: formatNumber(runs, locale) })} valueTestId="usage-agent-time"
         />
         {top !== undefined ? (
           <TipTile
-            testId="usage-time-single" tip={t('usage.time.singleTip')} label={t('usage.time.single')} value={formatWorkTime(top.ms, locale)}
+            testId="usage-time-single" tip={t('usage.time.singleTip')} label={t('usage.time.single')} value={<WorkTimeValue ms={top.ms} locale={locale} />}
             hint={props.agentName(top)} valueTestId="usage-single-agent-time"
           />
         ) : null}
         {average !== null ? (
           <TipTile
-            testId="usage-time-turn" tip={t('usage.time.turnTip')} label={t('usage.time.turn')} value={formatWorkTime(average, locale)}
+            testId="usage-time-turn" tip={t('usage.time.turnTip')} label={t('usage.time.turn')} value={<WorkTimeValue ms={average} locale={locale} />}
             hint={t(times.steps.length === 1 ? 'usage.time.turnHint.one' : 'usage.time.turnHint.other', { n: formatNumber(times.steps.length, locale) })}
             valueTestId="usage-turn-time"
           />
@@ -196,7 +229,7 @@ export function DashboardTimes(props: { readonly figures: TimeFigures | null | u
           ))}
         </ul>
         {listed.length > 1 ? (
-          <ol aria-label={t('usage.time.byAgent')} data-testid="dashboard-time-by-agent" className="min-w-56 flex-1 space-y-0.5 text-xs">
+          <ol aria-label={t('usage.time.byAgent')} data-testid="dashboard-time-by-agent" className="w-full max-w-72 space-y-0.5 text-xs">
             {listed.map((a) => (
               <li key={a.agent_id} className="flex items-center gap-3">
                 <span className="min-w-0 flex-1 truncate text-muted-foreground">{name(a)}</span>
