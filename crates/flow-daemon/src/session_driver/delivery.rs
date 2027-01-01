@@ -71,7 +71,7 @@ impl Driver {
         let writable = (folders.into_iter())
             .filter(|f| f.access == FolderAccessMode::ReadWrite && f.is_git_repo == Some(true));
         for folder in writable {
-            if self.due(&session, &folder.id, triggers).await? {
+            if Box::pin(self.due(&session, &folder.id, triggers)).await? {
                 let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
                 let result = self.deliver_folder(delivery_id, &folder.id).await?;
                 if let (None, DeliveryOutcome::Refused { reason, .. }) =
@@ -1107,7 +1107,7 @@ impl Driver {
         match step {
             BringTargetStep::DeliverAgain => {
                 let merged = [DeliveryTrigger::CardMerged { regression: false }];
-                if self.due(&session, &folder.id, &merged).await? {
+                if Box::pin(self.due(&session, &folder.id, &merged)).await? {
                     let delivery_id = DeliveryId::new(generate_prefixed_ulid("dlv"));
                     self.deliver_folder(delivery_id, &folder.id).await?;
                 }
