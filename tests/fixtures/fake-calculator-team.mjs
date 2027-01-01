@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// A fake CLI for the test of the template "Calculator: add division test-first"
+// A fake CLI for the test of the template "Example: calculator, test first"
 // (crates/flow-daemon/tests/code_templates_integration.rs), never a real one. It speaks the
 // output protocol of `claude --print --output-format stream-json` and decides what to do ONLY
 // from its arguments and prompt and the files of its working folder. No state of its own.

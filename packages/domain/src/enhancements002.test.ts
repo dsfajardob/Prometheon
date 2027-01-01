@@ -194,8 +194,8 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       'tpl_game_studio',
       'tpl_game_studio_loop',
       'tpl_game_dev',
-      'tpl_pokemon_team',
       'tpl_calculator_tdd',
+      'tpl_pokemon_team',
     ]);
     for (const def of flowDefs) {
       const wsInput = def.inputs.find((i) => i.media_kind === 'Workspace');

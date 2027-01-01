@@ -6,14 +6,14 @@
 )]
 #![cfg(unix)]
 
-//! The two shipped Code node examples. "Pokémon team" (`tpl_pokemon_team`) and "Calculator: add
-//! division test-first" (`tpl_calculator_tdd`) compile in Rust to their golden files, keep their
-//! programs and pass the daemon's checks with no error or warning. Then the calculator example
-//! runs as a session over a copy of `examples/calculator-tdd`, its agents played by
-//! `tests/fixtures/fake-calculator-team.mjs` (never a real CLI): the tests are written, the
-//! project's own `run_tests.py` shows them failing, and the loop hands each test run to the
-//! implementer until no test fails. The Pokémon fetch runs against a local stand-in for the
-//! PokeAPI, never the network.
+//! The two shipped Code node examples. "Example: Pokémon team" (`tpl_pokemon_team`) and
+//! "Example: calculator, test first" (`tpl_calculator_tdd`) compile in Rust to their golden
+//! files, keep their programs and pass the daemon's checks with no error or warning. Then the
+//! calculator example runs as a session over a copy of `examples/calculator-tdd/project`, its
+//! agents played by `tests/fixtures/fake-calculator-team.mjs` (never a real CLI) on Claude Code
+//! alone: the tests are written, the project's own `run_tests.py` shows them failing, and the
+//! loop hands each test run to the implementer until no test fails. The Pokémon fetch runs
+//! against a local stand-in for the PokeAPI, never the network.
 
 mod support;
 
@@ -180,7 +180,7 @@ impl CliProviderDetector for FakeTeam {
             checked_versions: None,
             checked_version_notice: None,
         };
-        vec![found("ClaudeCode"), found("Codex")]
+        vec![found("ClaudeCode")]
     }
 }
 
@@ -231,6 +231,24 @@ fn git(ws: &Path, args: &[&str]) -> TestResult<String> {
     } else {
         Err(format!("git {args:?}: {out:?}").into())
     }
+}
+
+/// Copies the starting files of `examples/<example>/project` into `ws`, folders included.
+fn copy_project(example: &str, ws: &Path) -> TestResult {
+    fn walk(from: &Path, to: &Path) -> TestResult {
+        std::fs::create_dir_all(to)?;
+        for entry in std::fs::read_dir(from)? {
+            let entry = entry?;
+            let target = to.join(entry.file_name());
+            if entry.file_type()?.is_dir() {
+                walk(&entry.path(), &target)?;
+            } else {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+    walk(&repo(&format!("examples/{example}/project")), ws)
 }
 
 fn has_python3() -> bool {
@@ -399,10 +417,12 @@ struct Seen {
     broke: Value,
 }
 
-/// The calculator example as a person runs it: the folder copied, `git init && git add -A &&
-/// git commit -m start`, a session of the template. Round 1 of the loop adds a naive division
+/// The calculator example as a person runs it: its `project/` copied, `git init && git add -A &&
+/// git commit -m Start`, a session of the template. Round 1 of the loop adds a naive division
 /// that still fails the division-by-zero test; told that test in round 2, the implementer adds
-/// the check, and the loop ends on `output.total > 0 and output.failed == 0`.
+/// the check, and the loop ends on `output.total > 0 and output.failed == 0`. Only Claude Code
+/// is installed: the implementer's agent is a Codex one, and the template's node puts it on
+/// Claude Code.
 #[tokio::test]
 async fn the_calculator_example_turns_its_failing_tests_green_in_a_loop() -> TestResult {
     if !has_python3() {
@@ -412,16 +432,10 @@ async fn the_calculator_example_turns_its_failing_tests_green_in_a_loop() -> Tes
     let tmp = tempfile::TempDir::new()?;
     let root = std::fs::canonicalize(tmp.path())?;
     let (ws, log) = (root.join("ws"), root.join("calls.jsonl"));
-    std::fs::create_dir_all(&ws)?;
-    for name in ["calc.py", "test_calc.py", "run_tests.py", "README.md"] {
-        std::fs::copy(
-            repo(&format!("examples/calculator-tdd/{name}")),
-            ws.join(name),
-        )?;
-    }
+    copy_project("calculator-tdd", &ws)?;
     git(&ws, &["init", "-q", "-b", "main"])?;
     git(&ws, &["add", "-A"])?;
-    git(&ws, &["commit", "-q", "-m", "start"])?;
+    git(&ws, &["commit", "-q", "-m", "Start"])?;
     let fake = std::fs::canonicalize(repo("tests/fixtures/fake-calculator-team.mjs"))?;
     let cli = root.join("claude");
     std::fs::write(
@@ -429,16 +443,14 @@ async fn the_calculator_example_turns_its_failing_tests_green_in_a_loop() -> Tes
         format!("#!/bin/sh\nexec node '{}' \"$@\"\n", fake.display()),
     )?;
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
-    // Both agents of the template, played by the fake through the ClaudeCode harness.
+    // Both agents of the template, played by the fake. Their CLIs stay as shipped: the test
+    // writer's is Claude Code, the implementer's is Codex until the template's node moves it.
     std::fs::create_dir_all(root.join("data/agents"))?;
     for (agent, role) in [
         ("agt_starter_breaker", "tests"),
         ("agt_starter_backend", "implement"),
     ] {
         let mut copy = read(&format!("definitions/agents/{agent}.json"))?;
-        copy["harness_class"] = json!("ClaudeCodeHarness");
-        copy["provider"] = json!("ClaudeCode");
-        copy["model"] = json!("claude-sonnet-4-6");
         copy["system_prompt"] = json!(format!("CALC_ROLE {role} LOG_CALLS {}", log.display()));
         std::fs::write(
             root.join(format!("data/agents/{agent}.json")),
@@ -551,7 +563,7 @@ async fn the_calculator_example_turns_its_failing_tests_green_in_a_loop() -> Tes
     );
     assert_eq!(
         git(&ws, &["show", "main:calc.py"])?,
-        std::fs::read_to_string(repo("examples/calculator-tdd/calc.py"))?
+        std::fs::read_to_string(repo("examples/calculator-tdd/project/calc.py"))?
     );
     Ok(())
 }
