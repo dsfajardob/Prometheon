@@ -36,6 +36,15 @@ flowchart LR
   model, prompts, tool grants and an output contract. A flow names agents by id; the pure binder
   (`crates/flow-engine/src/agent_binding.rs`) turns them into runnable nodes when a run starts, so
   a flow file never holds a command line.
+- **Code node:** a step node that runs the person's own program instead of an agent: a file of
+  the project, as it is in the folder now (committed or not), or the node's own text, started by
+  its runner (`python3`, `uv`, `node`, `sh` or `cmd`, or the file itself) in the run's copy of
+  the project, in its own process group, within a time limit (300 s unless set, at most 3600 s).
+  Named inputs reach it as one JSON line on stdin (`"in"`) and as `PROMETHEON_IN_<NAME>`
+  variables, never as arguments. What it prints is read as one JSON document, or line by line
+  (JSON or Python-style objects, `key: value` for a declared field), checked against the node's
+  fields, streamed live and masked; a loop can break on those values (`output.failed == 0`).
+  `tpl_pokemon_team` is the shipped example.
 - **Session:** a flow run on one workspace, turn by turn. The UI shows it in nine views:
   Summary, Turn, Board, Plan, Graph, Usage, Assets, Timeline and Replay.
 - **Workspace:** the user's project folder. Everything a run produces and records lives there.

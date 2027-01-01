@@ -113,6 +113,7 @@ const EDGE_FINGERPRINTS: Readonly<Record<string, string>> = {
   tpl_marketing: '09321fae4c2b68',
   tpl_nano_banana_studio: '1b851368540307',
   tpl_parallel_fanout: '104d16ea964aac',
+  tpl_pokemon_team: '17bdc0e0bce808',
   tpl_research_report: '06d3ea36777da9',
   tpl_research_then_build: '1c620feadb7399',
   tpl_review_my_code: '15c12290bd0c1b',

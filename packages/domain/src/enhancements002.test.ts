@@ -194,6 +194,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       'tpl_game_studio',
       'tpl_game_studio_loop',
       'tpl_game_dev',
+      'tpl_pokemon_team',
     ]);
     for (const def of flowDefs) {
       const wsInput = def.inputs.find((i) => i.media_kind === 'Workspace');
@@ -663,7 +664,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     // 3. Runtime DefinitionRegistry registration & discovery with zero code changes
     const registry = createDefinitionRegistry();
     expect(registry.listAgents()).toHaveLength(26);
-    expect(registry.listFlowTemplates()).toHaveLength(18);
+    expect(registry.listFlowTemplates()).toHaveLength(19);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
 
@@ -697,7 +698,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
       { asTemplate: true },
     );
     expect(regTemplate.ok).toBe(true);
-    expect(registry.listFlowTemplates()).toHaveLength(19);
+    expect(registry.listFlowTemplates()).toHaveLength(20);
     expect(
       registry.listFlowTemplates().some((g) => g.id === 'tpl_custom_factory'),
     ).toBe(true);
@@ -763,7 +764,7 @@ describe('A. Declarative file-based definition loaders, validation & import/expo
     // Reset restores built-in baseline cleanly
     registry.reset();
     expect(registry.listAgents()).toHaveLength(26);
-    expect(registry.listFlowTemplates()).toHaveLength(18);
+    expect(registry.listFlowTemplates()).toHaveLength(19);
     expect(registry.listCreatedFlows()).toHaveLength(0);
     expect(registry.listSessionTemplates()).toHaveLength(3);
     expect(defaultDefinitionRegistry.listAgents()).toHaveLength(26);

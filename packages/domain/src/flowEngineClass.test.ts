@@ -317,7 +317,7 @@ describe('TurnRoundFlowEngineClass & declarative FlowConfigFile architecture', (
 
   it('verifies getNodeCardDimensions, zero overlap across all 4 built-in templates + blank flow, and autoLayoutFlowGraph from (0, 0)', () => {
     const templates = listBuiltInFlowGraphTemplates('/tmp/prometheon-repo');
-    expect(templates).toHaveLength(18);
+    expect(templates).toHaveLength(19);
 
     for (const tpl of [...templates, createBlankTurnAwareFlow('Blank Check')]) {
       expect(hasNodeCardOverlap(tpl)).toBe(false);
@@ -443,8 +443,8 @@ describe('Declarative built-in FlowConfigFile templates and blank flows', () => 
   it('defines 4 valid FlowConfigFile templates with Start, End, Rounds, and Turns', () => {
     const defs = listBuiltInFlowConfigDefinitions('/tmp/repo');
     const graphs = listBuiltInFlowGraphTemplates('/tmp/repo');
-    expect(defs).toHaveLength(18);
-    expect(graphs).toHaveLength(18);
+    expect(defs).toHaveLength(19);
+    expect(graphs).toHaveLength(19);
 
     for (const def of defs) {
       expect(def.schema_version).toBe(1);
