@@ -1,9 +1,9 @@
 import { useState } from 'react';
 import type { ReactElement } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SessionPlanResponse, SessionViewProps } from '@prometheon/contracts';
-import { Spec002ApiError, createSpec003ApiClient, useSessionStore } from '@prometheon/domain';
+import { Spec002ApiError, createSpec003ApiClient, useRunTelemetryStore, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { BoardView } from './BoardView';
 import { CardDetailContext, CardDetailDrawer } from './CardDetailDrawer';
@@ -15,6 +15,9 @@ const SESSION = makeSession({ id: S, cards: [
   makeCard({ id: 'crd_1', session_id: S, code: 'A-1', title: 'Sign in', brief: 'People sign in with their email.', column: 'Backlog', acceptance_criteria: '- Logs in\n- Shows errors' }),
   makeCard({ id: 'crd_2', session_id: S, code: 'A-2', title: 'Profile', brief: 'A profile page.', column: 'InProgress', acceptance_criteria: 'Loads fast' }),
   makeCard({ id: 'crd_3', session_id: S, code: 'A-3', title: 'Logo', brief: 'The logo.', column: 'Done', acceptance_criteria: '1. Shows the logo', qa_passed: true }),
+  makeCard({ id: 'crd_4', session_id: S, code: 'A-4', title: 'Footer', brief: 'The footer.', column: 'Done', acceptance_criteria: 'Has links', qa_passed: false }),
+  makeCard({ id: 'crd_5', session_id: S, code: 'A-5', title: 'Search', brief: 'Search.', column: 'HumanReview', acceptance_criteria: 'Finds' }),
+  makeCard({ id: 'crd_6', session_id: S, code: 'A-6', title: 'Later', brief: 'Later.', column: 'Backlog', later: true }),
 ] });
 const PLAN: SessionPlanResponse = {
   session_id: S, waves: [{ number: 1, card_codes: ['A-1', 'A-2'] }], edges: [], critical_path_codes: [], max_parallel_cards: 2,
@@ -25,6 +28,7 @@ const client = {
   listAttention: vi.fn(async () => { throw new Error('offline'); }),
   getSessionPlan: vi.fn(async () => PLAN),
   updateSessionCard: vi.fn(async () => ({ ...SESSION, updated_at_utc_ms: SESSION.updated_at_utc_ms + 1 })),
+  getConcurrencySettings: vi.fn(async () => ({ global_max_workers: 4 })),
 };
 
 /** Board or Plan with the card panel the session page opens for both. */
@@ -52,11 +56,17 @@ beforeEach(() => {
   useSessionStore.getState().reset();
   useSessionStore.setState({ sessions: [SESSION], client });
 });
-afterEach(() => { cleanup(); useSessionStore.getState().reset(); });
+afterEach(() => { cleanup(); useSessionStore.getState().reset(); useRunTelemetryStore.setState({ liveRunningBySession: {} }); });
+
+/** A run of the card going on now, as the live telemetry says. */
+function running(cardId: string): void {
+  act(() => { useRunTelemetryStore.setState({ liveRunningBySession: { [S]: [{ invocationId: 'inv_1', turnId: null, cardId, agentId: null, nodeId: null, kind: null }] } }); });
+}
 
 describe('The card panel Board and Plan share', () => {
-  it('reads criteria one per line without their list marks', () => {
+  it('reads criteria one per line without their list marks or headings', () => {
     expect(criteriaLines('- a\n\n* b\n[x] c\n2) d\n  e  ')).toEqual(['a', 'b', 'c', 'd', 'e']);
+    expect(criteriaLines('## Acceptance criteria\n- [ ] x\n- [x] y\n1. [ ] z\n2024. was a year')).toEqual(['x', 'y', 'z', '2024. was a year']);
     expect(criteriaLines(null)).toEqual([]);
   });
 
@@ -81,7 +91,8 @@ describe('The card panel Board and Plan share', () => {
     render(<Host view="board" />);
     fireEvent.click(screen.getByTestId('board-card-open-A-1'));
     fireEvent.click(screen.getByTestId('card-panel-edit'));
-    expect(screen.queryByTestId('card-panel-next-try')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('card-panel-edit-brief'));
+    expect(screen.queryByTestId('card-panel-change-note')).toBeNull();
     fireEvent.change(screen.getByTestId('card-panel-edit-criterion-0'), { target: { value: 'Logs in with email' } });
     fireEvent.click(screen.getByTestId('card-panel-remove-criterion-1'));
     fireEvent.click(screen.getByTestId('card-panel-add-criterion'));
@@ -89,20 +100,50 @@ describe('The card panel Board and Plan share', () => {
     fireEvent.click(screen.getByTestId('card-panel-save'));
     await waitFor(() => { expect(client.updateSessionCard).toHaveBeenCalledWith(S, 'crd_1', { acceptance_criteria: 'Logs in with email\nRemembers me' }); });
     await waitFor(() => { expect(screen.queryByTestId('card-panel-editor')).toBeNull(); });
-    expect(screen.queryByTestId('card-panel-saved-next-try')).toBeNull();
+    expect(screen.queryByTestId('card-panel-saved')).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('card-panel-edit'));
+
+    // A change of the description alone leaves the criteria as they are written.
+    fireEvent.click(screen.getByTestId('card-panel-edit'));
+    fireEvent.change(screen.getByTestId('card-panel-edit-brief'), { target: { value: 'People sign in.' } });
+    fireEvent.click(screen.getByTestId('card-panel-save'));
+    await waitFor(() => { expect(client.updateSessionCard).toHaveBeenLastCalledWith(S, 'crd_1', { brief: 'People sign in.' }); });
   });
 
-  it('says a change to a card at work applies to its next try, keeps a Done card read-only, and shows a refusal in place', async () => {
+  it('closes the editor, not the panel, on Escape', async () => {
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-1'));
+    fireEvent.click(screen.getByTestId('card-panel-edit'));
+    fireEvent.keyDown(screen.getByTestId('card-panel-edit-criterion-0'), { key: 'Escape' });
+    expect(screen.queryByTestId('card-panel-editor')).toBeNull();
+    expect(screen.getByTestId('card-detail-drawer')).not.toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId('card-panel-edit'));
+    expect(client.updateSessionCard).not.toHaveBeenCalled();
+  });
+
+  it('says when a change to a card out of the Backlog is worked to: after the run going on, at its next run, or once sent back', async () => {
     render(<Host view="board" />);
     fireEvent.click(screen.getByTestId('board-card-open-A-2'));
     fireEvent.click(screen.getByTestId('card-panel-edit'));
-    expect(screen.getByTestId('card-panel-next-try').textContent).toContain('next try');
+    expect(screen.getByTestId('card-panel-change-note').textContent).toContain('its next run reads this change');
+    running('crd_2');
+    expect(screen.getByTestId('card-panel-change-note').textContent).toContain('runs again with it when this run ends');
     fireEvent.change(screen.getByTestId('card-panel-edit-brief'), { target: { value: 'A profile page with a photo.' } });
     fireEvent.click(screen.getByTestId('card-panel-save'));
     await waitFor(() => { expect(client.updateSessionCard).toHaveBeenCalledWith(S, 'crd_2', { brief: 'A profile page with a photo.' }); });
-    expect((await screen.findByTestId('card-panel-saved-next-try')).textContent).toContain('next try');
+    expect((await screen.findByTestId('card-panel-saved')).textContent).toBe("Saved. The work going on now doesn't see this change; the card runs again with it when this run ends.");
 
-    // The daemon's refusal stays in the panel, not on the board.
+    cleanup();
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-5'));
+    fireEvent.click(screen.getByTestId('card-panel-edit'));
+    expect(screen.getByTestId('card-panel-change-note').textContent).toContain('send the card back');
+    expect(screen.getByTestId('card-panel-change-note').textContent).not.toContain('working on');
+  });
+
+  it('keeps nothing unless the daemon kept it, and shows its refusal in place', async () => {
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-2'));
     client.updateSessionCard.mockImplementationOnce(async () => { throw new Spec002ApiError(409, 'The card is Done; it is no longer changed.'); });
     fireEvent.click(screen.getByTestId('card-panel-edit'));
     fireEvent.change(screen.getByTestId('card-panel-edit-criterion-0'), { target: { value: 'Loads in a second' } });
@@ -110,12 +151,44 @@ describe('The card panel Board and Plan share', () => {
     expect((await screen.findByTestId('card-panel-edit-error')).textContent).toBe('The card is Done; it is no longer changed.');
     expect(useSessionStore.getState().errorMessage).toBeNull();
 
-    cleanup();
+    // Without the daemon the edit is not kept here either.
+    act(() => { useSessionStore.setState({ client: null }); });
+    fireEvent.click(screen.getByTestId('card-panel-save'));
+    expect((await screen.findByTestId('card-panel-edit-error')).textContent).toContain('needs the Prometheon service');
+    expect(useSessionStore.getState().sessions[0]?.cards.find((c) => c.id === 'crd_2')?.acceptance_criteria).toBe('Loads fast');
+  });
+
+  it('says so when the card turns Done while it is edited', () => {
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-2'));
+    fireEvent.click(screen.getByTestId('card-panel-edit'));
+    act(() => { useSessionStore.setState({ sessions: [{ ...SESSION, cards: SESSION.cards.map((c) => (c.id === 'crd_2' ? { ...c, column: 'Done' } : c)) }] }); });
+    expect(screen.getByTestId('card-panel-done-now').textContent).toContain('Done now');
+    expect(screen.getByTestId<HTMLButtonElement>('card-panel-save').disabled).toBe(true);
+  });
+
+  it('keeps a Done card read-only and says in one line what its checks said', () => {
     render(<Host view="board" />);
     fireEvent.click(screen.getByTestId('board-card-open-A-3'));
     expect(screen.queryByTestId('card-panel-edit')).toBeNull();
     expect(criteriaOf()).toEqual(['Shows the logo']);
-    expect(within(panel()).getByTestId('card-panel-criterion-0').getAttribute('data-met')).toBe('true');
-    expect(within(panel()).getByTestId('card-panel-criteria-count').textContent).toBe('1 of 1 met');
+    expect(within(panel()).getByTestId('card-panel-checks').textContent).toBe('Checks passed');
+    expect(within(panel()).getByTestId('card-panel-criteria-count').textContent).toBe('1');
+
+    cleanup();
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-4'));
+    expect(within(panel()).getByTestId('card-panel-checks').textContent).toBe('Approved by you, checks not passed');
+
+    cleanup();
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-1'));
+    expect(within(panel()).queryByTestId('card-panel-checks')).toBeNull();
+  });
+
+  it('says a card is put off from its own mark, on the Board too', () => {
+    render(<Host view="board" />);
+    fireEvent.click(screen.getByTestId('board-card-open-A-6'));
+    expect(within(panel()).getByTestId('card-panel-later').textContent).not.toBe('');
   });
 });

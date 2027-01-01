@@ -34,6 +34,7 @@ const client = {
   removeCardDependency: vi.fn(async () => ({ ...SESSION, updated_at_utc_ms: SESSION.updated_at_utc_ms + 1 })),
   updateSessionCard: vi.fn(async () => ({ ...SESSION, updated_at_utc_ms: SESSION.updated_at_utc_ms + 2 })),
   updateSession: vi.fn(async (_id: string, req: UpdateSessionRequest) => ({ ...SESSION, max_parallel_cards: req.max_parallel_cards ?? null, updated_at_utc_ms: SESSION.updated_at_utc_ms + 4 })),
+  getConcurrencySettings: vi.fn(async () => ({ global_max_workers: 4 })),
   selectGateCards: vi.fn(async () => {}),
 };
 const props = (): SessionViewProps => ({ session: useSessionStore.getState().sessions[0] ?? SESSION, agents: [], flows: [], selectedTurnId: null, onSelectTurn: () => {}, onOpenView: () => {}, visibleViewIds: ['plan', 'board'], onAddTurn: () => {} });
@@ -234,6 +235,12 @@ describe('Plan view', () => {
     await waitFor(() => { expect(client.updateSessionCard).toHaveBeenCalledWith(S, 'crd_C-2', { later: true }); });
     await waitFor(() => { expect(client.getSessionPlan).toHaveBeenCalledTimes(2); });
     expect(ticked('C-2')).toEqual([false]);
+    // Put back, it stays unticked: the person ticks it again if they want it.
+    client.updateSessionCard.mockImplementationOnce(async () => ({ ...SESSION, updated_at_utc_ms: SESSION.updated_at_utc_ms + 3 }));
+    fireEvent.click(screen.getByTestId('card-panel-later-toggle'));
+    await waitFor(() => { expect(client.updateSessionCard).toHaveBeenLastCalledWith(S, 'crd_C-2', { later: false }); });
+    await waitFor(() => { expect(screen.getByTestId('card-panel-later-toggle').textContent).toContain('off'); });
+    expect(ticked('C-2')).toEqual([false]);
   });
 
   it('ignores a second arrow click or drop while the card edit is on its way', async () => {
@@ -281,14 +288,34 @@ describe('Plan view', () => {
     render(<Live />);
     const more = await screen.findByTestId('plan-cards-at-once-more');
     expect(screen.queryByTestId('plan-cards-at-once-quota')).toBeNull();
+    expect(screen.queryByTestId('plan-cards-at-once-flow')).toBeNull();
     fireEvent.click(more);
     await waitFor(() => { expect(client.updateSession).toHaveBeenCalledWith(S, { max_parallel_cards: 3 }); });
     await waitFor(() => { expect(screen.getByTestId('plan-cards-at-once-value').textContent).toBe('3'); });
     expect(screen.getByTestId('plan-cards-at-once-quota').textContent).toContain('quota');
+    expect(screen.queryByTestId('plan-cards-at-once-pool')).toBeNull();
+    // Past what this computer runs at once, one line says so and where to change it.
     act(() => { useSessionStore.setState({ sessions: [{ ...SESSION, max_parallel_cards: 8 }] }); });
     await waitFor(() => { expect(screen.getByTestId<HTMLButtonElement>('plan-cards-at-once-more').disabled).toBe(true); });
+    const pool = screen.getByTestId('plan-cards-at-once-pool');
+    expect(pool.textContent).toContain('Up to 4 agents run at once on this computer.');
+    expect(within(pool).getByRole('link').getAttribute('href')).toBe('#/settings/general');
     fireEvent.click(screen.getByTestId('plan-cards-at-once-fewer'));
     await waitFor(() => { expect(client.updateSession).toHaveBeenLastCalledWith(S, { max_parallel_cards: 7 }); });
+    // Back to each step's own number.
+    act(() => { useSessionStore.setState({ sessions: [{ ...SESSION, max_parallel_cards: 5 }] }); });
+    fireEvent.click(await screen.findByTestId('plan-cards-at-once-flow'));
+    await waitFor(() => { expect(client.updateSession).toHaveBeenLastCalledWith(S, { reset_max_parallel_cards: true }); });
+    await waitFor(() => { expect(screen.getByTestId('plan-cards-at-once-value').textContent).toBe('2'); });
+    expect(screen.queryByTestId('plan-cards-at-once-flow')).toBeNull();
+    cleanup();
+    // A flow that runs more than 8 at once still steps down, to 8.
+    client.getSessionPlan.mockResolvedValue({ ...PLAN, max_parallel_cards: 12 });
+    render(<Live />);
+    await waitFor(() => { expect(screen.getByTestId('plan-cards-at-once-value').textContent).toBe('12'); });
+    fireEvent.click(screen.getByTestId('plan-cards-at-once-fewer'));
+    await waitFor(() => { expect(client.updateSession).toHaveBeenLastCalledWith(S, { max_parallel_cards: 8 }); });
+    client.getSessionPlan.mockResolvedValue(PLAN);
     cleanup();
     useSessionStore.setState({ sessions: [{ ...SESSION, status: 'Completed' }] });
     render(<Live />);

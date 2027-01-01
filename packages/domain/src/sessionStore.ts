@@ -519,10 +519,17 @@ export interface SessionStoreState extends SessionStoreData {
   /** Switches the session's delivery timing mid-session, then reads the status again. */
   readonly setDeliveryTiming: (sessionId: SessionId, policy: DeliveryPolicy, client?: Spec003ApiClient) => Promise<void>;
   /**
-   * How many cards the session runs at once from its next card pick (`max_parallel_cards`). Answers
-   * the daemon's refusal in its own words, or null once it is kept; never the session-wide error.
+   * How many cards the session runs at once from its next card pick (`max_parallel_cards`); `null`
+   * goes back to each step's own number. Answers the daemon's refusal in its own words, or null
+   * once it is kept; never the session-wide error.
    */
-  readonly setCardsAtOnce: (sessionId: SessionId, count: number, client?: Spec003ApiClient) => Promise<string | null>;
+  readonly setCardsAtOnce: (sessionId: SessionId, count: number | null, client?: Spec003ApiClient) => Promise<string | null>;
+  /**
+   * A person's edit of a card, kept only by the daemon: without it, or when it refuses, nothing
+   * changes here and the answer says why (the owner-route and session-wide errors stay as they
+   * are). Null once it is kept.
+   */
+  readonly saveCard: (sessionId: SessionId, cardId: CardId, req: UpdateSessionCardRequest, client?: Spec003ApiClient) => Promise<string | null>;
   readonly setTakeBackClient: (client: TakeBackApiClient | null) => void;
   /** Takes one delivery back, then reads the session and its delivery status again; null when it was taken back. */
   readonly takeBackDelivery: (sessionId: SessionId, deliveryId: DeliveryId) => Promise<RefusalText | null>;
@@ -2561,15 +2568,28 @@ export const useSessionStore: UseBoundStore<StoreApi<SessionStoreState>> =
       });
     },
 
-    async setCardsAtOnce(sessionId: SessionId, count: number, client?: Spec003ApiClient): Promise<string | null> {
+    async setCardsAtOnce(sessionId: SessionId, count: number | null, client?: Spec003ApiClient): Promise<string | null> {
       const activeClient = client ?? get().client ?? undefined;
       if (activeClient === undefined) return 'Choosing how many cards run at once needs the Prometheon service.';
       try {
-        const saved = await activeClient.updateSession(sessionId, { max_parallel_cards: count });
+        const req = count === null ? { reset_max_parallel_cards: true } : { max_parallel_cards: count };
+        const saved = await activeClient.updateSession(sessionId, req);
         set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
         return null;
       } catch (err: unknown) {
-        return err instanceof Spec002ApiError ? err.detail : err instanceof Error ? err.message : String(err);
+        return refusalSentence(err);
+      }
+    },
+
+    async saveCard(sessionId: SessionId, cardId: CardId, req: UpdateSessionCardRequest, client?: Spec003ApiClient): Promise<string | null> {
+      const activeClient = client ?? get().client ?? undefined;
+      if (activeClient === undefined) return 'Changing a card needs the Prometheon service.';
+      try {
+        const saved = await activeClient.updateSessionCard(sessionId, cardId, req);
+        set((state) => ({ sessions: upsertSessionInList(state.sessions, saved) }));
+        return null;
+      } catch (err: unknown) {
+        return refusalSentence(err);
       }
     },
 

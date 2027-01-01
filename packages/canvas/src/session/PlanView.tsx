@@ -120,8 +120,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const hoverOf = useMemo(() => hoverMarks(edges, hovered), [edges, hovered]);
   const selectGate = (gates ?? []).find((g) => g.session_id === session.id && g.kind === 'select_items') ?? null;
   const gateId = selectGate?.gate_id ?? null;
-  const selected = useMemo<ReadonlySet<CardId>>(() => (ticks.gateId === gateId ? ticks.ids : new Set()), [ticks, gateId]);
-  const partialGroupWarnings = useMemo(() => findPartialGroupSelections(session.cards, selected), [session.cards, selected]);
+  const selected: ReadonlySet<CardId> = ticks.gateId === gateId ? ticks.ids : new Set();
   const pick = (codes: readonly string[]): SessionCard[] => codes.flatMap((code) => byCode.get(code) ?? []);
   // A card put off for later, waiting as an unaccepted chat draft, or waiting on a missing card
   // cannot be implemented (one waiting on a Blocked card can, once that card is unblocked).
@@ -129,7 +128,14 @@ export function PlanView(props: SessionViewProps): ReactElement {
     card.chat_draft !== true && card.later !== true && !later.has(card.code) && !waitsOnMissing.has(card.code);
   const preselectedIds = pick(plan?.preselected_codes ?? []).filter(selectable).map((c) => c.id);
   const byId = new Map(session.cards.map((c) => [c.id, c]));
+  // A card put off for later (from the card panel or anywhere) is no longer ticked, so putting it
+  // back does not choose it again (state adjusted during render, not in an effect).
+  if ([...ticks.ids].some((id) => byId.get(id)?.later === true)) {
+    setTicks({ ...ticks, ids: new Set([...ticks.ids].filter((id) => byId.get(id)?.later !== true)) });
+  }
   const chosen = [...selected].filter((id) => { const c = byId.get(id); return c !== undefined && selectable(c); });
+  // Warned of from what is chosen, so a ticked card that cannot be chosen any more warns of nothing.
+  const partialGroupWarnings = findPartialGroupSelections(session.cards, new Set(chosen));
   // Cards are chosen only while a select gate is open, so a tick never outlives the gate it was
   // made for and a gate's seed never replaces a choice the user made.
   const setSelected = (change: (prev: ReadonlySet<CardId>) => ReadonlySet<CardId>): void => {
