@@ -81,33 +81,40 @@ fn name_result_branches(
 }
 
 /// The last snapshot of every agent/harness node, code node that writes code and flow step
-/// whose `workspace` output no other executed node consumes.
+/// whose `workspace` output no other executed node consumes. A code node that writes nothing
+/// counts too when an executed node hands it a workspace: it hands on what it was handed, so
+/// the work of a writer before it (an agent whose tests it runs) is not lost behind it.
 fn unconsumed_workspaces<'a>(
     graph: &FlowGraph,
     nodes: &'a BTreeMap<NodeId, NodeExecutionSnapshot>,
 ) -> Vec<(&'a NodeId, &'a GitSnapshot)> {
-    let agent_node_ids: BTreeSet<&NodeId> = graph
-        .nodes
-        .iter()
-        .filter(|n| {
-            matches!(
-                n.kind,
-                NodeKind::Agent { .. }
-                    | NodeKind::Harness { .. }
-                    | NodeKind::SubFlow { .. }
-                    | NodeKind::Code {
-                        writes_code: true,
-                        ..
-                    }
-            )
-        })
-        .map(|n| &n.id)
-        .collect();
     let is_active_target = |target: &NodeId| -> bool {
         nodes
             .get(target)
             .is_some_and(|snap| snap.status != NodeRunStatus::Skipped)
     };
+    let handed_a_workspace = |id: &NodeId| {
+        (graph.edges.iter()).any(|e| {
+            e.target_node == *id
+                && e.source_node != *id
+                && e.source_port.as_str() == ports::HARNESS_OUT_WORKSPACE
+                && is_active_target(&e.source_node)
+        })
+    };
+    let agent_node_ids: BTreeSet<&NodeId> = graph
+        .nodes
+        .iter()
+        .filter(|n| match &n.kind {
+            NodeKind::Agent { .. } | NodeKind::Harness { .. } | NodeKind::SubFlow { .. } => true,
+            NodeKind::Code { writes_code, .. } => *writes_code || handed_a_workspace(&n.id),
+            NodeKind::Start {}
+            | NodeKind::Input { .. }
+            | NodeKind::LoopController { .. }
+            | NodeKind::Router { .. }
+            | NodeKind::End {} => false,
+        })
+        .map(|n| &n.id)
+        .collect();
 
     // Pre-index active `LOOP_EXIT` targets and consumed workspace sources in `O(E)`.
     let mut active_loop_exit_targets: BTreeMap<&NodeId, Vec<&NodeId>> = BTreeMap::new();
@@ -186,9 +193,35 @@ mod tests {
     }
 
     /// An asset worker's checkpoint that a code node writing into the folder takes in (with a
-    /// text output, as the SVG-to-PNG step) travels on in the code node's: it is never lost.
+    /// text output, as the SVG-to-PNG step) travels on in the code node's: it is never lost. A
+    /// code node that writes nothing (tests run on an agent's work) hands on the snapshot it was
+    /// handed; one handed no workspace publishes nothing.
     #[test]
-    fn a_writing_code_node_of_any_output_carries_the_work_it_was_handed() {
+    fn a_code_node_of_any_output_carries_the_work_it_was_handed() {
+        for (writes_code, handed, want) in [
+            (true, true, Some(("render", "render_1"))),
+            (false, true, Some(("render", "maker_1"))),
+            (false, false, Some(("maker", "maker_1"))),
+        ] {
+            let got = code_after_a_maker(writes_code, handed);
+            let want = want.map(|(node, commit)| RunResultBranch {
+                node_id: NodeId::from(node),
+                branch: "prometheon/run-run-asse".to_owned(),
+                commit: commit.to_owned(),
+                folder_id: None,
+            });
+            assert_eq!(
+                got,
+                Vec::from_iter(want),
+                "writes {writes_code}, handed {handed}"
+            );
+        }
+    }
+
+    /// The result branches of a run where `maker` (commit `maker_1`) may hand its workspace to
+    /// the code node `render`, which leaves `render_1` when it writes and hands on what it was
+    /// handed when it does not.
+    fn code_after_a_maker(writes_code: bool, handed: bool) -> Vec<RunResultBranch> {
         let maker = test_node(
             "maker",
             NodeKind::Harness {
@@ -210,7 +243,7 @@ mod tests {
                 language: flow_contracts::CodeLanguage::Shell,
                 script: "true".to_owned(),
                 output_kind: flow_contracts::OutputKind::Text,
-                writes_code: true,
+                writes_code,
                 timeout_secs: 60,
                 env_names: Vec::new(),
                 reviewed: true,
@@ -224,7 +257,7 @@ mod tests {
             name: "Assets".to_owned(),
             description: String::new(),
             nodes: vec![maker, render],
-            edges: vec![FlowEdge {
+            edges: Vec::from_iter(handed.then(|| FlowEdge {
                 id: "e_ws".to_owned(),
                 source_node: NodeId::from("maker"),
                 source_port: PortId::from(ws),
@@ -236,7 +269,7 @@ mod tests {
                 is_default: None,
                 fan_out: None,
                 handoff_mode: None,
-            }],
+            })),
             ui_meta: None,
         };
         let snap = |id: &str, commit: &str| {
@@ -264,14 +297,12 @@ mod tests {
             };
             (NodeId::from(id), snapshot)
         };
-        let nodes = BTreeMap::from([snap("maker", "maker_1"), snap("render", "render_1")]);
-        let got = compute_result_branches(&RunId::from("run-assets-01"), &graph, &nodes);
-        let want = RunResultBranch {
-            node_id: NodeId::from("render"),
-            branch: "prometheon/run-run-asse".to_owned(),
-            commit: "render_1".to_owned(),
-            folder_id: None,
+        let render_left = if writes_code || !handed {
+            "render_1"
+        } else {
+            "maker_1"
         };
-        assert_eq!(got, [want]);
+        let nodes = BTreeMap::from([snap("maker", "maker_1"), snap("render", render_left)]);
+        compute_result_branches(&RunId::from("run-assets-01"), &graph, &nodes)
     }
 }
