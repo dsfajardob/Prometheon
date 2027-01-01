@@ -5,16 +5,16 @@ use std::{
 
 use flow_contracts::{
     Actor, AssetCatalogId, AssetHandle, AttemptEnd, Blake3Hash, BoardColumn, CardExecutionState,
-    CardId, EventStore, FieldValidationError, GateDecision, GateDecisionRecord, GateId, GateKind,
-    MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent, NodeId, OpenGate, ProjectId,
-    ProjectSpecStatus, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
+    CardId, DeliveryRecord, EventStore, FieldValidationError, GateDecision, GateDecisionRecord,
+    GateId, GateKind, MAX_CHILD_DEPTH, MAX_CHILDREN_PER_SESSION, NewEvent, NodeId, OpenGate,
+    ProjectId, ProjectSpecStatus, ReviewComment, ReviewCommentAnchorStatus, ReviewCommentId,
     ReviewCommentSide, ReviewCommentState, RunId, Session, SessionCheckpoint, SessionEvent,
     SessionFolderBinding, SessionId, SessionStatus, SessionTurn, SpecId, TurnId, TurnStatus,
     now_utc_ms, session_runtime::CutRunRecord,
 };
 pub use flow_engine::attention::WENT_ON_UNCHECKED;
 use flow_engine::attention::check_failed;
-use flow_engine::session_engine::lifecycle::is_ended;
+use flow_engine::session_engine::{delivery::delivered_round, lifecycle::is_ended};
 use flow_engine::{mask_json_text, mask_secrets};
 use sqlx::{Row, SqliteConnection, sqlite::SqliteRow};
 
@@ -151,6 +151,41 @@ fn row_to_session(
         pname.clone_into(&mut session.project_name);
     }
     Ok(session)
+}
+
+/// Reads `delivered_round` from the session's delivery records, so a session delivered before the
+/// field was kept (or by a squash that left it at 0) reads right without a write; the stored value
+/// stands only while the session has no record at all. A record that does not read is left out
+/// here (the delivery routes report it).
+fn apply_delivered_round(session: &mut Session, records: &[DeliveryRecord]) {
+    if let Some(round) = delivered_round(session, records) {
+        session.delivered_round = round;
+    }
+}
+
+impl WorkspaceDb {
+    /// Reads the `delivered_round` of each of `sessions` from its delivery records (see
+    /// [`apply_delivered_round`]), one read per session: for the few sessions a reader returns
+    /// whole outside the session list.
+    pub(crate) async fn apply_delivered_rounds(
+        &self,
+        sessions: &mut [Session],
+    ) -> Result<(), sqlx::Error> {
+        for session in sessions {
+            let rows: Vec<String> = sqlx::query_scalar(
+                "SELECT record_json FROM deliveries WHERE session_id = ?1
+                 ORDER BY delivered_at_utc_ms, delivery_id",
+            )
+            .bind(session.id.as_str())
+            .fetch_all(self.pool())
+            .await?;
+            let records: Vec<DeliveryRecord> = (rows.iter())
+                .filter_map(|json| serde_json::from_str(json).ok())
+                .collect();
+            apply_delivered_round(session, &records);
+        }
+        Ok(())
+    }
 }
 
 /// The keyset of a page of sessions: those after the `(updated_at_utc_ms, id)` bound to `?1`
@@ -538,13 +573,28 @@ impl WorkspaceDb {
              ORDER BY session_id ASC, rowid ASC"
         );
         let mut folders = sqlx::query_as(sqlx::AssertSqlSafe(folder_sql));
+        let delivery_sql = format!(
+            "SELECT session_id, record_json FROM deliveries WHERE session_id IN ({ids})
+             ORDER BY delivered_at_utc_ms, delivery_id"
+        );
+        let mut deliveries = sqlx::query_as(sqlx::AssertSqlSafe(delivery_sql));
         if let Some((ms, id, limit)) = page {
             query = query.bind(ms).bind(id.clone()).bind(limit);
-            folders = folders.bind(ms).bind(id).bind(limit);
+            folders = folders.bind(ms).bind(id.clone()).bind(limit);
+            deliveries = deliveries.bind(ms).bind(id).bind(limit);
         }
         let rows = query.fetch_all(self.pool()).await?;
         let folder_rows: Vec<(String, String, Option<String>, Option<String>)> =
             folders.fetch_all(self.pool()).await?;
+        let delivery_rows: Vec<(String, String)> = deliveries.fetch_all(self.pool()).await?;
+        let mut records_by_session: HashMap<String, Vec<DeliveryRecord>> = HashMap::new();
+        for (sid, json) in delivery_rows {
+            let record = serde_json::from_str::<DeliveryRecord>(&json);
+            records_by_session
+                .entry(sid)
+                .or_default()
+                .extend(record.ok());
+        }
 
         let mut bindings_by_session: HashMap<String, Vec<SessionFolderBinding>> = HashMap::new();
         for (sid, folder_id, target_branch, session_branch) in folder_rows {
@@ -565,6 +615,8 @@ impl WorkspaceDb {
         for session in &mut sessions {
             let bindings = bindings_by_session.remove(session.id.as_str());
             apply_session_folder_bindings(session, bindings);
+            let records = records_by_session.remove(session.id.as_str());
+            apply_delivered_round(session, &records.unwrap_or_default());
         }
         Ok(sessions)
     }
@@ -750,6 +802,8 @@ impl WorkspaceDb {
             )
             .collect();
         apply_session_folder_bindings(&mut session, Some(bindings));
+        self.apply_delivered_rounds(std::slice::from_mut(&mut session))
+            .await?;
         Ok(Some(session))
     }
 
@@ -2232,6 +2286,57 @@ mod tests {
         let running = SessionStatus::Running;
         assert_eq!(bring_target_refusal(between), bring_target_refusal(running));
         assert_eq!(requeue_refusal(between), requeue_refusal(running));
+        Ok(())
+    }
+
+    /// A session whose squash delivery at the end of round 1 was kept with `delivered_round` 0 (as
+    /// the person's were) reads as delivered in round 1, by `get_session` and in a list, and the
+    /// read writes nothing: the stored row stays as it was.
+    #[tokio::test]
+    async fn a_session_left_at_round_0_reads_delivered_from_its_record_without_a_write()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let tmp = TempDir::new()?;
+        let db =
+            WorkspaceDb::connect(&flow_contracts::WorkspacePaths::of(tmp.path()).store_db).await?;
+        let sid = SessionId::new("ses_stuck");
+        let card = sample_card(&sid, "ALF-1", BoardColumn::Done);
+        let session: Session = serde_json::from_value(serde_json::json!({
+            "id": sid, "project_name": "P", "title": "S", "brief": "", "status": "Completed",
+            "yolo_enabled": false, "delivered_round": 0, "current_round": 1,
+            "delivery_policy": "AfterEachRoundIntegration", "commit_author_mode": "KeepAgentName",
+            "turns": [], "cards": [card], "timeline": [], "assets": [],
+            "created_at_utc_ms": 1, "updated_at_utc_ms": 5
+        }))?;
+        db.create_session(&session).await?;
+        assert_eq!(
+            (db.get_session(&sid, None).await?).map(|s| s.delivered_round),
+            Some(0)
+        );
+        let record: DeliveryRecord = serde_json::from_value(serde_json::json!({
+            "delivery_id": "dlv_1", "repo": tmp.path(), "target_branch": "main",
+            "previous_head": "a".repeat(40), "delivered_head": "b".repeat(40),
+            "delivered_at_utc_ms": 9, "session_id": sid, "folder_id": "fld_1",
+            "cards": [session.cards[0].id]
+        }))?;
+        db.save_delivery(&record).await?;
+        let stored = || {
+            sqlx::query_as::<_, (String, i64)>(
+                "SELECT session_json, updated_at_utc_ms FROM sessions WHERE id = ?1",
+            )
+            .bind(sid.as_str())
+            .fetch_one(db.pool())
+        };
+        let before = stored().await?;
+
+        let read = db.get_session(&sid, None).await?.ok_or("no session")?;
+        assert_eq!(read.delivered_round, 1);
+        let listed = db.list_sessions(None).await?;
+        assert_eq!(
+            listed.iter().map(|s| s.delivered_round).collect::<Vec<_>>(),
+            [1]
+        );
+        assert_eq!(stored().await?, before);
+        assert!(before.0.contains("\"delivered_round\":0"), "{}", before.0);
         Ok(())
     }
 

@@ -69,6 +69,7 @@ import { formatBoardColumnLabel, formatCardKindLabel, formatRefusal, formatToken
 import { HOVER_CLASS, cardEdges } from './PlanDependencyOverlay';
 import type { HoverMark } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
+import { cardLanding, useDeliveryFolders } from './cardLanding';
 import { CardDetailContext } from './cardDetailContext';
 import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
 import { motionDuration } from '../settings/applySettings';
@@ -560,6 +561,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
   // No bindings, or an empty list, means every folder of the project.
   const bound = session.folder_bindings?.length ?? 0;
   const severalFolders = (bound > 0 ? bound : (project?.linked_folders.length ?? 0)) > 1;
+  // Where each Done card's work stands on its target branch, from the delivery status the header reads.
+  const deliveryFolders = useDeliveryFolders(session.id);
   const writableScopedFolders = useMemo<readonly LinkedFolder[]>(() => {
     const folders = project?.linked_folders ?? [];
     const scoped = new Set((session.folder_bindings ?? []).map((b) => b.folder_id));
@@ -1171,6 +1174,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
                           {t('session.stand.waitingOn', { name: unmetDeps.join(', ') })}
                         </div>
                       ) : null}
+
+                      {(() => {
+                        const landing = cardLanding(session, card, deliveryFolders);
+                        if (landing === null) return null;
+                        const tone = landing.state === 'on' ? 'text-status-success' : landing.state === 'held' ? 'text-status-warning' : 'text-muted-foreground';
+                        return <p data-testid={`board-card-landing-${card.code}`} data-landing={landing.state} className={`mt-1.5 truncate text-2xs tabular-nums ${tone}`} title={landing.text}>{landing.text}</p>;
+                      })()}
 
                       {loop !== null || age !== null || card.assigned_agent_name != null ? (
                         <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">

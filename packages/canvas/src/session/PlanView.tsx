@@ -5,6 +5,7 @@ import { findPartialGroupSelections, ownerRoutesKey, useProjectStore, useSession
 import { Button, Icon, cn, part, useDragLook, useI18n } from '@prometheon/ui';
 import { formatBoardColumnLabel, ownerLabel } from './sessionFormatters';
 import { PlanCardDrawer } from './PlanCardDrawer';
+import { cardStatusWords, useDeliveryFolders } from './cardLanding';
 import { HOVER_CLASS, PlanDependencyOverlay, hoverMarks, walkEdges } from './PlanDependencyOverlay';
 import { CardEstimateLine, cardNumbers, useSessionEstimateRead } from './EstimateRanges';
 import { partialLabel, appetiteLabel, appetiteMinutes, formatAppetiteMinutes, heldSize, isPartial, selectedTotal } from './estimateFormat';
@@ -51,6 +52,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
   const { session, agents } = props;
   const { t } = useI18n();
   const plan = useSessionStore((state) => state.plans[session.id]) ?? null;
+  const deliveryFolders = useDeliveryFolders(session.id);
   const gates = useSessionStore((state) => state.gates);
   const ownerRoutes = useSessionStore((state) => state.ownerRoutes);
   // Unknown until the routes are read; not checked: a card may go to any agent of the session.
@@ -309,7 +311,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
             <input {...part('checkbox', { state: { checked: selected.has(card.id) && selectable(card), disabled: gateId === null || !selectable(card) } })} type="checkbox" aria-label={t('plan.select', { code: card.code })} data-testid={`plan-card-select-${card.code}`} checked={selected.has(card.id) && selectable(card)} disabled={gateId === null || !selectable(card)}
               className="size-3.5 accent-primary" onChange={(e) => { toggle(card, e.target.checked); }} />
             <span className="font-mono text-2xs text-muted-foreground">{card.code}</span>
-            <span className={`rounded-sm px-1.5 py-0.5 text-2xs ${columnPillClass(card)}`}>{formatBoardColumnLabel(card.column)}</span>
+            <span className={`rounded-sm px-1.5 py-0.5 text-2xs ${columnPillClass(card)}`} title={cardStatusWords(session, card, deliveryFolders)}>{formatBoardColumnLabel(card.column)}</span>
           </div>
           {state === 'running' ? <span data-testid={`plan-card-running-${card.code}`} className="size-2 animate-pulse rounded-full bg-status-running" />
             : card.column === 'Done' ? <Icon name="check-circle-2" className="size-3.5 text-status-success" />
@@ -440,7 +442,7 @@ export function PlanView(props: SessionViewProps): ReactElement {
       {openCard !== null ? (
         <PlanCardDrawer card={openCard} folderLabel={openCard.folder_id ? folderLabel(openCard.folder_id) : null} laterReason={laterReason(openCard)}
           waitsFor={openCard.depends_on_codes} missingCodes={openCard.depends_on_codes.filter((code) => !byCode.has(code))}
-          numbers={cardNumbers(session, openCard.id, actuals)} hasForecast={estimatesSome}
+          numbers={cardNumbers(session, openCard.id, actuals)} hasForecast={estimatesSome} statusWords={cardStatusWords(session, openCard, deliveryFolders)}
           onRemoveMissing={(code) => { editDependency(openCard, code, true); }} neededBy={edges.filter((e) => e.prerequisite_code === openCard.code).map((e) => e.card_code)}
           onSetLater={(value) => {
             // A card put off for later is no longer chosen.

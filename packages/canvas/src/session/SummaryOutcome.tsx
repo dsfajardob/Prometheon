@@ -11,6 +11,7 @@ import type { MessageKey, MessageParams, StatusShape } from '@prometheon/ui';
 import { normalizeFolderPath } from '../projects/nativeFolderPicker';
 import { folderHasGit } from '../workspace/TargetBranchPicker';
 import { formatDeliveryNotice, formatDurationCompact } from './sessionFormatters';
+import { shortSha } from './cardLanding';
 
 type Translate = (key: MessageKey, params?: MessageParams) => string;
 
@@ -180,6 +181,8 @@ export interface OutcomeFolder {
   readonly branch: string | null;
   /** The branch its latest delivery that was not taken back reached. */
   readonly deliveredTo: string | null;
+  /** The commit that delivery left on it, short; null when none. */
+  readonly deliveredSha: string | null;
   /** That delivery, for a pull request of it. */
   readonly deliveryId: string | null;
   /** Inside a project folder, so the daemon may open it. */
@@ -210,6 +213,7 @@ export function outcomeFolders(
       path: folder.path,
       branch: branch.length > 0 ? branch : null,
       deliveredTo: latest?.target_branch ?? null,
+      deliveredSha: latest === null || latest.delivered_head.trim() === '' ? null : shortSha(latest.delivered_head),
       deliveryId: latest?.delivery_id ?? null,
       openable: folder.link_status !== 'NotFound' && insideAnyRoot(folder.path, roots),
     };
@@ -426,7 +430,9 @@ export function SummaryOutcome(props: SummaryOutcomeProps): ReactElement | null 
                     ) : null}
                     {folder.deliveredTo !== null ? (
                       <span data-testid={`summary-outcome-delivered-${folder.id}`} className="shrink-0 text-muted-foreground">
-                        {t('summary.outcome.deliveredTo', { branch: folder.deliveredTo })}
+                        {folder.deliveredSha === null
+                          ? t('summary.outcome.deliveredTo', { branch: folder.deliveredTo })
+                          : t('session.deliveredTo', { branch: folder.deliveredTo, sha: folder.deliveredSha })}
                       </span>
                     ) : null}
                     {offerPr && pr?.outcome !== 'opened' ? (
