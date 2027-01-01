@@ -263,6 +263,22 @@
     color: color-mix(in oklab, currentColor 72%, transparent);
   }
 
+  /* Orange in a timeline: work that did not land (not merged, a conflict, a blocked card),
+     between an alert (yellow) and a failure (red). It has no color of its own: the warning and
+     error status colors mixed, so each look's values and their contrast carry over. A mark
+     takes the status colors, words the status text colors (`timelineTone.ts`). */
+  .prometheon-tone-caution-mark {
+    background-color: color-mix(in oklch, var(--status-warning) 50%, var(--status-error));
+  }
+
+  .prometheon-tone-caution-glyph {
+    color: color-mix(in oklch, var(--status-warning) 50%, var(--status-error));
+  }
+
+  .prometheon-tone-caution-text {
+    color: color-mix(in oklch, var(--status-warning-text) 50%, var(--status-error-text));
+  }
+
   /* Ambient signal wash: one soft single-hue light behind page content. Applied to the
      non-scrolling page frame so content scrolls over it. */
   .prometheon-ambient {
