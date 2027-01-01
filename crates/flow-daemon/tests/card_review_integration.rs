@@ -423,6 +423,75 @@ async fn approve_then_send_back(b: &Bench) -> TestResult {
     Ok(())
 }
 
+/// What a card asks changes while it waits at its review, after its work read it: the approval
+/// does not make it Done (nothing merged, nothing delivered). It runs again with what it asks
+/// now, the card says why, its builder's prompt holds the new criteria and the reason, and it
+/// waits at a new gate, its one retry after a conflict unused; approved then, it is Done.
+#[tokio::test]
+async fn a_card_whose_criteria_changed_at_its_review_runs_again_before_done() -> TestResult {
+    let b = bench(no_review, &[("A", "It works.")]).await?;
+    let outcome = criteria_changed_at_review(&b).await;
+    b.d.shutdown().await;
+    outcome
+}
+
+async fn criteria_changed_at_review(b: &Bench) -> TestResult {
+    const FAST: &str = "It opens in under a second.";
+    let waits = |s: &Session, g: &[OpenGate]| card(s, "A").is_ok_and(|c| gate_of(g, c).is_some());
+    let (s, gates) = b.wait(false, waits).await?;
+    let a = card(&s, "A")?.clone();
+    assert_eq!((a.column, a.asks_changed), (BoardColumn::HumanReview, None));
+    let first = gate_of(&gates, &a).ok_or("no gate")?.clone();
+    let uri = format!("/api/sessions/{}/cards/{}", b.sid, a.id);
+    let ask = json!({"acceptance_criteria": format!("It works.\n{FAST}")});
+    let edited: Session = serde_json::from_value(send(&b.d, Method::PATCH, &uri, ask).await?)?;
+    assert_eq!(
+        card(&edited, "A")?.asks_changed,
+        Some(true),
+        "its work read less"
+    );
+    b.decide(&first, GateDecision::Approve).await?;
+    let again = |s: &Session, g: &[OpenGate]| {
+        card(s, "A").is_ok_and(|c| gate_of(g, c).is_some_and(|g| g.gate_id != first.gate_id))
+    };
+    let (s, gates) = b.wait(false, again).await?;
+    let c = card(&s, "A")?;
+    assert_eq!((c.column, c.asks_changed), (BoardColumn::HumanReview, None));
+    assert_eq!(c.conflict_retry_used, None);
+    let log = b.events().await?;
+    let merged = |e: &SessionEvent| matches!(e, SessionEvent::CardMerged { card_id, .. } if card_id == &a.id);
+    assert!(
+        !log.iter().any(merged),
+        "the work that read less was not merged"
+    );
+    let delivered = |e: &SessionEvent| matches!(e, SessionEvent::DeliveryFinished { .. });
+    assert!(!log.iter().any(delivered), "nor delivered");
+    let again = |e: &SessionEvent| matches!(e, SessionEvent::CardRunsAgain { card_id, .. } if card_id == &a.id);
+    assert_eq!(log.iter().filter(|e| again(e)).count(), 1);
+    let back = moves(&log, c)
+        .into_iter()
+        .find(|m| m.2 == Some(CardMoveReason::SentBackToFix));
+    assert_eq!(
+        back.map(|m| (m.0, m.1)),
+        Some((BoardColumn::HumanReview, BoardColumn::InProgress))
+    );
+    let mut told = false;
+    for entry in std::fs::read_dir(b.root.join("prompts"))? {
+        let text = std::fs::read_to_string(entry?.path())?;
+        told |= text.contains(FAST) && text.contains("changed while you worked");
+    }
+    assert!(
+        told,
+        "the rerun reads what the card asks now, and why it runs"
+    );
+    b.decide(gate_of(&gates, c).ok_or("no gate")?, GateDecision::Approve)
+        .await?;
+    let done =
+        |s: &Session, _: &[OpenGate]| card(s, "A").is_ok_and(|c| c.column == BoardColumn::Done);
+    b.wait(false, done).await?;
+    Ok(())
+}
+
 /// For each prompt given that holds the note, whether it was QA's.
 fn noted(root: &Path) -> TestResult<Vec<bool>> {
     let mut noted = Vec::new();

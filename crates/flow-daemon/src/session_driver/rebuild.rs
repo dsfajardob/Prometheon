@@ -39,7 +39,7 @@ use super::{
     CardRun, DriveContext, Driver, RUN_GONE, Told, UnitBranch, UnitSlot,
     cards::{engine_card, regression_cards_to_select, stored_round},
     pass::kept_attempts,
-    run_lifecycle::{keep_outputs, step_needs_agent_contracts, wait_for_run},
+    run_lifecycle::{ASKS_CHANGED_NOTE, keep_outputs, step_needs_agent_contracts, wait_for_run},
     spec_check::{SessionQuestionRuns, session_question_runs},
 };
 
@@ -219,6 +219,9 @@ async fn replay_session_log(
             }
         } else if let SessionEvent::CardMoved { card_id, .. } = event {
             fix_notes.remove(card_id);
+        } else if let SessionEvent::CardRunsAgain { card_id, .. } = event {
+            // The card runs again with what it asks now, its next run told so.
+            fix_notes.insert(card_id.clone(), ASKS_CHANGED_NOTE.to_owned());
         }
     }
 

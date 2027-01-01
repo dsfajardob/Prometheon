@@ -29,7 +29,7 @@ use flow_engine::{
             LoopOutcome, card_loop, every_checker_approved, loop_outcome, once_without_checker,
             round_move, start_move,
         },
-        cards::Mover,
+        cards::{Mover, asks_hash},
         custom_turns::{step_brief, step_input},
         routing::{card_run_graph, checks_owners, merge_round_team, route_of},
         slice_compiler::{EntryInputs, compile_turn_slice, external_talk_peers},
@@ -111,14 +111,15 @@ struct EvaluatedStep {
     ended: Option<(u32, LoopOutcome)>,
     /// Why the card waits for the person: it changed a locked document again.
     locked_conflict: Option<String>,
-    /// What the card asks changed while the run worked on it: it runs once more, nothing else.
-    runs_again: bool,
 }
 
-/// What a card's rerun is told, and its line on the card and the turn, when the person changed
-/// what the card asks (its brief or acceptance criteria) while its run worked.
+/// The line on the card and its turn when what the card asks (its brief or acceptance
+/// criteria) changed after its work read it, and the card runs again.
 pub(super) const CHANGED_WHILE_RUNNING: &str =
     "Criteria changed while it ran — running again to meet them";
+
+/// What the card's next run is told then.
+pub(super) const ASKS_CHANGED_NOTE: &str = "The card's brief or acceptance criteria changed while you worked. Read them again as they are now and make the work meet them.";
 
 /// Tri-state result of taking a unit's recorded branch entry out of `Driver::branches`.
 enum UnitBranchSlot {
@@ -342,6 +343,11 @@ impl Driver {
             SwapsFirst::Ended => return Ok(()),
             SwapsFirst::Run(made) => made,
         };
+        // What the card asks, as this run reads it: a change after it shows (`asks_changed`).
+        let is_integration = self.state.integration_turn.as_ref() == Some(&key.turn_id);
+        let asks_read = (card.as_ref())
+            .filter(|_| !is_integration)
+            .map(|c| (c.id.clone(), asks_hash(c)));
         let slot = (key.turn_id.clone(), key.card_id.clone());
         let checkpoints = self.store.db().list_checkpoints(&self.sid).await?;
         let attempt = self.attempt_record(&key, Cp::Running, None, None);
@@ -387,6 +393,9 @@ impl Driver {
         };
         self.await_run(key.clone(), run_id.clone());
         self.checkpoint(&key, Cp::Running, None).await?;
+        if let Some((card_id, read)) = asks_read {
+            self.note_asks_read(&card_id, read).await?;
+        }
         if !kept.is_empty() {
             // Names only, never what they answered.
             let names: Vec<String> = kept
@@ -1526,6 +1535,14 @@ impl Driver {
         let (result, git) = self
             .apply_finished_run_branches(&meta, result, branch)
             .await?;
+        // What the card asks changed after this run read it: the work it kept stays on the
+        // branch, and the unit runs again with what the card asks now, its output not checked.
+        if let Some(card_id) = unit_card_id.as_ref().filter(|_| !is_integration)
+            && ran == Some(RunStatus::Succeeded)
+            && Box::pin(self.asks_changed(card_id)).await?
+        {
+            return Box::pin(self.run_unit_again(&key, card_id)).await;
+        }
         let branch_info = FinishBranchInfo {
             attempt,
             step_branch: step_branch.as_ref(),
@@ -1890,25 +1907,6 @@ impl Driver {
             found.findings.retain(|f| f.message != no_commit);
             Box::pin(self.say_already_done(&key.turn_id, card_id, &checkers)).await?;
         }
-        // A card whose brief or acceptance criteria the person changed while this run worked on
-        // it does not move on (no verdict read, nothing merged): it runs once more, with what it
-        // asks now, whatever repairs it already had.
-        let runs_again = match (unit_card_id, ok) {
-            (Some(card_id), Some(d)) if !is_integration && found.passed() => {
-                Box::pin(self.asks_changed_since(card_id, d.summary.started_at_ms)).await?
-            }
-            (Some(_) | None, Some(_) | None) => false,
-        };
-        if runs_again {
-            found.findings.push(OutputFinding {
-                severity: FindingSeverity::Error,
-                message: format!(
-                    "{CHANGED_WHILE_RUNNING}. Read the card's description and acceptance criteria again and make the work meet them as they read now."
-                ),
-                path: None,
-            });
-            attempt = NonZeroU32::MIN;
-        }
         let mut verdict = None;
         if !is_integration && ok.is_some() && found.passed() && kind == OutputKind::Verdict {
             match read_verdict(value.as_ref()) {
@@ -1981,7 +1979,6 @@ impl Driver {
             attempt,
             ended,
             locked_conflict,
-            runs_again,
         })
     }
 
@@ -2009,7 +2006,6 @@ impl Driver {
             attempt,
             ended,
             locked_conflict,
-            runs_again,
         } = evaluated;
         let ok = result
             .as_ref()
@@ -2046,22 +2042,10 @@ impl Driver {
             self.apply(event)?;
         }
         let turn_id = &key.turn_id;
-        // A rerun asked because the card changed is no failed check: the card and its turn say
-        // why it runs again instead.
-        let checked = match unit_card_id.filter(|_| runs_again) {
-            Some(card_id) => {
-                self.push_turn_activity(turn_id, CHANGED_WHILE_RUNNING)
-                    .await?;
-                SessionEvent::CardRunsAgain {
-                    card_id: card_id.clone(),
-                    reason: CHANGED_WHILE_RUNNING.to_owned(),
-                }
-            }
-            None => SessionEvent::OutputChecked {
-                turn_id: turn_id.clone(),
-                node_id,
-                result: found,
-            },
+        let checked = SessionEvent::OutputChecked {
+            turn_id: turn_id.clone(),
+            node_id,
+            result: found,
         };
         let messages: Vec<&str> = record.errors.iter().map(|f| f.message.as_str()).collect();
         let failed_msg = messages.join("; ");
@@ -2180,6 +2164,28 @@ impl Driver {
             Box::pin(self.resolve_from_spec(step, turn_id, spec, step_branch)).await;
         }
         self.scoped((self.run_ids.get(key), None, unit_card_id), checked)
+            .await
+    }
+
+    /// Runs the unit of `key` again as its next attempt, as the card it works on asks something
+    /// else now ([`EngineEvent::UnitRunsAgain`]): no check counted, its attempt kept as one that
+    /// ended without output and a `Pending` checkpoint for the next (a restarted driver finds
+    /// it, and the note from the card's `CardRunsAgain`), the next run told why, the turn and
+    /// the card's timeline saying so.
+    async fn run_unit_again(&mut self, key: &UnitKey, card_id: &CardId) -> Result<(), DaemonError> {
+        self.apply(EngineEvent::UnitRunsAgain { key: key.clone() })?;
+        self.save_attempt(key, Cp::Failed, None, None).await?;
+        let slot = (key.turn_id.clone(), key.card_id.clone());
+        self.next_attempt(slot.clone()).await?;
+        self.merge_repairs
+            .insert(slot, ASKS_CHANGED_NOTE.to_owned());
+        self.push_turn_activity(&key.turn_id, CHANGED_WHILE_RUNNING)
+            .await?;
+        let event = SessionEvent::CardRunsAgain {
+            card_id: card_id.clone(),
+            reason: CHANGED_WHILE_RUNNING.to_owned(),
+        };
+        self.scoped((self.run_ids.get(key), None, Some(card_id)), event)
             .await
     }
 

@@ -441,6 +441,16 @@ pub struct SessionCard {
     /// the workspace store.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_chat_return: Option<String>,
+    /// What the card asked (its brief and acceptance criteria, `asks_hash`) when its last run
+    /// started and read it. Written by the driver when a run of the card starts; kept in the
+    /// workspace store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_read_hash: Option<String>,
+    /// What the card asks changed after its last run read it: that work did not see the change,
+    /// and the card runs again with it before it is Done. Never stored: filled when the session
+    /// is read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asks_changed: Option<bool>,
 }
 
 /// The commits of a card's work in one linked folder of its session

@@ -11736,6 +11736,18 @@ export type SessionCard = {
 	 *  the workspace store.
 	 */
 	pending_chat_return?: string | null,
+	/**
+	 *  What the card asked (its brief and acceptance criteria, `asks_hash`) when its last run
+	 *  started and read it. Written by the driver when a run of the card starts; kept in the
+	 *  workspace store.
+	 */
+	asks_read_hash?: string | null,
+	/**
+	 *  What the card asks changed after its last run read it: that work did not see the change,
+	 *  and the card runs again with it before it is Done. Never stored: filled when the session
+	 *  is read.
+	 */
+	asks_changed?: boolean | null,
 };
 
 /**  What `GET /api/sessions/{id}/chats` answers. Reads only: it stores nothing. */

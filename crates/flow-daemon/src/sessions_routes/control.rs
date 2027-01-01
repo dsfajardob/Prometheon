@@ -23,6 +23,7 @@ use flow_contracts::{
     StopWhen, settings::MAX_CHOSEN_PARALLEL_CARDS,
 };
 use flow_engine::session_engine::{
+    cards::asks_changed,
     decide::CardsAtOnce,
     gates::EngineGate,
     lifecycle::{Lifecycle, LifecycleError, LifecycleRequest, is_ended, keep_block, transition},
@@ -123,6 +124,10 @@ pub(super) async fn with_stopped_by(
     };
     super::failures::fill_failures(&mut session, &checkpoints, &moves);
     Box::pin(fill_card_work(store, &mut session, &checkpoints)).await?;
+    // Which cards ask something their last run did not read.
+    for card in &mut session.cards {
+        card.asks_changed = asks_changed(card).then_some(true);
+    }
     Ok(crate::card_git::present_card_git(session))
 }
 
@@ -261,7 +266,12 @@ pub(super) async fn update_session(
             by: Actor::User,
         };
         let runs = &state.run_manager;
-        crate::session_driver::commit_session_event(&store, runs, &session_id, None, event).await?;
+        // The number is kept already: a log that cannot be written is said, not answered.
+        let logged =
+            crate::session_driver::commit_session_event(&store, runs, &session_id, None, event);
+        if let Err(err) = logged.await {
+            tracing::warn!(session = %session_id, %err, "the change of cards at once was not logged");
+        }
         saved = Box::pin(refreshed_session(&store, runs, saved)).await;
         state.session_drivers.nudge(&session_id);
     }

@@ -369,6 +369,8 @@ async fn create_session_card_once(
         chosen_for_round: None,
         chat_draft: req.chat_draft.filter(|&b| b),
         pending_chat_return: None,
+        asks_read_hash: None,
+        asks_changed: None,
     };
 
     let code = card.code.clone();
@@ -703,9 +705,9 @@ pub(crate) async fn update_session_card_once(
 
 /// Whether the person's edit of `card` (as it was: `before`) changed only what the card asks,
 /// its brief and acceptance criteria, which may change until it is Done; the rest changes only
-/// while the run does not hold it. When what it asks changed outside the Backlog, the checks
-/// that passed (or not) against what it asked before are cleared: they no longer say it meets
-/// it, and YOLO does not approve it on them.
+/// while the run does not hold it. When what it asks changed outside the Backlog, checks that
+/// passed against what it asked before no longer say it meets it, and YOLO does not approve it
+/// on them: they are cleared. Checks that did not pass still say so.
 fn asks_edit(before: &SessionCard, card: &mut SessionCard) -> bool {
     let asks_only = SessionCard {
         brief: before.brief.clone(),
@@ -716,9 +718,8 @@ fn asks_edit(before: &SessionCard, card: &mut SessionCard) -> bool {
     } == *before;
     let asks_changed =
         card.brief != before.brief || card.acceptance_criteria != before.acceptance_criteria;
-    if asks_changed && card.column != BoardColumn::Backlog {
+    if asks_changed && card.column != BoardColumn::Backlog && card.qa_passed == Some(true) {
         card.qa_passed = None;
-        card.qa_not_passed_flag = None;
     }
     asks_only
 }
@@ -1666,6 +1667,8 @@ pub(crate) fn apply_card_drafts(
             chosen_for_round: None,
             chat_draft: None,
             pending_chat_return: None,
+            asks_read_hash: None,
+            asks_changed: None,
         });
     }
 
@@ -1960,45 +1963,54 @@ mod tests {
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
-    /// An edit of what a card at work asks clears the checks that judged what it asked before;
-    /// one of anything else says so, and in the Backlog nothing is cleared.
+    /// An edit of what a card at work asks clears checks that passed against what it asked
+    /// before, and keeps checks that did not pass; one of anything else says so, and in the
+    /// Backlog nothing is cleared.
     #[test]
-    fn an_edit_of_what_a_card_asks_clears_its_stale_checks() -> TestResult {
+    fn an_edit_of_what_a_card_asks_clears_its_stale_passed_checks() -> TestResult {
         let s = session()?;
         let before = s.cards.first().cloned().ok_or("no card")?;
-        let checked = SessionCard {
+        let passed = SessionCard {
+            qa_passed: Some(true),
+            ..before.clone()
+        };
+        let mut card = SessionCard {
+            acceptance_criteria: Some("It loads fast".to_owned()),
+            ..passed.clone()
+        };
+        assert!(asks_edit(&passed, &mut card), "what it asks, alone");
+        assert_eq!(card.qa_passed, None);
+
+        let failed = SessionCard {
             qa_passed: Some(false),
             qa_not_passed_flag: Some(true),
             ..before
         };
         let mut card = SessionCard {
             acceptance_criteria: Some("It loads fast".to_owned()),
-            ..checked.clone()
+            ..failed.clone()
         };
-        assert!(asks_edit(&checked, &mut card), "what it asks, alone");
-        assert_eq!((card.qa_passed, card.qa_not_passed_flag), (None, None));
+        assert!(asks_edit(&failed, &mut card));
+        let kept = (card.qa_passed, card.qa_not_passed_flag);
+        assert_eq!(kept, (Some(false), Some(true)), "not passed stays said");
 
         let mut retitled = SessionCard {
             title: "Else".to_owned(),
-            ..checked.clone()
+            ..passed.clone()
         };
-        assert!(!asks_edit(&checked, &mut retitled));
-        assert_eq!(retitled.qa_passed, Some(false), "nothing it asks changed");
+        assert!(!asks_edit(&passed, &mut retitled));
+        assert_eq!(retitled.qa_passed, Some(true), "nothing it asks changed");
 
         let waiting = SessionCard {
             column: BoardColumn::Backlog,
-            ..checked
+            ..passed
         };
         let mut card = SessionCard {
             brief: "New".to_owned(),
             ..waiting.clone()
         };
         assert!(asks_edit(&waiting, &mut card));
-        assert_eq!(
-            card.qa_passed,
-            Some(false),
-            "a Backlog card keeps its marks"
-        );
+        assert_eq!(card.qa_passed, Some(true), "a Backlog card keeps its marks");
         Ok(())
     }
 

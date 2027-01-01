@@ -2281,6 +2281,30 @@ pub(super) mod tests {
         Ok(())
     }
 
+    /// A unit whose card asks something else once its run ended runs again as its next attempt
+    /// with no check counted, and only a run that ended may.
+    #[test]
+    fn a_unit_whose_card_changed_runs_again_without_a_check() -> Res<()> {
+        let plan = vec![turn("impl", 1, json!({ "step_mode": "per_card_loop" }))?];
+        let s = sess(plan, &[card("C1", &[])])?;
+        let c1 = key("impl", Some("C1"), 1)?;
+        let again = EngineEvent::UnitRunsAgain { key: c1.clone() };
+        let s = run(s, &[EngineEvent::TurnStarted { key: c1.clone() }])?;
+        assert_eq!(
+            apply(s.clone(), &again),
+            Err(ApplyError::UnexpectedUnit(c1.clone()))
+        );
+        let s = run(s, &[EngineEvent::RunFinished { key: c1.clone() }, again])?;
+        let unit = s.current_unit(&c1.turn_id, c1.card_id.as_ref());
+        assert_eq!(
+            unit.map(|u| (&u.phase, u.checks)),
+            Some((&UnitPhase::Retry, 0))
+        );
+        let next = vec![("trn_impl".to_owned(), Some("crd_C1".to_owned()), 2)];
+        assert_eq!(started(&decide(&s)), next);
+        Ok(())
+    }
+
     /// After a send back at a card's gate, the rework fails for good: the session shows the
     /// failure beside the other card's gate that waits (both gates waiting before is no stop).
     /// A rework that asks opens its step again: it waits for the answer, and is never blocked.

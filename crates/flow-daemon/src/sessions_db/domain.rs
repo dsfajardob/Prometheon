@@ -461,6 +461,7 @@ pub(super) fn stored_session_json(session: &Session) -> serde_json::Result<Strin
     }
     for card in &mut stored.cards {
         card.chosen_for_round = None;
+        card.asks_changed = None;
     }
     serde_json::to_string(&stored).map(|raw| mask_json_text(&raw).into_owned())
 }
@@ -544,6 +545,8 @@ mod tests {
             chosen_for_round: Some(true),
             chat_draft: None,
             pending_chat_return: None,
+            asks_read_hash: None,
+            asks_changed: None,
         }
     }
 

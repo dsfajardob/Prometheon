@@ -202,6 +202,12 @@ pub enum EngineEvent {
         key: UnitKey,
         record: OutputValidationRecord,
     },
+    /// The run of an attempt ended after what its card asks (its brief or acceptance criteria)
+    /// changed: its output is not checked, no check is counted, and the unit runs again as its
+    /// next attempt with what the card asks now.
+    UnitRunsAgain {
+        key: UnitKey,
+    },
     TurnCompleted {
         turn_id: TurnId,
     },
@@ -1014,6 +1020,13 @@ pub fn apply(mut state: SessionState, event: &EngineEvent) -> Result<SessionStat
                 RepairDecision::Retry { message } => UnitPhase::Repairing { message },
                 RepairDecision::InvalidOutput { .. } => UnitPhase::Failed,
             };
+        }
+        EngineEvent::UnitRunsAgain { key } => {
+            let unit = unit_mut(&mut state, key)?;
+            if unit.phase != UnitPhase::AwaitingCheck {
+                return Err(ApplyError::UnexpectedUnit(key.clone()));
+            }
+            unit.phase = UnitPhase::Retry;
         }
         EngineEvent::TurnCompleted { turn_id } => {
             let turn = state
