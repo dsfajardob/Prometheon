@@ -27,6 +27,8 @@ describe('where a Done card lands', () => {
     [waiting({ wait: 'final_turn' }), 'waits', 'Done · lands on main after the last step'],
     [waiting({ wait: 'review', turn_id: 'trn_1' }), 'waits', 'Done · lands on main after your review'],
     [waiting({ wait: 'conflict', files: ['a.txt'] }), 'held', 'Done · not on main: it conflicts there; bring main in to fix it'],
+    [waiting({ wait: 'due' }), 'waits', 'Done · ready to land on main'],
+    [waiting({ wait: 'refused', reason: 'protected', files: [] }), 'held', 'Done · not on main: the delivery was refused'],
     [delivered, 'on', 'Done · delivered to main · 8c22819'],
   ] as const)('%j', (status, state, words) => {
     expect(cardLanding(session, done, [status])?.state).toBe(state);
@@ -41,6 +43,23 @@ describe('where a Done card lands', () => {
     };
     expect(cardLanding(session, done, [both])?.text).toBe('delivered to main · aaaaaaa');
     expect(cardLanding(session, second, [both])?.text).toBe('delivered to main · 8c22819');
+  });
+
+  it('an ended session lands nothing on its own: only a delivery asked for does, unless it is held', () => {
+    const ended: Session = { ...session, status: 'Completed' };
+    for (const wait of [{ wait: 'round_integration' }, { wait: 'due' }, { wait: 'final_turn' }] as const) {
+      expect(cardStatusWords(ended, done, [waiting(wait)])).toBe('Done · lands on main when you deliver');
+    }
+    expect(cardLanding(ended, done, [waiting({ wait: 'conflict', files: ['a.txt'] })])?.state).toBe('held');
+    expect(cardStatusWords(ended, done, [delivered])).toBe('Done · delivered to main · 8c22819');
+  });
+
+  it('a Done card that changed nothing has nothing to land, and is read in the folder that counts it', () => {
+    const none: FolderDeliveryStatus = { folder_id: 'fld_app', delivered: [], undelivered: [], unverified_by_integration: false };
+    expect(cardLanding(session, done, [none])).toEqual({ state: 'nothing', text: 'nothing to land: no change of its own' });
+    const anyFolder = { ...done, folder_id: null };
+    const other: FolderDeliveryStatus = { ...delivered, folder_id: 'fld_api' };
+    expect(cardLanding(session, anyFolder, [none, other])?.state).toBe('on');
   });
 
   it('says nothing more for a card not Done, taken back, or before the status is read', () => {

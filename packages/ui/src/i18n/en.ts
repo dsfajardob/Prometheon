@@ -3954,6 +3954,7 @@ export const en = {
   'landing.delivered': 'delivered to {branch} · {sha}',
   'landing.due': 'ready to land on {branch}',
   'landing.line': '{column} · {landing}',
+  'landing.nothing': 'nothing to land: no change of its own',
   'landing.notYet': 'not on {branch} yet',
   'landing.on': 'on {branch}',
   'landing.refused': 'not on {branch}: the delivery was refused',

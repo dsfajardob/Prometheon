@@ -2,7 +2,7 @@ import type { FolderDeliveryStatus, FolderLastDelivery, Session, SessionCard, Se
 import { useSessionStore } from '@prometheon/domain';
 import { getLocale, translate } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
-import { formatBoardColumnLabel } from './sessionFormatters';
+import { formatBoardColumnLabel, isSessionEnded } from './sessionFormatters';
 
 const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
 
@@ -14,10 +14,10 @@ export function shortSha(sha: string): string {
 /**
  * Where a Done card's work stands against its target branch: `on` once a delivery brought it,
  * `waits` while it lands later (the round's Integration, the last step, you), `held` while a
- * conflict or a refused delivery keeps it off.
+ * conflict or a refused delivery keeps it off, `nothing` when it changed nothing to land.
  */
 export interface CardLanding {
-  readonly state: 'on' | 'waits' | 'held';
+  readonly state: 'on' | 'waits' | 'held' | 'nothing';
   /** The phrase after the column, as "Done · lands on main after Integration" reads it. */
   readonly text: string;
 }
@@ -30,9 +30,11 @@ function targetOf(session: Session, folderId: string): string | null {
   return binding?.target_branch?.trim() ?? null;
 }
 
-/** The delivery status of the card's folder (the only one when the card names none). */
+/** The delivery status of the card's folder: the one that counts it, else the one it names, else the only one. */
 function folderOf(card: SessionCard, folders: readonly FolderDeliveryStatus[]): FolderDeliveryStatus | undefined {
-  return folders.find((f) => f.folder_id === card.folder_id) ?? (folders.length === 1 ? folders[0] : undefined);
+  return folders.find((f) => f.delivered.includes(card.id) || f.undelivered.includes(card.id))
+    ?? folders.find((f) => f.folder_id === card.folder_id)
+    ?? (folders.length === 1 ? folders[0] : undefined);
 }
 
 /**
@@ -51,9 +53,13 @@ export function cardLanding(session: Session, card: SessionCard, folders: readon
     const head = status.card_heads?.find((h) => h.card_id === card.id)?.delivered_head ?? last?.delivered_head ?? null;
     return { state: 'on', text: head === null ? tr('landing.on', { branch }) : tr('landing.delivered', { branch, sha: shortSha(head) }) };
   }
-  if (!status.undelivered.includes(card.id)) return null;
   const branch = targetOf(session, status.folder_id) ?? tr('landing.target');
+  // Done with no change of its own (its work was already there): nothing lands for it.
+  if (!status.undelivered.includes(card.id)) return { state: 'nothing', text: tr('landing.nothing') };
   const wait = status.waiting ?? null;
+  const held = wait !== null && (wait.wait === 'conflict' || wait.wait === 'refused');
+  // An ended session lands nothing on its own any more: only a delivery asked for does.
+  if (isSessionEnded(session.status) && !held) return { state: 'waits', text: tr('landing.whenYouDeliver', { branch }) };
   if (wait === null) return { state: 'waits', text: tr('landing.notYet', { branch }) };
   switch (wait.wait) {
     case 'round_integration': return { state: 'waits', text: tr('landing.afterIntegration', { branch }) };

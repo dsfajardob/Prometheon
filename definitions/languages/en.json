@@ -2997,6 +2997,7 @@
   "landing.due": "ready to land on {branch}",
   "landing.line": "{column} · {landing}",
   "landing.notYet": "not on {branch} yet",
+  "landing.nothing": "nothing to land: no change of its own",
   "landing.on": "on {branch}",
   "landing.refused": "not on {branch}: the delivery was refused",
   "landing.target": "the target branch",

@@ -1722,6 +1722,14 @@ describe('Summary: first version and the cards an ended session left', () => {
     expect(screen.getByTestId('summary-unfinished-U-3').textContent).toContain('prometheon/card-0f0f0f0f-U-3');
   });
 
+  it('a card that ran in a folder without Git has no branch, yet is not called never started', () => {
+    const ran = makeCard({ id: 'crd_n', session_id: 'ses_fv', code: 'N-1', column: 'Backlog', commits_count: 0, total_tokens: 1200 });
+    render(<SummaryView session={base({ cards: [cardB, ran] })} {...props} visibleViewIds={['summary']} />);
+    expect(screen.queryByTestId('summary-unstarted-N-1')).toBeNull();
+    expect(screen.getByTestId('summary-unfinished-N-1').textContent).not.toContain('Not started');
+    expect(screen.queryByTestId('summary-keep-card-N-1')).toBeNull();
+  });
+
   it('Keep is saved on the daemon and the card then shows its branch kept', async () => {
     const spy = stub((_url, init) => json(init?.method === 'PATCH' ? base({ cards: [cardU, cardC, { ...cardB, keep_unfinished_branch: true }] }) : []));
     useSessionStore.getState().setSessions([base()]);
