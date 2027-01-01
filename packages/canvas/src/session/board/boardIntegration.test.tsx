@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { StrictMode } from 'react';
 import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPluginRegistry } from '@prometheon/contracts';
@@ -53,8 +54,8 @@ const panel = (): HTMLElement | null => screen.queryByTestId('card-detail-drawer
 const press = (key: string, on?: Element | null): void => { fireEvent.keyDown(on ?? document.activeElement ?? document.body, { key }); };
 const itemTexts = (root: HTMLElement): string[] => Array.from(root.querySelectorAll('[role="menuitem"]'), (item) => item.textContent ?? '');
 
-async function mountBoard(): Promise<void> {
-  render(<Page />);
+async function mountBoard(strict = false): Promise<void> {
+  render(strict ? <StrictMode><Page /></StrictMode> : <Page />);
   await screen.findByTestId('session-view-board');
 }
 
@@ -103,13 +104,22 @@ describe('the Board with its panel and its keys', () => {
     expect(card('K-2').hasAttribute('aria-current')).toBe(false);
   });
 
-  it('Enter moves the focus into the panel; Esc gives it back to the card', async () => {
-    await mountBoard();
+  it('Enter moves the focus into the panel (also in a Strict Mode build); J/K there step through the cards; Esc gives it back', async () => {
+    await mountBoard(true);
     cursorOn('K-3');
     press('Enter');
     const open = panel();
     expect(open).not.toBeNull();
     expect(open?.contains(document.activeElement)).toBe(true);
+    // J and K from inside the panel show the next and previous card, as its buttons do; the focus stays in it.
+    press('j');
+    await waitFor(() => { expect(panel()?.textContent).toContain('Footer links'); });
+    expect(document.activeElement).toBe(within(panel() ?? document.body).getByTestId('card-detail-next'));
+    expect(cursor()).toBe('K-4');
+    press('k');
+    await waitFor(() => { expect(panel()?.textContent).toContain('Search box'); });
+    expect(panel()?.contains(document.activeElement)).toBe(true);
+    expect(cursor()).toBe('K-3');
     press('Escape');
     expect(panel()).toBeNull();
     expect(document.activeElement).toBe(card('K-3'));
