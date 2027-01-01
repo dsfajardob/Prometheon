@@ -1433,11 +1433,13 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
         onCreateTurn={handleCreateTurn}
       />
 
-      {detailCardRecord !== undefined ? (
+      {/* Under the expanded review page the card panel waits: collapsing the page brings it back. */}
+      {detailCardRecord !== undefined && !diffExpanded ? (
         <CardDetailDrawer
           key={detailCardRecord.id} session={session} card={detailCardRecord} client={effectiveClient}
           invocations={resolvedInvocations} onInspectInvocation={handleInspectInvocation}
-          onOpenChanges={() => { setDetailCard(null); useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id); }}
+          // The card panel stays under the review, so closing the review comes back to it.
+          onOpenChanges={(path) => { useSessionStore.getState().openCardDiff(session.id, detailCardRecord.id, path); }}
           onClose={() => { setDetailCard(null); }}
         />
       ) : null}
