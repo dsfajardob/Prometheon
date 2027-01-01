@@ -25,6 +25,7 @@ use flow_engine::consumption::{
     attribute_run_scope, compute_kpis, dashboard_csv, gated, omitted_summaries, price_date,
     resolve_time_window,
 };
+use flow_engine::time_figures::{RunSpan, TimeScope, time_figures};
 use serde::Deserialize;
 
 use crate::consumption_db::{self as db, DELETED, Group, SHARED_WORK, SOURCE, StoreQuery};
@@ -292,6 +293,8 @@ struct StoreRead {
     kpis: Vec<DashboardKpi>,
     active: Vec<String>,
     left_out: db::LeftOutRuns,
+    /// The period's finished runs as spans of time, read only for the times.
+    spans: Vec<RunSpan>,
 }
 
 async fn read_store(
@@ -299,6 +302,11 @@ async fn read_store(
     q: &StoreQuery<'_>,
     prior: Option<&StoreQuery<'_>>,
 ) -> Result<StoreRead, sqlx::Error> {
+    let spans = if q.params.with_times {
+        db::run_spans(pool, q).await?
+    } else {
+        Vec::new()
+    };
     let p = q.params;
     // The store's two connections read the period's groups and its waits side by side.
     let (mut groups, waits) =
@@ -351,6 +359,7 @@ async fn read_store(
         kpis,
         active: db::active_runs(pool, p).await?,
         left_out: db::unpriced_and_unreported_runs(pool, q, OMITTED_RUN_IDS_SHOWN).await?,
+        spans,
     })
 }
 
@@ -430,8 +439,9 @@ async fn build(
     let flows: BTreeMap<String, String> = (state.db.list_flows().await?.into_iter())
         .map(|f| (f.id.as_str().to_owned(), f.name))
         .collect();
+    // The agents' names, for the Agent cut's rows and the time figures' agents.
     let mut agents: BTreeMap<String, String> = BTreeMap::new();
-    if p.cut == Some(DashboardCut::Agent) {
+    if p.cut == Some(DashboardCut::Agent) || p.with_times {
         for agent in state.db.list_agents().await? {
             agents.insert(agent.id.as_str().to_owned(), agent.name);
         }
@@ -448,6 +458,7 @@ async fn build(
     let (mut waits, mut kpis, mut active, mut truncated) =
         (Vec::new(), Vec::new(), Vec::new(), false);
     let (mut unpriced, mut unreported) = ((0_u32, Vec::new()), (0_u32, Vec::new()));
+    let mut spans: Vec<RunSpan> = Vec::new();
     let (q, qp) = (query(window.range), window.prior.map(query));
     for (i, (entry, store)) in stores.iter().enumerate() {
         let read = match read_store(store.db().pool(), &q, qp.as_ref()).await {
@@ -534,6 +545,7 @@ async fn build(
         }
         kpis.extend(read.kpis);
         active.extend(read.active);
+        spans.extend(read.spans);
         let left = read.left_out;
         unpriced.0 += left.unpriced.0;
         unpriced.1.extend(left.unpriced.1);
@@ -574,6 +586,13 @@ async fn build(
         omitted.insert(at + n, s);
     }
     let chart = chart_of(&window, bars, p.metric);
+    let times = p.with_times.then(|| {
+        let mut times = time_figures(&spans, &[], TimeScope::AcrossSessions, now);
+        for agent in &mut times.agents {
+            agent.label = agents.get(agent.agent_id.as_str()).cloned();
+        }
+        times
+    });
     let mut rows: Vec<DashboardRow> = rows
         .into_iter()
         .map(|((_, key), s)| to_row(key, s))
@@ -605,6 +624,7 @@ async fn build(
         money: Some(totals.money.clone()),
         runs: Some(totals.runs),
         tokens_not_reported: Some(totals.tokens_not_reported),
+        times,
     };
     Ok((response, totals))
 }
@@ -687,6 +707,10 @@ async fn get_dashboard_csv(
     State(state): State<AppState>,
     Query(p): Query<DashboardQueryParams>,
 ) -> ApiResult<impl IntoResponse> {
+    let p = DashboardQueryParams {
+        with_times: false,
+        ..p
+    };
     let csv = dashboard_csv(&build(&state, &p).await?.0.rows);
     Ok((
         [
