@@ -1559,7 +1559,7 @@ mod tests {
         assert_eq!(delivered_round(&session, &[gone]), Some(0));
         // A card made in round 1 and delivered while round 2 ran is delivered in round 2; one
         // brought in round 1 stays there.
-        let mut carried: Session = session.clone();
+        let mut carried: Session = session;
         let card: flow_contracts::SessionCard =
             serde_json::from_value(json!({"id": "crd_a", "session_id": "ses_1",
             "code": "A", "title": "A", "brief": "", "column": "Done", "tags": [],

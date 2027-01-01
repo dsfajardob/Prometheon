@@ -140,6 +140,7 @@ impl Drop for GroupGuard {
 }
 
 /// Core bounded git runner shared across delivery, diff, documents, and identity probes.
+/// `(stdout_cap, input)`: at most that much stdout is read, and `input` is written to stdin.
 pub(crate) async fn git_exec<I, S>(
     cwd: &Path,
     args: I,
@@ -147,8 +148,7 @@ pub(crate) async fn git_exec<I, S>(
     envs: &[(&str, Option<&OsStr>)],
     timeout: Duration,
     hooks: Hooks<'_>,
-    stdout_cap: Option<usize>,
-    input: Option<&[u8]>,
+    (stdout_cap, input): (Option<usize>, Option<&[u8]>),
 ) -> ContractResult<GitBytes>
 where
     I: IntoIterator<Item = S>,
@@ -404,8 +404,7 @@ where
         envs,
         GIT_TIMEOUT,
         Hooks::Off,
-        None,
-        Some(input),
+        (None, Some(input)),
     );
     Ok(out.await?.trimmed())
 }
@@ -423,7 +422,7 @@ where
     S: AsRef<OsStr>,
 {
     Ok(
-        git_exec(cwd, args, ceiling, envs, timeout, Hooks::Off, None, None)
+        git_exec(cwd, args, ceiling, envs, timeout, Hooks::Off, (None, None))
             .await?
             .trimmed(),
     )
@@ -439,7 +438,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    git_exec(cwd, args, None, envs, GIT_TIMEOUT, Hooks::Off, None, None).await
+    git_exec(cwd, args, None, envs, GIT_TIMEOUT, Hooks::Off, (None, None)).await
 }
 
 /// [`git_bytes`] that reads at most `max` bytes of stdout: past that git is stopped and the
@@ -461,8 +460,7 @@ where
         envs,
         GIT_TIMEOUT,
         Hooks::Off,
-        Some(max),
-        None,
+        (Some(max), None),
     )
     .await
     {
@@ -491,8 +489,7 @@ where
         envs,
         GIT_TIMEOUT,
         Hooks::On(inherit_only),
-        None,
-        None,
+        (None, None),
     )
     .await?
     .trimmed())
@@ -535,8 +532,7 @@ where
         &[],
         GIT_CHECKED_TIMEOUT,
         Hooks::On(None),
-        None,
-        None,
+        (None, None),
     )
     .await?;
 
@@ -702,8 +698,7 @@ mod tests {
             &[],
             Duration::from_secs(15),
             Hooks::On(None),
-            None,
-            None,
+            (None, None),
         )
         .await?;
         assert_eq!(out.code, Some(0));
@@ -719,8 +714,7 @@ mod tests {
             &[],
             Duration::from_millis(250),
             Hooks::On(None),
-            None,
-            None,
+            (None, None),
         )
         .await;
         assert!(
