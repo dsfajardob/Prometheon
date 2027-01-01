@@ -4945,6 +4945,7 @@
   "session.finishHint": "Steps not done yet are skipped.",
   "session.firstVersion.one": "First version after 1 minute",
   "session.firstVersion.other": "First version after {count} minutes",
+  "session.folderUnavailable": "The folder of this session can't be opened right now.",
   "session.lastKnown": "Last known: {status}",
   "session.makeTrigger": "Make a trigger from this session",
   "session.nameLabel": "Session name",

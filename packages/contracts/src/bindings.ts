@@ -11564,6 +11564,12 @@ export type Session = {
 	/**  Why the session is `Pausing` or `Paused`; cleared when it resumes. */
 	pause_reason?: PauseReason | null,
 	paused_at_utc_ms?: number | null,
+	/**
+	 *  When a `Paused` session's work actually stopped: stamped as it becomes `Paused` (after its
+	 *  last running CLI run finished, which `paused_at_utc_ms`, the time the pause was asked, does
+	 *  not wait for); cleared when it resumes. Missing on sessions paused before it existed.
+	 */
+	work_stopped_at_utc_ms?: number | null,
 	/**  CLI runs still finishing while the session is `Pausing`. */
 	finishing_runs_count?: number | null,
 	/**  When the user finished the session; the only sign that they did. */

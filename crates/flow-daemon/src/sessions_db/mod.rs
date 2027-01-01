@@ -1161,6 +1161,9 @@ impl WorkspaceDb {
             let settle = session.status == SessionStatus::Pausing && !live_sessions.contains(&sid);
             if settle {
                 (session.status, session.finishing_runs_count) = (SessionStatus::Paused, None);
+                // Its runs were cut by a stop of the daemon: its work stopped at its last change
+                // before this one, not now.
+                session.work_stopped_at_utc_ms = Some(read);
             } else if !keeps_ended_status(&session) {
                 session.status = compute_session_status(&session.turns, &session.cards);
             }
@@ -2451,6 +2454,7 @@ mod tests {
             settings_snapshot: None,
             pause_reason: None,
             paused_at_utc_ms: None,
+            work_stopped_at_utc_ms: None,
             finishing_runs_count: None,
             finished_by_user_at_utc_ms: None,
             guard_limits: None,

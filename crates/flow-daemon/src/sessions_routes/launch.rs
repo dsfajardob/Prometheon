@@ -1830,6 +1830,7 @@ async fn build_launched_session(
         settings_snapshot,
         pause_reason: None,
         paused_at_utc_ms: None,
+        work_stopped_at_utc_ms: None,
         finishing_runs_count: None,
         finished_by_user_at_utc_ms: None,
         guard_limits,
