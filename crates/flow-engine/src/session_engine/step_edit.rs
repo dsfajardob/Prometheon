@@ -15,7 +15,7 @@ use flow_contracts::{
     ValidationDiagnostic,
 };
 
-use super::{conversation::can_converse, run_graph::session_run_graph};
+use super::{conversation::can_converse, rounds::resolved_repeat, run_graph::session_run_graph};
 use crate::{
     TurnRoundFlowEngine,
     flow_validation::{ValidationContext, validate_flow_diagnostics},
@@ -73,9 +73,13 @@ pub fn step_lock(session: &Session, turn: &SessionTurn) -> Option<StepLock> {
     ) {
         return Some(StepLock::SessionEnded);
     }
-    // A new round sets its steps back to pending: one that ran in an earlier round stays as it ran.
-    let earlier =
-        (session.current_round > 1).then(|| StepLock::RanInRound(session.current_round - 1));
+    // A new round of a repeating session sets its steps back to pending: one that ran in an
+    // earlier round stays as it ran. Elsewhere the turn's own status and start say it.
+    let repeats = (session.launch_snapshot.as_ref()).is_some_and(|snap| {
+        resolved_repeat(snap.flow.repeat.as_ref(), snap.repeat.as_ref()).is_some()
+    });
+    let earlier = (repeats && session.current_round > 1)
+        .then(|| StepLock::RanInRound(session.current_round - 1));
     match turn.status {
         TurnStatus::Skipped => Some(StepLock::Skipped),
         TurnStatus::Running => Some(StepLock::Running),
@@ -144,9 +148,28 @@ fn is_worker(node: &FlowNode) -> bool {
     }
 }
 
-/// A handoff in the round: not a talk edge, not a handoff to the next round.
+/// A handoff in the round: not a talk edge, not a handoff to the next round. What a handoff
+/// may be added, removed or set to.
 fn is_data_link(c: &FlowConnectionDef) -> bool {
     c.kind == EdgeKind::Forward && c.interaction == EdgeInteraction::OutputHandoff
+}
+
+/// The nodes whose output reaches the step, as a launch reads it (`step_input_unused`): a
+/// handoff into one of its nodes from outside it, or one to the next round, also from a node of
+/// its own. What the step may narrow.
+fn feeders<'f>(
+    flow: &'f flow_contracts::FlowConfigFile,
+    members: &BTreeSet<NodeId>,
+) -> BTreeSet<&'f str> {
+    (flow.connections.iter())
+        .filter(|c| {
+            c.kind == EdgeKind::Forward
+                && c.interaction != EdgeInteraction::Conversation
+                && members.contains(&c.to_node)
+                && (!members.contains(&c.from_node) || c.interaction == EdgeInteraction::NextRound)
+        })
+        .map(|c| c.from_node.as_str())
+        .collect()
 }
 
 /// Whether `node` is an input that hands over a workspace.
@@ -158,11 +181,11 @@ fn hands_workspace(node: &FlowNode) -> bool {
     matches!(value, FlowValue::Workspace(_)) || media == Some(FlowInputMediaKind::Workspace)
 }
 
-/// The ports a new handoff from `from` to `to` joins, ranked as the flow editor ranks them
+/// The ports a new handoff from `from` to `to` joins, the same in the flow editor
 /// (`pickLinkPorts` in `packages/domain`, both checked against `tests/fixtures/link-ports.json`):
-/// the target's inputs by prompt, feedback, any other, workspace last (a workspace input's own
-/// workspace first); the first of the source's outputs, in its order, that fits one of them.
-/// `None` when no output fits an input.
+/// the target's inputs by rank, prompt first, then feedback, any other, workspace last (a
+/// workspace input's own workspace first); into the first of them that one of the source's
+/// outputs fits, from the first such output. `None` when no output fits an input.
 #[must_use]
 pub fn link_ports(from: &FlowNode, to: &FlowNode) -> Option<(PortId, PortId)> {
     let workspace = hands_workspace(from);
@@ -183,10 +206,10 @@ pub fn link_ports(from: &FlowNode, to: &FlowNode) -> Option<(PortId, PortId)> {
     };
     let mut targets: Vec<_> = to.inputs.iter().filter(|p| !p.is_loop_feedback).collect();
     targets.sort_by_key(|p| rank(p.id.as_str(), p.data_type));
-    from.outputs.iter().find_map(|output| {
-        (targets.iter())
-            .find(|input| output.data_type.is_compatible_with(input.data_type))
-            .map(|input| (output.id.clone(), input.id.clone()))
+    targets.iter().find_map(|input| {
+        (from.outputs.iter())
+            .find(|output| output.data_type.is_compatible_with(input.data_type))
+            .map(|output| (output.id.clone(), input.id.clone()))
     })
 }
 
@@ -315,14 +338,18 @@ pub fn edit_session_step(
                 next.conversation_turns
             }
         };
-        changed.push("talking turns");
+        if next.conversation_turns != step.conversation_turns {
+            changed.push("talking turns");
+        }
     }
     edit_links(&reach, req, &mut flow, &mut errors, &mut changed);
     edit_talk_lines(&reach, req, &mut flow, &mut errors, &mut changed);
     if let Some(inputs) = &req.inputs {
         check_inputs(&reach, &flow, inputs, &mut errors);
         next.inputs = (!inputs.is_empty()).then(|| inputs.clone());
-        changed.push("inputs");
+        if next.inputs != step.inputs {
+            changed.push("inputs");
+        }
     }
     // Turns only where the step's agents can talk, as the engine holds a conversation then.
     if next.conversation_turns.is_some() && req.conversation_turns.is_some_and(|n| n > 0) {
@@ -343,10 +370,7 @@ pub fn edit_session_step(
     }
     // A removed handoff takes the step's narrowing of it along.
     if let Some(inputs) = next.inputs.as_mut() {
-        let fed: BTreeSet<&str> = (flow.connections.iter())
-            .filter(|c| is_data_link(c) && reach.members.contains(&c.to_node))
-            .map(|c| c.from_node.as_str())
-            .collect();
+        let fed = feeders(&flow, &reach.members);
         inputs.retain(|i| i.source() == FLOW_INPUT_SOURCE || fed.contains(i.source()));
         if inputs.is_empty() {
             next.inputs = None;
@@ -463,11 +487,17 @@ fn edit_output(
             changed.push("output");
         }
     }
-    if let Some(kind) = req.output_kind {
+    if let Some(kind) = req
+        .output_kind
+        .filter(|k| reach.step.output_kind != Some(*k))
+    {
         next.output_kind = Some(kind);
         changed.push("output");
     }
-    if let Some(optional) = req.output_optional {
+    if let Some(optional) = req
+        .output_optional
+        .filter(|o| (reach.step.optional == Some(true)) != *o)
+    {
         next.optional = optional.then_some(true);
         changed.push("output");
     }
@@ -813,10 +843,7 @@ fn check_inputs(
     inputs: &[StepInputDef],
     errors: &mut Vec<FieldValidationError>,
 ) {
-    let fed: BTreeSet<&str> = (flow.connections.iter())
-        .filter(|c| is_data_link(c) && reach.members.contains(&c.to_node))
-        .map(|c| c.from_node.as_str())
-        .collect();
+    let fed = feeders(flow, &reach.members);
     let mut seen = BTreeSet::new();
     for input in inputs {
         let source = input.source();

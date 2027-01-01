@@ -2,7 +2,7 @@
  "about": "Which ports a new handoff joins. Both link_ports (crates/flow-engine, step_edit.rs) and pickLinkPorts (packages/domain) are checked against these cases.",
  "cases": [
   {
-   "name": "an agent's first output that fits goes to the best input it fits",
+   "name": "an agent hands over to the best-ranked input one of its outputs fits: its text to the prompt, not its workspace to the feedback",
    "from": {
     "id": "a",
     "label": "a",
@@ -67,8 +67,8 @@
     "outputs": []
    },
    "expect": [
-    "workspace",
-    "feedback"
+    "text",
+    "prompt"
    ]
   },
   {

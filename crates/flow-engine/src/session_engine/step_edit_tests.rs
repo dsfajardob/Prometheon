@@ -33,7 +33,10 @@ fn flow() -> Result<FlowConfigFile, serde_json::Error> {
 }
 
 fn session() -> Result<Session, Box<dyn std::error::Error>> {
-    let flow = flow()?;
+    session_of(flow()?)
+}
+
+fn session_of(flow: FlowConfigFile) -> Result<Session, Box<dyn std::error::Error>> {
     let req: CreateSessionRequest = serde_json::from_value(json!({
         "project_id": null, "flow_id": "flw_t", "title": "t", "brief": "b", "yolo_enabled": false, "turns": [],
     }))?;
@@ -73,6 +76,10 @@ fn set_status(session: &mut Session, step: &str, status: TurnStatus) {
 
 fn step(id: &str) -> StepId {
     StepId::from(id)
+}
+
+fn step_id(id: &str) -> StepId {
+    step(id)
 }
 
 fn node(id: &str) -> NodeId {
@@ -238,9 +245,15 @@ fn a_step_that_ran_in_an_earlier_round_stays_but_one_that_never_got_going_may_ch
         let turn = s.turns.iter().find(|t| t.step_id == Some(step(id)));
         turn.and_then(|t| step_lock(s, t))
     };
-    // A new round sets its steps back to pending; they ran in the round before.
+    // A new round of a repeating session sets its steps back to pending; they ran in the round
+    // before. A session that does not repeat goes by the turn's own status and start.
     let mut s = session()?;
     s.current_round = 3;
+    assert_eq!(lock_of(&s, "s3"), None);
+    let snap = s.launch_snapshot.as_mut().ok_or("no snapshot")?;
+    snap.repeat = Some(serde_json::from_value(
+        json!({"mode": {"kind": "rounds", "count": 3}}),
+    )?);
     assert_eq!(lock_of(&s, "s3"), Some(StepLock::RanInRound(2)));
     let mut s = session()?;
     set_status(&mut s, "s3", TurnStatus::Failed);
@@ -343,7 +356,7 @@ fn handoffs_join_an_earlier_step_to_a_later_one_that_has_not_started() -> TestRe
         .ok_or("no link")?;
     assert_eq!(
         (link.from_port.as_str(), link.to_port.as_str()),
-        ("workspace", "feedback")
+        ("text", "prompt")
     );
     // A later step never feeds an earlier one (no circle), a handoff is not added twice, and one
     // into a step that started is refused.
@@ -547,5 +560,51 @@ fn a_new_handoff_joins_the_ports_the_flow_editor_joins() -> TestResult {
         let got = super::link_ports(&from, &to).map(|(o, i)| (o.to_string(), i.to_string()));
         assert_eq!(got, want, "{}", case["name"]);
     }
+    Ok(())
+}
+
+#[test]
+fn a_step_keeps_narrowing_what_the_round_before_hands_it() -> TestResult {
+    // Review (r1) takes only the summary of last round's Build (b1), handed over to the next round.
+    let agent = |id: &str, step: &str| json!({"node_id": id, "label": id, "agent_id": "agt_x", "turn_id": step, "position": {"x": 0, "y": 0}});
+    let step = |id: &str, order: u32, out: &str| json!({"id": id, "order_index": order, "title": id, "description": "", "output_name": out, "output_kind": "Text"});
+    let mut review = step("review", 1, "notes");
+    review["inputs"] = json!([{"mode": "selected_fields", "source": "b1", "fields": ["summary"]}]);
+    let flow: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1, "flow_id": "flw_t", "name": "t", "description": "", "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+        "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
+        "turns": [review, step("build", 2, "code")],
+        "inputs": [], "loops": [],
+        "agents": [agent("r1", "review"), agent("b1", "build")],
+        "connections": [
+            {"id": "e0", "from_node": "start", "from_port": "out", "to_node": "r1", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+            {"id": "e1", "from_node": "r1", "from_port": "text", "to_node": "b1", "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"},
+            {"id": "nr", "from_node": "b1", "from_port": "text", "to_node": "r1", "to_port": "feedback", "kind": "Forward", "interaction": "NextRound"},
+        ],
+        "repeat": {"mode": {"kind": "rounds", "count": 3}},
+    }))?;
+    let s = session_of(flow)?;
+    let rename = UpdateSessionStepRequest {
+        output_name: Some("review_notes".to_owned()),
+        ..Default::default()
+    };
+    let edit = edit_session_step(&s, &step_id("review"), &rename).map_err(|e| format!("{e:?}"))?;
+    let snap = edit.session.launch_snapshot.as_ref().ok_or("no snapshot")?;
+    let kept = snap.flow.turns.first().and_then(|t| t.inputs.clone());
+    let summary = StepInputDef::SelectedFields {
+        source: "b1".to_owned(),
+        fields: vec!["summary".to_owned()],
+    };
+    assert_eq!(kept, Some(vec![summary]));
+    let more = UpdateSessionStepRequest {
+        inputs: Some(vec![StepInputDef::SelectedFields {
+            source: "b1".to_owned(),
+            fields: vec!["summary".to_owned(), "risks".to_owned()],
+        }]),
+        ..Default::default()
+    };
+    edit_session_step(&s, &step_id("review"), &more).map_err(|e| format!("{e:?}"))?;
     Ok(())
 }
