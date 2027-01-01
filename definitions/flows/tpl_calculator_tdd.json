@@ -1,0 +1,308 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_calculator_tdd",
+  "sort_index": 94,
+  "name": "Calculator: add division test-first",
+  "description": "A test-first example for the calculator in examples/calculator-tdd. An agent writes the tests for division, division by zero included, without touching calc.py; a Code node runs the project's run_tests.py and shows them failing; then a loop hands each test run to an agent that implements division in calc.py, until no test fails (at most 8 rounds or 10 minutes). Needs python3 only.",
+  "is_template": true,
+  "template_badge": "3-Step DAG · Test first",
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1900,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_tests",
+      "order_index": 1,
+      "title": "1 Write the tests",
+      "description": "An agent writes the tests for division and leaves calc.py alone",
+      "output_name": "tests",
+      "output_kind": "Code"
+    },
+    {
+      "id": "turn_2_red",
+      "order_index": 2,
+      "title": "2 See them fail",
+      "description": "run_tests.py runs the tests before division exists",
+      "output_name": "first_run",
+      "output_kind": "Data"
+    },
+    {
+      "id": "turn_3_green",
+      "order_index": 3,
+      "title": "3 Make them pass",
+      "description": "An agent implements division from each test run until no test fails",
+      "output_name": "last_run",
+      "output_kind": "Data"
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-tests",
+      "label": "Test Writer",
+      "agent_id": "agt_starter_breaker",
+      "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "The calculator in this project (calc.py, tested by test_calc.py with unittest) knows + - and *. Write the tests for a new operator /, in a new file test_division.py in the same style: calculate(8, \"/\", 2) is 4, and dividing by zero raises a ValueError whose message says it cannot divide by zero. Write tests only: do not touch calc.py, and do not run anything that changes it. Commit the test file.\n\n{{brief}}"
+      },
+      "turn_id": "turn_1_tests",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 472,
+        "y": 182
+      }
+    },
+    {
+      "node_id": "agent-implement",
+      "label": "Implementer",
+      "agent_id": "agt_starter_backend",
+      "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Make the failing tests of this calculator pass by implementing the operator / in calc.py, and change only calc.py: never edit a test. The last run of python3 run_tests.py printed:\n\n{{feedback}}\n\nRun python3 run_tests.py yourself when you are done, and commit calc.py.\n\n{{brief}}"
+      },
+      "turn_id": "turn_3_green",
+      "round_id": null,
+      "parent_loop_id": "loop-green",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 1316,
+        "y": 184
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "loop-green",
+      "label": "Test Rounds",
+      "turn_id": "turn_3_green",
+      "round_id": null,
+      "member_node_ids": [
+        "agent-implement"
+      ],
+      "policy": {
+        "max_iterations": 8,
+        "max_duration_ms": 600000,
+        "max_loop_tokens": null,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": "output.failed == 0"
+      },
+      "position": {
+        "x": 1176,
+        "y": 120
+      }
+    }
+  ],
+  "code_nodes": [
+    {
+      "node_id": "code-first-run",
+      "label": "Run the tests",
+      "language": "Python",
+      "script": "",
+      "output_kind": "Data",
+      "writes_code": false,
+      "timeout_secs": 120,
+      "env_names": [],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "passed",
+          "field_type": "number",
+          "required": true,
+          "description": "How many tests passed."
+        },
+        {
+          "name": "failed",
+          "field_type": "number",
+          "required": true,
+          "description": "How many tests failed or could not run."
+        },
+        {
+          "name": "total",
+          "field_type": "number",
+          "required": true,
+          "description": "How many tests ran."
+        },
+        {
+          "name": "failures",
+          "field_type": "text",
+          "required": false,
+          "description": "The first failing tests, each with its one-line reason."
+        }
+      ],
+      "program": {
+        "file": "run_tests.py",
+        "runner": "Python"
+      },
+      "turn_id": "turn_2_red",
+      "parent_loop_id": null,
+      "position": {
+        "x": 824,
+        "y": 182
+      }
+    },
+    {
+      "node_id": "code-run-tests",
+      "label": "Run the tests again",
+      "language": "Python",
+      "script": "",
+      "output_kind": "Data",
+      "writes_code": false,
+      "timeout_secs": 120,
+      "env_names": [],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "passed",
+          "field_type": "number",
+          "required": true,
+          "description": "How many tests passed."
+        },
+        {
+          "name": "failed",
+          "field_type": "number",
+          "required": true,
+          "description": "How many tests failed or could not run."
+        },
+        {
+          "name": "total",
+          "field_type": "number",
+          "required": true,
+          "description": "How many tests ran."
+        },
+        {
+          "name": "failures",
+          "field_type": "text",
+          "required": false,
+          "description": "The first failing tests, each with its one-line reason."
+        }
+      ],
+      "program": {
+        "file": "run_tests.py",
+        "runner": "Python"
+      },
+      "turn_id": "turn_3_green",
+      "parent_loop_id": "loop-green",
+      "position": {
+        "x": 1572,
+        "y": 184
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-calc-start-tests",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-tests",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-calc-ws-tests",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-tests",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-calc-tests-first-run",
+      "from_node": "agent-tests",
+      "from_port": "workspace",
+      "to_node": "code-first-run",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-calc-first-run-loop",
+      "from_node": "code-first-run",
+      "from_port": "text",
+      "to_node": "loop-green",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-calc-loop-implement",
+      "from_node": "loop-green",
+      "from_port": "continue",
+      "to_node": "agent-implement",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-calc-first-run-ws",
+      "from_node": "code-first-run",
+      "from_port": "workspace",
+      "to_node": "agent-implement",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-calc-implement-run",
+      "from_node": "agent-implement",
+      "from_port": "workspace",
+      "to_node": "code-run-tests",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-calc-run-loopback",
+      "from_node": "code-run-tests",
+      "from_port": "text",
+      "to_node": "loop-green",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

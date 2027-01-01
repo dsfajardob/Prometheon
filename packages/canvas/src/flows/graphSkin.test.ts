@@ -104,6 +104,7 @@ const EDGE_FINGERPRINTS: Readonly<Record<string, string>> = {
   flw_single_agent: '1db5dc9da3334d',
   tpl_bounded_loop: '0392e9b55befdf',
   tpl_build_then_release_notes: '1503ea69d58259',
+  tpl_calculator_tdd: '1ec29c52e9106d',
   tpl_code_qa_loop: '197b8c794cc656',
   tpl_direct_cli_harness: '05c4b0521fbe84',
   tpl_game_dev: '0c7c9b9bd2d6b7',

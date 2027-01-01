@@ -1,0 +1,150 @@
+{
+  "flow_id": "tpl_calculator_tdd",
+  "step_ids": [
+    "turn_1_tests",
+    "turn_2_red",
+    "turn_3_green"
+  ],
+  "nodes": [
+    {
+      "id": "agent-implement",
+      "kind": "Agent",
+      "agent_id": "agt_starter_backend",
+      "required_output": "Code",
+      "step_id": "turn_3_green",
+      "parent_loop_id": "loop-green",
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-tests",
+      "kind": "Agent",
+      "agent_id": "agt_starter_breaker",
+      "required_output": "Code",
+      "step_id": "turn_1_tests",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "code-first-run",
+      "kind": "Code",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_red",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "code-run-tests",
+      "kind": "Code",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_3_green",
+      "parent_loop_id": "loop-green",
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "loop-green",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_3_green",
+      "parent_loop_id": null,
+      "loop_member_ids": [
+        "agent-implement"
+      ]
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-implement",
+      "source_port": "workspace",
+      "target_node": "code-run-tests",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-tests",
+      "source_port": "workspace",
+      "target_node": "code-first-run",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-first-run",
+      "source_port": "text",
+      "target_node": "loop-green",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-first-run",
+      "source_port": "workspace",
+      "target_node": "agent-implement",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-run-tests",
+      "source_port": "text",
+      "target_node": "loop-green",
+      "target_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-tests",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "loop-green",
+      "source_port": "continue",
+      "target_node": "agent-implement",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-tests",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

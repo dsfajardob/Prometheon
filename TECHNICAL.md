@@ -44,7 +44,8 @@ flowchart LR
   variables, never as arguments. What it prints is read as one JSON document, or line by line
   (JSON or Python-style objects, `key: value` for a declared field), checked against the node's
   fields, streamed live and masked; a loop can break on those values (`output.failed == 0`).
-  `tpl_pokemon_team` is the shipped example.
+  `tpl_pokemon_team` and `tpl_calculator_tdd` (with `examples/calculator-tdd/`) are the shipped
+  examples.
 - **Session:** a flow run on one workspace, turn by turn. The UI shows it in nine views:
   Summary, Turn, Board, Plan, Graph, Usage, Assets, Timeline and Replay.
 - **Workspace:** the user's project folder. Everything a run produces and records lives there.

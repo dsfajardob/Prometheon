@@ -6,15 +6,22 @@
 )]
 #![cfg(unix)]
 
-//! The shipped Code node example "Pokémon team" (`tpl_pokemon_team`) compiles in Rust to its
-//! golden file, keeps its programs and passes the daemon's checks with no error or warning. Its
-//! programs reach the network, so they are not run here.
+//! The two shipped Code node examples. "Pokémon team" (`tpl_pokemon_team`) and "Calculator: add
+//! division test-first" (`tpl_calculator_tdd`) compile in Rust to their golden files, keep their
+//! programs and pass the daemon's checks with no error or warning. Then the calculator example
+//! runs as a session over a copy of `examples/calculator-tdd`, its agents played by
+//! `tests/fixtures/fake-calculator-team.mjs` (never a real CLI): the tests are written, the
+//! project's own `run_tests.py` shows them failing, and the loop hands each test run to the
+//! implementer until no test fails. The Pokémon programs reach the network, so they are not run.
 
 mod support;
 
 use std::{
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -23,9 +30,11 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use flow_contracts::{
-    CliProviderDetector, FlowConfigFile, FlowEngineBackend, HarnessDetection, HarnessId, LoginState,
+    CliProviderDetector, EventFilter, EventPayload, EventStore as _, FlowConfigFile,
+    FlowEngineBackend, HarnessDetection, HarnessId, LoginState, RunEvent, Session, SessionId,
+    SessionStatus, ports, session_branch_name,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, start_daemon_with_detector};
+use flow_daemon::{DaemonConfig, RunningDaemon, WorkspaceLookup, start_daemon_with_detector};
 use flow_engine::TurnRoundFlowEngine;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -33,6 +42,7 @@ use tower::ServiceExt;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 const POKEMON: &str = "tpl_pokemon_team";
+const CALCULATOR: &str = "tpl_calculator_tdd";
 
 fn repo(path: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -118,10 +128,10 @@ fn program_of<'a>(graph: &'a Value, id: &str) -> &'a Value {
 }
 
 #[tokio::test]
-async fn the_code_example_compiles_to_its_golden_file_and_passes_the_checks() -> TestResult {
+async fn the_code_examples_compile_to_their_golden_files_and_pass_the_checks() -> TestResult {
     let tmp = tempfile::TempDir::new()?;
     let d = daemon(tmp.path(), PathBuf::new()).await?;
-    for id in [POKEMON] {
+    for id in [POKEMON, CALCULATOR] {
         let graph = compiled(id)?;
         let want = read(&format!("tests/fixtures/compiled-flows/{id}.json"))?;
         assert_eq!(
@@ -135,7 +145,8 @@ async fn the_code_example_compiles_to_its_golden_file_and_passes_the_checks() ->
         assert_eq!(checked["errors"], json!([]), "{id}: {checked}");
         assert_eq!(checked["warnings"], json!([]), "{id}: {checked}");
     }
-    // The Pokémon programs are the nodes' own text, in Python.
+    // The Pokémon programs are the nodes' own text, in Python; the calculator's runs the
+    // project's own file.
     let pokemon = compiled(POKEMON)?;
     for node in ["code-fetch-one", "code-write-team"] {
         let program = program_of(&pokemon, node);
@@ -144,6 +155,11 @@ async fn the_code_example_compiles_to_its_golden_file_and_passes_the_checks() ->
             (&json!("Python"), &Value::Null),
             "{node}"
         );
+    }
+    let calculator = compiled(CALCULATOR)?;
+    for node in ["code-first-run", "code-run-tests"] {
+        let program = program_of(&calculator, node);
+        assert_eq!(program["file"], "run_tests.py", "{node}");
     }
     d.shutdown().await;
     Ok(())
@@ -197,4 +213,235 @@ async fn send(
         status,
         serde_json::from_slice(&bytes).unwrap_or(Value::Null),
     ))
+}
+
+fn git(ws: &Path, args: &[&str]) -> TestResult<String> {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(ws)
+        .args(["-c", "user.name=T", "-c", "user.email=t@x.invalid"])
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .output()?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    } else {
+        Err(format!("git {args:?}: {out:?}").into())
+    }
+}
+
+fn has_python3() -> bool {
+    std::process::Command::new("python3")
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+/// What a session's Code nodes printed and where its loop broke.
+#[derive(Default)]
+struct Seen {
+    first_run: Value,
+    rounds: Vec<Value>,
+    broke: Value,
+}
+
+/// The calculator example as a person runs it: the folder copied, `git init && git add -A &&
+/// git commit -m start`, a session of the template. Round 1 of the loop adds a naive division
+/// that still fails the division-by-zero test; told that test in round 2, the implementer adds
+/// the check, and the loop ends on `output.failed == 0`.
+#[tokio::test]
+async fn the_calculator_example_turns_its_failing_tests_green_in_a_loop() -> TestResult {
+    if !has_python3() {
+        eprintln!("skipped: python3 is not installed");
+        return Ok(());
+    }
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (ws, log) = (root.join("ws"), root.join("calls.jsonl"));
+    std::fs::create_dir_all(&ws)?;
+    for name in ["calc.py", "test_calc.py", "run_tests.py", "README.md"] {
+        std::fs::copy(
+            repo(&format!("examples/calculator-tdd/{name}")),
+            ws.join(name),
+        )?;
+    }
+    git(&ws, &["init", "-q", "-b", "main"])?;
+    git(&ws, &["add", "-A"])?;
+    git(&ws, &["commit", "-q", "-m", "start"])?;
+    let fake = std::fs::canonicalize(repo("tests/fixtures/fake-calculator-team.mjs"))?;
+    let cli = root.join("claude");
+    std::fs::write(
+        &cli,
+        format!("#!/bin/sh\nexec node '{}' \"$@\"\n", fake.display()),
+    )?;
+    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755))?;
+    // Both agents of the template, played by the fake through the ClaudeCode harness.
+    std::fs::create_dir_all(root.join("data/agents"))?;
+    for (agent, role) in [
+        ("agt_starter_breaker", "tests"),
+        ("agt_starter_backend", "implement"),
+    ] {
+        let mut copy = read(&format!("definitions/agents/{agent}.json"))?;
+        copy["harness_class"] = json!("ClaudeCodeHarness");
+        copy["provider"] = json!("ClaudeCode");
+        copy["model"] = json!("claude-sonnet-4-6");
+        copy["system_prompt"] = json!(format!("CALC_ROLE {role} LOG_CALLS {}", log.display()));
+        std::fs::write(
+            root.join(format!("data/agents/{agent}.json")),
+            copy.to_string(),
+        )?;
+    }
+    let d = daemon(&root, cli).await?;
+    let req = json!({"name": "Calculator", "description": "", "root_path": ws});
+    let (_, project) = send(&d, Method::POST, "/api/projects", req).await?;
+    let yolo = json!({"auto_resolve_gates": ["approve_output", "select_items", "approve_fix",
+        "confirm_delivery", "limit_decision", "pre_turn_wait_for_me", "node_human_review"],
+        "auto_answer_questions": true});
+    let req = json!({"project_id": project["id"], "flow_id": CALCULATOR, "title": "Divide",
+        "brief": "Add division.", "yolo_enabled": true, "yolo": yolo, "turns": [],
+        "delivery_policy": "Manual"});
+    let (status, body) = send(&d, Method::POST, "/api/sessions", req).await?;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let sid = body["id"].as_str().ok_or("no session id")?.to_owned();
+    let mut session = None;
+    for _ in 0..1200 {
+        let driving = d
+            .state()
+            .session_drivers
+            .driving(&SessionId::new(sid.as_str()));
+        let s: Session = serde_json::from_value(
+            send(
+                &d,
+                Method::GET,
+                &format!("/api/sessions/{sid}"),
+                Value::Null,
+            )
+            .await?
+            .1,
+        )?;
+        let ended = matches!(
+            s.status,
+            SessionStatus::Completed
+                | SessionStatus::Failed
+                | SessionStatus::Stopped
+                | SessionStatus::StoppedAtLimit
+                | SessionStatus::NeedsYou
+        );
+        if !driving && ended {
+            session = Some(s);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let session = session.ok_or("the session did not end in 120 s")?;
+    let seen = seen(&d, &ws, &sid).await?;
+    d.shutdown().await;
+    assert_eq!(
+        session.status,
+        SessionStatus::Completed,
+        "{:?}",
+        session.turns
+    );
+
+    // Before division exists both division tests fail, the three others pass.
+    assert_eq!(
+        (
+            &seen.first_run["passed"],
+            &seen.first_run["failed"],
+            &seen.first_run["total"]
+        ),
+        (&json!(3), &json!(2), &json!(5)),
+        "{}",
+        seen.first_run
+    );
+    // Round 1 leaves division by zero failing; round 2 passes and the loop ends on its output.
+    let failed: Vec<&Value> = seen.rounds.iter().map(|r| &r["failed"]).collect();
+    assert_eq!(failed, [&json!(1), &json!(0)], "{:?}", seen.rounds);
+    assert!(
+        (seen.rounds[0]["failures"].as_str()).is_some_and(|f| f.contains("test_divide_by_zero")),
+        "{}",
+        seen.rounds[0]
+    );
+    assert_eq!(
+        seen.broke,
+        json!({"round": 2, "reason": {"DataConditionMet": {"predicate_index": 0}}})
+    );
+    // The implementer of round 2 was handed round 1's test run, the test writer never touched
+    // calc.py, and the session's branch holds the division.
+    let calls: Vec<Value> = (std::fs::read_to_string(&log)?.lines())
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    let roles: Vec<&str> = calls.iter().filter_map(|c| c["role"].as_str()).collect();
+    assert_eq!(roles, ["tests", "implement", "implement"]);
+    let told = calls[2]["prompt"].as_str().unwrap_or_default();
+    assert!(told.contains("test_divide_by_zero"), "{told}");
+    let branch = session_branch_name(&session.id);
+    let calc = git(&ws, &["show", &format!("{branch}:calc.py")])?;
+    assert!(
+        calc.contains("cannot divide by zero") && calc.contains("return a / b"),
+        "{calc}"
+    );
+    let log = git(
+        &ws,
+        &[
+            "log",
+            "--format=%s",
+            "--name-only",
+            &format!("main..{branch}"),
+        ],
+    )?;
+    let tests_commit = log.split("Division tests").nth(1).unwrap_or_default();
+    assert!(
+        tests_commit.trim_start().starts_with("test_division.py"),
+        "{log}"
+    );
+    assert_eq!(
+        git(&ws, &["show", "main:calc.py"])?,
+        std::fs::read_to_string(repo("examples/calculator-tdd/calc.py"))?
+    );
+    Ok(())
+}
+
+/// The results of the calculator session's two Code nodes, in order, and its loop's break.
+async fn seen(d: &RunningDaemon, ws: &Path, sid: &str) -> TestResult<Seen> {
+    let WorkspaceLookup::Open(store) = d.state().workspaces.lookup(ws).await? else {
+        return Err("workspace store not open".into());
+    };
+    let filter = EventFilter {
+        session_id: Some(SessionId::new(sid)),
+        run_id: None,
+    };
+    let mut seen = Seen::default();
+    for e in store.db().event_store().replay(&filter, 0, 100_000).await? {
+        match e.payload {
+            EventPayload::Run(RunEvent::NodeOutputProduced {
+                node_id,
+                port_id,
+                value,
+                ..
+            }) if port_id.as_str() == ports::HARNESS_OUT_RESULT => {
+                let value = serde_json::to_value(value)?["Json"].clone();
+                match node_id.as_str() {
+                    "code-first-run" => seen.first_run = value,
+                    "code-run-tests" => seen.rounds.push(value),
+                    _ => {}
+                }
+            }
+            EventPayload::Run(RunEvent::LoopBreakTriggered {
+                node_id,
+                iteration,
+                reason,
+                ..
+            }) if node_id.as_str() == "loop-green" => {
+                seen.broke = json!({"round": iteration, "reason": reason});
+            }
+            EventPayload::Run(_) | EventPayload::Session(_) => {}
+        }
+    }
+    Ok(seen)
 }
