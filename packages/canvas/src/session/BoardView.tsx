@@ -649,7 +649,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [relationsOf, setRelationsOf] = useState<string | null>(null);
   const selectedCode = selectedId === null ? null : (cardsById.get(selectedId)?.code ?? null);
   const relationsCode = relationsOf ?? (selectedCode !== null && hasRelations(cardsIndex, selectedCode) ? selectedCode : null);
-  const hoverOf = useMemo(() => computeHoverMarksFromIndex(cardsIndex, relationsCode), [cardsIndex, relationsCode]);
+  // The chip dims what is not related; the open card only marks its related cards: the panel
+  // follows J/K, and dimming the Board on every step would flicker (§12.4).
+  const hoverOf = useMemo(() => {
+    const marks = computeHoverMarksFromIndex(cardsIndex, relationsCode);
+    if (relationsOf !== null || relationsCode === null) return marks;
+    return (code: string): HoverMark | undefined => (code === relationsCode ? undefined : marks(code) === 'related' ? 'related' : undefined);
+  }, [cardsIndex, relationsCode, relationsOf]);
 
   const openCard = (card: SessionCard): void => {
     useSessionStore.getState().focusBoardCard(session.id, card.code);

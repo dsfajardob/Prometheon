@@ -4,6 +4,7 @@ import type { OpenGate, Session, SessionCard, SessionViewProps } from '@promethe
 import { useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { BoardView } from '../BoardView';
+import { resetCardPeek, showInPeek } from '../cardPeek';
 
 const S = 'ses_card_face';
 const TOKEN_VIOLATION = /(bg|text|border|ring|from|to|via)-(zinc|slate|gray|neutral|black|white)|#[0-9a-fA-F]{6}\b|transition-all|dark:/;
@@ -22,7 +23,7 @@ const review: OpenGate = { gate_id: 'gat_r', session_id: S, kind: 'approve_outpu
 beforeEach(() => {
   useSessionStore.setState({ sessions: [], gates: [], cardMoves: {}, boardCardFocus: {} });
 });
-afterEach(() => { cleanup(); });
+afterEach(() => { cleanup(); resetCardPeek(); });
 
 describe('a Board card (W8-BOARD §5.4)', () => {
   it('says one signal line with one action, keeps the full title and names the agent and its face', () => {
@@ -93,6 +94,25 @@ describe('a Board card (W8-BOARD §5.4)', () => {
     expect(screen.getByTestId('board-card-K-2').className).not.toMatch(/(^|\s)ring-/u);
     act(() => { useSessionStore.getState().focusBoardCard(S, null); });
     expect(stops()).toEqual(['board-card-K-3']);
+  });
+
+  it('marks the open card’s relations without dimming the Board; only the "waits on" chip dims the rest', () => {
+    const session = makeSession({
+      id: S, status: 'Running',
+      cards: [card('K-1'), card('K-2', { depends_on_codes: ['K-1'] }), card('K-3')],
+    });
+    useSessionStore.setState({ sessions: [session] });
+    render(<BoardView {...props(session)} />);
+    const hover = (code: string): string | undefined => screen.getByTestId(`board-card-${code}`).dataset['hover'];
+    act(() => { showInPeek('crd_K-2', () => {}); });
+    expect(screen.getByTestId('board-card-K-2').getAttribute('aria-current')).toBe('true');
+    // The open card keeps its selected look; what it waits on is related; nothing is dimmed.
+    expect([hover('K-1'), hover('K-2'), hover('K-3')]).toEqual(['related', undefined, undefined]);
+    // The chip lights the same relations and dims the rest while it is pointed at.
+    fireEvent.pointerEnter(screen.getByTestId('board-card-blocked-deps-K-2'));
+    expect([hover('K-1'), hover('K-3')]).toEqual(['related', 'dimmed']);
+    fireEvent.pointerLeave(screen.getByTestId('board-card-blocked-deps-K-2'));
+    expect([hover('K-1'), hover('K-2'), hover('K-3')]).toEqual(['related', undefined, undefined]);
   });
 
   it('draws the lanes as fixed columns that scroll sideways, each column on its own', () => {
