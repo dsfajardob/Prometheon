@@ -157,6 +157,11 @@ const r = spawnSync('node', ['{fixture}', '--provider', 'claude', ...argv], {{
   encoding: 'utf8',
   env,
 }});
+// `plan.hold_while`: a CLI still finishing, kept alive (at most a minute) while that file is there.
+const holdUntil = Date.now() + 60000;
+while (plan.hold_while && fs.existsSync(plan.hold_while) && Date.now() < holdUntil) {{
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+}}
 if (r.stdout) process.stdout.write(r.stdout);
 if (r.stderr) process.stderr.write(r.stderr);
 fs.appendFileSync(path.join('{rec}', 'stderr.log'), r.stderr ?? '', 'utf8');
@@ -1474,6 +1479,186 @@ async fn turn_level_questions_respect_paused_sessions_and_gate_second_round_on_a
         "2nd turn asking without ask_more must be refused"
     );
 
+    d.shutdown().await;
+    Ok(())
+}
+
+/// An answer sent while the CLI that asked is still finishing (its run has not ended) is held:
+/// the run then ends as one that asked, its node runs again at once with the answer in its
+/// prompt and the session completes. It never fails the step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_before_the_asking_run_ends_is_held_and_the_step_goes_on() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (data_dir, bin_dir, rec_dir, ws_dir) = (
+        root.join("data"),
+        root.join("bin"),
+        root.join("rec"),
+        root.join("ws"),
+    );
+    for d in [&data_dir, &bin_dir, &rec_dir] {
+        std::fs::create_dir_all(d)?;
+    }
+    init_git_repo(&ws_dir)?;
+    // The first run asks, then keeps its CLI alive while `hold` is there.
+    let hold = root.join("hold");
+    std::fs::write(&hold, "")?;
+    let dispatch_js = root.join("dispatch.mjs");
+    std::fs::write(
+        &dispatch_js,
+        format!(
+            r"export function decide({{ seq }}) {{
+  if (seq === 1) {{
+    return {{
+      hold_while: '{hold}',
+      env: {{
+        FAKE_CLI_NO_DELIVERABLE: '1',
+        FAKE_CLI_ASK_USER_JSON: JSON.stringify({{
+          questions: [{{
+            question: 'Which API style?',
+            why: 'Shapes route layout.',
+            choices: ['REST', 'GraphQL'],
+            default_answer: 'REST',
+          }}],
+        }}),
+      }},
+    }};
+  }}
+  return {{ env: {{ FAKE_CLI_NO_DELIVERABLE: '1', FAKE_CLI_RESULT_TEXT: 'Spec written.' }} }};
+}}
+",
+            hold = hold.display()
+        ),
+    )?;
+    install_scripted_claude_shim(&bin_dir, &rec_dir, &dispatch_js)?;
+
+    let d = boot_daemon(&data_dir, &bin_dir).await?;
+    let spec_agent = create_worker_agent(
+        &d,
+        "Spec Writer",
+        json!({ "kind": "text", "expected_files": [] }),
+    )
+    .await?;
+    let flow_cfg: FlowConfigFile = serde_json::from_value(json!({
+        "schema_version": 1,
+        "flow_id": "flw_early_answer",
+        "name": "Early Answer Flow",
+        "description": "",
+        "is_template": false,
+        "engine_class": "TurnRoundFlowEngine",
+        "question_policy": "when_unclear",
+        "start_node": { "node_id": "start", "label": "Start", "position": { "x": 0.0, "y": 0.0 } },
+        "end_node": { "node_id": "end", "label": "End", "position": { "x": 400.0, "y": 0.0 } },
+        "turns": [{
+            "id": "stp_spec",
+            "order_index": 1,
+            "title": "Specification",
+            "description": "",
+            "output_kind": "Text",
+            "output_name": "spec"
+        }],
+        "inputs": [],
+        "agents": [{
+            "node_id": "node_spec",
+            "label": "Spec Agent",
+            "agent_id": spec_agent,
+            "turn_id": "stp_spec",
+            "output_kind": "Text",
+            "position": { "x": 200.0, "y": 0.0 }
+        }],
+        "loops": [],
+        "connections": [{
+            "id": "e1",
+            "from_node": "start",
+            "from_port": "out",
+            "to_node": "node_spec",
+            "to_port": "prompt",
+            "kind": "Forward",
+            "interaction": "OutputHandoff"
+        }]
+    }))?;
+    let graph = TurnRoundFlowEngine.compile_config_to_graph(&flow_cfg)?;
+    let _: Value = send_json(
+        &d,
+        Method::POST,
+        "/api/flows",
+        Some(serde_json::to_value(graph)?),
+    )
+    .await?;
+    let project: Value = send_json(
+        &d,
+        Method::POST,
+        "/api/projects",
+        Some(json!({ "name": "EarlyAnswerProj", "description": "", "root_path": ws_dir })),
+    )
+    .await?;
+    let s: Session = send_json(
+        &d,
+        Method::POST,
+        "/api/sessions",
+        Some(json!({
+            "project_id": project["id"],
+            "flow_id": "flw_early_answer",
+            "title": "Early Answer Session",
+            "brief": "Design the API.",
+            "yolo_enabled": false,
+            "turns": []
+        })),
+    )
+    .await?;
+    let sid = s.id.as_str().to_owned();
+
+    // The question is there while its CLI still runs: answer it at once.
+    let uri = format!("/api/sessions/{sid}/questions");
+    let started = Instant::now();
+    let asked = loop {
+        let list: SessionQuestionsResponse = send_json(&d, Method::GET, &uri, None).await?;
+        if let Some(q) = list.questions.into_iter().next() {
+            break q;
+        }
+        if started.elapsed() >= WAIT {
+            return Err("the question was never asked".into());
+        }
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    };
+    let live: Session = send_json(&d, Method::GET, &format!("/api/sessions/{sid}"), None).await?;
+    assert_ne!(
+        live.status,
+        SessionStatus::NeedsYou,
+        "the asking run still runs"
+    );
+    let answered: AnswerQuestionsResponse = send_json(
+        &d,
+        Method::POST,
+        &format!("/api/sessions/{sid}/questions/answer"),
+        Some(json!({
+            "answers": [{ "question_id": asked.id, "mode": "choice", "answer": "GraphQL" }]
+        })),
+    )
+    .await?;
+    assert_eq!(answered.pending, 0);
+    assert_eq!(
+        read_recorded_invocations(&rec_dir)?.len(),
+        1,
+        "still the first run"
+    );
+    std::fs::remove_file(&hold)?;
+
+    let (done, _) = wait_session(&d, &ws_dir, &sid, |s, _| {
+        matches!(s.status, SessionStatus::Completed | SessionStatus::Failed)
+            || s.turns.iter().any(|t| t.status == TurnStatus::Failed)
+    })
+    .await?;
+    assert_eq!(done.status, SessionStatus::Completed, "{:?}", done.turns);
+    let said = serde_json::to_string(&done.turns)?;
+    assert!(!said.contains("did not succeed"), "{said}");
+    let runs = read_recorded_invocations(&rec_dir)?;
+    assert_eq!(runs.len(), 2, "asked once, ran again once: {runs:?}");
+    let again = runs[1]["stdin"].as_str().unwrap_or_default();
+    assert!(
+        again.contains("GraphQL"),
+        "the answer is in the new prompt: {again}"
+    );
     d.shutdown().await;
     Ok(())
 }
