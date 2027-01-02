@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { TurnLineResponse } from '@prometheon/contracts';
-import { readTurnQuery, useNavigationStore } from '@prometheon/domain';
+import type { FlowConfigFile, SessionTurn, TurnLineResponse } from '@prometheon/contracts';
+import { readTurnQuery, turnRoundFlowEngine, useNavigationStore } from '@prometheon/domain';
 import { makeSession, makeTurn } from '@prometheon/domain/testing';
 import { SessionGraphView } from './SessionGraphView';
 import { SessionTurnLine } from './SessionTurnLine';
@@ -39,7 +39,50 @@ function lineOf(): TurnLineResponse {
   };
 }
 
+/** Spec hands on through a select_items gate, Build through approve_card, Review through approve_output. */
+const GATED_FLOW: FlowConfigFile = {
+  schema_version: 1, flow_id: 'flw_line_gates', name: 'Gates', description: '', is_template: false, engine_class: turnRoundFlowEngine.className,
+  start_node: { node_id: 'start', label: 'Start', position: { x: 0, y: 0 } },
+  end_node: { node_id: 'end', label: 'End', position: { x: 900, y: 0 } },
+  turns: [
+    { id: 's_spec', order_index: 1, title: 'Spec', description: '', gate: { kind: 'select_items' } },
+    { id: 's_build', order_index: 2, title: 'Implementation', description: '', gate: { kind: 'approve_card' } },
+    { id: 's_review', order_index: 3, title: 'Review', description: '', gate: { kind: 'approve_output' } },
+    { id: 's_ship', order_index: 4, title: 'Integration', description: '' },
+  ],
+  inputs: [], agents: [], loops: [], connections: [],
+};
+
 describe('Session turn line (1440x900)', () => {
+  it('says only the gate it waits at now waits: one it went past reads passed, one ahead is a plain outline', async () => {
+    // As on the ghost-merge Board: the cards were chosen, Implementation runs and its cards wait for review.
+    const status: ReadonlyMap<string, SessionTurn['status']> = new Map([['s_spec', 'Done'], ['s_build', 'Running']]);
+    const gated = GATED_FLOW.turns.map((t, i) => makeTurn({ id: `trn_${t.id}`, session_id: 'ses_g', step_id: t.id, title: t.title, order_index: i, round: 0, status: status.get(t.id) ?? 'Pending' }));
+    const line: TurnLineResponse = {
+      turns: gated.map((t) => ({
+        turn_id: t.id, order_index: t.order_index, round: 0, title: t.title, status: t.status, human_gate: false,
+        gate_waiting: t.id === 'trn_s_build', progress: { done: 0, total: 1 }, facts: [], duration_ms: 0, tokens: 0,
+      })),
+      live_turn_id: 'trn_s_build',
+      last_seq: 3,
+      agent_names: {},
+    };
+    const client = { getTurnLine: vi.fn(() => Promise.resolve(line)) };
+    const gatedSession = makeSession({ id: 'ses_g', turns: gated, active_turn_id: 'trn_s_build', launch_snapshot: { flow: GATED_FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 } });
+    render(<SessionTurnLine session={gatedSession} selectedTurnId={null} onSelectTurn={vi.fn()} client={client} />);
+    await waitFor(() => { expect(screen.getByTestId('turn-line-gate-trn_s_review').getAttribute('data-gate-state')).toBe('waiting'); });
+    const gate = (id: string): readonly [string | null, string | null, string | null, boolean] => {
+      const el = screen.getByTestId(`turn-line-gate-${id}`);
+      const diamond = el.querySelector('svg')?.getAttribute('class') ?? '';
+      return [el.getAttribute('data-gate-kind'), el.getAttribute('data-gate-state'), el.getAttribute('title'), /\bfill-/.test(diamond)];
+    };
+    expect(gate('trn_s_build')).toEqual(['select_items', 'passed', 'Passed', true]);
+    expect(gate('trn_s_review')).toEqual(['approve_card', 'waiting', 'Waits for you here', true]);
+    expect(gate('trn_s_ship')).toEqual(['approve_output', 'ahead', 'Will wait for you here', false]);
+    expect(screen.getAllByTitle('Waits for you here')).toHaveLength(1);
+  });
+
+
   it('collapses older rounds into one circle that expands on click', () => {
     const { container } = render(<SessionTurnLine session={session} selectedTurnId="trn_b2" onSelectTurn={vi.fn()} client={null} />);
     const older = screen.getByTestId('turn-line-round-1');

@@ -121,7 +121,8 @@ describe('Custom turns in session screens (1440x900)', () => {
     const fieldGate = screen.getByTestId('turn-line-gate-trn_2');
     expect(fieldGate.getAttribute('data-gate-kind')).toBe('pre_turn_wait_for_me');
     expect(fieldGate.getAttribute('data-auto')).toBe('false');
-    expect(fieldGate.getAttribute('title')).toBe('Waits for you');
+    // Not reached yet: it will wait there, it does not wait now.
+    expect(fieldGate.getAttribute('title')).toBe('Will wait for you here');
     const fieldHtml = fieldGate.outerHTML;
     expect(first.container.innerHTML).not.toMatch(FORBIDDEN_CLASSES);
     first.unmount();
