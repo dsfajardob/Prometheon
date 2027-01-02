@@ -9,7 +9,7 @@ When the session ends, its work lands on the branch you started from as one comm
 ## What you need
 
 `python3`, the internet (the PokeAPI at pokeapi.co) and Claude Code. Nothing to install. About 2
-minutes; it stops within 8.
+minutes; it stops within 10.
 
 ## Try it
 
@@ -28,7 +28,9 @@ minutes; it stops within 8.
 3. **Write the team file.** A second program writes `pokemon-team.md`.
 4. **Present the team.** Claude Code writes `pokemon-team-summary.md` from what was fetched.
 
-Bounds: each agent 120 s, each program 60 s at most, and no new fetch round after 2 minutes. The
-worst case is 120 + (120 + 60) + 30 + 120 s = 7.5 minutes.
+Bounds: each agent has 180 s, the fetch 60 s and the writer 30 s (Code node limits). The fetch
+loop has at most 7 rounds, and its time is checked when a round ends: past 2 minutes it stops
+there and keeps the round before it. The worst case is 180 + (120 + 60) + 30 + 180 s = 9.5
+minutes.
 
 ## What a real run did

@@ -1,0 +1,166 @@
+{
+  "flow_id": "tpl_picture_page",
+  "step_ids": [
+    "turn_1_look",
+    "turn_2_pictures",
+    "turn_3_page"
+  ],
+  "nodes": [
+    {
+      "id": "agent-builder",
+      "kind": "Agent",
+      "agent_id": "agt_starter_frontend",
+      "required_output": "Code",
+      "step_id": "turn_3_page",
+      "parent_loop_id": "loop-page",
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-director",
+      "kind": "Agent",
+      "agent_id": "agt_starter_writer",
+      "required_output": "Data",
+      "step_id": "turn_1_look",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-painter",
+      "kind": "Agent",
+      "agent_id": "agt_starter_artist",
+      "required_output": "Asset",
+      "step_id": "turn_2_pictures",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "code-check-page",
+      "kind": "Code",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_3_page",
+      "parent_loop_id": "loop-page",
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "loop-page",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_3_page",
+      "parent_loop_id": null,
+      "loop_member_ids": [
+        "agent-builder"
+      ]
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-builder",
+      "source_port": "workspace",
+      "target_node": "code-check-page",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-director",
+      "source_port": "result",
+      "target_node": "agent-painter",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-director",
+      "source_port": "result",
+      "target_node": "loop-page",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-director",
+      "source_port": "text",
+      "target_node": "agent-builder",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-director",
+      "source_port": "workspace",
+      "target_node": "agent-painter",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-painter",
+      "source_port": "workspace",
+      "target_node": "agent-builder",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-check-page",
+      "source_port": "text",
+      "target_node": "loop-page",
+      "target_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-director",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "loop-page",
+      "source_port": "continue",
+      "target_node": "agent-builder",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-director",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

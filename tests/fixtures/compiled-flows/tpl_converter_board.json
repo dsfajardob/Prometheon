@@ -1,0 +1,166 @@
+{
+  "flow_id": "tpl_converter_board",
+  "step_ids": [
+    "turn_1_plan",
+    "turn_2_build"
+  ],
+  "nodes": [
+    {
+      "id": "agent-dev",
+      "kind": "Agent",
+      "agent_id": "agt_starter_backend",
+      "required_output": "Code",
+      "step_id": "turn_2_build",
+      "parent_loop_id": "card-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-pm",
+      "kind": "Agent",
+      "agent_id": "agt_starter_pm",
+      "required_output": "Cards",
+      "step_id": "turn_1_plan",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-qa",
+      "kind": "Agent",
+      "agent_id": "agt_starter_qa",
+      "required_output": "Verdict",
+      "step_id": "turn_2_build",
+      "parent_loop_id": "card-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "card-loop",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_build",
+      "parent_loop_id": null,
+      "loop_member_ids": [
+        "agent-dev",
+        "agent-qa"
+      ]
+    },
+    {
+      "id": "card-owner",
+      "kind": "Router",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_build",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-dev",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-dev",
+      "source_port": "workspace",
+      "target_node": "agent-qa",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "result",
+      "target_node": "card-loop",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "result",
+      "target_node": "card-owner",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "workspace",
+      "target_node": "agent-dev",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-qa",
+      "source_port": "text",
+      "target_node": "card-loop",
+      "target_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "card-loop",
+      "source_port": "continue",
+      "target_node": "agent-dev",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "card-owner",
+      "source_port": "developer",
+      "target_node": "agent-dev",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-pm",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-pm",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

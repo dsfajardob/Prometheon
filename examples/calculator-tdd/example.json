@@ -7,6 +7,6 @@
   "shows": ["A program checks the agents' work", "A loop that stops on a printed value", "Rounds"],
   "flow_id": "tpl_calculator_tdd",
   "needs": { "clis": ["ClaudeCode"], "programs": ["python3"], "internet": false },
-  "minutes": { "usual": 3, "cap": 10 },
+  "minutes": { "usual": 3, "cap": 17 },
   "brief": "Add division."
 }
