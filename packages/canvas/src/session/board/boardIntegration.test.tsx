@@ -4,7 +4,7 @@ import type { ReactElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPluginRegistry } from '@prometheon/contracts';
 import type { Session } from '@prometheon/contracts';
-import { useSessionStore } from '@prometheon/domain';
+import { useAttentionStore, useSessionStore } from '@prometheon/domain';
 import { makeCard, makeSession } from '@prometheon/domain/testing';
 import { STARTER_INSPECTOR_PLUGINS } from '@prometheon/inspectors';
 import { STARTER_NODE_PLUGINS } from '@prometheon/nodes';
@@ -282,6 +282,31 @@ describe('the Board with its panel and its keys', () => {
     fireEvent.click(within(tray).getByTestId('board-hidden-stage-Done'));
     expect(screen.getByTestId('board-col-Done')).toBeTruthy();
     expect(screen.queryByTestId('board-hidden-stages')).toBeNull();
+  });
+
+  it('the header and the filter count "Needs you" by one rule: a Blocked card needs the person', async () => {
+    const blocked = makeCard({ id: 'crd_6', session_id: S, code: 'K-6', title: 'Broken build', column: 'Blocked' });
+    // Blocked too, with no row of the daemon's yet: the card counts all the same.
+    const later = makeCard({ id: 'crd_7', session_id: S, code: 'K-7', title: 'Flaky test', column: 'Blocked' });
+    useSessionStore.setState({ sessions: [{ ...SESSION, cards: [...SESSION.cards, blocked, later] }] });
+    const row = { session_id: S, session_title: 'Board', project_name: 'P', action_label: 'Look', waiting_since_utc_ms: 1 };
+    useAttentionStore.setState({
+      items: [
+        // The daemon's row for the card is counted once, through the card.
+        { ...row, id: 'att_card', kind: 'BlockedCard', card_code: 'K-6', sentence: 'K-6 is blocked' },
+        { ...row, id: 'att_turn', kind: 'TurnWaitingForYou', sentence: 'The build step waits for you' },
+      ],
+      notices: [], activity: [], loaded: true,
+    });
+    await mountBoard();
+    expect(screen.getByTestId('session-needs-you').textContent).toBe('Needs you: 3');
+    fireEvent.click(screen.getByTestId('board-filter-button'));
+    fireEvent.click(screen.getByTestId('board-filter-prop-state'));
+    expect(screen.getByTestId('board-filter-option-state-needs_you').textContent).toBe('Needs you2');
+    fireEvent.click(screen.getByTestId('board-filter-option-state-needs_you'));
+    expect(screen.getByTestId('board-card-K-6')).toBeTruthy();
+    expect(screen.queryByTestId('board-card-K-1')).toBeNull();
+    useAttentionStore.setState({ items: [], notices: [], activity: [], loaded: false });
   });
 
   it('typing in the search never moves the cursor: J is a letter there', async () => {

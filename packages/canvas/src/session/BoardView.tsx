@@ -23,7 +23,6 @@ import {
   hasRoundLeft,
   isQuestionPending,
   selectCardQuestions,
-  selectPendingByCard,
   useProjectStore,
   useQuestionStore,
   useSessionStore,
@@ -59,6 +58,7 @@ import { useDeliveryFolders } from './cardLanding';
 import { CardDetailContext } from './cardDetailContext';
 import { useCardPeek } from './cardPeek';
 import { useRunningInvocations } from './LiveActivityLine';
+import { useCardFacts } from './board/useCardFacts';
 import { AnswerContext } from './AnswerGatePanel';
 import { AllBoardsView, BoardScopeToggle, useNestedBoards } from './ChildFlowsPanel';
 import { BoardCard } from './board/BoardCard';
@@ -74,7 +74,7 @@ import { HiddenStages } from './board/HiddenStages';
 import { useBoardDrag, useLanePull } from './board/useBoardDrag';
 import { BOARD_CARD_ID_ATTR, useBoardKeys } from './board/useBoardKeys';
 import { NO_BOARD_FILTERS } from './board/types';
-import type { BoardCardGroup, BoardColumns, BoardFactsContext, CardActionId } from './board/types';
+import type { BoardCardGroup, BoardColumns, CardActionId } from './board/types';
 
 export { lastMoveAddsSomething, moveReasonWords } from './board/cardSignal';
 
@@ -506,7 +506,6 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const menus = useCardMenuState();
   const peek = useCardPeek();
 
-  const pendingByCard = useQuestionStore(selectPendingByCard(session.id));
   const answerContext = useContext(AnswerContext);
   // The card's panel opens with the focus on its first question.
   const openQuestions = (card: SessionCard): void => {
@@ -550,22 +549,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [chosen, setChosen] = useState<{ readonly gateId: string | null; readonly ids: readonly CardId[] }>({ gateId: null, ids: [] });
   const [busyGateId, setBusyGateId] = useState<string | null>(null);
   const [sendBack, setSendBack] = useState<{ readonly cardId: CardId; readonly note: string } | null>(null);
-  const { sessionGates, selectGate, gateByCardId } = useMemo(() => {
-    const forSession: OpenGate[] = [];
-    let firstSelect: OpenGate | null = null;
-    const byCard = new Map<CardId, OpenGate>();
-    for (const gate of gates ?? []) {
-      if (gate.session_id !== session.id) continue;
-      forSession.push(gate);
-      if (firstSelect === null && gate.kind === 'select_items') {
-        firstSelect = gate;
-      }
-      if (gate.card_id != null && !byCard.has(gate.card_id)) {
-        byCard.set(gate.card_id, gate);
-      }
-    }
-    return { sessionGates: forSession, selectGate: firstSelect, gateByCardId: byCard };
+  const { sessionGates, selectGate } = useMemo(() => {
+    const forSession = (gates ?? []).filter((gate) => gate.session_id === session.id);
+    return { sessionGates: forSession, selectGate: forSession.find((gate) => gate.kind === 'select_items') ?? null };
   }, [gates, session.id]);
+  // What the card facts read; the session header counts "Needs you" from the same.
+  const facts = useCardFacts(session);
+  const { gateByCardId } = facts;
   const selectGateId = selectGate?.gate_id ?? null;
   const chosenCardIds = useMemo<readonly CardId[]>(
     () => (chosen.gateId === selectGateId ? chosen.ids : EMPTY_STRING_LIST),
@@ -580,14 +570,6 @@ export function BoardView(props: SessionViewProps): ReactElement {
         ({ cardCode, prereqCode }) => t('board.prereq', { card: cardCode, code: prereqCode }),
       ),
     [session.cards, cardsIndex.cardsByCode, chosenSet, t],
-  );
-  const workedNow = useMemo<ReadonlySet<string> | null>(
-    () => (session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids))),
-    [session.active_nodes],
-  );
-  const facts = useMemo<BoardFactsContext>(
-    () => ({ sessionStatus: session.status, workedNow, pendingQuestions: pendingByCard, gateByCardId }),
-    [session.status, workedNow, pendingByCard, gateByCardId],
   );
   const running = useRunningInvocations(session.id);
   // The boards of the sessions inside, and the card the Board and the graph's card strips share.

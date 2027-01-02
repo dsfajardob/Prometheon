@@ -40,10 +40,12 @@ export function cardLight(card: SessionCard, status: SessionStatus, worked: Read
 
 /**
  * Whether the card waits for the person: a question of its own is pending, a gate is open for
- * it, it asked (from the chat) to go back to the Backlog while out of Backlog and Done, or it is
- * a chat draft in the Backlog.
+ * it, it is Blocked (a failed card lands there, and only the person moves it on), it asked (from
+ * the chat) to go back to the Backlog while out of Backlog and Done, or it is a chat draft in the
+ * Backlog. The one definition the Board's "Needs you" filter and the session header count with.
  */
 export function cardNeedsYou(card: SessionCard, ctx: BoardFactsContext): boolean {
+  if (card.column === 'Blocked') return true;
   if ((ctx.pendingQuestions[card.id] ?? 0) > 0) return true;
   if (ctx.gateByCardId.has(card.id)) return true;
   if (card.pending_chat_return != null && card.column !== 'Backlog' && card.column !== 'Done') return true;

@@ -118,6 +118,8 @@ import { partialLabel, formatMinutesRange, isPartial } from './estimateFormat';
 import { EstimateClientContext } from './EstimateRanges';
 import { TakeBackDeliveryModal } from './TakeBackDeliveryModal';
 import { CardDetailContext } from './cardDetailContext';
+import { cardNeedsYou } from './board/cardFacts';
+import { useCardFacts } from './board/useCardFacts';
 import { CardDetailDrawer } from './CardDetailDrawer';
 import { CardReviewPanel } from './CardReviewPanel';
 import { PictureRequestDialog } from './PictureRequestDialog';
@@ -640,10 +642,14 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
   const doneTurnsCount = session.turns.filter(
     (turn) => turn.status === 'Done',
   ).length;
-  // The rows Home's "Needs you" lists for this session, as the daemon listed them, but those the page
-  // announces itself (a failed step while its failure banner shows).
+  // What waits for the person here: the cards that need them, by the one rule the Board's "Needs
+  // you" filter counts with, and the rows Home lists for this session that name no card, but those
+  // the page announces itself (a failed step while its failure banner shows).
   const failureShown = sessionFailure(session) !== null;
-  const waitingItemsCount = useAttentionStore((state) => state.forSession(session.id).filter((row) => row.kind === null || !(ANNOUNCED_ON_PAGE.has(row.kind) || (failureShown && row.kind === 'FailedTurn'))).length);
+  const cardFacts = useCardFacts(session);
+  const cardsNeedingYou = session.cards.filter((card) => cardNeedsYou(card, cardFacts)).length;
+  const otherWaitingRows = useAttentionStore((state) => state.forSession(session.id).filter((row) => row.card_code == null && (row.kind === null || !(ANNOUNCED_ON_PAGE.has(row.kind) || (failureShown && row.kind === 'FailedTurn')))).length);
+  const waitingItemsCount = cardsNeedingYou + otherWaitingRows;
   const { t, locale } = useI18n();
   // A failed run the session recorded a failure for says so in the drawer as on the banner.
   const inspectedProblem = useMemo(() => {
