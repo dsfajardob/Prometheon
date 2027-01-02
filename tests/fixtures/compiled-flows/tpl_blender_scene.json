@@ -1,0 +1,158 @@
+{
+  "flow_id": "tpl_blender_scene",
+  "step_ids": [
+    "turn_1_find",
+    "turn_2_scene"
+  ],
+  "nodes": [
+    {
+      "id": "agent-critic",
+      "kind": "Agent",
+      "agent_id": "agt_cli_antigravity",
+      "required_output": "Verdict",
+      "step_id": "turn_2_scene",
+      "parent_loop_id": "loop-scene",
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-modeller",
+      "kind": "Agent",
+      "agent_id": "agt_cli_claude",
+      "required_output": "Code",
+      "step_id": "turn_2_scene",
+      "parent_loop_id": "loop-scene",
+      "loop_member_ids": []
+    },
+    {
+      "id": "code-find-blender",
+      "kind": "Code",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_1_find",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "code-render",
+      "kind": "Code",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_scene",
+      "parent_loop_id": "loop-scene",
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "loop-scene",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_scene",
+      "parent_loop_id": null,
+      "loop_member_ids": [
+        "agent-critic",
+        "agent-modeller"
+      ]
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-critic",
+      "source_port": "text",
+      "target_node": "loop-scene",
+      "target_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-modeller",
+      "source_port": "workspace",
+      "target_node": "code-render",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-find-blender",
+      "source_port": "text",
+      "target_node": "loop-scene",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-find-blender",
+      "source_port": "workspace",
+      "target_node": "agent-modeller",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-render",
+      "source_port": "text",
+      "target_node": "agent-critic",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "code-render",
+      "source_port": "workspace",
+      "target_node": "agent-critic",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "code-find-blender",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "loop-scene",
+      "source_port": "continue",
+      "target_node": "agent-modeller",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "code-find-blender",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

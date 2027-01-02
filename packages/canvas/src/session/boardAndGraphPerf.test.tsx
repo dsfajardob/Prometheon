@@ -324,13 +324,15 @@ describe('PERF-005: BoardView pre-indexed dependencies, hover marks & prereqs', 
     fireEvent.click(screen.getByTestId('board-choose-C-1'));
     expect(screen.queryByTestId('board-select-gate-warning')).toBeNull();
 
-    // Hovering C-2 highlights C-1 & C-2 as related and dims C-3.
+    // Hovering a card marks nothing; pointing at C-2's "waits on" chip highlights C-1 & C-2 as related and dims C-3.
     fireEvent.mouseEnter(screen.getByTestId('board-card-C-2'));
+    expect(screen.getByTestId('board-card-C-3').getAttribute('data-hover')).toBeNull();
+    fireEvent.pointerEnter(screen.getByTestId('board-card-blocked-deps-C-2'));
     expect(screen.getByTestId('board-card-C-2').getAttribute('data-hover')).toBe('related');
     expect(screen.getByTestId('board-card-C-1').getAttribute('data-hover')).toBe('related');
     expect(screen.getByTestId('board-card-C-3').getAttribute('data-hover')).toBe('dimmed');
 
-    fireEvent.mouseLeave(screen.getByTestId('board-card-C-2'));
+    fireEvent.pointerLeave(screen.getByTestId('board-card-blocked-deps-C-2'));
     expect(screen.getByTestId('board-card-C-3').getAttribute('data-hover')).toBeNull();
   });
 });

@@ -87,7 +87,7 @@ describe('cardLight (moved from BoardView, unchanged)', () => {
 describe('the State facts', () => {
   const gate: OpenGate = { gate_id: 'gat_1', session_id: 'ses_facts', kind: 'approve_card', version: 1, prompt: 'Review K-1', card_id: 'crd_1', opened_at_utc_ms: 1 };
 
-  it('a card needs the person exactly for a pending question, an open gate, a chat return request or a Backlog chat draft', () => {
+  it('a card needs the person exactly for a pending question, an open gate, being Blocked, a chat return request or a Backlog chat draft', () => {
     expect(cardNeedsYou(makeCard({ column: 'InProgress' }), ctx())).toBe(false);
     expect(cardNeedsYou(makeCard({ column: 'InProgress' }), ctx({ pendingQuestions: { crd_1: 2 } }))).toBe(true);
     expect(cardNeedsYou(makeCard({ column: 'InProgress' }), ctx({ pendingQuestions: { crd_1: 0, crd_other: 1 } }))).toBe(false);
@@ -100,9 +100,11 @@ describe('the State facts', () => {
     expect(cardNeedsYou(makeCard({ column: 'Done', pending_chat_return: 'x' }), ctx())).toBe(false);
     expect(cardNeedsYou(makeCard({ column: 'Backlog', chat_draft: true }), ctx())).toBe(true);
     expect(cardNeedsYou(makeCard({ column: 'InProgress', chat_draft: true }), ctx())).toBe(false);
-    // What the light already says is not a need by itself.
+    // Human review with no gate open for the card is not a need by itself.
     expect(cardNeedsYou(makeCard({ column: 'HumanReview' }), ctx())).toBe(false);
-    expect(cardNeedsYou(makeCard({ column: 'Blocked', qa_not_passed_flag: true }), ctx())).toBe(false);
+    // A Blocked card (a failed one lands there) waits for the person, as the header counts it.
+    expect(cardNeedsYou(makeCard({ column: 'Blocked', qa_not_passed_flag: true }), ctx())).toBe(true);
+    expect(cardNeedsYou(makeCard({ column: 'Blocked' }), ctx())).toBe(true);
   });
 
   it('running follows the live light', () => {
@@ -113,10 +115,13 @@ describe('the State facts', () => {
     expect(cardIsRunning(makeCard({ column: 'Done' }), ctx())).toBe(false);
   });
 
-  it('checks failed reads the QA flag; taken back is a Done card whose delivery was taken back', () => {
+  it('checks failed reads the QA flag and a failed re-test; taken back is a Done card whose delivery was taken back', () => {
     expect(cardChecksFailed(makeCard({ qa_not_passed_flag: true }))).toBe(true);
     expect(cardChecksFailed(makeCard({ qa_not_passed_flag: null }))).toBe(false);
     expect(cardChecksFailed(makeCard())).toBe(false);
+    // A failed re-test with what landed meanwhile is a failed check; one that still runs is not.
+    expect(cardChecksFailed(makeCard({ column: 'InProgress', retest: { state: 'Failed', with_cards: ['K-2'], folder_id: 'fld_1', summary: '2 tests failed', at_utc_ms: 1 } }))).toBe(true);
+    expect(cardChecksFailed(makeCard({ column: 'ToTest', retest: { state: 'Running', with_cards: ['K-2'], folder_id: 'fld_1', at_utc_ms: 1 } }))).toBe(false);
     expect(cardTakenBack(makeCard({ column: 'Done', taken_back_delivery_id: 'dlv_1' }))).toBe(true);
     expect(cardTakenBack(makeCard({ column: 'Done' }))).toBe(false);
     expect(cardTakenBack(makeCard({ column: 'Backlog', taken_back_delivery_id: 'dlv_1' }))).toBe(false);

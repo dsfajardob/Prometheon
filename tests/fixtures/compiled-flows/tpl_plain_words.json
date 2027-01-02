@@ -1,0 +1,105 @@
+{
+  "flow_id": "tpl_plain_words",
+  "step_ids": [
+    "turn_1_talk",
+    "turn_2_count"
+  ],
+  "nodes": [
+    {
+      "id": "agent-editor",
+      "kind": "Agent",
+      "agent_id": "agt_cli_claude",
+      "required_output": "Text",
+      "step_id": "turn_1_talk",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-writer",
+      "kind": "Agent",
+      "agent_id": "agt_cli_antigravity",
+      "required_output": "Text",
+      "step_id": "turn_1_talk",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "code-count",
+      "kind": "Code",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_count",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-writer",
+      "source_port": "workspace",
+      "target_node": "code-count",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-editor",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-writer",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-editor",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-writer",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

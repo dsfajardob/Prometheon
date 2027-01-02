@@ -10,12 +10,12 @@ import type {
   SessionCard,
   TestRunReport,
 } from '@prometheon/contracts';
-import { invocationTotal, useSessionStore } from '@prometheon/domain';
+import { invocationTotal, singleKeyShortcutsEnabled, useSessionStore } from '@prometheon/domain';
 import type { ArtifactsApiClient, Spec003ApiClient } from '@prometheon/domain';
 import { ArtifactPreviewDrawer, ReviewAdvicePanel, TestResultsPanel } from '@prometheon/inspectors';
 import {
   Button, DrawerLayer, DrawerShell, Icon, Kbd, Tabs, TabsContent, TabsList, TabsTrigger, Textarea, Tooltip, TooltipContent, TooltipTrigger,
-  getLocale, part, translate, useI18n,
+  getLocale, isDialogOpen, isEditableElementFocused, part, translate, useI18n,
 } from '@prometheon/ui';
 import type { MessageKey, MessageParams } from '@prometheon/ui';
 import { buildConversationLabeler, conversationAgentOf, groupConversationThreads, useConversations } from './ConversationThreadsPanel';
@@ -28,7 +28,7 @@ import { ScreenshotGallery } from './ScreenshotGallery';
 import { consultAskers, consultRunWords } from './inspectorFacts';
 import { OfflineGuard } from '../ConnectionStatusStrip';
 import { CardPanelAbout, CardPanelMeta, forgetCardDraft } from './CardPanelAbout';
-import { peekFocusPendingElsewhere, requestPeekFocus, showInPeek, useCardPeek, watchPeekFocus } from './cardPeek';
+import { requestPeekFocus, showInPeek, useCardPeek, watchPeekFocus } from './cardPeek';
 import type { PeekCardActions, PeekFocusTarget } from './cardPeek';
 import { CardMenu } from './board/CardMenu';
 import { boardCardElement } from './board/useBoardKeys';
@@ -275,9 +275,39 @@ function PanelMenu(props: { readonly code: string; readonly actions: PeekCardAct
 }
 
 /** Previous, next, the place ("3 of 12") in the Board's order, and the card's menu, while the Board gives them. */
+/**
+ * `J` / `K` with the focus inside the panel show the next / previous card of the Board, as the
+ * panel's own buttons do: the focus stays in the panel (the Board's keys leave the panel alone).
+ */
+function usePanelStepKeys(cardId: string, order: readonly string[], onOpenCard: ((cardId: string) => void) | undefined): void {
+  const latest = useRef({ cardId, order, onOpenCard });
+  useEffect(() => { latest.current = { cardId, order, onOpenCard }; });
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent): void => {
+      const { cardId: id, order: list, onOpenCard: open } = latest.current;
+      if (open === undefined || event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const key = event.key.toLowerCase();
+      if (key !== 'j' && key !== 'k') return;
+      if (!singleKeyShortcutsEnabled() || isDialogOpen() || isEditableElementFocused(event.target)) return;
+      const drawer = drawerElement();
+      const target = event.target;
+      if (drawer === null || !(target instanceof Element) || !drawer.contains(target) || target.closest('[role="menu"]') !== null) return;
+      const at = list.indexOf(id);
+      const to = at < 0 ? undefined : list[key === 'j' ? at + 1 : at - 1];
+      if (to === undefined) return;
+      event.preventDefault();
+      requestPeekFocus(to, key === 'j' ? 'next' : 'previous');
+      open(to);
+    };
+    window.addEventListener('keydown', onKey);
+    return (): void => { window.removeEventListener('keydown', onKey); };
+  }, []);
+}
+
 function PanelHeaderActions(props: { readonly cardId: string; readonly code: string; readonly onOpenCard: ((cardId: string) => void) | undefined }): ReactElement | null {
   const { cardId, code, onOpenCard } = props;
   const peek = useCardPeek();
+  usePanelStepKeys(cardId, peek.order, onOpenCard);
   const at = onOpenCard === undefined ? -1 : peek.order.indexOf(cardId);
   const actions = peek.actions?.(cardId) ?? null;
   if (at < 0 && actions === null) return null;
@@ -313,7 +343,16 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
   const tabRef = useRef(tab);
   useEffect(() => { tabRef.current = tab; });
   const cardId = card.id;
-  const closePanel = (): void => { forgetCardDraft(session, card); onClose(); };
+  // Closing with the focus inside gives it back to the card on the Board; moving on to another
+  // card (previous/next, the Board's cursor) keeps it in the panel and never comes through here.
+  const closePanel = (): void => {
+    forgetCardDraft(session, card);
+    const drawer = drawerElement();
+    const active = typeof document === 'undefined' ? null : document.activeElement;
+    const inside = drawer !== null && active instanceof Node && drawer.contains(active);
+    onClose();
+    if (inside) boardCardElement(cardId)?.focus({ preventScroll: true });
+  };
   const closeRef = useRef(closePanel);
   useEffect(() => { closeRef.current = closePanel; });
 
@@ -330,14 +369,6 @@ export function CardDetailDrawer(props: CardDetailDrawerProps): ReactElement {
       : (find(target === 'previous' ? 'card-detail-prev' : 'card-detail-next') ?? find(target === 'previous' ? 'card-detail-next' : 'card-detail-prev'));
     el?.focus();
   }), [cardId]);
-  // Closing with the focus inside gives it back to the card on the Board (before the drawer's own
-  // return, which runs after this); moving on to another card keeps it in the panel.
-  useLayoutEffect(() => (): void => {
-    const drawer = drawerElement();
-    const active = typeof document === 'undefined' ? null : document.activeElement;
-    if (drawer === null || !(active instanceof Node) || !drawer.contains(active) || peekFocusPendingElsewhere(cardId)) return;
-    boardCardElement(cardId)?.focus({ preventScroll: true });
-  }, [cardId]);
   const storeArtifacts = useSessionStore((s) => s.artifactsClient);
   const artifactsClient = props.artifactsClient !== undefined ? props.artifactsClient : storeArtifacts;
   const artifacts = useCardRead<readonly ArtifactRecord[]>(card.id, artifactsClient === null ? null : () => artifactsClient.listArtifacts({ session_id: session.id, card_id: card.id }));

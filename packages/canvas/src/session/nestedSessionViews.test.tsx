@@ -155,14 +155,17 @@ describe('nested session views (1440x900)', () => {
     expect([snap(true), snap(false), bare].map((session) => isKanbanBoardAvailable({ session }))).toEqual([true, false, false]);
 
     render(<BoardView {...VIEW} session={SESSION} />);
-    const history = await screen.findByTestId('board-card-inside-C-1');
-    expect(history.querySelector('summary')?.textContent).toBe('Worked inside · 2 runs');
-    expect([...history.querySelectorAll('li')].map((li) => li.getAttribute('data-testid'))).toEqual(['board-card-inside-run-ses_w2', 'board-card-inside-run-ses_w1']);
+    // The "inside" chip counts the runs; it opens the list of them.
+    const inside = await screen.findByTestId('board-card-inside-C-1');
+    expect([inside.textContent, inside.title]).toEqual(['2', 'Worked inside · 2 runs']);
+    fireEvent.click(inside);
+    expect([...screen.getByTestId('board-card-inside-runs-C-1').querySelectorAll('li')].map((li) => li.getAttribute('data-testid'))).toEqual(['board-card-inside-run-ses_w2', 'board-card-inside-run-ses_w1']);
+    fireEvent.click(inside);
+    expect(screen.queryByTestId('board-card-inside-runs-C-1')).toBeNull();
     // A card picked on the Board is the one the graph's card strips show, and the other way round.
     fireEvent.click(screen.getByTestId('board-card-C-1'));
     expect(useSessionStore.getState().boardCardFocus['ses_top']).toBe('C-1');
     expect(screen.getByTestId('board-card-C-1').getAttribute('data-focused')).toBe('true');
-    expect(history instanceof HTMLDetailsElement && history.open).toBe(true);
     act(() => { useSessionStore.getState().focusBoardCard('ses_top', null); });
     expect(screen.getByTestId('board-card-C-1').getAttribute('data-focused')).toBeNull();
 
@@ -197,10 +200,16 @@ describe('nested session views (1440x900)', () => {
     cleanup();
 
     render(<BoardView {...VIEW} session={twoCards} />);
-    const runs = async (code: string): Promise<(string | null)[]> =>
-      [...(await screen.findByTestId(`board-card-inside-${code}`)).querySelectorAll('li')].map((li) => li.getAttribute('data-testid'));
+    // Each card's "inside" chip opens the runs filed under it.
+    const runs = async (code: string): Promise<(string | null)[]> => {
+      fireEvent.click(await screen.findByTestId(`board-card-inside-${code}`));
+      const rows = [...screen.getByTestId(`board-card-inside-runs-${code}`).querySelectorAll('li')].map((li) => li.getAttribute('data-testid'));
+      fireEvent.click(screen.getByTestId(`board-card-inside-${code}`));
+      return rows;
+    };
     expect(await runs('C-2')).toEqual(['board-card-inside-run-ses_c2_r2', 'board-card-inside-run-ses_c2']);
     expect((await runs('C-1')).filter((id) => id?.includes('ses_c1') === true)).toEqual(['board-card-inside-run-ses_c1_again', 'board-card-inside-run-ses_c1']);
+    fireEvent.click(screen.getByTestId('board-card-inside-C-2'));
     expect(screen.getByTestId('board-card-inside-run-ses_c2_r2').textContent).toContain('Round 2 · Attempt 1');
   });
 });

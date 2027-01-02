@@ -88,11 +88,6 @@ export function requestPeekFocus(cardId: string, target: PeekFocusTarget = 'tab'
   for (const listener of focusListeners) listener();
 }
 
-/** Whether a focus request waits for the panel of another card than `cardId` (the panel is moving on). */
-export function peekFocusPendingElsewhere(cardId: string): boolean {
-  return focusRequest !== null && focusRequest.cardId !== cardId;
-}
-
 /**
  * The panel of `cardId` answers a focus request for its card with `focus`, whether it was asked
  * before the panel mounted or while it is open. The returned function stops listening.
