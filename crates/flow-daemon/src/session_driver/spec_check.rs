@@ -1727,7 +1727,10 @@ pub(super) async fn session_question_runs(
     Ok(out)
 }
 
-pub(super) async fn run_pending_question_nodes(
+/// The nodes of the unit's run `run_id` that asked the person (a question or a picture), so the
+/// run ended as one that asked. An asking the person already answered while the run was still
+/// finishing counts too: the unit then waits as asked, and the answer lets it go on at once.
+pub(super) async fn run_asking_nodes(
     db: &WorkspaceDb,
     sid: &SessionId,
     turn_id: &TurnId,
@@ -1742,10 +1745,10 @@ pub(super) async fn run_pending_question_nodes(
          WHERE uq.session_id = ?1
            AND uq.turn_id = ?3
            AND ((?4 IS NULL AND uq.card_id IS NULL) OR uq.card_id = ?4)
-           AND uq.answered_by IS NULL
            AND (
                i.run_id = ?2
-               OR (i.id IS NULL AND r.id IS NOT NULL AND uq.asked_at_utc_ms >= r.started_at_ms)
+               OR (uq.answered_by IS NULL AND i.id IS NULL AND r.id IS NOT NULL
+                   AND uq.asked_at_utc_ms >= r.started_at_ms)
            )
          ORDER BY uq.seq ASC",
     )
@@ -1755,11 +1758,11 @@ pub(super) async fn run_pending_question_nodes(
     .bind(card_id.map(CardId::as_str))
     .fetch_all(db.pool())
     .await?;
-    // And the nodes of the run that wait for a picture they asked for.
+    // And the nodes of the run that asked for a picture, handed in since or not.
     let pictures: Vec<String> = sqlx::query_scalar(
         "SELECT node_id FROM picture_requests
          WHERE session_id = ?1 AND run_id = ?2 AND turn_id = ?3
-           AND ((?4 IS NULL AND card_id IS NULL) OR card_id = ?4) AND state = 'pending'
+           AND ((?4 IS NULL AND card_id IS NULL) OR card_id = ?4)
          ORDER BY asked_at_utc_ms ASC, rowid ASC",
     )
     .bind(sid.as_str())

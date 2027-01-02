@@ -934,6 +934,37 @@ async fn an_antigravity_code_agent_that_never_commits_passes_with_its_work_on_th
     Ok(())
 }
 
+/// The shipped Antigravity agent (`agt_cli_antigravity`, whose own output is `any`) placed as a
+/// Code node: the node's kind, not the agent's, says its work is code, so the app commits what
+/// agy wrote when it hands it in and the step passes at once, with the work on the branch.
+#[tokio::test]
+async fn the_antigravity_agent_as_a_code_node_has_its_work_committed_on_submit() -> TestResult {
+    let tmp = TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let game = root.join("game");
+    repo(&game)?;
+    let (d, project) = setup(&root, &[]).await?;
+    let step = json!([{"id": "work", "order_index": 1, "title": "work", "description": "", "output_kind": "Code"}]);
+    let node = json!([{"node_id": "build", "label": "build", "agent_id": "agt_cli_antigravity", "turn_id": "work", "output_kind": "Code", "position": {"x": 1, "y": 0}}]);
+    save_flow(
+        &d,
+        flow("flw_agy_any", step, node, json!([]), &[("start", "build")]),
+    )
+    .await?;
+    let sid = start_session(&d, &project, "flw_agy_any").await?;
+    completed(&d, &sid).await?;
+
+    let args = std::fs::read_to_string(root.join("agy-args.txt"))?;
+    assert_eq!(args.matches("--prompt=").count(), 1, "no repair: {args}");
+    let branch = session_branch_name(&sid);
+    let page = git(&game, &["show", &format!("{branch}:page.html")])?;
+    assert_eq!(page, "<h1>Notes</h1>");
+    let subject = git(&game, &["log", "-1", "--format=%s", &branch])?;
+    assert!(subject.contains("the work build handed in"), "{subject}");
+    d.shutdown().await;
+    Ok(())
+}
+
 /// The fake Hermes of the repair test: in the `plan` node's worktree it writes `plan.md` into the
 /// folder its prompt names `site`; elsewhere, each try writes `launch.md` there and `game.txt`
 /// where it runs and commits `game.txt`, and only from its second try on commits `site` too.
