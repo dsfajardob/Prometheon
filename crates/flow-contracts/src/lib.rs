@@ -1523,6 +1523,10 @@ pub struct SessionCodeNodeView {
     pub error: Option<String>,
     /// Its last printed lines, masked, oldest first.
     pub log: Vec<CodeLogLine>,
+    /// When its last run wrote files it does not keep (it doesn't change the project), the
+    /// line that names them, masked: "It wrote 2 files that were not kept, ...".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_kept: Option<String>,
 }
 
 /// `GET /api/sessions/{id}/code-nodes`.

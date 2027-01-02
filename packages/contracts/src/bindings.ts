@@ -12177,6 +12177,11 @@ export type SessionCodeNodeView = {
 	error?: string | null,
 	/**  Its last printed lines, masked, oldest first. */
 	log: CodeLogLine[],
+	/**
+	 *  When its last run wrote files it does not keep (it doesn't change the project), the
+	 *  line that names them, masked: "It wrote 2 files that were not kept, ...".
+	 */
+	not_kept?: string | null,
 };
 
 /**  `GET /api/sessions/{id}/code-nodes`. */

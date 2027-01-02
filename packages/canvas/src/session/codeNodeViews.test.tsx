@@ -103,6 +103,14 @@ describe('Code nodes in the session views (1440x900)', () => {
     expect(screen.getByTestId('turn-code-output-fetch-error').textContent).toBe("Field 'step' must be a number.");
   });
 
+  it('says once, as a plain line, the files a node that changes nothing wrote and did not keep', async () => {
+    const note = "It wrote 2 files that were not kept, because this node doesn't change the project: data.json, out.txt";
+    const client = fakeClient({ ...running, status: 'Succeeded', started_at_utc_ms: null, log: [...running.log, { stream: 'System', text: note }], not_kept: note });
+    render(withClient(client, <TurnView session={SESSION} agents={roster} flows={[]} selectedTurnId="trn_fetch" onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['turn']} onAddTurn={vi.fn()} />));
+    expect((await screen.findByTestId('turn-code-not-kept-fetch')).textContent).toBe(note);
+    expect(screen.getByTestId('turn-code-output-fetch-lines').textContent).not.toContain('not kept');
+  });
+
   it('reads one answer at a time, applies a slow one, polls 1.5 s after each answer while a node runs, and shares one reader', async () => {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(NOW);

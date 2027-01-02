@@ -19,6 +19,7 @@ use flow_contracts::{
 use flow_engine::code_timing::{NodeSpan, code_node_spans, typical_ms, typical_samples};
 
 use crate::{
+    code_executor::is_not_kept_note,
     error::{DaemonError, Spec002ApiError},
     routes::AppState,
     session_export::find_session_ro,
@@ -138,6 +139,13 @@ pub fn code_node_views(
             let last_ms = (spans.iter().rev()).find_map(NodeSpan::duration_ms);
             let turn_id =
                 (last.as_ref().and_then(|s| s.turn_id.cloned())).or_else(|| turn_of_step(node));
+            let log = match (&last, logs.get(id)) {
+                (Some(s), Some(chunks)) => printed_lines(chunks, s.run_id, id),
+                (Some(_) | None, _) => Vec::new(),
+            };
+            let not_kept = (log.iter().rev())
+                .find(|l| l.stream == LogStream::System && is_not_kept_note(&l.text))
+                .map(|l| l.text.clone());
             SessionCodeNodeView {
                 node_id: id.clone(),
                 label: node.label.clone(),
@@ -151,10 +159,8 @@ pub fn code_node_views(
                 samples: typical_samples(&past),
                 result: last_result(events, id),
                 error: last.as_ref().and_then(|s| s.error.cloned()),
-                log: match (&last, logs.get(id)) {
-                    (Some(s), Some(chunks)) => printed_lines(chunks, s.run_id, id),
-                    (Some(_) | None, _) => Vec::new(),
-                },
+                log,
+                not_kept,
             }
         })
         .collect()

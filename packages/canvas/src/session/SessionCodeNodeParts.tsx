@@ -80,6 +80,9 @@ export function TurnCodeBlock(props: {
 }): ReactElement {
   const { view, timeoutSecs, declared } = props;
   const { t } = useI18n();
+  // What it wrote and did not keep is said once, as a plain line, not among what it printed.
+  const notKept = view.not_kept ?? null;
+  const lines = notKept === null ? view.log : view.log.filter((line) => !(line.stream === 'System' && line.text === notKept));
   return (
     <section {...part('well')} data-testid={`turn-code-${view.node_id}`} aria-label={t('turnCode.aria', { name: view.label })} className="space-y-2 rounded-md border border-border bg-card px-3 py-2.5">
       <header className="flex min-w-0 items-center gap-2 text-xs">
@@ -89,12 +92,15 @@ export function TurnCodeBlock(props: {
         <CodeViewLatency view={view} timeoutSecs={timeoutSecs} testId={`turn-code-latency-${view.node_id}`} className="ml-auto text-2xs text-muted-foreground" />
       </header>
       <CodeRunOutput
-        lines={view.log}
+        lines={lines}
         result={view.result ?? null}
         error={view.error ?? null}
         declared={declared}
         testId={`turn-code-output-${view.node_id}`}
       />
+      {notKept !== null ? (
+        <p data-testid={`turn-code-not-kept-${view.node_id}`} className="text-2xs text-muted-foreground">{notKept}</p>
+      ) : null}
       {view.log.length === 0 && (view.result ?? null) === null && (view.error ?? null) === null ? (
         <p className="text-2xs text-muted-foreground">{t(view.status === 'Running' ? 'turnCode.nothingYet' : 'turnCode.notRun')}</p>
       ) : null}
