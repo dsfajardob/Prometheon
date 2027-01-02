@@ -72,7 +72,7 @@ use super::{
         verdict_finding, with_comments,
     },
     pass::stored_reason,
-    spec_check::{asking_run_snapshots, handed_in_pictures, run_pending_question_nodes},
+    spec_check::{asking_run_snapshots, handed_in_pictures, run_asking_nodes},
 };
 
 /// Borrowed per-unit launch metadata shared across `start_run` phase helpers.
@@ -1496,7 +1496,7 @@ impl Driver {
         }
         let asked_nodes = match &unit_run_id {
             Some(run_id) => {
-                run_pending_question_nodes(
+                run_asking_nodes(
                     self.store.db(),
                     &self.sid,
                     &key.turn_id,

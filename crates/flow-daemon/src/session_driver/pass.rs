@@ -69,7 +69,7 @@ use super::{
     cards::{engine_card, moved_or_gone},
     rebuild::mk_skip_ev,
     run_lifecycle::next_round_event,
-    spec_check::run_pending_question_nodes,
+    spec_check::run_asking_nodes,
 };
 
 impl Driver {
@@ -255,7 +255,7 @@ impl Driver {
         let cancelled = matches!(result, Ok(d) if d.summary.status == RunStatus::Cancelled);
         if cancelled
             && let Some(run_id) = &run_id
-            && !run_pending_question_nodes(
+            && !run_asking_nodes(
                 self.store.db(),
                 &self.sid,
                 &key.turn_id,
