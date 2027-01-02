@@ -37,3 +37,17 @@ together, so the worst case is 180 + 1080 s = 21 minutes, plus the re-tests (sec
 approvals.
 
 ## What a real run did
+
+![The session's Board after the run](shots/real-run.jpg)
+
+On 2027-01-01 with Claude Code 2.1.352 (Claude Opus 5.5), on a new branch `converters`: 1 min
+19 s in all, 57k tokens.
+
+- **Plan:** 26 s, 13.5k tokens. Three cards (temperature, weight, volume), all three ticked.
+- **Build:** the three cards ran at once. Each developer took 18 to 19 s (6.6k to 7.3k tokens) and
+  each QA 16 to 22 s (6.8k to 8.7k); QA approved every card in its first round.
+- **Re-tests:** K-2 landed first; K-3 was tested again with K-2 and K-1 with K-2 and K-3, and both
+  passed.
+
+`converters` ended three commits ahead of `main`, one per card; `main` did not move. On it the
+10 tests pass and `python3 convert.py 100 c f` prints 212.

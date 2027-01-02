@@ -36,3 +36,19 @@ ends: past 15 minutes it stops there and keeps the round before it, picture incl
 30 + (900 + 510) s = 24 minutes.
 
 ## What a real run did
+
+![The session's Graph after the run](shots/real-run.jpg)
+
+On 2027-01-01 with Claude Code 2.1.352 (Claude Opus 5.5), Antigravity 1.6.7 and Blender 5.3.1:
+2 min 34 s, 62k tokens (Claude Code 22k, Antigravity 39k). **It did not finish.**
+
+- **Find Blender:** about a second; found 5.3.1 through `BLENDER`.
+- **Model, render and look:** the Modeller wrote a low-poly desk with a lamp, a mug, books and a
+  plant (62 s, 17.5k tokens); Blender rendered 35 objects in 0.3 s; the Critic approved it in
+  round 1 (33 s, 19.4k tokens).
+
+Then the step failed its check with "Uncommitted changes are left in the working folder": the
+app counts the render's picture and Blender file, which it commits itself, as work the agents
+left behind. Asked to repair, the Modeller changed nothing (16 s, 4.9k), the Critic approved
+again (35 s, 20k) and the check failed again, so nothing landed on `main`. This is a bug in the
+app, not in the example.
