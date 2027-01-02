@@ -856,6 +856,79 @@ async fn worktree_write_control_discard_vs_attributed_commit_and_nongit_in_place
     Ok(())
 }
 
+/// A node that does not change the project (`writes_code` off) keeps none of what it writes,
+/// and says so: one System line in its log, and in its sealed log, names the two files it wrote.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_node_that_writes_nothing_names_the_files_it_did_not_keep() -> TestResult {
+    let tmp = TempDir::new()?;
+    let ws = tmp.path().join("ws");
+    let head = init_git_repo(&ws).await?;
+    let paths = WorkspacePaths::of(&ws);
+    let assets: Arc<dyn AssetStore> = Arc::new(FsAssetStore::new(&paths.assets));
+    let driver = make_git_driver(&tmp.path().join("wt.db"), Arc::clone(&assets)).await?;
+    let sink = Arc::new(RecordingEventSink::default());
+    let exec = CodeExecutor::new(
+        driver,
+        Arc::clone(&assets),
+        Arc::clone(&sink) as Arc<dyn RunEventSink>,
+        true,
+        Some(head.clone()),
+    );
+    let script = "printf 'a' > out.txt\nmkdir -p data && printf '{}' > data/data.json\nprintf '{\"ok\":true}\\n'\n";
+    let node = make_code_node(
+        "reader",
+        "Reader",
+        CodeLanguage::Shell,
+        script,
+        OutputKind::Data,
+        false,
+        15,
+        vec![],
+        true,
+    );
+    let res = exec
+        .execute(NodeExecutionRequest::new(
+            RunId::from("run-nk"),
+            paths.clone(),
+            node,
+            1,
+            BTreeMap::new(),
+            CancellationToken::new(),
+            None,
+        ))
+        .await?;
+    assert!(res.failure.is_none(), "{:?}", res.failure);
+    let wt = res.worktree_path.ok_or("no worktree")?;
+    for gone in ["out.txt", "data/data.json"] {
+        assert!(
+            !tokio::fs::try_exists(wt.join(gone)).await?,
+            "{gone} was kept"
+        );
+    }
+    let note = "It wrote 2 files that were not kept, because this node doesn't change the \
+                project: data/data.json, out.txt";
+    let system: Vec<String> = (sink.events().await.into_iter())
+        .filter_map(|e| {
+            let RunEvent::NodeLogChunk {
+                stream: flow_contracts::LogStream::System,
+                text,
+                ..
+            } = e
+            else {
+                return None;
+            };
+            Some(text)
+        })
+        .collect();
+    assert_eq!(system, vec![format!("{note}\n")]);
+    assert!(flow_daemon::code_executor::is_not_kept_note(note));
+    let sealed = res.log_asset.ok_or("no sealed log")?;
+    let log = tokio::fs::read_to_string(assets.blob_path(&sealed.hash)?).await?;
+    assert!(log.contains(note), "{log}");
+    Ok(())
+}
+
 /// A run of two code nodes writing `files` (the first's, the second's), both handed to a code
 /// node that writes nothing, which hands its workspace to a third that lists the files; over a
 /// new Git repository in `tmp`. The report and the repository.

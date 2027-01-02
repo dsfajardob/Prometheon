@@ -48,6 +48,7 @@ export function parseSessionCodeNodeView(value: unknown, field: string = 'Sessio
     result: rec['result'] == null ? null : parseJsonValue(rec['result'], `${field}.result`),
     error: expectNullableString(rec['error'], `${field}.error`),
     log: rec['log'] == null ? [] : expectArray(rec['log'], `${field}.log`).map((line, i) => parseLogLine(line, `${field}.log[${String(i)}]`)),
+    ...(typeof rec['not_kept'] === 'string' ? { not_kept: rec['not_kept'] } : {}),
   };
 }
 

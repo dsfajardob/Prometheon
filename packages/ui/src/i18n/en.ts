@@ -4382,6 +4382,7 @@ export const en = {
   'codeInspector.unreviewed': 'Unreviewed',
   'codeInspector.writesCode': 'Writes code (worktree)',
   'codeInspector.writesCode.noGit': 'In a folder without Git, the program runs in the folder itself.',
+  'codeInspector.writesCode.off': 'Off: the files it writes are not kept, and its run names them. Turn on "Writes code" to keep them.',
   'inlineComment.confirmDelete': 'Delete this comment?',
   'inlineComment.delete': 'Delete',
   'inlineComment.developer': 'Developer',

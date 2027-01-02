@@ -376,6 +376,9 @@ export function CodeNodeInspector(props: CodeNodeInspectorProps): ReactElement {
               /><span>{t('codeInspector.writesCode')}</span>
             </label>
             <p data-testid="code-node-writes-code-no-git" className="col-span-2 text-2xs text-muted-foreground">{t('codeInspector.writesCode.noGit')}</p>
+            {writesCode ? null : (
+              <p data-testid="code-node-writes-code-off" className="col-span-2 text-2xs text-muted-foreground">{t('codeInspector.writesCode.off')}</p>
+            )}
             {timeoutHigh ? (
               <p role="alert" data-testid="code-node-timeout-error" className="col-span-2 text-2xs text-status-error">{t('validation.code_timeout_high', { max: CODE_TIMEOUT_MAX_SECS })}</p>
             ) : null}

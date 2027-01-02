@@ -113,6 +113,8 @@ describe('@prometheon/inspectors CodeNodeInspector (1440x900 baseline)', () => {
       expect.objectContaining({ kind: { Code: expect.objectContaining({ output_kind: 'Data' }) } }),
     );
 
+    // Off, it says its files are not kept and how to keep them.
+    expect(screen.getByTestId('code-node-writes-code-off').textContent).toContain('not kept');
     fireEvent.click(screen.getByTestId('code-node-writes-code-toggle'));
     expect(onUpdateNode).toHaveBeenLastCalledWith(
       expect.objectContaining({ kind: { Code: expect.objectContaining({ writes_code: true }) } }),

@@ -553,8 +553,24 @@ impl NodeExecutor for CodeExecutor {
         };
         let child_res = run_program(&started_by, cmd, stdin, watch).await;
         drop(ticket);
+        // A node that does not change the project has what it wrote thrown away, and says so:
+        // one line naming the files, in its log and on its views.
+        let mut not_kept = None;
         if let (false, Some(wt)) = (writes_code, wt_path.as_deref()) {
+            not_kept = not_kept_note(&written_files(wt).await)
+                .map(|note| flow_engine::mask_secrets(&note).into_owned());
             discard_git(wt).await?;
+        }
+        if let Some(note) = &not_kept {
+            self.event_sink
+                .emit(RunEvent::NodeLogChunk {
+                    run_id: req.run_id.clone(),
+                    node_id: nid.clone(),
+                    stream: LogStream::System,
+                    text: format!("{note}\n"),
+                    timestamp_unix_ms: u64::try_from(now_utc_ms()).unwrap_or(0),
+                })
+                .await;
         }
         // What it wrote in another folder is discarded too: it hands on the merge there.
         for (tree, head) in trees.iter().zip(&tree_heads) {
@@ -566,13 +582,20 @@ impl NodeExecutor for CodeExecutor {
             Err(msg) => return Ok(self.fail(&req, wt_path, None, false, msg).await),
         };
         let raw_stdout = String::from_utf8_lossy(&ran.stdout).into_owned();
+        let mut kept_log = ran.stderr.clone();
+        if let Some(note) = &not_kept {
+            if !kept_log.is_empty() && !kept_log.ends_with(b"\n") {
+                kept_log.push(b'\n');
+            }
+            kept_log.extend_from_slice(format!("{note}\n").as_bytes());
+        }
         let log_asset = seal_log(
             self.asset_store.as_ref(),
             self.event_sink.as_ref(),
             &req.run_id,
             nid,
             &String::from_utf8_lossy(&ran.stdout_masked),
-            &ran.stderr,
+            &kept_log,
         )
         .await;
         if ran.cancelled {
@@ -1406,6 +1429,68 @@ async fn reset_to(worktree: &Path, head: &str) -> ContractResult<()> {
     Ok(())
 }
 
+/// Why a node's written files were not kept, as its note says it (after the count).
+pub(crate) const NOT_KEPT_WHY: &str = "not kept, because this node doesn't change the project";
+
+/// Files a note names before "and N more".
+const NOT_KEPT_NAMED: usize = 5;
+
+/// The note of a node that does not change the project on the files it wrote (`paths`, relative
+/// to its checkout), thrown away after it ran: "It wrote 2 files that were not kept, because
+/// this node doesn't change the project: out.txt, data.json", at most five named, then "and N
+/// more". `None` when it wrote none.
+#[must_use]
+pub fn not_kept_note(paths: &[String]) -> Option<String> {
+    let (first, rest) = (
+        paths.iter().take(NOT_KEPT_NAMED),
+        paths.len().checked_sub(NOT_KEPT_NAMED),
+    );
+    let named = first.map(String::as_str).collect::<Vec<_>>().join(", ");
+    let count = match paths.len() {
+        0 => return None,
+        1 => "1 file that was".to_owned(),
+        n => format!("{n} files that were"),
+    };
+    let more = match rest {
+        Some(n) if n > 0 => format!(" and {n} more"),
+        Some(_) | None => String::new(),
+    };
+    Some(format!("It wrote {count} {NOT_KEPT_WHY}: {named}{more}"))
+}
+
+/// Whether a line of a node's log is its [`not_kept_note`] (the daemon's own System line).
+#[must_use]
+pub fn is_not_kept_note(line: &str) -> bool {
+    line.starts_with("It wrote ") && line.contains(NOT_KEPT_WHY)
+}
+
+/// The files a program wrote in `worktree` since its head (new or changed, not removed), by
+/// their paths in it, the way Git lists them; none when Git cannot say.
+async fn written_files(worktree: &Path) -> Vec<String> {
+    let args = [
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+        "--no-renames",
+    ];
+    let Ok(out) = git(worktree, args).await else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for entry in out.split(|b| *b == 0) {
+        let (Some(code), Some(path)) = (entry.get(..2), entry.get(3..)) else {
+            continue;
+        };
+        let path = String::from_utf8_lossy(path).into_owned();
+        if code.contains(&b'D') || path.starts_with(".prometheon/") || path.is_empty() {
+            continue;
+        }
+        files.push(path);
+    }
+    files
+}
+
 async fn discard_git(worktree: &Path) -> ContractResult<()> {
     let top = PathBuf::from(
         String::from_utf8_lossy(&git(worktree, ["rev-parse", "--show-toplevel"]).await?).trim(),
@@ -1494,6 +1579,28 @@ async fn commit_attributed(
 
 #[cfg(test)]
 mod tests {
+    /// The note names the files it threw away: one, several, and past five "and N more".
+    #[test]
+    fn the_note_names_the_files_not_kept() {
+        let files = |n: usize| (1..=n).map(|i| format!("f{i}.txt")).collect::<Vec<_>>();
+        assert_eq!(not_kept_note(&[]), None);
+        let one = not_kept_note(&files(1));
+        assert_eq!(
+            one.as_deref(),
+            Some(
+                "It wrote 1 file that was not kept, because this node doesn't change the project: f1.txt"
+            )
+        );
+        let seven = not_kept_note(&files(7)).unwrap_or_default();
+        assert!(
+            seven.starts_with("It wrote 7 files that were not kept")
+                && seven.ends_with(": f1.txt, f2.txt, f3.txt, f4.txt, f5.txt and 2 more"),
+            "{seven}"
+        );
+        assert!(is_not_kept_note(&seven));
+        assert!(!is_not_kept_note("It wrote a poem"));
+    }
+
     use std::{ffi::OsString, num::NonZeroU32};
 
     use flow_contracts::{RunKeyScope, SessionId, TurnId};
