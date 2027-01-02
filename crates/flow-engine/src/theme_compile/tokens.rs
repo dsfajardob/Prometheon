@@ -354,6 +354,9 @@ fn canvas_of<'c>(c: &'c ThemeContract, group: &str) -> Option<&'c str> {
 }
 
 /// The value of one token, written back.
+/** A shadow token with no layer: drawn as nothing, and still a layer of the list it is read in. */
+const NO_SHADOW_LAYER: &str = "0 0 #0000";
+
 fn token_css(
     cx: &Cx<'_>,
     spec: &TokenSpec,
@@ -370,8 +373,18 @@ fn token_css(
         ValueType::Number => number_css(cx, field, v),
         ValueType::Length => length_css(cx, field, v),
         ValueType::Corners => corners_css(field, v),
+        // A shadow token is read inside a shadow list (`shadow-card` is `var(--tw-ring-shadow),
+        // var(--tw-shadow)`), where `none` is not a layer and drops the whole list, focus ring
+        // included: a token with no layer is one transparent layer instead.
         ValueType::Shadow => ShadowList::from_json(v)
             .and_then(|s| s.to_css(&cx.var_of()))
+            .map(|css| {
+                if css == "none" {
+                    NO_SHADOW_LAYER.to_owned()
+                } else {
+                    css
+                }
+            })
             .map_err(bad("shadow")),
         ValueType::Time => Ok(Time::from_json(v, bounds(field))
             .map_err(bad("time"))?

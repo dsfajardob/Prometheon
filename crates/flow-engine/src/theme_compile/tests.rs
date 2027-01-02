@@ -577,6 +577,13 @@ fn the_built_in_scope_locks_and_guards_and_the_canvas_keeps_the_host_sizes() -> 
         !css.contains("focus-visible"),
         "the built-in look keeps its own focus rings"
     );
+    // The built-in look is flat: each shadow token is one transparent layer, never `none`, so
+    // a ring laid on a shadowed control (a primary button, a pressed toggle) is still drawn.
+    let root = rule(&css, ":root, [data-protected=\"locked\"]")?;
+    for token in ["--elevation-card", "--elevation-primary", "--elevation-pop"] {
+        assert!(has(root, token, "0 0 #0000"), "{token}");
+    }
+    assert!(!css.contains("--elevation-card: none;"));
 
     // A pack's density and heights reach the page, never the canvas (PARTS-02 review: 40 px
     // at Comfortable, 40 × 0.6667 at Compact, 32 px on the canvas).
