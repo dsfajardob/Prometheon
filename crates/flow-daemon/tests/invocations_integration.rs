@@ -1167,6 +1167,7 @@ async fn session_invocation_resolves_agent_names_card_short_id_consult_links_val
             multi_agent: None,
             template: None,
             own_main_prompt: false,
+            timeout_secs: None,
         },
     );
     let cancel = CancellationToken::new();

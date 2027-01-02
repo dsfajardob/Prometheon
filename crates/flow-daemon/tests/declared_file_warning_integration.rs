@@ -8,7 +8,8 @@
 
 //! A file an agent was asked to write, over a fake CLI: when its run ends well without it, the
 //! step is still Done and says so in plain words, as a warning on its run's output check and in
-//! the step's activity. A file it wrote, or no file asked for, says nothing.
+//! the step's activity. A file it wrote, or no file asked for, says nothing; nor does the
+//! agent's own file when its node asks for another one.
 
 mod support;
 
@@ -68,9 +69,10 @@ async fn ok(d: &RunningDaemon, m: Method, uri: &str, body: Value) -> TestResult<
     Ok(value)
 }
 
-/// Three Text steps, one agent each: `wrote` is asked for `docs/a.md` (its contract) and any
+/// Four Text steps, one agent each: `wrote` is asked for `docs/a.md` (its contract) and any
 /// `docs/*.md` (its node) and writes it, `skipped` is asked for `docs/fix-plan.md` and only
-/// answers, `plain` is asked for no file.
+/// answers, `plain` is asked for no file, and `notes` runs a writer whose own file is
+/// `docs/guide.md` in a node that asks for `RELEASE_NOTES.md` instead, which it writes.
 fn flow_file() -> Value {
     let link = |i: u32, from: (&str, &str), to: &str| json!({"id": format!("e{i}"), "from_node": from.0, "from_port": from.1, "to_node": to, "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"});
     let step = |id: &str, n: u32| json!({"id": id, "order_index": n, "title": id, "description": "", "output_kind": "Text"});
@@ -78,12 +80,13 @@ fn flow_file() -> Value {
         "schema_version": 1, "flow_id": "flw_files", "name": "files", "description": "", "is_template": false, "engine_class": "TurnRoundFlowEngine",
         "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
         "end_node": {"node_id": "end", "label": "End", "position": {"x": 9, "y": 0}},
-        "turns": [step("wrote", 1), step("skipped", 2), step("plain", 3)],
+        "turns": [step("wrote", 1), step("skipped", 2), step("plain", 3), step("notes", 4)],
         "agents": [
             {"node_id": "n_w", "label": "n_w", "agent_id": "agt_wrote", "turn_id": "wrote", "position": {"x": 1, "y": 0}, "output_globs": ["docs/*.md"]},
             {"node_id": "n_s", "label": "n_s", "agent_id": "agt_skipped", "turn_id": "skipped", "position": {"x": 2, "y": 0}},
-            {"node_id": "n_p", "label": "n_p", "agent_id": "agt_plain", "turn_id": "plain", "position": {"x": 3, "y": 0}}],
-        "connections": [link(0, ("start", "out"), "n_w"), link(1, ("n_w", "text"), "n_s"), link(2, ("n_s", "text"), "n_p")],
+            {"node_id": "n_p", "label": "n_p", "agent_id": "agt_plain", "turn_id": "plain", "position": {"x": 3, "y": 0}},
+            {"node_id": "n_n", "label": "n_n", "agent_id": "agt_notes", "turn_id": "notes", "output_kind": "Text", "position": {"x": 4, "y": 0}, "output_globs": ["RELEASE_NOTES.md"]}],
+        "connections": [link(0, ("start", "out"), "n_w"), link(1, ("n_w", "text"), "n_s"), link(2, ("n_s", "text"), "n_p"), link(3, ("n_p", "text"), "n_n")],
         "inputs": [], "loops": [],
     })
 }
@@ -94,6 +97,7 @@ async fn a_file_asked_for_and_not_written_is_a_warning_and_the_step_is_done() ->
     let script = "#!/bin/sh\ncase \"$*\" in\n\
         *WRITE_IT*) mkdir -p docs && echo plan > docs/a.md && echo wrote ;;\n\
         *SKIP_IT*) echo 'The plan is to fix the parser.' ;;\n\
+        *NOTES_IT*) echo '# Release notes' > RELEASE_NOTES.md && echo wrote ;;\n\
         *) echo done ;;\nesac\n";
     let cli = state.path().join("hermes");
     std::fs::write(&cli, script)?;
@@ -116,6 +120,13 @@ async fn a_file_asked_for_and_not_written_is_a_warning_and_the_step_is_done() ->
             text(&["docs/fix-plan.md"]),
         ),
         ("agt_plain", "Quiet One", "PLAIN", json!({"kind": "any"})),
+        // As the shipped `agt_starter_writer`: its own file is `docs/guide.md`.
+        (
+            "agt_notes",
+            "Release Writer",
+            "NOTES_IT",
+            text(&["docs/guide.md"]),
+        ),
     ] {
         let agent: AgentProfile = serde_json::from_value(json!({
             "id": id, "project_id": null, "name": name, "role": "worker", "avatar_cas_hash": null,
@@ -146,7 +157,7 @@ async fn a_file_asked_for_and_not_written_is_a_warning_and_the_step_is_done() ->
     let sid = ok(&d, Method::POST, "/api/sessions", launch).await?["id"].clone();
     let uri = format!("/api/sessions/{}", sid.as_str().ok_or("no id")?);
     let mut session = None;
-    // Three steps of fake CLIs; under a full gate's parallel load a minute was not always enough.
+    // Four steps of fake CLIs; under a full gate's parallel load a minute was not always enough.
     for _ in 0..1800 {
         let now: Session = serde_json::from_value(ok(&d, Method::GET, &uri, Value::Null).await?)?;
         if !matches!(now.status, SessionStatus::Running | SessionStatus::Pausing) {
@@ -172,6 +183,7 @@ async fn a_file_asked_for_and_not_written_is_a_warning_and_the_step_is_done() ->
     assert_eq!(said("skipped")?, vec![sentence.to_owned()]);
     assert!(said("wrote")?.is_empty());
     assert!(said("plain")?.is_empty());
+    assert!(said("notes")?.is_empty(), "the node's file wins");
 
     // The run's Inspect shows it with its output check, as a warning that passed.
     let invocations = ok(&d, Method::GET, &format!("{uri}/invocations"), Value::Null).await?;

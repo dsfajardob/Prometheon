@@ -263,6 +263,7 @@ fn apply(
         multi_agent: None,
         template: None,
         own_main_prompt: false,
+        timeout_secs: None,
     };
     let mut planned = BTreeMap::from([(NodeId::new("n1"), plan)]);
     apply_session_context(

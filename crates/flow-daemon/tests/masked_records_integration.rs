@@ -1132,6 +1132,7 @@ async fn fake_run_masks_every_workspace_table_asset_and_run_file() -> TestResult
             multi_agent: None,
             template: None,
             own_main_prompt: false,
+            timeout_secs: None,
             snapshot: arch_agent,
             prompt: ComposedPromptBundle {
                 system_parts: vec![ComposedPromptPart {
@@ -1485,6 +1486,7 @@ async fn handoff_ask_agent_submit_output_and_plugin_or_module_forwarding_match_c
             multi_agent: None,
             template: None,
             own_main_prompt: false,
+            timeout_secs: None,
             snapshot: arch_agent,
             prompt: ComposedPromptBundle::default(),
             consult_system_parts: None,
@@ -2253,6 +2255,7 @@ async fn get_invocation_tool_calls_artifacts_and_log_return_mark_and_leave_store
             multi_agent: None,
             template: None,
             own_main_prompt: false,
+            timeout_secs: None,
             snapshot: arch_agent,
             prompt: ComposedPromptBundle::default(),
             consult_system_parts: None,
