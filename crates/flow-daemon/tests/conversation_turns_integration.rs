@@ -285,6 +285,7 @@ fn a_later_turn_gets_its_speakers_session_settings() -> TestResult {
         multi_agent: None,
         template: None,
         own_main_prompt: false,
+        timeout_secs: None,
     };
     let mut planned = BTreeMap::from([(writer.clone(), plan()), (copy.clone(), plan())]);
     let pin = PinnedContext {

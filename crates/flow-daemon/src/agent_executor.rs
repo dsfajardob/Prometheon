@@ -90,9 +90,9 @@ const MULTI_AGENT_VAR: &str = "multi_agent.line";
 /// The source of the record's part that holds the Multi-agent line, the prompt's last.
 const MULTI_AGENT_SOURCE: &str = "multi-agent";
 
-/// How long a flow node's CLI may run.
-// shortcut: flow nodes do not take the agent's session budgets (12 turns, 5 minutes would kill a
-// normal coding node); a flow-level node budget replaces this bound in a later task.
+/// How long a flow node's CLI may run when its node sets no time of its own
+/// ([`PlannedNode::timeout_secs`]): a flow node never takes its agent's own budgets, which are
+/// for the agent's sessions (12 turns and 5 minutes would stop a normal coding node).
 const FLOW_NODE_TIMEOUT: NonZeroU32 = match NonZeroU32::new(24 * 60 * 60) {
     Some(secs) => secs,
     None => NonZeroU32::MIN,
@@ -157,6 +157,10 @@ pub struct PlannedNode {
     /// change for it. Only those open a consult of it; the agent's own task template (or a
     /// project's change for the agent) is its work, which a consult is never told.
     pub own_main_prompt: bool,
+    /// How long its CLI may run, as its node sets it (`budgets.timeout_secs` on the flow's node,
+    /// or the session's change for it); `None`: the flow bound ([`FLOW_NODE_TIMEOUT`]). The
+    /// project's change for the agent, like the agent's own budget, is not its node's.
+    pub timeout_secs: Option<NonZeroU32>,
 }
 
 /// A node's prompt template as the engine renders it (without library text put in front of it)
@@ -203,6 +207,9 @@ fn plan_one_node(
         resolved.origins.main_prompt,
         OverrideLayer::FlowNode | OverrideLayer::Session
     );
+    let timeout_secs = (layers.iter().rev())
+        .filter(|(layer, _)| matches!(layer, OverrideLayer::FlowNode | OverrideLayer::Session))
+        .find_map(|(_, ov)| ov.budgets.as_ref().map(|b| b.timeout_secs));
     let system_parts = parts(PromptPartOrigin::AgentSystem, &resolved.system_prompt);
     let main_parts = parts(
         PromptPartOrigin::MainTemplate,
@@ -233,6 +240,7 @@ fn plan_one_node(
         multi_agent,
         template: None,
         own_main_prompt,
+        timeout_secs,
     })
 }
 
@@ -1448,6 +1456,18 @@ impl InvocationBridge {
         (self.output_kinds.get(node_id).copied()).unwrap_or_else(|| agent.output_contract.kind())
     }
 
+    /// The contract `node_id`'s prompt names ([`node_output_contract`]): its node's kind over
+    /// its agent's, and the exact files among its node's output `globs` over the agent's own.
+    fn output_contract(
+        &self,
+        node_id: &NodeId,
+        agent: &AgentConfigFile,
+        globs: &[String],
+    ) -> OutputContract {
+        let kind = self.output_kinds.get(node_id).copied();
+        node_output_contract(&agent.output_contract, kind, globs)
+    }
+
     /// Sets the loop members handed another member's work each round (the run's graph's
     /// [`flow_engine::loop_members_fed_from_inside`]): their failed tries note their own start.
     #[must_use]
@@ -1818,13 +1838,14 @@ impl InvocationBridge {
         Ok(())
     }
 
-    /// Tells, as a warning, each of `declared` (the files the agent was asked to write) that
-    /// is not in `workdir` once its run ended well: on the run's output check, so its Inspect
-    /// shows it, and in its step's activity. It never fails the run nor changes its step.
+    /// Tells, as a warning, each of `declared` (the files the agent was asked to write, for its
+    /// node's output `kind`) that is not in `workdir` once its run ended well: on the run's output
+    /// check, so its Inspect shows it, and in its step's activity. It never fails the run nor
+    /// changes its step.
     async fn warn_missing_files(
         &self,
         snapshot: &AgentConfigFile,
-        workdir: &Path,
+        (workdir, kind): (&Path, OutputKind),
         declared: Vec<String>,
         result: &mut session_runtime::InvocationResult,
     ) {
@@ -1837,7 +1858,6 @@ impl InvocationBridge {
         if findings.is_empty() {
             return;
         }
-        let kind = snapshot.output_contract.kind();
         let record = OutputValidationRecord {
             expected_kind: kind,
             delivered_kind: Some(kind),
@@ -2062,7 +2082,7 @@ impl HarnessAdapter for InvocationBridge {
             invocation,
             budgets: InvocationBudgets {
                 max_turns: None,
-                timeout_secs: FLOW_NODE_TIMEOUT,
+                timeout_secs: node.timeout_secs.unwrap_or(FLOW_NODE_TIMEOUT),
                 ..snapshot.budgets.clone()
             },
             grants: node.grants.clone(),
@@ -2080,7 +2100,11 @@ impl HarnessAdapter for InvocationBridge {
         } else {
             None
         };
-        let declared = declared_files(&snapshot.output_contract, &req.output_globs);
+        let contract = self.output_contract(&req.node_id, &snapshot, &req.output_globs);
+        let (declared, kind) = (
+            declared_files(&contract, &req.output_globs),
+            contract.kind(),
+        );
         let prepared = Arc::new(PreparedRun {
             inner: Arc::clone(&self.runner.adapter),
             wired: !node.grants.tools.is_empty(),
@@ -2109,7 +2133,8 @@ impl HarnessAdapter for InvocationBridge {
                 o.exit_code == 0 && !matches!(o.quota_status, QuotaStatus::Exhausted { .. })
             });
         if ended_well {
-            self.warn_missing_files(&snapshot, &workdir, declared, &mut result)
+            let at = (workdir.as_path(), kind);
+            self.warn_missing_files(&snapshot, at, declared, &mut result)
                 .await;
         }
         let at = (&run_id, &node_id, workdir.as_path(), iteration);
@@ -2282,10 +2307,11 @@ async fn hand_cas_pictures(
     Ok(media.read_only_dirs)
 }
 
-/// The files an agent node was asked to write: its agent's own text contract's expected files,
-/// then its node's output globs, each once.
-fn declared_files(own: &OutputContract, globs: &[String]) -> Vec<String> {
-    let expected = match own {
+/// The files an agent node was asked to write: the expected files of the text contract its
+/// prompt names (`contract`, its node's over its agent's: [`node_output_contract`]), then its
+/// node's output globs, each once.
+fn declared_files(contract: &OutputContract, globs: &[String]) -> Vec<String> {
+    let expected = match contract {
         OutputContract::Text { expected_files } => expected_files.as_slice(),
         OutputContract::Any
         | OutputContract::Code { .. }
@@ -2576,6 +2602,7 @@ mod tests {
             template: None,
             // Its node's own words: a consult of it opens with them.
             own_main_prompt: true,
+            timeout_secs: None,
         };
         Ok((flow, BTreeMap::from([(NodeId::new("dev"), plan)])))
     }

@@ -632,6 +632,7 @@ async fn flow_nodes_are_not_cut_by_the_agents_session_budgets() -> TestResult {
         multi_agent: None,
         template: None,
         own_main_prompt: false,
+        timeout_secs: None,
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);
@@ -689,6 +690,7 @@ async fn a_step_set_to_start_another_cli_than_its_agent_runs_is_refused_and_noth
         multi_agent: None,
         template: None,
         own_main_prompt: false,
+        timeout_secs: None,
     };
     let nodes = BTreeMap::from([(NodeId::new("node_1"), node)]);
     let bridge = InvocationBridge::new(fx.runner.clone(), Arc::clone(&fx.store), nodes);
