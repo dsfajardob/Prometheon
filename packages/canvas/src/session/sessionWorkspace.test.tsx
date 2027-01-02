@@ -1878,19 +1878,26 @@ describe('Take back a delivery and send its cards back to the Backlog', () => {
     }
     render(<Live />);
     expect(screen.getAllByTestId('board-col-Done')).toHaveLength(1);
-    expect(screen.getByTestId('session-view-board').querySelectorAll('[data-testid^="board-col-"]')).toHaveLength(6);
+    expect(screen.getByTestId('session-view-board').querySelectorAll('[data-part="board-column"]')).toHaveLength(6);
     expect(screen.getByTestId('board-card-taken-back-K-1')).toBeTruthy();
     expect(screen.queryByTestId('board-card-taken-back-K-3')).toBeNull();
+    // Taken back is a State value of the filter menu (W8-BOARD §5.2).
+    fireEvent.click(screen.getByTestId('board-filter-button'));
+    fireEvent.click(screen.getByTestId('board-filter-prop-state'));
     fireEvent.click(screen.getByTestId('board-filter-taken-back'));
     expect(screen.queryByTestId('board-card-K-3')).toBeNull();
     expect(screen.getByTestId('board-card-K-2')).toBeTruthy();
-    fireEvent.click(screen.getByTestId('board-filter-taken-back'));
+    fireEvent.click(screen.getByTestId('board-filter-clear'));
+    expect(screen.getByTestId('board-card-K-3')).toBeTruthy();
 
     fireEvent.click(screen.getByTestId('board-backlog-K-1'));
     await waitFor(() => { expect(screen.queryByTestId('board-card-taken-back-K-1')).toBeNull(); });
     const bodies = spy.mock.calls.filter(([, init]) => init?.method === 'POST').map(([, init]) => JSON.parse(typeof init?.body === 'string' ? init.body : 'null'));
     expect(bodies).toEqual([{ card_ids: ['crd_a'] }]);
+    // One card left taken back: the Done menu offers no "all".
+    fireEvent.click(screen.getByTestId('board-col-menu-Done'));
     expect(screen.queryByTestId('board-backlog-all')).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 
     answer = () => refusal('card_has_commits', "Card K-2's branch holds 1 commit(s) not in the session");
     fireEvent.click(screen.getByTestId('board-backlog-K-2'));
@@ -1900,8 +1907,10 @@ describe('Take back a delivery and send its cards back to the Backlog', () => {
     useSessionStore.getState().setSessions([session]);
     answer = () => json(backlog(['crd_a', 'crd_b']));
     render(<Live />);
+    fireEvent.click(screen.getByTestId('board-col-menu-Done'));
     fireEvent.click(screen.getByTestId('board-backlog-all'));
-    await waitFor(() => { expect(screen.queryByTestId('board-filter-taken-back')).toBeNull(); });
+    await waitFor(() => { expect(screen.queryByTestId('board-card-taken-back-K-1')).toBeNull(); });
+    expect(screen.queryByTestId('board-card-taken-back-K-2')).toBeNull();
     const last = spy.mock.calls.filter(([, init]) => init?.method === 'POST').at(-1);
     expect(JSON.parse(typeof last?.[1]?.body === 'string' ? last[1].body : 'null')).toEqual({});
 
@@ -1918,6 +1927,7 @@ describe('Take back a delivery and send its cards back to the Backlog', () => {
     render(<Live />);
     expect(screen.getByTestId('board-card-taken-back-K-1')).toBeTruthy();
     expect(screen.queryByTestId('board-backlog-K-1')).toBeNull();
+    fireEvent.click(screen.getByTestId('board-col-menu-Done'));
     expect(screen.queryByTestId('board-backlog-all')).toBeNull();
   });
 });
@@ -2019,8 +2029,10 @@ describe('Card diff: the drawer, the full page and the remembered width', () => 
     render(<Harness initialSessionId="ses_diff" initialTab="board" />);
     fireEvent.click(await screen.findByTestId('board-card-menu-K-2'));
     expect(screen.queryByTestId('board-view-changes-K-2')).toBeNull();
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     // A Done card's branch is merged: without a recorded merged diff there is nothing to show.
-    expect(screen.queryByTestId('board-card-menu-K-3')).toBeNull();
+    fireEvent.click(screen.getByTestId('board-card-menu-K-3'));
+    expect(screen.queryByTestId('board-view-changes-K-3')).toBeNull();
     fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
     await openDiff();
     expect(screen.getByTestId('card-diff-drawer')).toBeTruthy();
@@ -2236,7 +2248,8 @@ describe('BOARD-06: held Backlog card return, two-step commit delete, and 422 re
     render(<LiveBoard />);
 
     fireEvent.click(screen.getByTestId('board-card-menu-K-1'));
-    expect(screen.getAllByRole('menuitem').map((el) => el.textContent)).toEqual(['Take out of this round']);
+    // Besides Open and the copy, the one thing a held card offers is taking it out of the round.
+    expect(screen.getAllByRole('menuitem').map((el) => el.firstElementChild?.textContent)).toEqual(['Open card', 'Copy card key', 'Take out of this round']);
     expect(screen.queryByTestId('board-edit-K-1')).toBeNull();
     expect(screen.queryByTestId('board-delete-K-1')).toBeNull();
 
@@ -2434,10 +2447,10 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
   });
 
   it.each([
-    // The narrow card never has room for a readable piece of the last action: it is in the tooltip, never a lone "…".
-    ['a silent run', { state: { kind: 'thinking' }, telemetry: 'not_reported_until_end', last_action: 'Read src/calc.ts', elapsed_ms: 1_000 }, 'Thinking · 0:01', 'Read src/calc.ts'],
+    // The signal line is a whole row: it ends with the last action, cut with an ellipsis, all of it in the tooltip.
+    ['a silent run', { state: { kind: 'thinking' }, telemetry: 'not_reported_until_end', last_action: 'Read src/calc.ts', elapsed_ms: 1_000 }, 'Thinking · 0:01 · Read src/calc.ts', 'Read src/calc.ts'],
     ['a reported run', { state: { kind: 'waiting_answer' }, telemetry: 'reported', reported_tokens: { input_tokens: 900, output_tokens: 300 }, elapsed_ms: 4_000 }, 'Waiting for an answer · 0:04 · 1.2k tok', ''],
-    ['an unknown state', { state: { kind: 'compacting' }, telemetry: 'unreported', last_action: 'Bash ls', elapsed_ms: 7_000 }, '0:07', 'Bash ls'],
+    ['an unknown state', { state: { kind: 'compacting' }, telemetry: 'unreported', last_action: 'Bash ls', elapsed_ms: 7_000 }, '0:07 · Bash ls', 'Bash ls'],
   ])('the in-progress card shows %s in place of its agent and releases the follow when it leaves the screen', (_label, frame, expected, tooltip) => {
     const working = makeCard({ id: 'crd_K-1', session_id: S, code: 'K-1', column: 'InProgress', assigned_agent_name: 'Builder', column_entered_at_utc_ms: 1_765_000_000_000 - 120_000 });
     const waiting = makeCard({ id: 'crd_K-2', session_id: S, code: 'K-2', column: 'Backlog', assigned_agent_name: 'Builder' });
@@ -2446,13 +2459,14 @@ describe('LIVE-05: live activity on the active agent rows and the in-progress ca
     socket().open();
     socket().emit(started('inv_k', 'agt_builder', { card_id: 'crd_K-1' }));
     socket().emit(progress('inv_k', frame));
-    const facts = screen.getByTestId('board-card-facts-K-1');
-    expect(within(facts).getByTestId('live-activity-inv_k').textContent).toBe(expected);
-    expect(within(facts).getByTestId('live-activity-inv_k').title).toBe(tooltip);
-    // The line takes a row of its own: beside the loop it had room for one word.
-    expect([facts.className.includes('flex-wrap'), within(facts).getByTestId('live-activity-inv_k').className.includes('basis-full')]).toEqual([true, true]);
-    expect(facts.textContent).not.toContain('Builder');
-    expect(facts.textContent?.includes('tok')).toBe(expected.includes('tok'));
+    // The live line is the card's signal line, a row of its own; the agent keeps its face in the top row.
+    const signal = screen.getByTestId('board-card-signal-K-1');
+    expect(signal.dataset['kind']).toBe('live');
+    expect(within(signal).getByTestId('live-activity-inv_k').textContent).toBe(expected);
+    expect(within(signal).getByTestId('live-activity-inv_k').title).toBe(tooltip);
+    expect(signal.textContent).not.toContain('Builder');
+    expect(screen.getByTestId('board-card-agent-K-1').title).toBe('Builder');
+    expect(signal.textContent?.includes('tok')).toBe(expected.includes('tok'));
     expect(within(screen.getByTestId('board-card-K-2')).queryByTestId(/^live-activity-/)).toBeNull();
 
     unmount();
@@ -2745,10 +2759,10 @@ describe('SessionWorkspace Suspense transition and tab preload (PERF-006)', () =
     expect(stripTokens).toContain('flex-wrap');
     expect(stripTokens).not.toContain('truncate');
 
-    const board = await screen.findByTestId('session-view-board');
-    const lanesGrid = board.querySelector('.overflow-x-auto');
-    expect(lanesGrid).not.toBeNull();
-    expect(lanesGrid?.className).toContain('relative');
+    await screen.findByTestId('session-view-board');
+    const lanesGrid = screen.getByTestId('board-lanes');
+    expect(lanesGrid.className).toContain('overflow-x-auto');
+    expect(lanesGrid.className).toContain('relative');
 
     const blockedCard = screen.getByTestId('board-card-K-4');
     expect(blockedCard.className).toContain('relative');

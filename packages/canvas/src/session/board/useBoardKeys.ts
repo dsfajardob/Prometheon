@@ -51,6 +51,9 @@ export interface BoardKeysOptions {
 }
 
 /** Where the Board's keys never reach: a side panel, a popover or a menu, a dialog. */
+/** How long a held key's repeats must stop before the open panel shows the cursor's card. */
+const PANEL_FOLLOW_MS = 120;
+
 const OWN_KEYS_SELECTOR = '[data-part="drawer"], [data-part="popover"], [data-part="menu"], [role="menu"], [role="dialog"], [role="alertdialog"]';
 /** Controls (and widgets) whose own keys `Enter`, `Space`, the arrows, `Home` and `End` stay. */
 const CONTROL_SELECTOR = 'button, a[href], input, select, textarea, summary, [role="button"], [role="menuitem"], [role="tab"], [role="tablist"], [role="checkbox"], [role="switch"], [role="option"], [role="listbox"], [role="radiogroup"], [role="slider"], [role="separator"], [role="link"]';
@@ -113,6 +116,9 @@ export function useBoardKeys(options: BoardKeysOptions): void {
   const current = useRef(options);
   // The cursor a key moved to before the Board re-rendered (two keys in one frame); each commit brings the truth.
   const movedTo = useRef<{ readonly id: CardId | null } | null>(null);
+  // A held key moves the cursor on every repeat; the open panel follows once the repeats stop.
+  const follow = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => (): void => { if (follow.current !== null) clearTimeout(follow.current); }, []);
   useEffect(() => {
     current.current = options;
     movedTo.current = null;
@@ -166,9 +172,21 @@ export function useBoardKeys(options: BoardKeysOptions): void {
         if (next === null) return;
         claim();
         cursorTo(next);
-        // The open panel follows the cursor; the focus stays on the Board.
-        const peek = getCardPeek();
-        if (peek.openCardId !== null && peek.openCardId !== next) o.onOpen(next, false);
+        // The open panel follows the cursor; the focus stays on the Board. A held key moves the
+        // cursor at once and the panel after the last repeat, so it never opens every card passed.
+        if (follow.current !== null) clearTimeout(follow.current);
+        follow.current = null;
+        const showNext = (): void => {
+          const peek = getCardPeek();
+          if (peek.openCardId !== null && peek.openCardId !== next) current.current.onOpen(next, false);
+        };
+        if (!event.repeat) showNext();
+        else if (getCardPeek().openCardId !== null) {
+          follow.current = setTimeout(() => {
+            follow.current = null;
+            showNext();
+          }, PANEL_FOLLOW_MS);
+        }
         return;
       }
       if ((key === 'Enter' || key === ' ') && onControl) return;

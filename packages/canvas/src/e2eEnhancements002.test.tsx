@@ -1501,9 +1501,9 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     expect(screen.getByTestId('board-card-wave-C-2').textContent).toBe(
       'Wave 2',
     );
-    expect(screen.getByTestId('board-card-blocked-deps-C-2').textContent).toBe(
-      'Waiting on C-1',
-    );
+    // The "waits on" chip names the card; its title says the sentence.
+    expect(screen.getByTestId('board-card-blocked-deps-C-2').textContent).toBe('C-1');
+    expect(screen.getByTestId('board-card-blocked-deps-C-2').title).toBe('Waiting on C-1');
 
     // Switch back to Turn and re-sync C-1 with updated title & acceptance criteria -> updates in place
     fireEvent.click(screen.getByTestId('session-tab-turn'));
@@ -1542,9 +1542,10 @@ describe('Full-Workbench E2E Multi-Feature Journey (1440x900 desktop baseline)',
     expect(screen.getByTestId('board-card-C-1').textContent).toContain(
       'Build domain Kanban parser v2',
     );
-    expect(screen.getByTestId('board-card-ac-C-1').textContent).toBe(
-      'Strict TS7 + Rust tests pass',
-    );
+    // The criteria are a count on the card and the text in its panel.
+    expect(screen.getByTestId('board-card-criteria-C-1').textContent).toBe('1');
+    fireEvent.click(screen.getByTestId('board-card-open-C-1'));
+    expect((await screen.findByTestId('card-panel-criteria')).textContent).toContain('Strict TS7 + Rust tests pass');
 
     // Return Home and create Session B using tpl_session_code_verification (no Cards contract)
     fireEvent.click(screen.getByTestId('session-back-home'));

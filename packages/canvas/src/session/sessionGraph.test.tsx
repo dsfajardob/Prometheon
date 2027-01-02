@@ -1149,7 +1149,7 @@ describe('where each card is (WORK-04)', () => {
       makeCard({ code: 'A-5', session_id: 'ses_w', column: 'InProgress' }),
     ];
     const board = (active: NonNullable<Session['active_nodes']> | null) => <BoardView session={working({ cards, active_nodes: active })} agents={[]} flows={[]} selectedTurnId={null} onSelectTurn={vi.fn()} onOpenView={vi.fn()} visibleViewIds={['board']} onAddTurn={vi.fn()} />;
-    const pulsing = (): readonly string[] => cards.map((c) => c.code).filter((code) => screen.getByTestId(`board-card-light-${code}`).className.includes('animate-pulse'));
+    const pulsing = (): readonly string[] => cards.map((c) => c.code).filter((code) => screen.getByTestId(`board-card-light-${code}`).dataset['live'] === 'true');
     useSessionStore.setState({ cardMoves: { ses_w: { 'crd_A-3': { cardId: 'crd_A-3', from: 'ToTest', to: 'HumanReview', reason: 'passed_checks', comment: 'Looks right', atUtcMs: 1 } } } });
     render(board([{ node_id: 'n_dev', card_ids: ['crd_A-1', 'crd_A-3'], active_count: 2 }]));
     expect(pulsing()).toEqual(['A-1', 'A-3']);
@@ -1160,6 +1160,10 @@ describe('where each card is (WORK-04)', () => {
     act(() => { useSessionStore.setState({ gates: [{ gate_id: 'g_sel', session_id: 'ses_w', kind: 'select_items', version: 1, prompt: 'Choose', opened_at_utc_ms: 1 }] }); });
     fireEvent.click(screen.getByTestId('board-choose-A-4'));
     expect(screen.getByTestId('board-select-gate-warning').textContent).toBe('Card A-4 waits for the card A-1, which is not done: choose A-1 too');
+    // While the gate is open, the tick takes the glyph's place on a Backlog card.
+    expect(screen.queryByTestId('board-card-light-A-4')).toBeNull();
+    act(() => { useSessionStore.setState({ gates: [] }); });
+    expect(screen.getByTestId('board-card-light-A-4')).toBeTruthy();
     cleanup();
     // A read where no node works: a running session's In progress cards stay still.
     render(board([]));
