@@ -29,8 +29,9 @@ minutes, plus your answer.
 The page and the pictures land on your branch as one commit when the session ends. The
 pictures are plain files: on the page and in the change, not in the session's Assets view.
 
-Bounds: 90 s for each of the Director's two runs (asking, then answering), 300 s to paint, and
-two rounds of 180 s to build and 30 s to check: at most 15 minutes. The question waits for you
-as long as you like.
+Bounds: the Director has 180 s for each of its two runs (asking, then answering), the Painter
+480 s, and the loop two rounds of 240 s to build and 30 s to check (its 10 minutes, checked when
+a round ends, cannot bind within two rounds): at most 23 minutes. The question waits for you as
+long as you like.
 
 ## What a real run did

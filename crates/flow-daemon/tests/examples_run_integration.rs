@@ -556,6 +556,20 @@ async fn the_release_notes_programs_read_the_history_and_check_the_notes() -> Te
         (&json!("since v1.0"), &json!(2)),
         "{since}"
     );
+    // A tag on the last commit counts from the tag before it, and the limit holds with a tag.
+    git(&ws, &["tag", "v1.1", "HEAD"])?;
+    let (since, _) = run_program(&ws, &read_history, &json!({"max_commits": 30}))?;
+    assert_eq!(
+        (&since["range"], &since["count"]),
+        (&json!("since v1.0"), &json!(2)),
+        "{since}"
+    );
+    let (capped, _) = run_program(&ws, &read_history, &json!({"max_commits": 1}))?;
+    assert_eq!(
+        (&capped["range"], &capped["count"]),
+        (&json!("the last commit since v1.0"), &json!(1)),
+        "{capped}"
+    );
 
     let empty = tmp.path().join("empty");
     std::fs::create_dir_all(&empty)?;

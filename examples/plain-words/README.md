@@ -33,7 +33,7 @@ The rules: none of the listed buzzwords, at most 120 words outside code blocks, 
 commands to the letter and a heading `Try it`. Only `README.md` changes; it lands on the branch
 you started from as one commit when the session ends.
 
-Bounds: 180 s for each Writer turn and 120 s for each Editor turn, four turns at most, and 30 s
-to count: at most 10.5 minutes.
+Bounds: each Writer turn has 240 s and each Editor turn 180 s, four turns at most, and the count
+30 s: at most 14.5 minutes.
 
 ## What a real run did

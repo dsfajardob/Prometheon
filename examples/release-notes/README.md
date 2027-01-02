@@ -27,14 +27,14 @@ approval.
 
 ## What each step does
 
-1. **Read the history.** A program reads the commits since the last tag, or the last 30, and
-   prints `range`, `count` and `commits`.
+1. **Read the history.** A program reads the commits since the last tag (a tag on the last commit
+   counts from the tag before it), at most 30, and prints `range`, `count` and `commits`.
 2. **Write and check.** Claude Code writes `RELEASE_NOTES.md`, one line per commit, each ending
-   with its short hash; a program counts how many hashes are in it (`covered`, `missing_count`).
+   with its short hash, new notes on top of any already there; a program counts how many hashes are in it (`covered`, `missing_count`).
    You read both: approve, and the notes land; send back with a note, and the step runs again
    with your note.
 
-Bounds: 30 s to read, 240 s to write, 30 s to check: at most 5 minutes, and 4.5 more each time
+Bounds: each program has 30 s and the writer 240 s: at most 5 minutes, and 4.5 more each time
 you send it back. The step waits for you as long as you like.
 
 ## What a real run did

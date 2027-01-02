@@ -7,6 +7,6 @@
   "shows": ["A loop made only of a program", "Named inputs", "No tokens inside the loop"],
   "flow_id": "tpl_pokemon_team",
   "needs": { "clis": ["ClaudeCode"], "programs": ["python3"], "internet": true },
-  "minutes": { "usual": 2, "cap": 8 },
+  "minutes": { "usual": 2, "cap": 10 },
   "brief": "pikachu, charizard, gengar, snorlax, lapras, dragonite, eevee"
 }

@@ -24,6 +24,6 @@
     ],
     "internet": false
   },
-  "minutes": { "usual": 6, "cap": 12 },
+  "minutes": { "usual": 6, "cap": 24 },
   "brief": "A cosy low-poly desk with a lamp, a mug and a plant."
 }

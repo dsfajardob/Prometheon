@@ -78,7 +78,7 @@
       "overrides": {
         "effort": "medium",
         "budgets": {
-          "timeout_secs": 180,
+          "timeout_secs": 240,
           "max_turns": 12,
           "max_consults": 3
         },
@@ -102,7 +102,7 @@
       "output_kind": "Verdict",
       "overrides": {
         "budgets": {
-          "timeout_secs": 120,
+          "timeout_secs": 180,
           "max_turns": 12,
           "max_consults": 3
         },
@@ -132,7 +132,7 @@
       ],
       "policy": {
         "max_iterations": 3,
-        "max_duration_ms": 300000,
+        "max_duration_ms": 900000,
         "max_loop_tokens": null,
         "max_run_tokens": null,
         "break_on_quota_warning": true,

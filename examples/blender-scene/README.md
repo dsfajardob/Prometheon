@@ -22,14 +22,17 @@ Blender is looked for in `BLENDER`, then `blender` on PATH, then its usual place
 
 ## What each step does
 
-1. **Find Blender.** `find_blender.py` prints `found`, `version` and `how`; with no Blender the
-   session stops here, before any agent runs.
+1. **Find Blender.** `find_blender.py` prints `found`, `version` and `how`. With no Blender the
+   session stops here, before any agent runs, and the step's log ends with `Blender was not
+   found. Install it from blender.org, or set BLENDER to its path.`
 2. **Model, render and look.** The Modeller (Claude Code) rewrites `scene.py` within the rules in
    its head; `render.py` checks its imports and renders it headless, with render settings of its
    own, to `render.png` and `scene.blend`; the Art Critic (Antigravity) opens the picture and
    answers `approved` or `rejected` with what to change. Up to three rounds.
 
-Bounds: 30 s to find Blender; a round is 180 s to model, 90 s to render and 120 s to look, and
-no round starts after 5 minutes: at most 12 minutes.
+Bounds: 30 s to find Blender; a round gives 240 s to model, 90 s to render (Blender itself is
+stopped at 60 s) and 180 s to look, at most 3 rounds. The loop's time is checked when a round
+ends: past 15 minutes it stops there and keeps the round before it, picture included. At most
+30 + (900 + 510) s = 24 minutes.
 
 ## What a real run did

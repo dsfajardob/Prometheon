@@ -13,8 +13,9 @@ its agents and programs work in it, and the result lands on its branch.
 | [A small team on the Board](converter-board/) | A PM plans three cards, developers build them at once, and each approved card lands as its own commit after a re-test | python3, Claude Code | 8 min |
 | [A 3D scene, rendered by Blender](blender-scene/) | Claude Code writes the Blender script, Blender renders it with no window, Antigravity judges the picture, up to three rounds | Blender, python3, Claude Code, Antigravity | 6 min |
 
-Every run is bounded: each agent, program and loop has a time limit, and each example's README
-gives its worst case. The agents run on Claude Code and Antigravity only.
+Every run is bounded: each agent and each program has its own time limit, each loop a round cap
+and a time limit checked when a round ends, and a conversation a turn cap. Each example's README
+says what limits it and gives its worst case. The agents run on Claude Code and Antigravity only.
 
 ## Try one
 

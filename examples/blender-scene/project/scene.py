@@ -8,6 +8,9 @@
 #   flat colours through mat().
 # - One camera and at least one light.
 # - No render settings, no render call, no saving, no file or network access, no add-on.
+# - Do not reset Blender or load a file: build into the empty scene you are given.
+# - No match statements and no f-string with the same quotes nested inside it: the launcher
+#   reads this file with an older Python first.
 # - Call random.seed(7) when random is used.
 
 import bpy

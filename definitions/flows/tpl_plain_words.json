@@ -77,11 +77,11 @@
       "output_kind": "Text",
       "overrides": {
         "budgets": {
-          "timeout_secs": 180,
+          "timeout_secs": 240,
           "max_turns": 12,
           "max_consults": 3
         },
-        "main_prompt": "Rewrite README.md of this project, in place, in plain words that a newcomer understands at once: what the program is, what it needs and how to use it. Keep every true fact and every command exactly as it is, and change no other file. Your editor knows the house rules and answers after you: once the editor has spoken, change exactly what the editor asks, nothing more. Do not read or run count_words.py. Answer one line on what you changed.\n\n{{brief}}"
+        "main_prompt": "Rewrite README.md of this project, in place, in plain words that a newcomer understands at once: what the program is, what it needs and how to use it. Keep it under 100 words. Keep every true fact and every command exactly as it is, and change no other file. Your editor knows the house rules and answers after you: once the editor has spoken, change exactly what the editor asks, nothing more. Do not read or run count_words.py. Answer one line on what you changed.\n\n{{brief}}"
       },
       "turn_id": "turn_1_talk",
       "round_id": null,
@@ -104,7 +104,7 @@
       "overrides": {
         "effort": "medium",
         "budgets": {
-          "timeout_secs": 120,
+          "timeout_secs": 180,
           "max_turns": 12,
           "max_consults": 3
         },

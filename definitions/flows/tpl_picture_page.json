@@ -87,11 +87,11 @@
       "overrides": {
         "effort": "medium",
         "budgets": {
-          "timeout_secs": 90,
+          "timeout_secs": 180,
           "max_turns": 12,
           "max_consults": 4
         },
-        "main_prompt": "You are the art director of the page that brief.md describes. Before anything else, ask the person one question: which look the page should have, with the three choices \"Warm and cosy\", \"Bold and bright\" and \"Quiet and minimal\" (if nobody answers, take \"Warm and cosy\"). Once it is answered, answer with only one JSON object, with no code fence and nothing before or after it: {\"look\": the chosen look, \"palette\": four colours as #rrggbb, \"tagline\": one short line in that look, \"pictures\": [{\"name\": \"hero\", \"shows\": one sentence}, {\"name\": \"drink\", ...}, {\"name\": \"place\", ...}]}, one entry for each picture brief.md lists, each sentence saying what the picture shows in that look. Change no file.\n\n{{brief}}"
+        "main_prompt": "You are the art director of the page that brief.md describes. Before anything else, ask the person one question: which look the page should have, with the three choices \"Warm and cosy\", \"Bold and bright\" and \"Quiet and minimal\". Once it is answered, answer with only one JSON object, with no code fence and nothing before or after it: {\"look\": the chosen look, \"palette\": four colours as #rrggbb, \"tagline\": one short line in that look, \"pictures\": [{\"name\": \"hero\", \"shows\": one sentence}, {\"name\": \"drink\", ...}, {\"name\": \"place\", ...}]}, one entry for each picture brief.md lists, each sentence saying what the picture shows in that look. Change no file.\n\n{{brief}}"
       },
       "turn_id": "turn_1_look",
       "round_id": null,
@@ -120,11 +120,11 @@
           ]
         },
         "budgets": {
-          "timeout_secs": 300,
+          "timeout_secs": 480,
           "max_turns": 12,
           "max_consults": 4
         },
-        "main_prompt": "Paint the three pictures that brief.md lists (hero, drink, place) with your image generator, in the look you are handed below. Your generator saves its pictures outside this folder: when a picture is ready, copy it into this folder's assets/ folder under its name from brief.md, with the extension of its format (.png, .jpg or .webp), using a shell copy command. Write no other file. End by listing the files in assets/. The next agent builds the page around them.\n\nThe look:\n\n{{feedback}}\n\n{{brief}}"
+        "main_prompt": "Paint the three pictures that brief.md lists (hero, drink, place) with your image generator, in the look you are handed below. Use only the image generator: never download a picture and never draw one with code. If the generator fails, say so and write nothing. Your generator saves its pictures outside this folder: when a picture is ready, copy it into this folder's assets/ folder under its name from brief.md, with the extension of its format (.png, .jpg, .jpeg or .webp), using a shell copy command. Write no other file. End by listing the files in assets/. The next agent builds the page around them.\n\nThe look:\n\n{{feedback}}\n\n{{brief}}"
       },
       "turn_id": "turn_2_pictures",
       "round_id": null,
@@ -133,6 +133,7 @@
       "consult_agent_names": null,
       "output_globs": [
         "assets/*.jpg",
+        "assets/*.jpeg",
         "assets/*.png",
         "assets/*.webp"
       ],
@@ -149,11 +150,11 @@
       "overrides": {
         "effort": "medium",
         "budgets": {
-          "timeout_secs": 180,
+          "timeout_secs": 240,
           "max_turns": 12,
           "max_consults": 4
         },
-        "main_prompt": "Build the page that brief.md describes, index.html and styles.css, in the look you are handed: a static page, no framework, no script and no font from the network. Show every picture in assets/ with an <img> and an alt text that says what it shows. Do not run check_page.py: the next node checks the page and hands you what it found, and in a later round change exactly what it names. Commit index.html and styles.css.\n\nThe look:\n\n{{prompt}}\n\nWhat the check found in the round before (nothing yet in the first round):\n\n{{feedback}}\n\n{{brief}}"
+        "main_prompt": "Build the page that brief.md describes, index.html and styles.css, in the look you are handed: a static page, no framework, no script and no font from the network. Show every picture in assets/ with an <img> and an alt text that says what it shows. Do not run check_page.py: the next node checks the page and hands you what it found, and in a later round change exactly what it names. Do not open a browser or take screenshots: the Code node checks the page. Commit index.html and styles.css.\n\nThe look:\n\n{{prompt}}\n\nWhat the check found in the round before (nothing yet in the first round):\n\n{{feedback}}\n\n{{brief}}"
       },
       "turn_id": "turn_3_page",
       "round_id": null,
@@ -178,7 +179,7 @@
       ],
       "policy": {
         "max_iterations": 2,
-        "max_duration_ms": 300000,
+        "max_duration_ms": 600000,
         "max_loop_tokens": null,
         "max_run_tokens": null,
         "break_on_quota_warning": true,

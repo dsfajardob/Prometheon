@@ -8,7 +8,6 @@ import sys
 
 sys.dont_write_bytecode = True
 
-NAME = "Synergy Notes"  # the program's name, not a buzzword
 MAX_WORDS = 120
 BUZZWORDS = [
     "synergy", "synergize", "leverage", "seamless", "seamlessly", "robust", "cutting-edge",
@@ -30,7 +29,8 @@ except OSError:
     text = ""
     print("There is no README.md in this folder.")
 
-prose = re.sub(r"```.*?```", " ", text, flags=re.S).replace(NAME, "Notes")
+# The program's name, Synergy Notes, is not a buzzword, even across a line break.
+prose = re.sub(r"Synergy\s+Notes", "Notes", re.sub(r"```.*?```", " ", text, flags=re.S))
 words = re.findall(r"[A-Za-z0-9][A-Za-z0-9'-]*", prose)
 found = sorted({w.lower() for w in words if w.lower() in BUZZWORDS})
 kept = sum(1 for command in COMMANDS if command in text)

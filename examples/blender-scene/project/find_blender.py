@@ -2,7 +2,7 @@
 variable BLENDER, `blender` on PATH, then the usual places. A filled-in input or a set BLENDER
 is the answer, right or wrong: nothing after it is tried.
 
-Run as a program it asks the Blender it found for its version (20 s, stdin closed) and prints
+Run as a program it asks the Blender it found for its version (60 s, stdin closed) and prints
 `found`, `version` and `how`, one JSON value per line; never the path, which may hold a home
 folder. `--places` prints where it looks, as JSON, and looks at nothing."""
 
@@ -59,10 +59,14 @@ def find():
 
 
 def version(path):
-    """The version Blender `path` says it is ("5.3.1"), or None when it does not answer."""
+    """The version Blender `path` says it is ("5.3.1"), or None when it does not answer: a
+    Blender that takes longer than 60 seconds to say it is said so."""
     try:
         run = subprocess.run([path, "--version"], stdin=subprocess.DEVNULL, capture_output=True,
-                             text=True, timeout=20)
+                             text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        print(f"Blender took longer than 60 seconds to tell its version ({path.rsplit('/', 1)[-1]}).")
+        return None
     except (OSError, subprocess.SubprocessError):
         return None
     match = re.search(r"Blender\s+(\d+(?:\.\d+)+)", run.stdout)

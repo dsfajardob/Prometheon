@@ -9,7 +9,7 @@ Cards land as they are approved. To keep `main` as it was, choose **New branch**
 
 ## What you need
 
-`python3` and Claude Code. Nothing to install, no network. About 8 minutes; it stops within 15.
+`python3` and Claude Code. Nothing to install, no network. About 8 minutes; it stops within 22.
 The test command is written for macOS and Linux.
 
 ## Try it
@@ -19,7 +19,7 @@ The test command is written for macOS and Linux.
 - **By hand:** copy `project/` somewhere outside the Prometheon repository and run
   `git init && git add -A && git commit -m Start` in the copy. Open the copy as a project and
   start a session with the template **Example: a small team on the Board** and the brief
-  `Add three converters, one card each: temperature (c, f), weight (kg, lb), volume (l, gal).
+  `Add three converters, one card each: temperature (c, f), weight (kg, lb), volume (l, US gal).
   Each card adds units/<name>.py and tests/test_<name>.py and changes no other file.` With no
   check command set, the first card that lands offers the README's test command: **Use it** turns
   the re-test on for the cards after it.
@@ -31,8 +31,9 @@ The test command is written for macOS and Linux.
    tests, QA runs them again and answers approved or rejected (two rounds at most). You approve
    each card; it is tested again with what landed meanwhile, and lands as `K-n: title`.
 
-Bounds: the PM 180 s; each round a developer 180 s and QA 120 s, at most 2 rounds, no new round
-after 5 minutes. Cards run together, so the worst case is 180 + 600 s = 13 minutes, plus the
-re-tests (seconds) and your approvals.
+Bounds: the PM has 180 s; on each card a round gives the developer 300 s and QA 240 s, at most 2
+rounds (the loop's 10 minutes, checked when a round ends, cannot bind within 2 rounds). Cards run
+together, so the worst case is 180 + 1080 s = 21 minutes, plus the re-tests (seconds) and your
+approvals.
 
 ## What a real run did

@@ -7,6 +7,6 @@
   "shows": ["A conversation between two CLIs", "The Talk view", "A program has the last word"],
   "flow_id": "tpl_plain_words",
   "needs": { "clis": ["Antigravity", "ClaudeCode"], "programs": ["python3"], "internet": false },
-  "minutes": { "usual": 5, "cap": 12 },
+  "minutes": { "usual": 5, "cap": 15 },
   "brief": "Rewrite the README in plain words."
 }

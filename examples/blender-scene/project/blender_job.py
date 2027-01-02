@@ -108,25 +108,37 @@ def render(scene, out, notes):
     return None
 
 
+def run(args, result, notes):
+    """Builds, checks, renders and saves into `result`."""
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    if not build(os.path.abspath(args["scene"]), notes):
+        return
+    # The scene script may have made or switched the scene: take the one it left.
+    scene = bpy.context.scene
+    result["objects"] = len(scene.objects)
+    if make_safe(scene, notes) == 0:
+        notes.append("The scene has no mesh: there is nothing to render.")
+        return
+    if args["check"]:
+        with tempfile.TemporaryDirectory() as folder:
+            engine = render(scene, os.path.join(folder, "check.png"), notes)
+    else:
+        engine = render(scene, os.path.abspath(args["out"]), notes)
+    if engine:
+        result.update(rendered=1, engine=engine)
+        if not args["check"]:
+            bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(args["blend"]), compress=True)
+
+
 def main():
-    args = arguments()
     started = time.monotonic()
     notes = []
     result = {"rendered": 0, "objects": 0, "engine": "", "notes": ""}
-    bpy.ops.wm.read_factory_settings(use_empty=True)
-    scene = bpy.context.scene
-    if build(os.path.abspath(args["scene"]), notes):
-        result["objects"] = len(scene.objects)
-        if make_safe(scene, notes) == 0:
-            notes.append("The scene has no mesh: there is nothing to render.")
-        else:
-            folder = tempfile.mkdtemp() if args["check"] else None
-            out = os.path.join(folder, "check.png") if folder else os.path.abspath(args["out"])
-            engine = render(scene, out, notes)
-            if engine:
-                result.update(rendered=1, engine=engine)
-                if not args["check"]:
-                    bpy.ops.wm.save_as_mainfile(filepath=os.path.abspath(args["blend"]), compress=True)
+    try:
+        run(arguments(), result, notes)
+    except Exception as err:  # the result line is printed whatever went wrong
+        result["rendered"] = 0
+        notes.append(f"The render job failed: {err}")
     result["seconds"] = round(time.monotonic() - started, 1)
     result["notes"] = " ".join(notes)
     print("PROMETHEON_RENDER " + json.dumps(result), flush=True)
