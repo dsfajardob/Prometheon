@@ -250,7 +250,8 @@ describe('TestResultsPanel, JUnit folder setting, and session wiring (RESULTS-03
 
     const board = render(<BoardView {...viewProps} />);
     await waitFor(() => {
-      expect(screen.getByTestId('board-card-tests-C-1-delta-trs_card').textContent).toBe('2 fixed, 1 broke');
+      // The card's tests chip: the newest run's count, its delta in the title.
+      expect(screen.getByTestId('board-card-tests-C-1').title).toMatch(/ · 2 fixed, 1 broke$/);
     });
     expect(forbiddenClassesInDom()).toEqual([]);
     board.unmount();

@@ -1,13 +1,11 @@
-import { useContext, useEffect, useMemo, useRef, useState } from 'react';
-import type { DragEvent, ReactElement } from 'react';
-import { ALL_BOARD_COLUMNS, gateCanSendBack } from '@prometheon/contracts';
+import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
 import type {
   AgentProfile,
   BoardColumn,
   FailureInfo,
   CardDependencyEdge,
   CardId,
-  CardMoveReason,
   GateDecision,
   LinkedFolder,
   OpenGate,
@@ -21,30 +19,22 @@ import type {
 } from '@prometheon/contracts';
 import {
   Spec002ApiError,
-  cardDeletable,
-  cardHasDiff,
   computeCardWaves,
   hasRoundLeft,
   isQuestionPending,
-  isWaitingToResume,
-  runningInvocationOf,
   selectCardQuestions,
-  selectPendingByCard,
   useProjectStore,
   useQuestionStore,
   useSessionStore,
 } from '@prometheon/domain';
-import type { CardMove, RefusalText } from '@prometheon/domain';
-import { TestResultsPanel } from '@prometheon/inspectors';
+import type { RefusalText } from '@prometheon/domain';
 import {
-  ActionMenu,
   AlertDialog,
   AlertDialogContent,
   AlertDialogDescription,
   AlertDialogFooter,
   AlertDialogHeader,
   AlertDialogTitle,
-  Badge,
   Button,
   Dialog,
   DialogContent,
@@ -55,87 +45,41 @@ import {
   DropdownMenuItem,
   ErrorBanner,
   FIELD_CLASS,
-  FailureReasonLine,
   Icon,
-  getLocale,
+  cn,
   part,
-  toast,
-  translate,
-  useDragLook,
   useI18n,
 } from '@prometheon/ui';
-import type { MessageKey } from '@prometheon/ui';
-import { formatBoardColumnLabel, formatCardKindLabel, formatRefusal, formatTokensCompact } from './sessionFormatters';
-import { HOVER_CLASS, cardEdges } from './PlanDependencyOverlay';
+import { formatBoardColumnLabel, formatRefusal } from './sessionFormatters';
+import { cardEdges } from './PlanDependencyOverlay';
 import type { HoverMark } from './PlanDependencyOverlay';
 import { CardEditDialog } from './CardEditDialog';
-import { cardLanding, cardRetestLine, useDeliveryFolders } from './cardLanding';
+import { useDeliveryFolders } from './cardLanding';
 import { CardDetailContext } from './cardDetailContext';
-import { LiveActivityLine, useRunningInvocations } from './LiveActivityLine';
-import { motionDuration } from '../settings/applySettings';
-import { OfflineGuard } from '../ConnectionStatusStrip';
+import { useCardPeek } from './cardPeek';
+import { useRunningInvocations } from './LiveActivityLine';
+import { useCardFacts } from './board/useCardFacts';
 import { AnswerContext } from './AnswerGatePanel';
-import { AllBoardsView, BoardScopeToggle, CardChildHistory, useNestedBoards } from './ChildFlowsPanel';
-import { cardLight } from './board/cardFacts';
-import type { BoardTone } from './board/types';
+import { AllBoardsView, BoardScopeToggle, useNestedBoards } from './ChildFlowsPanel';
+import { BoardCard } from './board/BoardCard';
+import type { BoardCardHandlers } from './board/BoardCard';
+import { BoardColumnHeader } from './board/BoardColumnHeader';
+import { BoardNoMatches, BoardToolbar, useBoardDisplay, useBoardFilters } from './board/BoardToolbar';
+import type { BoardNavColumns } from './board/boardNav';
+import { arrangeColumns, displayFor, filterCards, filtersActive, shownStages, withStageHidden } from './board/boardView';
+import { cardFace, cardMenuOf, faceKey } from './board/cardFace';
+import type { CardFace, CardFaceContext, CardFaceError } from './board/cardFace';
+import { copyCardText, menuPointOf, useCardMenuState } from './board/CardMenu';
+import { HiddenStages } from './board/HiddenStages';
+import { useBoardDrag, useLanePull } from './board/useBoardDrag';
+import { BOARD_CARD_ID_ATTR, useBoardKeys } from './board/useBoardKeys';
+import { NO_BOARD_FILTERS } from './board/types';
+import type { BoardCardGroup, BoardColumns, CardActionId } from './board/types';
+
+export { lastMoveAddsSomething, moveReasonWords } from './board/cardSignal';
 
 /** Statuses after which a session runs nothing more (a Completed one is reopened for redone cards). */
 const SESSION_ENDED_FOR_GOOD: ReadonlySet<SessionStatus> = new Set<SessionStatus>(['Stopped', 'StoppedAtLimit', 'Cancelled', 'Failed']);
-
-const PILL_CLASS = 'rounded-sm px-1.5 py-0.5 text-2xs leading-4 tabular-nums';
-
-/** Why a card moved, in the words a person uses; a new reason fails the build until it has words. */
-export function moveReasonWords(reason: CardMoveReason): string {
-  const tr = (key: MessageKey): string => translate(getLocale(), key, { backlog: translate(getLocale(), 'board.column.backlog') });
-  switch (reason) {
-    case 'finished': return tr('session.done');
-    case 'requeued': return tr('board.move.requeued');
-    case 'sent_back_to_fix': return tr('board.move.sentBackToFix');
-    case 'merge_blocked': return tr('board.move.mergeBlocked');
-    case 'returned': return tr('board.move.returned');
-    case 'started': return tr('board.move.started');
-    case 'checking': return tr('board.light.checked');
-    case 'findings_returned': return tr('board.move.findingsReturned');
-    case 'passed_checks': return tr('board.move.passedChecks');
-    case 'checks_not_passed': return tr('board.light.qaNotPassed');
-    case 'next_round': return tr('board.move.nextRound');
-    case 'failed': return tr('board.move.failed');
-    case 'sent_back': return tr('board.sendBack.done');
-    case 'prerequisite_blocked': return tr('board.move.prerequisiteBlocked');
-    default: return reason satisfies never;
-  }
-}
-
-/**
- * Whether a card's last move earns its own line: always with a comment; without one only when the
- * reason says why the card is where it is, never when it repeats the column or the QA badge.
- */
-export function lastMoveAddsSomething(reason: CardMoveReason, comment: string | null): boolean {
-  if (comment !== null) return true;
-  switch (reason) {
-    case 'returned': case 'requeued': case 'sent_back': case 'sent_back_to_fix': case 'findings_returned':
-    case 'next_round': case 'merge_blocked': case 'prerequisite_blocked': case 'failed':
-      return true;
-    case 'started': case 'checking': case 'finished': case 'passed_checks': case 'checks_not_passed':
-      return false;
-    default: return reason satisfies never;
-  }
-}
-
-/** The moves whose reason and comment the card keeps showing: it went back for something. */
-const SENT_BACK_REASONS: ReadonlySet<CardMoveReason> = new Set<CardMoveReason>(['sent_back', 'findings_returned', 'sent_back_to_fix', 'returned']);
-
-/** A move this recent slides in; older ones (the log read again on connect) do not. */
-const FRESH_MOVE_MS = 5_000;
-const MOVE_MS = 180;
-
-const LIGHT_CLASS: Record<BoardTone, string> = {
-  idle: 'bg-status-idle',
-  running: 'bg-status-running motion-safe:animate-pulse',
-  success: 'bg-status-success',
-  warning: 'bg-status-warning',
-  error: 'bg-status-error',
-};
 
 function findFirstCardProducingTurn(
   session: Session,
@@ -314,34 +258,7 @@ function DeleteCardDialog(props: { readonly session: Session; readonly card: Ses
   );
 }
 
-/** How long a card has been in its column, from the Board's one clock: "5m", "2h", "under 1m". */
-function columnAge(enteredMs: number, nowMs: number): string {
-  const minutes = Math.floor(Math.max(0, nowMs - enteredMs) / 60_000);
-  if (minutes < 1) return 'under 1m';
-  const hours = Math.floor(minutes / 60);
-  return minutes < 60 ? `${String(minutes)}m` : hours < 24 ? `${String(hours)}h` : `${String(Math.floor(hours / 24))}d`;
-}
-
-/** The acceptance criteria on a card's face: how many, one per non-empty line. */
-function acceptanceCount(text: string): string {
-  const n = text.split('\n').filter((line) => line.trim().length > 0).length;
-  return translate(getLocale(), n === 1 ? 'board.criteria.one' : 'board.criteria.other', { count: n });
-}
-
-/** The move each card element last slid in for, so that a render never slides it twice. */
-const slidFor = new WeakMap<HTMLElement, CardMove>();
-
-/** A fresh move into the card's column slides it in; a move that starts and ends in one column does not. */
-function slideIn(el: HTMLElement | null, move: CardMove | undefined, column: BoardColumn): void {
-  if (el === null || move === undefined || move.to !== column || slidFor.get(el) === move) return;
-  slidFor.set(el, move);
-  const duration = motionDuration(MOVE_MS);
-  if (move.from === move.to || Date.now() - move.atUtcMs > FRESH_MOVE_MS || typeof el.animate !== 'function' || duration === 0) return;
-  el.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration, easing: 'ease-out' });
-}
-
 const EMPTY_STRING_LIST: readonly string[] = Object.freeze([]);
-const EMPTY_COLUMN_CARDS: readonly SessionCard[] = Object.freeze([]);
 const NO_HOVER_MARK = (): HoverMark | undefined => undefined;
 
 /** Pre-indexed dependency & status structures built once per `session.cards` reference in O(C + E_dep). */
@@ -489,6 +406,18 @@ export function computeUnchosenPrereqs(
   return pairs;
 }
 
+/** Whether a card waits on a card or a card waits on it. */
+function hasRelations(index: BoardCardIndex, code: string): boolean {
+  return (index.prereqsByCode.get(code)?.length ?? 0) > 0 || (index.dependentsByCode.get(code)?.length ?? 0) > 0;
+}
+
+/** The ids of the cards shown, one array per shown stage, in reading order (through the groups). */
+function navColumns(stages: readonly BoardColumn[], columns: BoardColumns): BoardNavColumns {
+  return stages.map((column) => (columns.get(column) ?? NO_GROUPS).flatMap((group) => group.cards.map((card) => card.id)));
+}
+
+const NO_GROUPS: readonly BoardCardGroup[] = Object.freeze([]);
+
 export function BoardView(props: SessionViewProps): ReactElement {
   const openDetail = useContext(CardDetailContext);
   const { session, agents, onSelectTurn, onOpenView } = props;
@@ -535,17 +464,17 @@ export function BoardView(props: SessionViewProps): ReactElement {
     const scoped = new Set((session.folder_bindings ?? []).map((b) => b.folder_id));
     return folders.filter((f) => f.access === 'ReadWrite' && (scoped.size === 0 || scoped.has(f.id)));
   }, [project, session.folder_bindings]);
-  const [searchQuery, setSearchQuery] = useState<string>('');
-  const [agentFilter, setAgentFilter] = useState<string>('ALL');
-  const [tagFilter, setTagFilter] = useState<string>('ALL');
-  const [roundFilter, setRoundFilter] = useState<string>('ALL');
-  const [takenBackOnly, setTakenBackOnly] = useState<boolean>(false);
+  const agentsByName = useMemo(() => new Map(agents.map((agent) => [agent.name.trim().toLowerCase(), agent])), [agents]);
+  // What is shown (filters, kept per session for the app's run) and how (Display, kept in this browser).
+  const [filters, setFilters] = useBoardFilters(session.id);
+  const [chosenDisplay, setDisplay] = useBoardDisplay();
+  const display = useMemo(() => displayFor(chosenDisplay, severalFolders), [chosenDisplay, severalFolders]);
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [displayOpen, setDisplayOpen] = useState(false);
   // The card dialog: `card: null` creates a Backlog card.
   const [editing, setEditing] = useState<{ readonly card: SessionCard | null } | null>(null);
   const [returning, setReturning] = useState<{ readonly card: SessionCard; readonly initialComment: string } | null>(null);
   const [deleting, setDeleting] = useState<SessionCard | null>(null);
-  const [dragging, setDragging] = useState<SessionCard | null>(null);
-  const dragLook = useDragLook<HTMLDivElement>();
   const [chatCardBusyId, setChatCardBusyId] = useState<CardId | null>(null);
   // A refusal shows in the open dialog, else in the banner.
   const bannerMessage = editing !== null ? null : (errorMessage ?? ownerRouteRefusal);
@@ -568,14 +497,15 @@ export function BoardView(props: SessionViewProps): ReactElement {
       if (refused !== null) setBacklogError({ key, text: refused });
     });
   };
-  const backlogErrorLine = (key: string): ReactElement | null => (backlogError?.key === key ? (
-    <p role="alert" data-testid={`board-backlog-error-${key}`} className="mt-1.5 text-2xs text-status-error">
-      {formatRefusal(backlogError.text)}
-      {backlogError.text.detail !== null ? <span className="block text-muted-foreground">{backlogError.text.detail}</span> : null}
-    </p>
-  ) : null);
+  // A person moves a card only back to the Backlog; the run moves it everywhere else (§5.6).
+  const drag = useBoardDrag({
+    canRedo,
+    onReturn: (card) => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); },
+    onBackToBacklog: (card) => { sendToBacklog(card.id, [card.id]); },
+  });
+  const menus = useCardMenuState();
+  const peek = useCardPeek();
 
-  const pendingByCard = useQuestionStore(selectPendingByCard(session.id));
   const answerContext = useContext(AnswerContext);
   // The card's panel opens with the focus on its first question.
   const openQuestions = (card: SessionCard): void => {
@@ -619,27 +549,13 @@ export function BoardView(props: SessionViewProps): ReactElement {
   const [chosen, setChosen] = useState<{ readonly gateId: string | null; readonly ids: readonly CardId[] }>({ gateId: null, ids: [] });
   const [busyGateId, setBusyGateId] = useState<string | null>(null);
   const [sendBack, setSendBack] = useState<{ readonly cardId: CardId; readonly note: string } | null>(null);
-  const [hovered, setHovered] = useState<string | null>(null);
-  const hoverOf = useMemo(
-    () => computeHoverMarksFromIndex(cardsIndex, hovered),
-    [cardsIndex, hovered],
-  );
-  const { sessionGates, selectGate, gateByCardId } = useMemo(() => {
-    const forSession: OpenGate[] = [];
-    let firstSelect: OpenGate | null = null;
-    const byCard = new Map<CardId, OpenGate>();
-    for (const gate of gates ?? []) {
-      if (gate.session_id !== session.id) continue;
-      forSession.push(gate);
-      if (firstSelect === null && gate.kind === 'select_items') {
-        firstSelect = gate;
-      }
-      if (gate.card_id != null && !byCard.has(gate.card_id)) {
-        byCard.set(gate.card_id, gate);
-      }
-    }
-    return { sessionGates: forSession, selectGate: firstSelect, gateByCardId: byCard };
+  const { sessionGates, selectGate } = useMemo(() => {
+    const forSession = (gates ?? []).filter((gate) => gate.session_id === session.id);
+    return { sessionGates: forSession, selectGate: forSession.find((gate) => gate.kind === 'select_items') ?? null };
   }, [gates, session.id]);
+  // What the card facts read; the session header counts "Needs you" from the same.
+  const facts = useCardFacts(session);
+  const { gateByCardId } = facts;
   const selectGateId = selectGate?.gate_id ?? null;
   const chosenCardIds = useMemo<readonly CardId[]>(
     () => (chosen.gateId === selectGateId ? chosen.ids : EMPTY_STRING_LIST),
@@ -654,10 +570,6 @@ export function BoardView(props: SessionViewProps): ReactElement {
         ({ cardCode, prereqCode }) => t('board.prereq', { card: cardCode, code: prereqCode }),
       ),
     [session.cards, cardsIndex.cardsByCode, chosenSet, t],
-  );
-  const workedNow = useMemo<ReadonlySet<string> | null>(
-    () => (session.active_nodes == null ? null : new Set(session.active_nodes.flatMap((n) => n.card_ids))),
-    [session.active_nodes],
   );
   const running = useRunningInvocations(session.id);
   // The boards of the sessions inside, and the card the Board and the graph's card strips share.
@@ -685,189 +597,277 @@ export function BoardView(props: SessionViewProps): ReactElement {
     [session, agents],
   );
 
-  const distinctAgents = useMemo<readonly string[]>(() => {
-    const names = new Set<string>();
-    for (const card of session.cards) {
-      if (
-        card.assigned_agent_name !== null &&
-        card.assigned_agent_name !== undefined &&
-        card.assigned_agent_name.length > 0
-      ) {
-        names.add(card.assigned_agent_name);
-      }
-    }
-    return Array.from(names).sort();
+  // The cards shown, in the chosen order and groups; which stages are drawn and which sit in the tray.
+  const filteredCards = useMemo<readonly SessionCard[]>(() => filterCards(session.cards, filters, facts), [session.cards, filters, facts]);
+  const filtering = filtersActive(filters) || filters.text.trim().length > 0;
+  const arranged = useMemo<BoardColumns>(
+    () => arrangeColumns(filteredCards, display, (id) => folderLabelById.get(id) ?? id),
+    [filteredCards, display, folderLabelById],
+  );
+  const stages = useMemo(() => shownStages(session.cards, display), [session.cards, display]);
+  const nav = useMemo<BoardNavColumns>(() => navColumns(stages.shown, arranged), [stages.shown, arranged]);
+  const cardsById = useMemo<ReadonlyMap<string, SessionCard>>(() => new Map(session.cards.map((card) => [card.id, card])), [session.cards]);
+  const totalByColumn = useMemo<ReadonlyMap<BoardColumn, number>>(() => {
+    const map = new Map<BoardColumn, number>();
+    for (const card of session.cards) map.set(card.column, (map.get(card.column) ?? 0) + 1);
+    return map;
   }, [session.cards]);
+  const shownCards = useMemo<ReadonlyMap<CardId, SessionCard>>(() => {
+    const shownSet = new Set(nav.flat());
+    return new Map(filteredCards.filter((card) => shownSet.has(card.id)).map((card) => [card.id, card]));
+  }, [nav, filteredCards]);
+  const cursorCard = focusedCode === null ? undefined : session.cards.find((card) => card.code === focusedCode);
+  const cursorId = cursorCard !== undefined && shownCards.has(cursorCard.id) ? cursorCard.id : null;
+  // The card open in the side panel is this Board's when it is one of its cards.
+  const selectedId = peek.openCardId !== null && cardsById.has(peek.openCardId) ? peek.openCardId : null;
+  // Opening a card anywhere moves the Board's cursor to it.
+  useEffect(() => {
+    if (selectedId === null) return;
+    const code = cardsById.get(selectedId)?.code;
+    if (code !== undefined && useSessionStore.getState().boardCardFocus[session.id] !== code) useSessionStore.getState().focusBoardCard(session.id, code);
+  }, [selectedId, cardsById, session.id]);
 
-  const distinctTags = useMemo<readonly string[]>(() => {
-    const tags = new Set<string>();
-    for (const card of session.cards) {
-      for (const tag of card.tags) {
-        tags.add(tag);
-      }
+  // The card whose relations light up: its "waits on" chip is pointed at or focused, else the card open in the panel.
+  const [relationsOf, setRelationsOf] = useState<string | null>(null);
+  const selectedCode = selectedId === null ? null : (cardsById.get(selectedId)?.code ?? null);
+  const relationsCode = relationsOf ?? (selectedCode !== null && hasRelations(cardsIndex, selectedCode) ? selectedCode : null);
+  // The chip dims what is not related; the open card only marks its related cards: the panel
+  // follows J/K, and dimming the Board on every step would flicker (§12.4).
+  const hoverOf = useMemo(() => {
+    const marks = computeHoverMarksFromIndex(cardsIndex, relationsCode);
+    if (relationsOf !== null || relationsCode === null) return marks;
+    return (code: string): HoverMark | undefined => (code === relationsCode ? undefined : marks(code) === 'related' ? 'related' : undefined);
+  }, [cardsIndex, relationsCode, relationsOf]);
+
+  const openCard = (card: SessionCard): void => {
+    useSessionStore.getState().focusBoardCard(session.id, card.code);
+    openDetail?.(card.id);
+  };
+
+  /** Runs one of a card's actions (the menu, the signal line's button, the keys). */
+  const runAction = (id: CardActionId, cardId: CardId): void => {
+    const card = session.cards.find((c) => c.id === cardId);
+    if (card === undefined) return;
+    const gate = gateByCardId.get(card.id) ?? null;
+    switch (id) {
+      case 'open': openCard(card); return;
+      case 'view_changes':
+      case 'review':
+        useSessionStore.getState().openCardDiff(session.id, card.id);
+        return;
+      case 'answer': openQuestions(card); return;
+      case 'approve': if (gate !== null) void decideOnBoard(gate, { decision: 'approve' }); return;
+      case 'send_back': setSendBack({ cardId: card.id, note: '' }); return;
+      case 'accept_draft': acceptChatDraft(card); return;
+      case 'keep_running': dismissChatReturn(card); return;
+      case 'edit': setEditing({ card }); return;
+      case 'choose':
+        setChosen({ gateId: selectGateId, ids: chosenSet.has(card.id) ? chosenCardIds.filter((c) => c !== card.id) : [...chosenCardIds, card.id] });
+        return;
+      case 'copy_key': void copyCardText(card.code); return;
+      case 'copy_branch': if (card.branch_name != null) void copyCardText(card.branch_name); return;
+      case 'return_to_backlog':
+      case 'take_out_of_round':
+        setReturning({ card, initialComment: card.pending_chat_return ?? '' });
+        return;
+      case 'retry_merge': retryMerge(card); return;
+      case 'back_to_backlog': sendToBacklog(card.id, [card.id]); return;
+      case 'delete': setDeleting(card); return;
+      default: id satisfies never;
     }
-    return Array.from(tags).sort();
-  }, [session.cards]);
+  };
 
-  const distinctRounds = useMemo<readonly number[]>(() => {
-    const rounds = new Set<number>();
-    for (const card of session.cards) {
-      rounds.add(card.round);
+  // Actions in flight and refusals, by card: only the few cards they concern.
+  const busyByCard = useMemo<ReadonlyMap<CardId, ReadonlySet<CardActionId>>>(() => {
+    const map = new Map<CardId, Set<CardActionId>>();
+    const mark = (cardId: CardId, ...ids: readonly CardActionId[]): void => {
+      const set = map.get(cardId) ?? new Set<CardActionId>();
+      for (const id of ids) set.add(id);
+      map.set(cardId, set);
+    };
+    if (chatCardBusyId !== null) mark(chatCardBusyId, 'accept_draft', 'keep_running', 'return_to_backlog');
+    if (mergeBusy !== null) mark(mergeBusy, 'retry_merge');
+    if (backlogBusy !== null) for (const card of takenBackCards) mark(card.id, 'back_to_backlog');
+    if (busyGateId !== null) for (const [cardId, gate] of gateByCardId) if (gate.gate_id === busyGateId) mark(cardId, 'approve', 'send_back');
+    return map;
+  }, [chatCardBusyId, mergeBusy, backlogBusy, takenBackCards, busyGateId, gateByCardId]);
+  const errorsByCard = useMemo<ReadonlyMap<CardId, readonly CardFaceError[]>>(() => {
+    const map = new Map<CardId, CardFaceError[]>();
+    if (mergeError !== null) {
+      const code = session.cards.find((c) => c.id === mergeError.cardId)?.code ?? mergeError.cardId;
+      map.set(mergeError.cardId, [{ testId: `board-retry-merge-error-${code}`, text: mergeError.text, detail: null }]);
     }
-    return Array.from(rounds).sort((a, b) => a - b);
-  }, [session.cards]);
-
-  const filteredCards = useMemo<readonly SessionCard[]>(() => {
-    const needle = searchQuery.trim().toLowerCase();
-    return session.cards.filter((card) => {
-      if (needle.length > 0) {
-        const matchesTitle = card.title.toLowerCase().includes(needle);
-        const matchesCode = card.code.toLowerCase().includes(needle);
-        if (!matchesTitle && !matchesCode) {
-          return false;
-        }
-      }
-      if (agentFilter !== 'ALL' && card.assigned_agent_name !== agentFilter) {
-        return false;
-      }
-      if (tagFilter !== 'ALL' && !card.tags.includes(tagFilter)) {
-        return false;
-      }
-      if (roundFilter !== 'ALL' && String(card.round) !== roundFilter) {
-        return false;
-      }
-      return !takenBackOnly || card.taken_back_delivery_id != null;
-    });
-  }, [session.cards, searchQuery, agentFilter, tagFilter, roundFilter, takenBackOnly]);
-
-  const cardsByColumn = useMemo<ReadonlyMap<BoardColumn, readonly SessionCard[]>>(() => {
-    const map = new Map<BoardColumn, SessionCard[]>();
-    for (const card of filteredCards) {
-      let bucket = map.get(card.column);
-      if (bucket === undefined) {
-        bucket = [];
-        map.set(card.column, bucket);
-      }
-      bucket.push(card);
+    if (backlogError !== null && backlogError.key !== 'all') {
+      const list = map.get(backlogError.key) ?? [];
+      list.push({ testId: `board-backlog-error-${backlogError.key}`, text: formatRefusal(backlogError.text), detail: backlogError.text.detail });
+      map.set(backlogError.key, list);
     }
     return map;
-  }, [filteredCards]);
+  }, [mergeError, backlogError, session.cards]);
 
-  // A person moves a card only back to the Backlog; the run moves it everywhere else.
-  const startDrag = (event: DragEvent<HTMLDivElement>, card: SessionCard): void => {
-    if (card.column === 'Done') {
-      event.preventDefault();
-      toast.warning('A Done card stays Done', { description: 'Its work is finished; add a new card for anything more.' });
-      return;
-    }
-    event.dataTransfer.setData('text/plain', card.code);
-    setDragging(card);
-    dragLook.onDragStart(event);
+  const faceContext: CardFaceContext = {
+    session,
+    facts,
+    display,
+    unmetDeps: cardsIndex.unmetDepsByCardId,
+    waves: waveByCardId,
+    moves,
+    failures: cardFailures,
+    testRuns: testRunsByCardId,
+    insideRuns: nested.runsByCard,
+    deliveryFolders,
+    severalFolders,
+    folderLabels: folderLabelById,
+    agentsByName,
+    running,
+    nowMs,
+    canRedo,
+    selectGateOpen: selectGate !== null,
+    ticked: chosenSet,
+    cursorCode: cursorId === null ? null : (cursorCard?.code ?? null),
+    selectedId,
+    // With no cursor the first card shown takes the Board's one tab stop.
+    tabStopCode: cardsById.get(nav.flat()[0] ?? '')?.code ?? null,
+    hoverOf,
+    draggingId: drag.dragging?.id ?? null,
+    dragState: drag.dragging === null ? null : (drag.cardPartState(drag.dragging) ?? null),
+    sendBack,
+    busy: busyByCard,
+    errors: errorsByCard,
+    menuOpen: menus.menu,
   };
-  const dropOn = (column: BoardColumn): void => {
-    const card = dragging;
-    setDragging(null);
-    // A drop on the card's own column is the cancel gesture.
-    if (card === null || card.column === column) return;
-    if (column === 'Backlog') setReturning({ card, initialComment: card.pending_chat_return ?? '' });
-    else toast.warning(t('board.onlyBacklog'), { description: t('board.onlyBacklogHint') });
-  };
+
+  // The cards read the Board through one stable object: the latest state sits in a ref.
+  const latest = useRef({ runAction, drag, menus, sendBack, decideOnBoard, gateByCardId, session, faceContext });
+  useLayoutEffect(() => {
+    latest.current = { runAction, drag, menus, sendBack, decideOnBoard, gateByCardId, session, faceContext };
+  });
+  const canOpen = openDetail !== null;
+  const handlers = useMemo<BoardCardHandlers>(() => {
+    const cardOf = (cardId: CardId): SessionCard | undefined => latest.current.session.cards.find((c) => c.id === cardId);
+    return {
+      open: canOpen ? (cardId) => { latest.current.runAction('open', cardId); } : null,
+      focus: (code) => { useSessionStore.getState().focusBoardCard(latest.current.session.id, code); },
+      action: (id, cardId) => { latest.current.runAction(id, cardId); },
+      menu: (cardId, open) => { if (open) latest.current.menus.openAt(cardId, null); else latest.current.menus.close(); },
+      contextMenu: (event, cardId) => { latest.current.menus.openAt(cardId, menuPointOf(event)); },
+      tick: (cardId) => { latest.current.runAction('choose', cardId); },
+      dragStart: (event, cardId) => {
+        const card = cardOf(cardId);
+        if (card !== undefined) latest.current.drag.cardProps(card).onDragStart(event);
+      },
+      dragEnd: () => {
+        const card = latest.current.drag.dragging;
+        if (card !== null) latest.current.drag.cardProps(card).onDragEnd();
+      },
+      sendBackNote: (cardId, note) => { setSendBack({ cardId, note }); },
+      sendBackSubmit: (cardId) => {
+        const { sendBack: note, gateByCardId: byCard } = latest.current;
+        const gate = byCard.get(cardId);
+        if (gate === undefined || note === null || note.cardId !== cardId) return;
+        void latest.current.decideOnBoard(gate, { decision: 'send_back', note: note.note.trim() }).then((ok) => {
+          if (ok) setSendBack(null);
+        });
+      },
+      relations: (code) => { setRelationsOf(code); },
+    };
+  }, [canOpen]);
+
+  // The card under the pointer, for the keys when no card is the cursor: a ref, never state.
+  const hoveredId = useRef<CardId | null>(null);
+  useBoardKeys({
+    columns: nav,
+    cursorId,
+    hoveredId: () => hoveredId.current,
+    onCursor: (id) => {
+      const code = id === null ? null : (cardsById.get(id)?.code ?? null);
+      useSessionStore.getState().focusBoardCard(session.id, code);
+    },
+    onOpen: (id) => { const card = cardsById.get(id); if (card !== undefined) openCard(card); },
+    onAction: (id, cardId) => { latest.current.runAction(id, cardId); },
+    onMenu: menus.openFromKey,
+    onNewCard: () => { setEditing({ card: null }); },
+    onFilter: () => { setFilterOpen(true); },
+    onClearFilters: () => { setFilters(NO_BOARD_FILTERS); },
+    onDisplay: () => { setDisplayOpen(true); },
+    // An open card menu, filter menu or Display popover owns the keys: nothing happens behind it.
+    enabled: nested.scope !== 'all' && editing === null && returning === null && deleting === null && menus.menu === null && !filterOpen && !displayOpen,
+    actionsOf: (cardId) => {
+      const card = cardsById.get(cardId);
+      return card === undefined ? [] : cardMenuOf(card, latest.current.faceContext);
+    },
+  });
+  const lanePull = useLanePull();
+
+  // The panel lies over the lanes (§12.1): they gain that much room at its side, so every column
+  // can be scrolled out from under it, and the cursor card comes out when the panel opens. The
+  // toolbar row leaves the same room, so its search and Display stay beside the panel.
+  const lanesEl = useRef<HTMLDivElement | null>(null);
+  const lanesRef = useCallback((lanes: HTMLDivElement | null): (() => void) | undefined => {
+    lanesEl.current = lanes;
+    const host = lanes === null ? null : document.querySelector<HTMLElement>('[data-testid="session-drawer-host"]');
+    if (lanes === null || host === null || typeof ResizeObserver === 'undefined') return undefined;
+    const fit = (): void => {
+      const a = lanes.getBoundingClientRect();
+      const b = host.getBoundingClientRect();
+      const room = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
+      const left = host.dataset['side'] === 'left';
+      const toolbar = lanes.parentElement?.querySelector<HTMLElement>('[data-testid="board-toolbar"]') ?? null;
+      const spacer = lanes.querySelector<HTMLElement>('[data-board-panel-room]');
+      const px = room > 0 ? `${String(room)}px` : '';
+      // A spacer beside the row, not padding: the columns keep the width the lanes give them.
+      spacer?.style.setProperty('width', px);
+      spacer?.style.setProperty('order', left && room > 0 ? '-1' : '');
+      for (const [el, prop] of [[lanes, 'scroll-padding'], [toolbar, 'padding']] as const) {
+        el?.style.setProperty(`${prop}-${left ? 'left' : 'right'}`, px);
+        el?.style.setProperty(`${prop}-${left ? 'right' : 'left'}`, '');
+      }
+      const focused = lanes.querySelector<HTMLElement>('[data-focused="true"]');
+      if (room > 0 && focused !== null && typeof focused.scrollIntoView === 'function') focused.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    };
+    const watch = new ResizeObserver(fit);
+    watch.observe(host);
+    return (): void => {
+      watch.disconnect();
+      lanesEl.current = null;
+    };
+  }, []);
+  // The cursor card is brought into view, its column first (the lanes scroll sideways).
+  useEffect(() => {
+    if (focusedCode === null) return;
+    const el = lanesEl.current?.querySelector<HTMLElement>(`[data-testid="board-card-${focusedCode.replaceAll('"', '\\"')}"]`);
+    if (el !== null && el !== undefined && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [focusedCode]);
 
   if (nested.scope === 'all') return <AllBoardsView nested={nested} />;
+  const backlogLabel = t('board.column.backlog');
+  const hiddenStages = stages.hidden.map((column) => ({ column, count: totalByColumn.get(column) ?? 0 }));
   return (
     <div
       data-testid="session-view-board"
-      className="min-w-0 space-y-4 px-4 pt-2 pb-6 text-foreground"
+      className="flex h-full min-h-0 min-w-0 flex-col gap-3 px-4 pt-2 pb-3 text-foreground"
     >
-      <BoardScopeToggle nested={nested} />
-      {/* Filter bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Icon name="search" className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-            <input
-              {...part('field')}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => {
-                setSearchQuery(e.target.value);
-              }}
-              placeholder={t('board.search')}
-              className={`${FIELD_CLASS} w-56 pl-8`}
-            />
-          </div>
+      <BoardToolbar
+        cards={session.cards}
+        severalFolders={severalFolders}
+        filters={filters}
+        onFiltersChange={setFilters}
+        display={chosenDisplay}
+        onDisplayChange={setDisplay}
+        filterOpen={filterOpen}
+        onFilterOpenChange={setFilterOpen}
+        displayOpen={displayOpen}
+        onDisplayOpenChange={setDisplayOpen}
+        leading={<BoardScopeToggle nested={nested} />}
+        facts={facts}
+      />
 
-          <select
-            {...part('field')}
-            aria-label={t('board.filterAgent')}
-            value={agentFilter}
-            onChange={(e) => {
-              setAgentFilter(e.target.value);
-            }}
-            className={FIELD_CLASS}
-          >
-            <option value="ALL">{t('board.allAgents')}</option>
-            {distinctAgents.map((name) => (
-              <option key={name} value={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            {...part('field')}
-            aria-label={t('board.filterTag')}
-            value={tagFilter}
-            onChange={(e) => {
-              setTagFilter(e.target.value);
-            }}
-            className={FIELD_CLASS}
-          >
-            <option value="ALL">{t('board.allTags')}</option>
-            {distinctTags.map((tag) => (
-              <option key={tag} value={tag}>
-                {tag}
-              </option>
-            ))}
-          </select>
-
-          <select
-            {...part('field')}
-            aria-label={t('board.filterRound')}
-            value={roundFilter}
-            onChange={(e) => {
-              setRoundFilter(e.target.value);
-            }}
-            className={`${FIELD_CLASS} tabular-nums`}
-          >
-            <option value="ALL">{t('board.allRounds')}</option>
-            {distinctRounds.map((round) => (
-              <option key={round} value={String(round)}>
-                {t('session.round', { round })}
-              </option>
-            ))}
-          </select>
-
-          {takenBackCards.length > 0 || takenBackOnly ? (
-            <Button variant="ghost" size="sm" testId="board-filter-taken-back" ariaPressed={takenBackOnly} onClick={() => { setTakenBackOnly((on) => !on); }} className={takenBackOnly ? 'bg-primary/14' : undefined}>
-              {t('board.takenBack')} <span className="tabular-nums text-muted-foreground">{String(takenBackCards.length)}</span>
-            </Button>
-          ) : null}
-          {canRedo && takenBackCards.length > 1 ? (
-            <Button variant="ghost" size="sm" testId="board-backlog-all" disabled={backlogBusy !== null} onClick={() => { sendToBacklog('all'); }}>
-              <Icon name="rotate-ccw" />
-              {t('board.allTakenBackToBacklog', { backlog: t('board.column.backlog') })}
-            </Button>
-          ) : null}
-        </div>
-
-        <Button variant="secondary" testId="board-add-card-toggle" onClick={() => { setEditing({ card: null }); }}>
-          <Icon name="plus" />
-          {t('board.addCard')}
-        </Button>
-      </div>
-
-      {backlogErrorLine('all')}
+      {backlogError?.key === 'all' ? (
+        <p role="alert" data-testid="board-backlog-error-all" className="text-2xs text-status-error">
+          {formatRefusal(backlogError.text)}
+          {backlogError.text.detail !== null ? <span className="block text-muted-foreground">{backlogError.text.detail}</span> : null}
+        </p>
+      ) : null}
 
       {bannerMessage !== null ? (
         <ErrorBanner
@@ -886,7 +886,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {selectGate !== null ? (
-        <div data-testid="board-select-gate" className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-status-warning/30 bg-status-warning/10 px-3.5 py-2 text-xs">
+        <div data-testid="board-select-gate" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-status-warning/10 px-3 py-1.5 text-xs">
           <p className="min-w-0 flex-1 text-foreground">
             {selectGate.prompt}{' '}
             <span className="tabular-nums text-muted-foreground">{t('board.chosen', { count: chosenCardIds.length })}</span>
@@ -909,13 +909,8 @@ export function BoardView(props: SessionViewProps): ReactElement {
       ) : null}
 
       {session.cards.length === 0 ? (
-        <div
-          data-testid="board-empty-state"
-          className="flex flex-wrap items-center gap-x-3 gap-y-2"
-        >
-          <p className="text-mid text-muted-foreground">
-            {t('board.empty')}
-          </p>
+        <div data-testid="board-empty-state" className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2">
+          <p className="text-mid text-muted-foreground">{t('board.empty')}</p>
           {cardProducingTurn !== undefined ? (
             <Button
               variant="secondary"
@@ -931,392 +926,91 @@ export function BoardView(props: SessionViewProps): ReactElement {
             </Button>
           ) : null}
         </div>
+      ) : filtering && filteredCards.length === 0 ? (
+        <BoardNoMatches onClear={() => { setFilters(NO_BOARD_FILTERS); }} />
       ) : null}
 
-      {/* Lanes */}
-      <div className="relative grid min-w-0 grid-cols-[repeat(6,minmax(9rem,1fr))] gap-2.5 overflow-x-auto">
-        {ALL_BOARD_COLUMNS.map((column) => {
-          const columnCards = cardsByColumn.get(column) ?? EMPTY_COLUMN_CARDS;
-          // While a card is dragged only the Backlog shows itself as a target.
-          const target = dragging !== null && column === 'Backlog';
-          return (
-            <div
-              {...part('board-column', { state: target ? 'drop-target' : undefined })}
-              key={column}
-              data-testid={`board-col-${column}`}
-              onDragOver={(e) => { if (dragging !== null) e.preventDefault(); }}
-              onDrop={(e) => { e.preventDefault(); dropOn(column); }}
-              className={`flex min-w-0 flex-col rounded-lg bg-muted/40 transition-[outline-color] ${target ? 'outline-1 outline-offset-2 outline-dashed outline-primary/60' : 'outline-transparent'}`}
-            >
-              <div className="flex items-baseline gap-2 px-3 pt-2.5 pb-1">
-                <span {...part('board-column-title')} className="text-xs font-medium text-foreground">
-                  {formatBoardColumnLabel(column)}
-                </span>
-                <span className="text-xs tabular-nums text-muted-foreground">
-                  {String(columnCards.length)}
-                </span>
-              </div>
-
-              <div className="flex-1 space-y-2 p-2">
-                {columnCards.map((card) => {
-                  const wave = waveByCardId.get(card.id) ?? 1;
-                  const unmetDeps = cardsIndex.unmetDepsByCardId.get(card.id) ?? EMPTY_STRING_LIST;
-                  const reviewGate = gateByCardId.get(card.id) ?? null;
-                  const reviewBusy = reviewGate !== null && busyGateId === reviewGate.gate_id;
-                  const isChosen = chosenSet.has(card.id);
-                  const heldForRound = card.column === 'Backlog' && card.chosen_for_round === true;
-                  const move = moves?.[card.id];
-                  const light = cardLight(card, session.status, workedNow);
-                  // The reason and comment of the card's last move stay while it went back for something.
-                  const reason = move?.to === card.column ? (move.reason ?? null) : null;
-                  const showMove = reason !== null && (card.column === 'Blocked' || SENT_BACK_REASONS.has(reason));
-                  // Each fact shows once there is something to show: a card that never ran shows none.
-                  const ran = card.column !== 'Backlog' || card.iteration > 1 || card.total_tokens > 0;
-                  const entered = card.column_entered_at_utc_ms ?? null;
-                  // The column is the heading already: the line shows the loop and the time alone; the
-                  // sentence is its name, and the title adds the tokens, shown nowhere else.
-                  const loop = ran && card.max_iterations > 1 ? t('board.loop', { n: card.iteration, max: card.max_iterations }) : null;
-                  const age = entered === null ? null : columnAge(entered, nowMs);
-                  const ageSentence = age === null ? null : t('board.columnFor', { column: formatBoardColumnLabel(card.column), age });
-                  const tokens = card.total_tokens > 0 ? `${formatTokensCompact(card.total_tokens)} tok` : null;
-                  const lineTitle = [ageSentence, tokens].filter((piece) => piece !== null).join(' · ');
-                  const kindLabel = formatCardKindLabel(card.kind);
-                  const isIntegration = card.kind === 'integration';
-                  const cardTestRuns = testRunsByCardId.get(card.id) ?? [];
-                  const cardFailure = cardFailures[card.id];
-                  const showMenu = card.column === 'Backlog'
-                    ? !isChosen
-                    : (card.column !== 'Done' && !isIntegration) || cardHasDiff(card);
-                  return (
-                    <div
-                      {...part('board-card', { state: dragging?.id === card.id ? dragLook.dragState : undefined })}
-                      key={card.id}
-                      ref={(el) => { slideIn(el, move, card.column); }}
-                      data-testid={`board-card-${card.code}`}
-                      data-hover={hoverOf(card.code)}
-                      data-focused={focusedCode === card.code ? 'true' : undefined}
-                      draggable={card.column !== 'Backlog' && !isIntegration}
-                      onDragStart={(e) => { startDrag(e, card); }}
-                      onDragEnd={() => { setDragging(null); dragLook.onDragEnd(); }}
-                      onMouseEnter={() => { setHovered(card.code); }}
-                      onMouseLeave={() => { setHovered(null); }}
-                      onClick={(e) => {
-                        useSessionStore.getState().focusBoardCard(session.id, card.code);
-                        // A click on one of the card's own controls stays with that control.
-                        const control = e.target instanceof Element ? e.target.closest('button,input,a,summary,textarea,select,label,details') : null;
-                        if (control === null || control === e.currentTarget) openDetail?.(card.id);
-                      }}
-                      // The card owns the ink (a theme may set the part's `color`): its texts inherit
-                      // it, the quiet ones as a softer share of it, so a recoloured card keeps them.
-                      className={`relative rounded-lg bg-card p-3 text-xs text-card-foreground shadow-card transition-[opacity,box-shadow] ${HOVER_CLASS[hoverOf(card.code) ?? 'none']}${focusedCode === card.code ? ' ring-2 ring-primary/50' : ''}`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="flex items-center gap-1.5 font-mono text-2xs tabular-nums text-current/72">
-                          {selectGate !== null && card.column === 'Backlog' && card.chat_draft !== true ? (
-                            <input
-                              {...part('checkbox', { state: { checked: isChosen } })}
-                              type="checkbox"
-                              aria-label={t('board.choose', { code: card.code })}
-                              data-testid={`board-choose-${card.code}`}
-                              checked={isChosen}
-                              onChange={() => {
-                                setChosen({ gateId: selectGateId, ids: isChosen ? chosenCardIds.filter((id) => id !== card.id) : [...chosenCardIds, card.id] });
-                              }}
-                              className="size-3.5 accent-primary"
-                            />
-                          ) : null}
-                          {card.code}
-                        </span>
-                        <span data-testid={`board-card-light-${card.code}`} data-tone={light.tone} role="img" aria-label={t(light.label)} title={t(light.label)} className={`size-2 rounded-full ${LIGHT_CLASS[light.tone]}`} />
-                      </div>
-
-                      <h4 className="mt-1.5 text-xs font-medium leading-snug">
-                        {openDetail === null ? card.title : (
-                          <button {...part('link')} type="button" data-testid={`board-card-open-${card.code}`} onClick={() => { openDetail(card.id); }} className="cursor-pointer text-left hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
-                            {card.title}
-                          </button>
-                        )}
-                      </h4>
-
-                      {card.acceptance_criteria !== null &&
-                      card.acceptance_criteria !== undefined &&
-                      card.acceptance_criteria.trim().length > 0 ? (
-                        <details className="mt-1.5 text-2xs leading-snug text-current/72">
-                          <summary {...part('button', { variant: 'ghost', size: 'xs' })} className="cursor-pointer tabular-nums">{acceptanceCount(card.acceptance_criteria)}</summary>
-                          <p data-testid={`board-card-ac-${card.code}`} className="mt-1 whitespace-pre-line">{card.acceptance_criteria}</p>
-                        </details>
-                      ) : null}
-                      <CardChildHistory code={card.code} runs={nested.runsByCard.get(card.code)} open={focusedCode === card.code} />
-
-                      {showMove ? (
-                        <div {...part('well')} data-testid={`board-card-move-${card.code}`} className="mt-2 rounded-md bg-muted/50 px-2 py-1.5 text-2xs leading-snug">
-                          <p className={card.column === 'Blocked' ? 'font-medium text-status-error' : 'font-medium text-foreground'}>{moveReasonWords(reason)}</p>
-                          {move?.comment != null ? <p className="text-muted-foreground">{move.comment}</p> : null}
-                          {reason === 'merge_blocked' ? <p className="text-muted-foreground">{t('board.mergeRetried')}</p> : null}
-                        </div>
-                      ) : reason !== null && lastMoveAddsSomething(reason, move?.comment ?? null) ? (
-                        <p data-testid={`board-card-last-move-${card.code}`} className="mt-1.5 text-2xs leading-snug text-current/72">
-                          {moveReasonWords(reason)}{move?.comment != null ? ` · ${move.comment}` : ''}
+      <div
+        ref={lanesRef}
+        data-testid="board-lanes"
+        role="group"
+        aria-label={t('board.label')}
+        onPointerDown={lanePull.onPointerDown}
+        onPointerOver={(e) => {
+          const el = e.target instanceof Element ? e.target.closest(`[${BOARD_CARD_ID_ATTR}]`) : null;
+          hoveredId.current = el?.getAttribute(BOARD_CARD_ID_ATTR) ?? null;
+        }}
+        onPointerLeave={() => { hoveredId.current = null; }}
+        className="relative flex min-h-60 min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
+      >
+        {/* The columns share the lanes' width, each 288 px at most and 228 px at least: the six
+            stages fit at 1440 px, and the lanes scroll sideways only below that. */}
+        <div className="grid h-full w-full min-w-min flex-none auto-cols-[minmax(14.25rem,18rem)] grid-flow-col grid-rows-1 gap-2">
+          {stages.shown.map((column, index) => {
+            const groups = arranged.get(column) ?? NO_GROUPS;
+            const shownCount = groups.reduce((n, group) => n + group.cards.length, 0);
+            const stage = formatBoardColumnLabel(column);
+            const look = drag.columnLook(column);
+            return (
+              <div
+                {...part('board-column', { state: { first: index === 0, last: index === stages.shown.length - 1 && hiddenStages.length === 0, 'drop-target': look === 'target' } })}
+                {...drag.columnProps(column)}
+                key={column}
+                data-testid={`board-col-${column}`}
+                className={cn(
+                  'group/board-col flex min-h-0 min-w-0 flex-col rounded-lg bg-muted/40 transition-[opacity,outline-color] duration-120',
+                  // Drawn inside the column: the lanes clip what lies outside it.
+                  look === 'target' ? 'outline-1 -outline-offset-1 outline-dashed outline-primary/60' : 'outline-transparent',
+                  look === 'refused' && 'cursor-not-allowed opacity-60',
+                )}
+              >
+                <BoardColumnHeader
+                  column={column}
+                  shownCount={shownCount}
+                  totalCount={totalByColumn.get(column) ?? 0}
+                  onAdd={column === 'Backlog' ? () => { setEditing({ card: null }); } : undefined}
+                  onHide={column === 'Backlog' ? undefined : () => { setDisplay(withStageHidden(chosenDisplay, column, true)); }}
+                  menuExtra={column === 'Done' && canRedo && takenBackCards.length > 1 ? (
+                    <DropdownMenuItem testId="board-backlog-all" disabled={backlogBusy !== null} onSelect={() => { sendToBacklog('all'); }}>
+                      <span>{t('board.allTakenBackToBacklog', { backlog: backlogLabel })}</span>
+                      <Icon name="rotate-ccw" />
+                    </DropdownMenuItem>
+                  ) : undefined}
+                />
+                {drag.refusedHere(column) ? (
+                  <p data-testid={`board-run-moves-${column}`} className="shrink-0 px-2.5 pb-1.5 text-2xs text-muted-foreground">{t('board.drag.runMoves')}</p>
+                ) : null}
+                <div
+                  role="list"
+                  aria-label={t(shownCount === 1 ? 'board.col.cards.one' : 'board.col.cards.other', { stage, n: shownCount })}
+                  className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-1.5 overflow-y-auto px-1.5 pt-0.5 pb-1.5"
+                >
+                  {look === 'target' && drag.dragging !== null ? (
+                    <div data-testid="board-drop-slot" className="flex h-9 items-center justify-center rounded-md border border-dashed border-primary/60 px-2 text-2xs text-muted-foreground">
+                      {t('board.drag.toBacklog', { code: drag.dragging.code, backlog: backlogLabel })}
+                    </div>
+                  ) : null}
+                  {groups.map((group) => (
+                    <Fragment key={group.key ?? ''}>
+                      {group.key !== null ? (
+                        <p data-testid={`board-group-${column}-${group.key}`} className="flex h-6 items-center gap-1.5 px-1 text-2xs font-medium text-muted-foreground">
+                          <span className="min-w-0 truncate">{group.label}</span>
+                          <span className="tabular-nums">{String(group.cards.length)}</span>
                         </p>
                       ) : null}
-                      {/* A card whose work failed says why, the whole reason on hover. */}
-                      {cardFailure !== undefined ? (
-                        <FailureReasonLine failure={cardFailure} testId={`board-card-failure-${card.code}`} className="mt-1.5" />
-                      ) : null}
-
-                      <div className="mt-2 flex flex-wrap gap-1">
-                        {(pendingByCard[card.id] ?? 0) > 0 ? (
-                          <button
-                            {...part('chip', { tone: 'warning' })}
-                            type="button"
-                            data-testid={`board-card-question-${card.code}`}
-                            onClick={() => { openQuestions(card); }}
-                            className={`${PILL_CLASS} cursor-pointer bg-status-warning/14 font-medium text-status-warning transition-colors hover:bg-status-warning/22 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50`}
-                          >
-                            {t('board.waitsForAnswer')}
-                          </button>
-                        ) : null}
-                        {kindLabel !== null ? <Badge tone="neutral" testId={`board-card-kind-${card.code}`}>{kindLabel}</Badge> : null}
-                        {card.qa_not_passed_flag === true ? <Badge tone="danger" testId={`board-card-qa-${card.code}`}>{t('board.light.qaNotPassed')}</Badge> : null}
-                        {card.sent_back_count > 0 ? (
-                          <Badge tone="warning" testId={`board-card-sent-back-${card.code}`}>{t('board.sendBack.done')} <span className="tabular-nums">{String(card.sent_back_count)}</span></Badge>
-                        ) : null}
-                        {card.auto_approved === true ? (
-                          <Badge tone="warning" variant="outline" testId={`board-card-auto-approved-${card.code}`} title={t('board.autoApprovedHint')} className="gap-1">
-                            <Icon name="zap" className="size-2.5" aria-hidden="true" />
-                            {t('board.autoApproved')}
-                          </Badge>
-                        ) : null}
-                        {card.column === 'Done' && card.taken_back_delivery_id != null ? (
-                          <Badge tone="warning" testId={`board-card-taken-back-${card.code}`} title={t('board.takenBackHint')}>{t('board.takenBackOne')}</Badge>
-                        ) : null}
-                        {isWaitingToResume(session, card) ? (
-                          <span
-                            data-testid={`board-card-waiting-${card.code}`}
-                            className={`${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
-                          >
-                            {t('board.waitingToResume')}
-                          </span>
-                        ) : null}
-                        {card.column === 'Backlog' && card.chat_draft === true ? (
-                          <span
-                            data-testid={`board-card-chat-draft-${card.code}`}
-                            className={`${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
-                          >
-                            {t('board.chatDraft')}
-                          </span>
-                        ) : card.column === 'Backlog' ? (
-                          <span
-                            data-testid={`board-card-wave-${card.code}`}
-                            className={`${PILL_CLASS} bg-status-running/14 font-medium text-status-running`}
-                          >
-                            {t('board.wave', { n: wave })}
-                          </span>
-                        ) : null}
-                        {card.tags.map((tag) => (
-                          <span
-                            key={tag}
-                            className={`${PILL_CLASS} bg-secondary text-secondary-foreground`}
-                          >
-                            {tag}
-                          </span>
-                        ))}
-                        {severalFolders && card.folder_id ? (
-                          <span data-testid={`board-card-folder-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-primary/14 font-medium text-foreground`}>
-                            <Icon name="folder" className="size-2.5" aria-hidden="true" />{folderLabelById.get(card.folder_id) ?? card.folder_id}
-                          </span>
-                        ) : null}
-                        {card.group_id ? (
-                          <span data-testid={`board-card-group-id-${card.code}`} className={`inline-flex items-center gap-1 ${PILL_CLASS} bg-status-accent/14 font-medium text-status-accent`}>
-                            <Icon name="link-2" className="size-2.5" aria-hidden="true" />{card.group_id}
-                          </span>
-                        ) : null}
-                      </div>
-
-                      {unmetDeps.length > 0 ? (
-                        <div
-                          data-testid={`board-card-blocked-deps-${card.code}`}
-                          className={`mt-1.5 inline-flex items-center gap-1 ${PILL_CLASS} bg-status-warning/14 font-medium text-status-warning`}
-                        >
-                          {t('session.stand.waitingOn', { name: unmetDeps.join(', ') })}
-                        </div>
-                      ) : null}
-
-                      {(() => {
-                        const retest = cardRetestLine(card);
-                        if (retest === null) return null;
-                        const tone = retest.state === 'failed' ? 'text-status-warning' : 'text-muted-foreground';
-                        return <p data-testid={`board-card-retest-${card.code}`} data-retest={retest.state} className={`mt-1.5 truncate text-2xs ${tone}`} title={retest.text}>{retest.text}</p>;
-                      })()}
-
-                      {(() => {
-                        const landing = cardLanding(session, card, deliveryFolders);
-                        if (landing === null) return null;
-                        const tone = landing.state === 'on' ? 'text-status-success' : landing.state === 'held' ? 'text-status-warning' : 'text-muted-foreground';
-                        return <p data-testid={`board-card-landing-${card.code}`} data-landing={landing.state} className={`mt-1.5 truncate text-2xs tabular-nums ${tone}`} title={landing.text}>{landing.text}</p>;
-                      })()}
-
-                      {loop !== null || age !== null || card.assigned_agent_name != null ? (
-                        <div data-testid={`board-card-facts-${card.code}`} className="mt-2.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-2xs text-muted-foreground">
-                          {/* A live line takes a row of its own: beside the loop it had room for one word. */}
-                          <LiveActivityLine sessionId={session.id} invocationId={light.tone === 'running' ? runningInvocationOf(running, { cardId: card.id }) : null} widthClassName="basis-full" withAction={false}>
-                            <span className="min-w-0 truncate">{card.assigned_agent_name ?? ''}</span>
-                          </LiveActivityLine>
-                          <span data-testid={`board-card-line-${card.code}`} className="ml-auto shrink-0 tabular-nums" {...(lineTitle === '' ? {} : { title: lineTitle })}>
-                            {loop}
-                            {loop !== null && age !== null ? ' · ' : null}
-                            {age === null ? null : <><span aria-hidden="true">{age}</span><span className="sr-only">{ageSentence}</span></>}
-                          </span>
-                        </div>
-                      ) : null}
-
-                      {cardTestRuns.length > 0 ? (
-                        <div className="mt-2 border-t border-border pt-2">
-                          <TestResultsPanel runs={cardTestRuns} compact testIdPrefix={`board-card-tests-${card.code}`} />
-                        </div>
-                      ) : null}
-
-                      {reviewGate !== null && reviewGate.kind !== 'approve_card' && sendBack?.cardId === card.id ? (
-                        <form
-                          className="mt-2 flex gap-1.5"
-                          onSubmit={(event) => {
-                            event.preventDefault();
-                            void decideOnBoard(reviewGate, { decision: 'send_back', note: sendBack.note.trim() }).then((ok) => {
-                              if (ok) setSendBack(null);
-                            });
-                          }}
-                        >
-                          <input
-                            {...part('field')}
-                            aria-label={t('board.whatChangesIn', { code: card.code })}
-                            data-testid={`board-send-back-note-${card.code}`}
-                            value={sendBack.note}
-                            autoFocus
-                            onChange={(e) => { setSendBack({ cardId: card.id, note: e.target.value }); }}
-                            placeholder={t('board.whatChanges')}
-                            className={`${FIELD_CLASS} h-7 min-w-0 flex-1 text-xs`}
-                          />
-                          <Button type="submit" variant="secondary" size="xs" testId={`board-send-back-submit-${card.code}`} disabled={reviewBusy}>{t('turn.send')}</Button>
-                        </form>
-                      ) : null}
-                      {card.pending_chat_return != null && card.column !== 'Backlog' && card.column !== 'Done' ? (
-                        <div
-                          data-testid={`board-chat-return-request-${card.code}`}
-                          className="mt-2 space-y-1.5 rounded-md border border-status-warning/30 bg-status-warning/10 px-2.5 py-2 text-2xs leading-snug"
-                        >
-                          <p className="font-medium text-foreground">
-                            {t('board.chatReturn', { backlog: t('board.column.backlog') })}
-                          </p>
-                          {card.pending_chat_return.trim().length > 0 ? (
-                            <p className="text-muted-foreground">{card.pending_chat_return}</p>
-                          ) : null}
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Button
-                              variant="secondary"
-                              size="xs"
-                              testId={`board-confirm-chat-return-${card.code}`}
-                              disabled={chatCardBusyId === card.id}
-                              onClick={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}
-                            >
-                              {`${t('board.return')}…`}
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="xs"
-                              testId={`board-dismiss-chat-return-${card.code}`}
-                              disabled={chatCardBusyId === card.id}
-                              onClick={() => { dismissChatReturn(card); }}
-                            >
-                              {t('board.keepRunning')}
-                            </Button>
-                          </div>
-                        </div>
-                      ) : null}
-
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5">
-                        {card.column === 'Backlog' && card.chat_draft === true ? (
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            testId={`board-accept-draft-${card.code}`}
-                            disabled={chatCardBusyId === card.id}
-                            onClick={() => { acceptChatDraft(card); }}
-                          >
-                            {t('board.accept')}
-                          </Button>
-                        ) : reviewGate !== null && reviewGate.kind === 'approve_card' ? (
-                          <Button
-                            variant="secondary"
-                            size="xs"
-                            testId={`board-review-${card.code}`}
-                            onClick={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}
-                          >
-                            {t('turn.review')}
-                          </Button>
-                        ) : reviewGate !== null ? (
-                          <div className="flex items-center gap-1">
-                            <OfflineGuard control="card-approve">{(offline) => (
-                              <Button
-                                variant="secondary"
-                                size="xs"
-                                testId={`board-approve-${card.code}`}
-                                disabled={reviewBusy || offline}
-                                onClick={() => { void decideOnBoard(reviewGate, { decision: 'approve' }); }}
-                                className="bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
-                              >
-                                {t('board.approve')}
-                              </Button>
-                            )}</OfflineGuard>
-                            {gateCanSendBack(reviewGate) ? (
-                              <Button
-                                variant="ghost"
-                                size="xs"
-                                testId={`board-send-back-${card.code}`}
-                                disabled={reviewBusy}
-                                onClick={() => { setSendBack({ cardId: card.id, note: '' }); }}
-                              >
-                                {t('board.sendBack')}
-                              </Button>
-                            ) : null}
-                          </div>
-                        ) : canRedo && card.column === 'Done' && card.taken_back_delivery_id != null ? (
-                          <Button variant="ghost" size="xs" testId={`board-backlog-${card.code}`} disabled={backlogBusy !== null} onClick={() => { sendToBacklog(card.id, [card.id]); }}>
-                            <Icon name="rotate-ccw" />
-                            {t('board.backTo', { backlog: t('board.column.backlog') })}
-                          </Button>
-                        ) : card.column === 'Blocked' && reason === 'merge_blocked' ? (
-                          <Button variant="ghost" size="xs" testId={`board-retry-merge-${card.code}`} disabled={mergeBusy === card.id} onClick={() => { retryMerge(card); }}>
-                            <Icon name="rotate-ccw" />
-                            {t('board.retryMerge')}
-                          </Button>
-                        ) : (
-                          <span />
-                        )}
-
-                        {showMenu ? (
-                          <ActionMenu ariaLabel={t('board.moreActions', { code: card.code })} testId={`board-card-menu-${card.code}`}>
-                            {heldForRound ? (
-                              <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}>{t('board.takeOutOfRound')}</DropdownMenuItem>
-                            ) : (
-                              <>
-                                {cardHasDiff(card) ? <DropdownMenuItem testId={`board-view-changes-${card.code}`} onSelect={() => { useSessionStore.getState().openCardDiff(session.id, card.id); }}>{t('board.viewChanges')}</DropdownMenuItem> : null}
-                                {card.column === 'Backlog' ? <DropdownMenuItem testId={`board-edit-${card.code}`} onSelect={() => { setEditing({ card }); }}>{t('board.edit')}</DropdownMenuItem> : null}
-                                {card.column === 'Backlog' && cardDeletable(card, session.cards) ? <DropdownMenuItem destructive testId={`board-delete-${card.code}`} onSelect={() => { setDeleting(card); }}>{t('summary.delete')}</DropdownMenuItem> : null}
-                                {card.column !== 'Backlog' && card.column !== 'Done' && !isIntegration ? <DropdownMenuItem testId={`board-return-${card.code}`} onSelect={() => { setReturning({ card, initialComment: card.pending_chat_return ?? '' }); }}>{t('board.returnTo', { backlog: t('board.column.backlog') })}</DropdownMenuItem> : null}
-                              </>
-                            )}
-                          </ActionMenu>
-                        ) : null}
-                      </div>
-                      {mergeError?.cardId === card.id ? <p role="alert" data-testid={`board-retry-merge-error-${card.code}`} className="mt-1.5 text-2xs text-status-error">{mergeError.text}</p> : null}
-                      {backlogErrorLine(card.id)}
-                    </div>
-                  );
-                })}
+                      {group.cards.map((card) => {
+                        const face: CardFace = cardFace(card, faceContext);
+                        return <BoardCard key={card.id} face={face} faceKey={faceKey(face)} sessionId={session.id} agents={agents} handlers={handlers} />;
+                      })}
+                    </Fragment>
+                  ))}
+                </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+          <HiddenStages stages={hiddenStages} onShow={(column) => { setDisplay(withStageHidden(chosenDisplay, column, false)); }} />
+        </div>
+        <div data-board-panel-room="" aria-hidden="true" className="flex-none" />
       </div>
 
       {editing !== null ? (

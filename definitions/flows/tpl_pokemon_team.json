@@ -106,7 +106,7 @@
       "overrides": {
         "effort": "medium",
         "budgets": {
-          "timeout_secs": 120,
+          "timeout_secs": 180,
           "max_turns": 12,
           "max_consults": 4
         },
@@ -131,7 +131,7 @@
       "overrides": {
         "effort": "medium",
         "budgets": {
-          "timeout_secs": 120,
+          "timeout_secs": 180,
           "max_turns": 12,
           "max_consults": 4
         },

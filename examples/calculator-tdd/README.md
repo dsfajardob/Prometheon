@@ -8,7 +8,7 @@ When the session ends, its work lands on the branch you started from as one comm
 
 ## What you need
 
-`python3` and Claude Code. Nothing to install, no network. About 3 minutes; it stops within 10.
+`python3` and Claude Code. Nothing to install, no network. About 3 minutes; it stops within 17.
 
 ## Try it
 
@@ -27,7 +27,8 @@ When the session ends, its work lands on the branch you started from as one comm
 3. **Make them pass.** A loop: Claude Code implements `/` in `calc.py` from the last test run,
    `run_tests.py` runs again, and the loop stops once `total > 0 and failed == 0`.
 
-Bounds: each agent 150 s, each test run 30 s, at most 5 rounds, and no new round after 4 minutes
-of the loop. The worst case is 150 + 30 + (240 + 180) s = 10 minutes.
+Bounds: each agent has 180 s and each test run (a Code node) 30 s. The loop has at most 5
+rounds, and its time is checked when a round ends: past 10 minutes it stops there and keeps the
+round before it. The worst case is 180 + 30 + (600 + 210) s = 17 minutes.
 
 ## What a real run did

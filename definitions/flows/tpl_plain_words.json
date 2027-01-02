@@ -1,0 +1,243 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_plain_words",
+  "sort_index": 103,
+  "name": "Example: two agents talk it through",
+  "description": "The example in examples/plain-words. Antigravity rewrites a buzzword-stuffed README in plain words; Claude Code, the editor, alone knows the house rules (a program in the project) and answers turn by turn until it agrees, at most four turns; then the same program counts what is left. Needs python3, Antigravity and Claude Code.",
+  "is_template": true,
+  "template_badge": "2-Step DAG · Conversation",
+  "prerequisites": [
+    "python3",
+    "Antigravity",
+    "Claude Code"
+  ],
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1400,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_talk",
+      "order_index": 1,
+      "title": "1 Talk it through",
+      "description": "The writer rewrites README.md and the editor answers, turn by turn, until the editor agrees",
+      "output_name": "readme",
+      "output_kind": "Text",
+      "conversation_turns": 4
+    },
+    {
+      "id": "turn_2_count",
+      "order_index": 2,
+      "title": "2 Count the words",
+      "description": "count_words.py checks the README against the house rules",
+      "output_name": "count",
+      "output_kind": "Data"
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-writer",
+      "label": "Writer",
+      "agent_id": "agt_cli_antigravity",
+      "output_kind": "Text",
+      "overrides": {
+        "budgets": {
+          "timeout_secs": 240,
+          "max_turns": 12,
+          "max_consults": 3
+        },
+        "main_prompt": "Rewrite README.md of this project, in place, in plain words that a newcomer understands at once: what the program is, what it needs and how to use it. Keep it under 100 words. Keep every true fact and every command exactly as it is, and change no other file. Your editor knows the house rules and answers after you: once the editor has spoken, change exactly what the editor asks, nothing more. Do not read or run count_words.py. Answer one line on what you changed.\n\n{{brief}}"
+      },
+      "turn_id": "turn_1_talk",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "README.md"
+      ],
+      "position": {
+        "x": 472,
+        "y": 140
+      }
+    },
+    {
+      "node_id": "agent-editor",
+      "label": "Editor",
+      "agent_id": "agt_cli_claude",
+      "output_kind": "Text",
+      "overrides": {
+        "effort": "medium",
+        "budgets": {
+          "timeout_secs": 180,
+          "max_turns": 12,
+          "max_consults": 3
+        },
+        "main_prompt": "You are the editor of README.md in this project, and the house rules are in the program count_words.py. Run python3 count_words.py and read README.md. When the program prints problems 0 and the text reads plainly, answer AGREED alone on the first line, then one line on why. Otherwise answer a short list of exactly what to change, quoting the lines the program printed. Edit no file: the writer makes the changes.\n\n{{brief}}"
+      },
+      "turn_id": "turn_1_talk",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 472,
+        "y": 320
+      }
+    }
+  ],
+  "loops": [],
+  "code_nodes": [
+    {
+      "node_id": "code-count",
+      "label": "Count the words",
+      "language": "Python",
+      "script": "",
+      "output_kind": "Data",
+      "writes_code": false,
+      "timeout_secs": 30,
+      "env_names": [],
+      "reviewed": true,
+      "data_fields": [
+        {
+          "name": "words",
+          "field_type": "number",
+          "required": true,
+          "description": "How many words README.md holds, code blocks left out."
+        },
+        {
+          "name": "buzzwords",
+          "field_type": "number",
+          "required": true,
+          "description": "How many of the listed buzzwords it still holds."
+        },
+        {
+          "name": "buzzwords_found",
+          "field_type": "list",
+          "required": false,
+          "description": "The buzzwords it still holds."
+        },
+        {
+          "name": "commands_kept",
+          "field_type": "number",
+          "required": true,
+          "description": "How many of the three commands are there to the letter."
+        },
+        {
+          "name": "has_try_it",
+          "field_type": "number",
+          "required": true,
+          "description": "1 when it has a heading Try it, else 0."
+        },
+        {
+          "name": "problems",
+          "field_type": "number",
+          "required": true,
+          "description": "How many house rules are broken."
+        }
+      ],
+      "program": {
+        "file": "count_words.py",
+        "runner": "Python"
+      },
+      "turn_id": "turn_2_count",
+      "parent_loop_id": null,
+      "position": {
+        "x": 900,
+        "y": 200
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-pw-start-writer",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-writer",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pw-ws-writer",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-writer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pw-start-editor",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-editor",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pw-ws-editor",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-editor",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-pw-writer-count",
+      "from_node": "agent-writer",
+      "from_port": "workspace",
+      "to_node": "code-count",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ],
+  "talk_lines": [
+    {
+      "id": "talk-writer-editor",
+      "from_node": "agent-writer",
+      "to_node": "agent-editor",
+      "direction": "two_way",
+      "turn_id": "turn_1_talk"
+    }
+  ]
+}

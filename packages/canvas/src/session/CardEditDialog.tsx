@@ -306,7 +306,7 @@ export function CardEditDialog(props: CardEditDialogProps): ReactElement {
             <div className="ml-auto flex items-center gap-2">
               <Button variant="ghost" onClick={close}>{tr('ui.common.cancel')}</Button>
               <Button type="submit" variant="primary" disabled={busy} testId="card-edit-save" shortcut={`${mod}↵`}>
-                {tr(card === null ? 'ui.folder.create' : 'plans.save')}
+                {tr(card === null ? 'cardEdit.create' : 'plans.save')}
               </Button>
             </div>
           </div>

@@ -45,8 +45,8 @@ use crate::{
         SessionRunContext, apply_art_direction, apply_multi_agent,
         apply_session_context_with_media, apply_talk_roster, grant_asset_tools,
         grant_question_asking, grant_step_app_tools, grant_talk_lines, plan_answer_only_peers,
-        plan_nodes, refresh_main_parts, resolve_planned_asset_generation, resolve_planned_vision,
-        set_system_prompts, talk_lines,
+        plan_nodes, planned_output_kinds, refresh_main_parts, resolve_planned_asset_generation,
+        resolve_planned_vision, set_system_prompts, talk_lines,
     },
     code_executor::CodeExecutor,
     db::{WorkspaceDb, now_unix_ms},
@@ -313,6 +313,7 @@ struct PreparedSessionRuntime {
     keying: Option<Arc<RunKeying>>,
     session_bridge: Option<crate::agent_executor::BridgeSession>,
     supports_vision: BTreeMap<NodeId, Option<bool>>,
+    output_kinds: BTreeMap<NodeId, OutputKind>,
     run_art: Option<crate::run_art::RunArt>,
     run_docs: Option<crate::session_storage::RunDocs>,
     read_only_dirs: Vec<PathBuf>,
@@ -575,6 +576,8 @@ struct SessionPromptOutputs {
     subflow_round_and_report: Option<(u32, Option<String>)>,
     session_bridge: Option<crate::agent_executor::BridgeSession>,
     supports_vision: BTreeMap<NodeId, Option<bool>>,
+    /// The output each planned node is checked for ([`planned_output_kinds`]).
+    output_kinds: BTreeMap<NodeId, OutputKind>,
     run_art: Option<crate::run_art::RunArt>,
     art_dirs: Vec<PathBuf>,
 }
@@ -1571,6 +1574,7 @@ impl RunManager {
             subflow_round_and_report,
             session_bridge,
             supports_vision,
+            output_kinds,
             run_art,
             art_dirs,
         } = self
@@ -1631,6 +1635,7 @@ impl RunManager {
             keying,
             session_bridge,
             supports_vision,
+            output_kinds,
             run_art,
             run_docs,
             read_only_dirs,
@@ -1850,6 +1855,7 @@ impl RunManager {
             })
             .collect();
         attach_files_to_briefs(&mut bound.flow, attached, &reads_images);
+        let output_kinds = planned_output_kinds(&bound.flow, &wiring.planned, &node_kinds);
         let (run_art, art_dirs) = match art_direction
             .as_ref()
             .filter(|_| run_has_asset_node(&bound.flow, &wiring.planned, &node_kinds))
@@ -1877,6 +1883,7 @@ impl RunManager {
             subflow_round_and_report,
             session_bridge,
             supports_vision,
+            output_kinds,
             run_art,
             art_dirs,
         })
@@ -1935,6 +1942,7 @@ impl RunManager {
             .with_answer_only_peers(std::mem::take(&mut wiring.answer_only_peers))
             .with_read_only(std::mem::take(&mut runtime.read_only_dirs))
             .with_supports_vision(std::mem::take(&mut runtime.supports_vision))
+            .with_output_kinds(std::mem::take(&mut runtime.output_kinds))
             .with_submit_commits(bound.is_git_workspace, bound.run_folders.clone())
             .with_plugin_servers(std::mem::take(&mut wiring.injection.plugin_servers))
             .with_event_sink(Arc::clone(&runtime.sink))

@@ -84,7 +84,7 @@
       "overrides": {
         "effort": "medium",
         "budgets": {
-          "timeout_secs": 150,
+          "timeout_secs": 180,
           "max_turns": 12,
           "max_consults": 0
         },
@@ -110,7 +110,7 @@
         "provider": "ClaudeCode",
         "effort": "medium",
         "budgets": {
-          "timeout_secs": 150,
+          "timeout_secs": 180,
           "max_turns": 12,
           "max_consults": 4
         },
@@ -139,7 +139,7 @@
       ],
       "policy": {
         "max_iterations": 5,
-        "max_duration_ms": 240000,
+        "max_duration_ms": 600000,
         "max_loop_tokens": null,
         "max_run_tokens": null,
         "break_on_quota_warning": true,

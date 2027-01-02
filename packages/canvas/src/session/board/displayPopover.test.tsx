@@ -44,18 +44,14 @@ describe('DisplayPopover', () => {
     expect(onChange).toHaveBeenLastCalledWith({ ...DEFAULT_BOARD_DISPLAY, props: { ...DEFAULT_BOARD_DISPLAY.props, criteria: false } });
     fireEvent.click(screen.getByTestId('board-display-prop-size'));
     expect(onChange).toHaveBeenLastCalledWith({ ...DEFAULT_BOARD_DISPLAY, props: { ...DEFAULT_BOARD_DISPLAY.props, size: true } });
-    fireEvent.click(screen.getByTestId('board-display-stage-Done'));
-    expect(onChange).toHaveBeenLastCalledWith({ ...DEFAULT_BOARD_DISPLAY, hiddenStages: ['Done'] });
-    expect(onChange).toHaveBeenCalledTimes(6);
+    expect(onChange).toHaveBeenCalledTimes(5);
   });
 
-  it('shows what is on: pressed properties and shown stages; the Backlog cannot be hidden', () => {
+  it('shows what is on: pressed properties; the stages are hidden from their columns and the tray, not here', () => {
     render(<Open display={{ ...DEFAULT_BOARD_DISPLAY, hiddenStages: ['Blocked'] }} onChange={() => undefined} />);
     expect(screen.getByTestId('board-display-prop-key').getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByTestId('board-display-prop-size').getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByTestId('board-display-stage-Blocked').getAttribute('aria-pressed')).toBe('false');
-    expect(screen.getByTestId('board-display-stage-Done').getAttribute('aria-pressed')).toBe('true');
-    expect(screen.queryByTestId('board-display-stage-Backlog')).toBeNull();
+    expect(screen.queryAllByTestId(/^board-display-stage-/u)).toEqual([]);
   });
 
   it('offers Reset only when something differs from the defaults', () => {
@@ -66,6 +62,14 @@ describe('DisplayPopover', () => {
     render(<Open display={{ ...DEFAULT_BOARD_DISPLAY, orderBy: 'age' }} onChange={onChange} />);
     fireEvent.click(screen.getByTestId('board-display-reset'));
     expect(onChange).toHaveBeenCalledWith(DEFAULT_BOARD_DISPLAY);
+    cleanup();
+    // A stage hidden from its column is not a Display choice: no Reset for it, and Reset keeps it hidden.
+    render(<Open display={{ ...DEFAULT_BOARD_DISPLAY, hiddenStages: ['Done'] }} onChange={onChange} />);
+    expect(screen.queryByTestId('board-display-reset')).toBeNull();
+    cleanup();
+    render(<Open display={{ ...DEFAULT_BOARD_DISPLAY, orderBy: 'age', hiddenStages: ['Done'] }} onChange={onChange} />);
+    fireEvent.click(screen.getByTestId('board-display-reset'));
+    expect(onChange).toHaveBeenLastCalledWith({ ...DEFAULT_BOARD_DISPLAY, hiddenStages: ['Done'] });
   });
 
   it('offers grouping by folder only when the session works in several folders', () => {
@@ -84,11 +88,10 @@ describe('DisplayPopover', () => {
     const first = render(<Kept />);
     fireEvent.change(screen.getByTestId('board-display-group'), { target: { value: 'round' } });
     fireEvent.click(screen.getByTestId('board-display-prop-criteria'));
-    fireEvent.click(screen.getByTestId('board-display-stage-ToTest'));
-    expect(screen.getByTestId('probe').textContent).toBe('round|plan|no-criteria|ToTest');
+    expect(screen.getByTestId('probe').textContent).toBe('round|plan|no-criteria|');
     first.unmount();
     render(<Kept />);
-    expect(screen.getByTestId('probe').textContent).toBe('round|plan|no-criteria|ToTest');
+    expect(screen.getByTestId('probe').textContent).toBe('round|plan|no-criteria|');
     expect(localStorage.getItem(BOARD_DISPLAY_KEY)).toContain('"groupBy":"round"');
     fireEvent.click(screen.getByTestId('board-display-reset'));
     expect(screen.getByTestId('probe').textContent).toBe('none|plan|criteria|');

@@ -1,0 +1,1 @@
+chore: shorter help text

@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import {
   DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, Kbd, Popover, cn, getLocale, part, toast, translate, useI18n,
 } from '@prometheon/ui';
+import { focusWhenShown } from './focusWhenShown';
 import { boardCardElement } from './useBoardKeys';
 import type { CardActionGroup, CardActionId, CardActionItem } from './types';
 
@@ -47,9 +48,12 @@ function boardCardByCode(code: string): HTMLElement | null {
   return typeof document === 'undefined' ? null : document.querySelector<HTMLElement>(`[data-testid="board-card-${attr(code)}"]`);
 }
 
-function focusFirstItem(testId: string, last: boolean): void {
-  const items = document.querySelectorAll<HTMLElement>(`[data-testid="${attr(testId)}"] [role="menuitem"]:not([disabled])`);
-  (last ? items[items.length - 1] : items[0])?.focus();
+/** Focuses the menu's first (or last) item once the menu is placed and shown; returns the cancel. */
+function focusFirstItem(testId: string, last: boolean): () => void {
+  return focusWhenShown(() => {
+    const items = document.querySelectorAll<HTMLElement>(`[data-testid="${attr(testId)}"] [role="menuitem"]:not([disabled])`);
+    return last ? items[items.length - 1] : items[0];
+  });
 }
 
 function MenuItems(props: { readonly items: readonly CardActionItem[]; readonly onAction: (id: CardActionId) => void; readonly label: string }): ReactElement {
@@ -101,14 +105,13 @@ export function CardMenu(props: CardMenuProps): ReactElement {
   // An arrow key on the button opens the menu on its first (or last) item.
   const edge = useRef<'first' | 'last' | null>(null);
   useEffect(() => {
-    if (!onButton || edge.current === null) return;
-    focusFirstItem(listTestId, edge.current === 'last');
+    if (!onButton || edge.current === null) return undefined;
+    const last = edge.current === 'last';
     edge.current = null;
+    return focusFirstItem(listTestId, last);
   }, [onButton, listTestId]);
   // At a point the menu takes the focus at once, so the arrows and Esc work from the keyboard.
-  useEffect(() => {
-    if (atPoint) focusFirstItem(contextTestId, false);
-  }, [atPoint, contextTestId]);
+  useEffect(() => (atPoint ? focusFirstItem(contextTestId, false) : undefined), [atPoint, contextTestId]);
 
   const returnFocusRef = useRef(returnFocus);
   useEffect(() => { returnFocusRef.current = returnFocus; });

@@ -102,10 +102,12 @@ function edgeObjectsOf(graph: FlowGraph): unknown {
 // changed or added; the failure message prints the new table.
 const EDGE_FINGERPRINTS: Readonly<Record<string, string>> = {
   flw_single_agent: '1db5dc9da3334d',
+  tpl_blender_scene: '1aa84b73f10796',
   tpl_bounded_loop: '0392e9b55befdf',
   tpl_build_then_release_notes: '1503ea69d58259',
   tpl_calculator_tdd: '1ec29c52e9106d',
   tpl_code_qa_loop: '197b8c794cc656',
+  tpl_converter_board: '0210b46e9633b1',
   tpl_direct_cli_harness: '05c4b0521fbe84',
   tpl_game_dev: '0c7c9b9bd2d6b7',
   tpl_game_studio: '0332d65599d4bc',
@@ -114,7 +116,10 @@ const EDGE_FINGERPRINTS: Readonly<Record<string, string>> = {
   tpl_marketing: '09321fae4c2b68',
   tpl_nano_banana_studio: '1b851368540307',
   tpl_parallel_fanout: '104d16ea964aac',
+  tpl_picture_page: '182f4e14e2d7c3',
+  tpl_plain_words: '07ffded40fdad5',
   tpl_pokemon_team: '17bdc0e0bce808',
+  tpl_release_notes_git: '01c4a7ce38bffb',
   tpl_research_report: '06d3ea36777da9',
   tpl_research_then_build: '1c620feadb7399',
   tpl_review_my_code: '15c12290bd0c1b',
