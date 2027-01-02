@@ -176,7 +176,7 @@ export function AppSidebar(props: AppSidebarProps): ReactElement {
           onClick={(): void => {
             useNavigationStore.getState().toggleSidebar();
           }}
-          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {sidebarCollapsed ? (
             <Icon name="panel-left-open" className={cn('h-4 w-4', isRight ? '-scale-x-100' : undefined)} aria-hidden="true" />

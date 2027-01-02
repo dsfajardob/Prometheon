@@ -89,7 +89,7 @@ export function TalkingLine(props: TalkingLineProps): ReactElement | null {
         if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
       }}
       className={cn(
-        'inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 self-start rounded-full text-4xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+        'inline-flex min-w-0 max-w-full cursor-pointer items-center gap-1 self-start rounded-full text-4xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
         live === undefined
           // The row's own ink, softer: a theme that fills a selected row keeps it readable.
           ? 'px-0.5 text-current/70 hover:text-current'

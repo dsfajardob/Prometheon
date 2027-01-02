@@ -110,7 +110,7 @@ export function SessionTreeBreadcrumb(props: {
             {...part('button', { variant: 'ghost', size: 'xs' })}
             data-testid={`session-tree-crumb-${id}`}
             onClick={() => { openTreeSession(client, id); }}
-            className="max-w-56 cursor-pointer truncate rounded-sm px-1 py-0.5 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+            className="max-w-56 cursor-pointer truncate rounded-sm px-1 py-0.5 transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             {titleOf(id)}
           </button>

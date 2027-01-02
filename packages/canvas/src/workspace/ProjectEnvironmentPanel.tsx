@@ -14,7 +14,7 @@ import { resolveApiBaseUrl } from '../origin';
 const SIDES: readonly (readonly ['pass' | 'hold_back', MessageKey, MessageKey])[] = [['pass', 'env.passed', 'env.toPass'], ['hold_back', 'env.held', 'env.toHold']];
 /** The lists a 422 can name; any other field is said under the panel. */
 const LIST_FIELD = /^((agents\.[^.]+|check|preview)\.)?(pass|hold_back)$|^billing_opt_in$/;
-const QUIET_CONTROL = 'rounded-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none';
+const QUIET_CONTROL = 'rounded-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none';
 
 type RulesAt = { readonly kind: 'project' } | { readonly kind: 'check' } | { readonly kind: 'preview' } | { readonly kind: 'agent'; readonly id: string };
 type SaveOutcome = 'saved' | { readonly fields: Readonly<Record<string, string>>; readonly message: string };

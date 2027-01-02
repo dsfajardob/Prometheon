@@ -138,7 +138,7 @@ export function ReviewLater(props: { readonly cards: readonly SessionCard[] }): 
                     {...part('row')}
                     data-testid={`session-review-later-card-${c.code}`}
                     onClick={() => { setDetailId(c.id); }}
-                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
                     <span className="shrink-0 font-mono text-muted-foreground">{c.code}</span>
                     <span className="truncate">{c.title}</span>
@@ -190,7 +190,7 @@ export function BlockedBanner(props: {
                   {...part('chip', { tone: 'warning' })}
                   data-testid={`session-blocked-card-${c.code}`}
                   onClick={onOpenBoard}
-                  className="inline-flex items-center gap-1.5 rounded-sm bg-card px-2 py-0.5 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="inline-flex items-center gap-1.5 rounded-sm bg-card px-2 py-0.5 text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   <BlockedCardLabel card={c} />
                 </button>

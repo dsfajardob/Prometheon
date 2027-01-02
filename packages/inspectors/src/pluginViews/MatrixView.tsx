@@ -220,7 +220,7 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
             data-testid="plugin-matrix-filter-all"
             onClick={(): void => { setSelectedFilterId(null); }}
             className={cn(
-              'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+              'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               activeFilter === null
                 ? 'bg-secondary text-secondary-foreground'
                 : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
@@ -240,7 +240,7 @@ export function MatrixView(props: { readonly data: MatrixData; readonly place: s
                 data-testid={`plugin-matrix-filter-${filter.id}`}
                 onClick={(): void => { setSelectedFilterId(pressed ? null : filter.id); }}
                 className={cn(
-                  'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                  'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                   pressed
                     ? 'bg-secondary text-secondary-foreground'
                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',

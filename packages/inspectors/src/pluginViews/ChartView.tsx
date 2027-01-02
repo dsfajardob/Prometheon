@@ -758,7 +758,7 @@ export function ChartView(props: { readonly data: ChartData; readonly place: str
                 data-testid={`plugin-chart-series-${series.id}`}
                 onClick={(): void => { toggleSeries(series.id); }}
                 className={cn(
-                  'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                  'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                   visible
                     ? 'bg-secondary text-secondary-foreground'
                     : 'text-muted-foreground opacity-55 hover:opacity-100',

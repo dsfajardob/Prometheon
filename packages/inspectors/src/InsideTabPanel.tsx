@@ -84,7 +84,7 @@ const TREE_DEPTH = 3;
 const INDENT: readonly string[] = ['pl-2', 'pl-6', 'pl-10', 'pl-14'];
 const CLIP_CHARS = 600;
 const CLIP_LINES = 12;
-const ROW = 'flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pr-2 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
+const ROW = 'flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pr-2 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 const HOVER_OPEN_MS = 500;
 const HOVER_CLOSE_MS = 150;
 /** Lanes for the sub-agents a sub-agent started, in its timeline; the rest are counted. */
@@ -393,7 +393,7 @@ function ProcessCommand(props: { readonly process: InsideProcess; readonly ended
           {...part('button', { variant: 'ghost' })}
           type="button" aria-expanded={opened !== null} data-testid={`${testId}-program`}
           onClick={toggle} onKeyDown={(e): void => { if (e.key === 'Enter') { e.preventDefault(); toggle(); } }}
-          className="block max-w-full truncate rounded-sm font-mono text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+          className="block max-w-full truncate rounded-sm font-mono text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {p.command.length > 0 ? p.command : tr('insideTab.unnamedProgram')}
         </button>

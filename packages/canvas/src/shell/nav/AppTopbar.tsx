@@ -28,7 +28,7 @@ const TAB_GAP_PX = 4;
 const DEFAULT_MORE_WIDTH_PX = 76;
 
 const TAB_BASE =
-  'relative isolate inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-mid whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40';
+  'relative isolate inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-mid whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 const TAB_ACTIVE = 'bg-primary/14 font-medium text-foreground [&>svg]:text-primary';
 const TAB_IDLE = 'text-muted-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground';
 
@@ -230,7 +230,7 @@ export function AppTopbar(props: AppSidebarProps): ReactElement {
         place.onSelect();
       }}
       className={cn(
-        'flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40',
+        'flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
         place.isActive ? 'bg-primary/14 font-medium text-foreground [&>svg]:text-primary' : 'text-popover-foreground hover:bg-accent hover:text-accent-foreground',
       )}
     >

@@ -336,7 +336,7 @@ export function DrawerShell(props: DrawerShellProps): ReactElement {
           onMouseDown={handleResizeStart}
           onKeyDown={handleResizeKeyDown}
           className={cn(
-            'absolute inset-y-0 w-2 cursor-col-resize transition-colors hover:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 active:bg-primary/50',
+            'absolute inset-y-0 w-2 cursor-col-resize transition-colors hover:bg-primary/30 focus-visible:bg-primary/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 active:bg-primary/50',
             isLeft ? '-right-1' : '-left-1',
           )}
         />

@@ -557,7 +557,7 @@ export function UsageView(props: UsageViewProps): ReactElement {
                       {...part('link')}
                       data-testid={`usage-session-inside-${row.session_id}`}
                       onClick={() => { openTreeSession(client, row.session_id, 'usage'); }}
-                      className="cursor-pointer rounded-sm py-1 text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                      className="cursor-pointer rounded-sm py-1 text-left font-medium text-foreground transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     >
                       {row.title}
                     </button>

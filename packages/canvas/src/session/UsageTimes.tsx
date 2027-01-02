@@ -98,7 +98,7 @@ function TipTile(props: {
   return (
     <Tooltip>
       <TooltipTrigger className={`w-full ${KEEP_DISPLAY_SIZES}`}>
-        <div tabIndex={0} data-testid={props.testId} className={`${FIT_DISPLAY_SIZES} w-full min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40`}>
+        <div tabIndex={0} data-testid={props.testId} className={`${FIT_DISPLAY_SIZES} w-full min-w-0 rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50`}>
           <StatTile label={props.label} value={props.value} hint={props.hint} valueTestId={props.valueTestId} className="h-full" />
           <span className="sr-only">{props.tip}</span>
         </div>
@@ -209,7 +209,7 @@ export function DashboardTimes(props: { readonly figures: TimeFigures | null | u
             <li key={item.key}>
               <Tooltip>
                 <TooltipTrigger>
-                  <span tabIndex={0} data-testid={`dashboard-time-${item.key}`} className="flex flex-col rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">
+                  <span tabIndex={0} data-testid={`dashboard-time-${item.key}`} className="flex flex-col rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
                     <span className="text-xs text-muted-foreground">{item.label}</span>
                     <span className="text-sm font-medium tabular-nums text-foreground">{item.value}</span>
                     <span className="sr-only">{item.tip}</span>

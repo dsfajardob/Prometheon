@@ -166,7 +166,7 @@ export function PopoverTrigger(props: PopoverTriggerProps): ReactElement {
         ctx?.setOpen(!ctx.open);
       }}
       className={cn(
-        'inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-transparent text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+        'inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-transparent text-xs font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
         getPopoverTriggerVariantClass(variant),
         props.className,
       )}

@@ -961,7 +961,7 @@ const GraphTurnNode: ComponentType<NodeProps<GraphTurnFlowNode>> = memo(
         && turn.failure.kind === ownFailure.kind && turn.failure.summary === ownFailure.summary;
       const facts = data.agentFacts?.[agentKey] ?? plainAgentFacts(exec, failedAs !== 'not_run');
       const inspectButton = agentInvocationId !== undefined && data.onInspectInvocation !== undefined ? (
-        <button type="button" {...part('button', { variant: 'secondary', size: 'xs' })} data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} aria-pressed={inspectedInvocationId === agentInvocationId} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} className="inline-flex shrink-0 cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-4xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45">{t('graph.inspect')}</button>
+        <button type="button" {...part('button', { variant: 'secondary', size: 'xs' })} data-testid={`graph-agent-inspect-${turn.id}-${agentKey}`} aria-pressed={inspectedInvocationId === agentInvocationId} onClick={(e) => { e.stopPropagation(); data.onInspectInvocation?.(agentInvocationId); }} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') e.stopPropagation(); }} className="inline-flex shrink-0 cursor-pointer items-center rounded-sm bg-secondary px-1.5 py-px text-4xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{t('graph.inspect')}</button>
       ) : null;
       // Who it talks with: while a consult runs, who asks whom and the first words; after, the peer and the count.
       const talkingLine = hasTalk ? (
@@ -2889,7 +2889,7 @@ function SessionGraphCanvasInner(props: {
                 disabled={showTalkLines && !hasTalkLines}
                 title={showTalkLines && !hasTalkLines ? t('graph.noTalkLines') : undefined}
                 onClick={onToggleTalkLines}
-                className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-popover-foreground"
+                className="flex h-8 w-full items-center rounded-md px-2 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:opacity-50 disabled:hover:bg-transparent disabled:hover:text-popover-foreground"
               >
                 {t(showTalkLines ? 'flowGraph.toolbar.talkLinesHide' : 'flowGraph.toolbar.talkLinesShow')}
               </button>

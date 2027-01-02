@@ -9,7 +9,7 @@ import { AGENT_ICON_COLORS, AGENT_ICON_GLYPHS, getAgentIconColorMeta } from '../
 export const MAX_AVATAR_UPLOAD_BYTES: number = 256 * 1024;
 const ALLOWED_MIMES: ReadonlySet<string> = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MENU_ITEM =
-  'flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45';
+  'flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45';
 
 export interface AvatarFieldProps {
   readonly agentId: AgentId | null;
@@ -83,7 +83,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
   return (
     <div ref={wrapperRef} className="flex flex-col items-start gap-1.5">
       <Popover open={open} onOpenChange={handleOpenChange}>
-        <PopoverTrigger variant="ghost" ariaLabel={t('agentDialogs.avatar.label')} testId="agent-picture-trigger" className="h-14 w-14 cursor-pointer overflow-hidden rounded-lg p-0 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-ring/45">
+        <PopoverTrigger variant="ghost" ariaLabel={t('agentDialogs.avatar.label')} testId="agent-picture-trigger" className="h-14 w-14 cursor-pointer overflow-hidden rounded-lg p-0 hover:bg-transparent focus-visible:ring-2 focus-visible:ring-ring/50">
           {hasImage ? (
             <img src={avatarUrl} alt={agentName || t('agentDialogs.avatar.alt')} data-testid="agent-identity-icon-preview" onError={(): void => { setFailedSrc(avatarUrl); }} className="h-14 w-14 rounded-lg object-cover select-none" />
           ) : iconGlyph.trim().length > 0 ? (
@@ -113,7 +113,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
                     {...part('menu-item', { tone: 'danger', state: { disabled: submitting || uploadingAvatar } })}
                     type="button" data-testid="agent-avatar-remove-btn" disabled={submitting || uploadingAvatar}
                     onClick={(): void => { setClientError(null); handleOpenChange(false); onRemoveAvatar(); }}
-                    className="flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45"
+                    className="flex w-full cursor-pointer items-center rounded-sm px-2 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/12 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     {t('agentDialogs.avatar.remove')}
                   </button>
@@ -122,7 +122,7 @@ export function AvatarField(props: AvatarFieldProps): ReactElement {
             ) : (
               <div className="space-y-2.5 p-1.5">
                 <div className="flex items-center justify-between gap-2">
-                  <button {...part('button', { variant: 'ghost', size: 'xs' })} type="button" data-testid="agent-picture-back-btn" onClick={(): void => { setPanel('menu'); }} className="cursor-pointer rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40">{t('agentDialogs.avatar.back')}</button>
+                  <button {...part('button', { variant: 'ghost', size: 'xs' })} type="button" data-testid="agent-picture-back-btn" onClick={(): void => { setPanel('menu'); }} className="cursor-pointer rounded-sm text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{t('agentDialogs.avatar.back')}</button>
                   <span className="text-xs font-medium text-popover-foreground">{t('agentDialogs.avatar.iconColour')}</span>
                 </div>
                 <div>

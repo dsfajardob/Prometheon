@@ -148,7 +148,7 @@ export function CardMenu(props: CardMenuProps): ReactElement {
               onOpenChange(true);
             }}
             className={cn(
-              'inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+              'inline-flex shrink-0 cursor-pointer items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               // The panel's button matches the header's other icon buttons (the control square, sm).
               props.triggerSize === 'panel' ? 'size-[max(18px,calc(var(--control-height-sm)*var(--control-scale,1)))] rounded-md' : 'size-5 rounded-sm',
               onButton ? 'bg-accent text-accent-foreground' : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',

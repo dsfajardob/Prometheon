@@ -61,7 +61,7 @@ export function SubagentBadge(props: SubagentBadgeProps): ReactElement {
       onClick={(event): void => { stop(event); onToggle(); }}
       onDoubleClick={stop}
       onKeyDown={stop}
-      className={cn(pill, 'nodrag cursor-pointer transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45', className)}
+      className={cn(pill, 'nodrag cursor-pointer transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50', className)}
     >
       {body}
       <Icon name="chevron-down" aria-hidden="true" className={`size-3 shrink-0 transition-transform ${quiet} ${expanded ? 'rotate-180' : ''}`} />

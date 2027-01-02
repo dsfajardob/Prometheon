@@ -77,7 +77,7 @@ export function NavBrand(props: NavBrandProps): ReactElement {
           title={goHomeLabel}
           aria-label={goHomeLabel}
           onClick={handleGoHome}
-          className="max-w-full cursor-pointer truncate rounded-md px-1 py-0.5 font-display text-mid font-semibold tracking-tight text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="max-w-full cursor-pointer truncate rounded-md px-1 py-0.5 font-display text-mid font-semibold tracking-tight text-sidebar-foreground transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           Prometheon
         </button>
@@ -92,7 +92,7 @@ export function NavBrand(props: NavBrandProps): ReactElement {
         title={goHomeLabel}
         aria-label={goHomeLabel}
         onClick={handleGoHome}
-        className="flex min-w-0 cursor-pointer items-center rounded-md px-1 py-0.5 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="flex min-w-0 cursor-pointer items-center rounded-md px-1 py-0.5 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         <span className="truncate font-display text-heading-2 font-semibold tracking-tight text-sidebar-foreground">
           Prometheon
@@ -110,7 +110,7 @@ export function NavBrand(props: NavBrandProps): ReactElement {
         title={goHomeLabel}
         aria-label={goHomeLabel}
         onClick={handleGoHome}
-        className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md p-0.5 transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+        className="inline-flex shrink-0 cursor-pointer items-center justify-center rounded-md p-0.5 transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         {mark}
       </button>
@@ -124,7 +124,7 @@ export function NavBrand(props: NavBrandProps): ReactElement {
       title={goHomeLabel}
       aria-label={goHomeLabel}
       onClick={handleGoHome}
-      className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+      className="flex min-w-0 cursor-pointer items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
     >
       {mark}
       <span className="truncate text-mid font-semibold tracking-tight text-sidebar-foreground">

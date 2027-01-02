@@ -260,7 +260,7 @@ export function PromptTextarea(props: PromptTextareaProps): ReactElement {
               onClick={(): void => {
                 handleInsertVariable(entry.token);
               }}
-              className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-2xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45"
+              className="inline-flex items-center rounded-sm bg-secondary px-2 py-0.5 font-mono text-2xs text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45"
             >
               {entry.token}
             </button>

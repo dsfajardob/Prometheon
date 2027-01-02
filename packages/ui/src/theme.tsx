@@ -115,7 +115,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
           }
         }}
         className={cn(
-          'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45',
+          'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45',
           className,
         )}
       >
@@ -159,7 +159,7 @@ export function ThemeToggle(props: ThemeToggleProps): ReactElement {
               }
             }}
             className={cn(
-              'inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-not-allowed disabled:opacity-45',
+              'inline-flex h-6 items-center gap-1 rounded-sm px-2 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45',
               active
                 ? 'bg-card text-card-foreground shadow-card'
                 : 'text-muted-foreground hover:text-foreground',

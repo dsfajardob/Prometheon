@@ -1398,7 +1398,7 @@ function TurnViewBody(props: TurnViewBodyProps): ReactElement {
             const succeeded = inv.succeeded && runFailure === null;
             return (
               <li key={inv.id} className="border-t border-border first:border-t-0">
-                <button type="button" {...part('row', { state: { disabled: onInspectInvocation === undefined } })} data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-default disabled:hover:bg-transparent">
+                <button type="button" {...part('row', { state: { disabled: onInspectInvocation === undefined } })} data-testid={`turn-invocation-row-${inv.id}`} disabled={onInspectInvocation === undefined} onClick={(): void => { onInspectInvocation?.(inv.id); }} className="flex w-full cursor-pointer items-center justify-between gap-4 rounded-sm px-1.5 py-2.5 text-left text-xs transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-default disabled:hover:bg-transparent">
                   <span className="flex min-w-0 items-center gap-3">
                     <span className="font-medium text-foreground">{agentLabel}</span>
                     <span className="truncate font-mono text-2xs text-muted-foreground">{inv.id}</span>

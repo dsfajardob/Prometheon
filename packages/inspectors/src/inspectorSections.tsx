@@ -64,7 +64,7 @@ export function InspectorDisclosure(props: {
           aria-controls={contentId}
           data-testid={`${testId}-toggle`}
           onClick={(): void => { setOpen(!open); onOpenChange?.(!open); }}
-          className="-mx-1.5 flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+          className="-mx-1.5 flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-md px-1.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <Icon name="chevron-right" aria-hidden="true" className={cn('size-3.5 shrink-0 transition-transform motion-reduce:transition-none', open && 'rotate-90')} />
           <span className="shrink-0 text-foreground">{title}</span>
@@ -161,7 +161,7 @@ function ToolCallRow(props: { readonly row: ToolCallRowView }): ReactElement {
           aria-expanded={open}
           aria-controls={rawId}
           onClick={(): void => { setOpen(!open); }}
-          className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+          className="-mx-1.5 flex w-[calc(100%+0.75rem)] min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {summary}
           <Icon name="chevron-down" aria-hidden="true" className={cn('size-3 shrink-0 text-muted-foreground transition-transform motion-reduce:transition-none', open && 'rotate-180')} />

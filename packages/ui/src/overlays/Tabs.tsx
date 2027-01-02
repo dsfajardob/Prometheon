@@ -152,7 +152,7 @@ export function TabsTrigger(props: TabsTriggerProps): ReactElement {
         }
       }}
       className={cn(
-        'inline-flex h-7 items-center justify-center gap-1.5 rounded-sm px-2.5 text-xs font-medium transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45',
+        'inline-flex h-7 items-center justify-center gap-1.5 rounded-sm px-2.5 text-xs font-medium transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45',
         selected
           ? 'bg-card text-card-foreground shadow-card'
           : 'text-muted-foreground hover:text-foreground',

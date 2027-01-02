@@ -163,7 +163,7 @@ export function getNavPageMeta(page: AppPage): NavPageMeta {
  */
 export function navItemClassName(layout: NavSectionProps, active: boolean): string {
   const placement = resolveNavLabelPlacement(layout);
-  const focus = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40';
+  const focus = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
   switch (placement) {
     case 'none': {
       const width = layout.orientation === 'vertical' ? 'w-full' : 'w-9 shrink-0';
