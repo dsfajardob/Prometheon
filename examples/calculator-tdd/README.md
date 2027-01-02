@@ -32,3 +32,15 @@ rounds, and its time is checked when a round ends: past 10 minutes it stops ther
 round before it. The worst case is 180 + 30 + (600 + 210) s = 17 minutes.
 
 ## What a real run did
+
+![The session's Graph after the run](shots/real-run.jpg)
+
+On 2027-01-01 with Claude Code 2.1.352 (Claude Opus 5.5): 43 s in all, 21k tokens.
+
+- **Write the tests:** 29 s, 15.5k tokens. `test_division.py` with 7 new tests.
+- **See them fail:** 7 of the new tests failed ("unknown operator: /").
+- **Make them pass:** 13 s, 5.5k tokens. The next run passed 11 of 11, so the loop stopped after
+  its first round.
+
+Two commits on the session's branch, landed on `main` as one commit. Nothing went differently
+from what this page describes.

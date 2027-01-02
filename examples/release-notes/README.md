@@ -38,3 +38,15 @@ Bounds: each program has 30 s and the writer 240 s: at most 5 minutes, and 4.5 m
 you send it back. The step waits for you as long as you like.
 
 ## What a real run did
+
+![The session's Graph after the run](shots/real-run.jpg)
+
+On 2027-01-01 with Claude Code 2.1.352 (Claude Opus 5.5): 15 s of work, 4k tokens.
+
+- **Read the history:** all 7 commits, "Start" included (there is no tag yet), in a third of a
+  second.
+- **Write and check:** 12 s, 4k tokens. `RELEASE_NOTES.md`, 84 words under New, Fixed and Other;
+  the check found all 7 short hashes (`missing_count` 0).
+
+The step then waited for a person; approved at once, it landed on `main` as one commit that adds
+`RELEASE_NOTES.md` and touches nothing else.

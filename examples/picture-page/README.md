@@ -35,3 +35,17 @@ a round ends, cannot bind within two rounds): at most 23 minutes. The question w
 long as you like.
 
 ## What a real run did
+
+![The session's Graph after the run](shots/real-run.jpg)
+
+On 2027-01-01 with Claude Code 2.1.352 (Claude Opus 5.5) and Antigravity 1.6.7: 2 min 41 s in
+all, 65k tokens (Claude Code 24k, Antigravity 42k).
+
+- **Choose the look:** the Director asked which look, got "Warm and cosy", and ran again with the
+  answer (15 s, 12.7k tokens in its two runs).
+- **Paint the pictures:** 1 min 47 s, 42k tokens. Antigravity's image generator made three
+  pictures (`hero.jpg`, `place.jpg`, `drink.jpg`), one sub-agent each.
+- **Build the page:** 33 s, 11k tokens. `index.html` and `styles.css`; the check found 3 of 3
+  pictures on the page and nothing missing, so one round was enough.
+
+The asking run shows as stopped in the run list: it stops once it has asked, by design.

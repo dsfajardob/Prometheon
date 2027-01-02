@@ -34,3 +34,16 @@ there and keeps the round before it. The worst case is 180 + (120 + 60) + 30 + 1
 minutes.
 
 ## What a real run did
+
+![The session's Graph after the run](shots/real-run.jpg)
+
+On 2027-01-01 with Claude Code 2.1.352 (Claude Opus 5.5), against the real PokeAPI: 24 s in all,
+11k tokens.
+
+- **Read the names:** 4 s, 7.2k tokens. The seven names of the brief.
+- **Fetch:** 7 rounds of about 1 s each; the loop stopped on its condition with 7 of 7 fetched.
+- **Write the team file:** `pokemon-team.md`, in about a second.
+- **Present the team:** 11 s, 3.9k tokens. `pokemon-team-summary.md`, one line per Pokémon.
+
+Neither the program nor the writer committed its file, so the app did (two "Checkpoint" commits
+on the session's branch); the session landed on `main` as one commit.

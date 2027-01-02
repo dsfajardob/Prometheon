@@ -37,3 +37,16 @@ Bounds: each Writer turn has 240 s and each Editor turn 180 s, four turns at mos
 30 s: at most 14.5 minutes.
 
 ## What a real run did
+
+![The session's Graph after the run](shots/real-run.jpg)
+
+On 2027-01-01 with Antigravity 1.6.7 (its default model) and Claude Code 2.1.352 (Claude Opus
+5.5): 1 min 52 s in all, 73k tokens (Antigravity 56k, Claude Code 17k).
+
+- **Talk it through:** the Writer rewrote the README (53 s, 31k tokens); the Editor found one rule
+  broken, no `Try it` heading (11 s, 13k); the Writer renamed the heading (38 s, 25k); the Editor
+  ran the check again and answered `AGREED` (8 s, 4k).
+- **Count the words:** 64 words, no buzzword, 3 commands kept, `problems` 0.
+
+The talk used all four turns: the Editor agreed on its last one. Antigravity left its edits
+uncommitted, so the app committed them; only `README.md` landed on `main`, as one commit.
