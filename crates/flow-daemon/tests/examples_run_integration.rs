@@ -842,6 +842,55 @@ async fn the_plain_words_example_talks_until_the_editor_agrees() -> TestResult {
 }
 
 // ---------------------------------------------------------------------------------------------
+// pokemon-team
+
+/// The program-only loop: the name reader names no Pokémon (so the fetch program asks the
+/// PokeAPI for nothing and its loop ends in round 1), "Write team file", a program that writes
+/// code in a Data step with no agent, writes pokemon-team.md, and it lands on `main` with the
+/// presenter's summary: its checkpoint is its work, in a step no Code check reads.
+#[tokio::test]
+async fn the_pokemon_team_example_lands_its_team_file() -> TestResult {
+    if !has_python3() {
+        eprintln!("skipped: no python3");
+        return Ok(());
+    }
+    let plan = json!({"roles": {"agent-names": "namer", "agent-presenter": "presenter"}});
+    let b = Bench::new("pokemon-team", plan, false).await?;
+    let start = git(&b.ws, &["rev-parse", "main"])?;
+    let brief = read("examples/pokemon-team/example.json")?["brief"].clone();
+    let sid = b
+        .start(
+            "tpl_pokemon_team",
+            brief.as_str().ok_or("no brief")?,
+            json!({}),
+        )
+        .await?;
+    let s = b.ended(&sid).await?;
+    assert_eq!(
+        s.status,
+        SessionStatus::Completed,
+        "{}{:?}",
+        b.errors(),
+        s.turns
+    );
+    assert_eq!(b.roles()?, ["namer", "presenter"]);
+    let written = b.results(&sid, "code-write-team").await?;
+    assert_eq!(
+        written.last().map(|w| (&w["file"], &w["count"])),
+        Some((&json!("pokemon-team.md"), &json!(0))),
+        "{written:?}"
+    );
+    assert_eq!(
+        added(&b.ws, &start)?,
+        ["pokemon-team-summary.md", "pokemon-team.md"]
+    );
+    let team = git(&b.ws, &["show", "main:pokemon-team.md"])?;
+    assert!(team.contains("No Pokemon could be fetched."), "{team}");
+    b.d.shutdown().await;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
 // picture-page
 
 const PICTURE_PAGE: &str = "tpl_picture_page";
