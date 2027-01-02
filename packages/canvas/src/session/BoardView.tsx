@@ -799,7 +799,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
   });
   const lanePull = useLanePull();
 
-  // The panel lies over the lanes (§12.1): they leave that much room at its side, so every column
+  // The panel lies over the lanes (§12.1): they gain that much room at its side, so every column
   // can be scrolled out from under it, and the cursor card comes out when the panel opens. The
   // toolbar row leaves the same room, so its search and Display stay beside the panel.
   const lanesEl = useRef<HTMLDivElement | null>(null);
@@ -813,11 +813,14 @@ export function BoardView(props: SessionViewProps): ReactElement {
       const room = Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left));
       const left = host.dataset['side'] === 'left';
       const toolbar = lanes.parentElement?.querySelector<HTMLElement>('[data-testid="board-toolbar"]') ?? null;
-      for (const [el, paddings] of [[lanes, ['padding', 'scroll-padding']], [toolbar, ['padding']]] as const) {
-        for (const prop of paddings) {
-          el?.style.setProperty(`${prop}-${left ? 'left' : 'right'}`, room > 0 ? `${String(room)}px` : '');
-          el?.style.setProperty(`${prop}-${left ? 'right' : 'left'}`, '');
-        }
+      const spacer = lanes.querySelector<HTMLElement>('[data-board-panel-room]');
+      const px = room > 0 ? `${String(room)}px` : '';
+      // A spacer beside the row, not padding: the columns keep the width the lanes give them.
+      spacer?.style.setProperty('width', px);
+      spacer?.style.setProperty('order', left && room > 0 ? '-1' : '');
+      for (const [el, prop] of [[lanes, 'scroll-padding'], [toolbar, 'padding']] as const) {
+        el?.style.setProperty(`${prop}-${left ? 'left' : 'right'}`, px);
+        el?.style.setProperty(`${prop}-${left ? 'right' : 'left'}`, '');
       }
       const focused = lanes.querySelector<HTMLElement>('[data-focused="true"]');
       if (room > 0 && focused !== null && typeof focused.scrollIntoView === 'function') focused.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -938,9 +941,11 @@ export function BoardView(props: SessionViewProps): ReactElement {
           hoveredId.current = el?.getAttribute(BOARD_CARD_ID_ATTR) ?? null;
         }}
         onPointerLeave={() => { hoveredId.current = null; }}
-        className="relative min-h-60 min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
+        className="relative flex min-h-60 min-w-0 flex-1 overflow-x-auto overflow-y-hidden"
       >
-        <div className="flex h-full w-max gap-2">
+        {/* The columns share the lanes' width, each 288 px at most and 228 px at least: the six
+            stages fit at 1440 px, and the lanes scroll sideways only below that. */}
+        <div className="grid h-full w-full min-w-min flex-none auto-cols-[minmax(14.25rem,18rem)] grid-flow-col grid-rows-1 gap-2">
           {stages.shown.map((column, index) => {
             const groups = arranged.get(column) ?? NO_GROUPS;
             const shownCount = groups.reduce((n, group) => n + group.cards.length, 0);
@@ -953,7 +958,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
                 key={column}
                 data-testid={`board-col-${column}`}
                 className={cn(
-                  'group/board-col flex min-h-0 w-72 shrink-0 flex-col rounded-lg bg-muted/40 transition-[opacity,outline-color] duration-120',
+                  'group/board-col flex min-h-0 min-w-0 flex-col rounded-lg bg-muted/40 transition-[opacity,outline-color] duration-120',
                   // Drawn inside the column: the lanes clip what lies outside it.
                   look === 'target' ? 'outline-1 -outline-offset-1 outline-dashed outline-primary/60' : 'outline-transparent',
                   look === 'refused' && 'cursor-not-allowed opacity-60',
@@ -1005,6 +1010,7 @@ export function BoardView(props: SessionViewProps): ReactElement {
           })}
           <HiddenStages stages={hiddenStages} onShow={(column) => { setDisplay(withStageHidden(chosenDisplay, column, false)); }} />
         </div>
+        <div data-board-panel-room="" aria-hidden="true" className="flex-none" />
       </div>
 
       {editing !== null ? (

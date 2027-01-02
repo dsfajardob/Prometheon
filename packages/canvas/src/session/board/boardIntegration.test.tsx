@@ -105,7 +105,7 @@ describe('the Board with its panel and its keys', () => {
     expect(card('K-2').hasAttribute('aria-current')).toBe(false);
   });
 
-  it('the lanes and the toolbar leave the panel’s width free, so the search and Display stay beside it', async () => {
+  it('the lanes gain the panel’s width to scroll into and the toolbar leaves it free; the columns keep their width', async () => {
     // Layout, measured: the panel's host is 540 px wide at the right while it holds a drawer.
     const observers: (() => void)[] = [];
     vi.stubGlobal('ResizeObserver', class {
@@ -122,16 +122,19 @@ describe('the Board with its panel and its keys', () => {
     await mountBoard();
     const lanes = screen.getByTestId('board-lanes');
     const toolbar = screen.getByTestId('board-toolbar');
-    expect([lanes.style.paddingRight, toolbar.style.paddingRight]).toEqual(['', '']);
+    const room = lanes.querySelector<HTMLElement>('[data-board-panel-room]');
+    expect([room?.style.width, toolbar.style.paddingRight]).toEqual(['', '']);
     cursorOn('K-3');
     press(' ');
     expect(panel()).not.toBeNull();
     act(() => { for (const run of observers) run(); });
-    expect([lanes.style.paddingRight, lanes.style.scrollPaddingRight, toolbar.style.paddingRight]).toEqual(['540px', '540px', '540px']);
+    expect([room?.style.width, lanes.style.scrollPaddingRight, toolbar.style.paddingRight]).toEqual(['540px', '540px', '540px']);
+    // A spacer after the row, not padding: the row keeps the lanes' whole width.
+    expect(lanes.style.paddingRight).toBe('');
     press(' ', card('K-3'));
     expect(panel()).toBeNull();
     act(() => { for (const run of observers) run(); });
-    expect([lanes.style.paddingRight, toolbar.style.paddingRight]).toEqual(['', '']);
+    expect([room?.style.width, toolbar.style.paddingRight]).toEqual(['', '']);
   });
 
   it('Enter moves the focus into the panel (also in a Strict Mode build); J/K there step through the cards; Esc gives it back', async () => {
@@ -164,9 +167,11 @@ describe('the Board with its panel and its keys', () => {
     // The keys are the Board's again once the focus is back on a card.
     press('j', card('K-3'));
     expect(cursor()).toBe('K-4');
-    await waitFor(() => { expect(panel()?.textContent).toContain('Footer links'); });
+    await waitFor(() => {
+      expect(panel()?.textContent).toContain('Footer links');
+      expect(card('K-4').getAttribute('aria-current')).toBe('true');
+    });
     expect(within(panel() ?? document.body).getByTestId('card-detail-tab-review').getAttribute('aria-selected')).toBe('true');
-    expect(card('K-4').getAttribute('aria-current')).toBe('true');
   });
 
   it('a held J moves the cursor at once and the open panel only once the key is let go', async () => {
@@ -178,8 +183,11 @@ describe('the Board with its panel and its keys', () => {
     expect(cursor()).toBe('K-2');
     // The panel still shows the card it had while the key repeats.
     expect(panel()?.textContent).toContain('Join form');
-    await waitFor(() => { expect(panel()?.textContent).toContain('Price table'); });
-    expect(card('K-2').getAttribute('aria-current')).toBe('true');
+    // The panel shows the card, then tells the Board which card it shows (its selected look).
+    await waitFor(() => {
+      expect(panel()?.textContent).toContain('Price table');
+      expect(card('K-2').getAttribute('aria-current')).toBe('true');
+    });
   });
 
   it('a right-click lists the same items as the … button, each with its key', async () => {
