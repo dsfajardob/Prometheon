@@ -843,6 +843,10 @@ async fn replayed_on_tip(
 /// agent that cannot run a shell had its changes committed when it handed them in. A flow
 /// step's `workspace` is no checkpoint but the head of its child's branch, the work the child
 /// delivered from its own base (and checked at its handover): it is never read as leftovers.
+/// Nor is the checkpoint of a program that writes code (a Code node with `writes_code`): a
+/// program commits nothing itself, and what it wrote is its work, which its checkpoint commits
+/// for it (a Code node that does not write code has its writes thrown away before it hands on,
+/// so it never has a checkpoint of its own to read).
 /// Only a node's own checkpoint of this run counts for it: a node that changed nothing stands
 /// on the commit it started from, which may be another node's checkpoint or one a child
 /// session's node made, and that is not its leftovers.
@@ -852,8 +856,19 @@ pub(super) async fn unit_git(
     details: &RunDetailsResponse,
     (graph, in_step): (&FlowGraph, impl Fn(&NodeId) -> bool),
 ) -> Result<flow_contracts::GitEvidence, String> {
-    let flow_step = |id: &NodeId| {
-        (graph.nodes.iter()).any(|n| &n.id == id && matches!(n.kind, NodeKind::SubFlow { .. }))
+    // Whose head is its work, never leftovers: a flow step and a program that writes code.
+    let delivers = |id: &NodeId| {
+        (graph.nodes.iter()).any(|n| {
+            &n.id == id
+                && matches!(
+                    n.kind,
+                    NodeKind::SubFlow { .. }
+                        | NodeKind::Code {
+                            writes_code: true,
+                            ..
+                        }
+                )
+        })
     };
     let (repo, head) = (&unit.repo, format!("refs/heads/{}", unit.name));
     let changed = git_text(repo, &["diff", "--quiet", &unit.base, &head])
@@ -864,9 +879,10 @@ pub(super) async fn unit_git(
     let mut tree_clean = true;
     let workspace = PortId::from(flow_contracts::ports::HARNESS_OUT_WORKSPACE);
     // A flow step's head in every folder (its `commit_sha` here, its `folder_heads` elsewhere)
-    // is its child's delivered work, never a checkpoint: only the other nodes are read.
+    // is its child's delivered work, never a checkpoint, and a code-writing program's
+    // checkpoint holds what it wrote: only the other nodes are read.
     let checkpoints =
-        (details.nodes.iter()).filter(|n| in_step(&n.node_id) && !flow_step(&n.node_id));
+        (details.nodes.iter()).filter(|n| in_step(&n.node_id) && !delivers(&n.node_id));
     for node in checkpoints {
         let Some(FlowValue::Workspace(snap)) = node.outputs.get(&workspace) else {
             continue;
@@ -3154,7 +3170,11 @@ mod merge_tests {
     /// step's work, never changes left uncommitted, in the workspace's folder (`commit_sha`) and
     /// in another folder (its `folder_heads`); the same commit as an agent's round checkpoint
     /// (its message names the round's hidden ref) is, for that agent only: another agent that
-    /// changed nothing and stands on it (a QA after a maker) left nothing of its own.
+    /// changed nothing and stands on it (a QA after a maker) left nothing of its own. A program
+    /// that writes code (the blender-scene example's Render) commits nothing itself: the
+    /// checkpoint of what it wrote is its work too, not leftovers an agent of its step must fix.
+    /// One that does not write code never hands on a checkpoint that changed anything (its
+    /// writes are thrown away first); were it to, that would still read as leftovers.
     #[tokio::test]
     async fn a_flow_steps_head_is_delivered_work_not_leftovers() -> Res {
         let tmp = tempfile::TempDir::new()?;
@@ -3203,6 +3223,10 @@ mod merge_tests {
                     "hidden_ref": "", "diff_asset": null}})
             };
             let agent = serde_json::json!({"Agent": {"agent_id": "agt_x", "output_globs": []}});
+            let program = |writes_code: bool| {
+                serde_json::json!({"Code": {"language": "Python", "script": "",
+                    "output_kind": "Data", "writes_code": writes_code}})
+            };
             for (id, kind, clean) in [
                 (
                     "game",
@@ -3211,6 +3235,8 @@ mod merge_tests {
                 ),
                 ("game", agent.clone(), false),
                 ("qa", agent.clone(), true),
+                ("game", program(true), true),
+                ("game", program(false), false),
             ] {
                 let graph: FlowGraph = serde_json::from_value(serde_json::json!({
                     "id": "g", "name": "g", "description": "", "edges": [],
