@@ -29,6 +29,10 @@
 // - `critic` (blender-scene, agy): cannot see pictures, so it reads scene.py: a progress note,
 //   then `rejected` and `- add a lamp` while there is no lamp (always, with plan.critic
 //   "always_reject"), else a note and `approved`.
+// - `namer` (pokemon-team): answers `{"names": [...]}` with plan.names (none by default), so the
+//   fetch program asks the PokeAPI for nothing: a test never reaches the network.
+// - `presenter` (pokemon-team): writes pokemon-team-summary.md and commits nothing (the shipped
+//   writer has no shell).
 // Without a role it answers `Done.`
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -213,6 +217,11 @@ function critic() {
   return 'Opening render.png to look at the picture.\nrejected\nI see: a desk with a mug and a plant, and no lamp.\n- add a lamp';
 }
 
+function presenter() {
+  put('pokemon-team-summary.md', '# The team\n\nAs pokemon-team.md lists it.\n');
+  return 'Presented the team in pokemon-team-summary.md.';
+}
+
 async function answer() {
   switch (role) {
     case 'notes':
@@ -237,6 +246,10 @@ async function answer() {
       return modeller();
     case 'critic':
       return critic();
+    case 'namer':
+      return JSON.stringify({ names: plan.names ?? [] });
+    case 'presenter':
+      return presenter();
     default:
       return 'Done.';
   }
