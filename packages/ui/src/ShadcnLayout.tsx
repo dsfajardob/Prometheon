@@ -524,7 +524,7 @@ export function ResizableHandle(props: ResizableHandleProps): ReactElement {
       onMouseDown={handleMouseDown}
       onKeyDown={handleKeyDown}
       className={cn(
-        'shrink-0 bg-border transition-colors hover:bg-primary/45 focus-visible:bg-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+        'shrink-0 bg-border transition-colors hover:bg-primary/45 focus-visible:bg-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
         orientation === 'vertical'
           ? 'w-1 cursor-col-resize'
           : 'h-1 cursor-row-resize',

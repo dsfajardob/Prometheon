@@ -41,8 +41,8 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
       onFocus={(): void => { preloadForAppPage(item.page); }}
       onClick={(): void => { useNavigationStore.getState().setActivePage(item.page); }}
       className={activePage === item.page
-        ? 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
-        : 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'}
+        ? 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md bg-primary/14 text-primary transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+        : 'inline-flex size-8 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'}
     >
       {item.icon}
     </button>
@@ -65,8 +65,8 @@ export function SidebarFooter(props: SidebarFooterProps): ReactElement {
         onFocus={(): void => { preloadForAppPage('diagnostics'); }}
         onClick={(): void => { useNavigationStore.getState().setActivePage('diagnostics'); }}
         className={activePage === 'diagnostics'
-          ? 'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md bg-primary/14 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'
-          : 'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40'}
+          ? 'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md bg-primary/14 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'
+          : 'inline-flex size-8 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50'}
       >
         <StatusIndicator shape={REACH[reach].shape} />
       </button>

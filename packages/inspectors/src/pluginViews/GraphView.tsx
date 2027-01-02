@@ -215,7 +215,7 @@ function GraphListPanel(props: GraphListPanelProps): ReactElement {
             tabIndex={-1}
             {...part('row')}
             className={cn(
-              'min-w-0 break-words rounded-md px-2 py-1 focus-visible:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+              'min-w-0 break-words rounded-md px-2 py-1 focus-visible:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               isFocus && 'bg-muted/50',
               depth === 1 && 'ml-4',
               depth === 2 && 'ml-8',
@@ -761,7 +761,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                 data-testid="plugin-graph-group-all"
                 onClick={(): void => { setActiveGroups([]); }}
                 className={cn(
-                  'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                  'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                   validActiveGroups.size === 0
                     ? 'bg-secondary text-secondary-foreground'
                     : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
@@ -783,7 +783,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                     data-testid={`plugin-graph-group-${String(g.group)}`}
                     onClick={(): void => { toggleGroup(g.group); }}
                     className={cn(
-                      'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                      'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                       pressed
                         ? 'bg-secondary text-secondary-foreground'
                         : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground',
@@ -817,7 +817,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                     data-testid={`plugin-graph-edge-kind-${kind}`}
                     onClick={(): void => { toggleEdgeKind(kind); }}
                     className={cn(
-                      'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                      'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                       visible
                         ? 'bg-secondary text-secondary-foreground'
                         : 'text-muted-foreground opacity-55 hover:opacity-100',
@@ -861,7 +861,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                     data-testid={`plugin-graph-edge-confidence-${confidence}`}
                     onClick={(): void => { toggleEdgeConfidence(confidence); }}
                     className={cn(
-                      'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+                      'inline-flex min-h-6 items-center gap-1.5 rounded-pill px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
                       visible
                         ? 'bg-secondary text-secondary-foreground'
                         : 'text-muted-foreground opacity-55 hover:opacity-100',
@@ -896,7 +896,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
                 setHiddenEdgeKinds([]);
                 setHiddenConfidences([]);
               }}
-              className="inline-flex min-h-6 items-center gap-1 rounded-pill px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+              className="inline-flex min-h-6 items-center gap-1 rounded-pill px-2.5 py-1 text-xs font-medium text-primary transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               {t('pluginView.graph.allEdges')}
             </button>
@@ -911,7 +911,7 @@ export function GraphView(props: { readonly data: GraphData; readonly place: str
           data-testid="plugin-graph-canvas"
           data-layout={layout.resolvedLayout}
           onKeyDown={handleCanvasKeyDown}
-          className="relative h-96 min-h-72 w-full overflow-hidden rounded-lg border border-border bg-canvas select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+          className="relative h-96 min-h-72 w-full overflow-hidden rounded-lg border border-border bg-canvas select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <svg
             ref={svgRef}

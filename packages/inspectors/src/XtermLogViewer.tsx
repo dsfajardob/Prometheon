@@ -938,7 +938,7 @@ export function XtermLogViewer(props: XtermLogViewerProps): ReactElement {
               type="button"
               data-testid="xterm-jump-live-tail"
               onClick={handleJumpToLiveTail}
-              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover px-3 py-1 text-xs font-medium shadow-pop text-popover-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border bg-popover px-3 py-1 text-xs font-medium shadow-pop text-popover-foreground shadow-md transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               <Icon name="arrow-down" className="h-3 w-3 text-primary" aria-hidden="true" />
               <span>{t('xterm.jump')}</span>

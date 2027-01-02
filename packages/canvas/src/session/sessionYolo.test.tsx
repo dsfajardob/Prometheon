@@ -248,13 +248,13 @@ const GATED_FLOW: FlowConfigFile = {
   inputs: [], agents: [], loops: [], connections: [],
 };
 
-function gatedSession(yolo: YoloConfig | null): Session {
+function gatedSession(yolo: YoloConfig | null, status: Session['turns'][number]['status'] = 'Done'): Session {
   return makeSession({
     id: 'ses_gated',
     yolo_enabled: yolo !== null,
     ...(yolo !== null ? { yolo } : {}),
     launch_snapshot: { flow: GATED_FLOW, skipped_step_ids: [], launched_at_utc_ms: 1 },
-    turns: GATED_FLOW.turns.map((t, i) => makeTurn({ id: `trn_${t.id}`, session_id: 'ses_gated', step_id: t.id, title: t.title, order_index: i, human_gate: t.gate != null })),
+    turns: GATED_FLOW.turns.map((t, i) => makeTurn({ id: `trn_${t.id}`, session_id: 'ses_gated', step_id: t.id, title: t.title, order_index: i, human_gate: t.gate != null, status })),
   });
 }
 
@@ -271,7 +271,8 @@ describe('YOLO marks across the session views', () => {
     ];
     for (const row of rows) {
       useSessionStore.setState({ yoloFlips: { ses_gated: row.flips ?? [] } });
-      const { container, unmount } = render(<SessionTurnLine session={gatedSession(row.yolo)} selectedTurnId={null} onSelectTurn={() => {}} />);
+      // Stops still ahead: one the session went past reads as passed, whoever decided it.
+      const { container, unmount } = render(<SessionTurnLine session={gatedSession(row.yolo, 'Pending')} selectedTurnId={null} onSelectTurn={() => {}} />);
       expect(screen.queryByTestId('turn-line-yolo-badge') !== null).toBe(row.badge);
       expect(screen.getByTestId('turn-line-gate-trn_s_pick').getAttribute('data-gate-kind')).toBe('approve_output');
       expect(screen.getByTestId('turn-line-gate-trn_s_pick').getAttribute('data-auto')).toBe(row.auto[0]);

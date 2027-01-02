@@ -74,7 +74,7 @@ function heldBackWords(reason: EnvAudit['held_back'][number]['reason']): string 
 }
 
 const CODE_WELL = 'max-h-40 overflow-auto whitespace-pre-wrap rounded-sm bg-muted p-2 font-mono text-2xs leading-5 text-foreground';
-const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
+const DOWNLOAD_LINK = 'inline-flex h-6 items-center justify-center rounded-md bg-secondary px-2 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 
 type DetailLoadState =
   | { readonly kind: 'idle' }
@@ -363,7 +363,7 @@ function TriesSection(props: {
                 <button
                   type="button" {...part('row')} data-testid={`invocation-try-open-${String(n)}`}
                   onClick={(): void => { onOpen(item.invocationId); }}
-                  className={cn(rowClass, 'cursor-pointer transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45')}
+                  className={cn(rowClass, 'cursor-pointer transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50')}
                 >
                   {body}
                 </button>

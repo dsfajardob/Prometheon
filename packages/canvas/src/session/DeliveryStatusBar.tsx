@@ -111,7 +111,7 @@ export function DeliveryStatusBar(props: DeliveryStatusBarProps): ReactElement |
           data-testid={`delivery-folder-${id}`}
           aria-expanded={open}
           onClick={() => { setOpenFolder(open ? null : id); }}
-          className="flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-0.5 text-left text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+          className="flex w-full min-w-0 items-center gap-2 rounded-sm px-1 py-0.5 text-left text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <Icon name="git-branch" className="size-3.5 shrink-0" aria-hidden="true" />
           <span className="shrink-0 font-medium text-foreground">{labelOf(id)}</span>

@@ -219,7 +219,7 @@ export function ChangeSetReviewPanel(props: ChangeSetReviewPanelProps): ReactEle
                   onClick={() => {
                     setUnfolded((was) => { const next = new Set(was); if (shown) next.delete(first.id); else next.add(first.id); return next; });
                   }}
-                  className="flex items-center gap-1 rounded-sm px-1 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="flex items-center gap-1 rounded-sm px-1 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   {shown ? <Icon name="chevron-down" className="size-3.5" aria-hidden="true" /> : <Icon name="chevron-right" className="size-3.5" aria-hidden="true" />}
                   <span className="tabular-nums">{count(earlier.length, 'changeSets.earlier')}</span>

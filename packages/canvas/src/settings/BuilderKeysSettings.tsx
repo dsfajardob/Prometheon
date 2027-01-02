@@ -7,7 +7,7 @@ import { SettingsClientsContext } from './settingsClientsContext';
 
 /** The setting, and the prefix of the fields a refused write names (`builder_billing_opt_in[0]`). */
 const FIELD = 'builder_billing_opt_in';
-const QUIET_CONTROL = 'rounded-xs text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/45 focus-visible:outline-none';
+const QUIET_CONTROL = 'rounded-xs text-xs text-muted-foreground transition-colors hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none';
 const same = (a: string, b: string): boolean => a.toUpperCase() === b.toUpperCase();
 
 export interface BuilderKeyRow { readonly name: string; readonly clis: readonly string[] }

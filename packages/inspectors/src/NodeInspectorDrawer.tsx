@@ -951,7 +951,7 @@ export function NodeInspectorDrawer(
               handleTabKeyDown(event, 'logs');
             }}
             className={cn(
-              'flex-1 rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+              'flex-1 rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               activeTab === 'logs'
                 ? 'bg-card font-semibold text-card-foreground shadow-2xs'
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -979,7 +979,7 @@ export function NodeInspectorDrawer(
               handleTabKeyDown(event, 'assets');
             }}
             className={cn(
-              'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+              'inline-flex flex-1 items-center justify-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               activeTab === 'assets'
                 ? 'bg-card font-semibold text-card-foreground shadow-2xs'
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -1014,7 +1014,7 @@ export function NodeInspectorDrawer(
               handleTabKeyDown(event, 'details');
             }}
             className={cn(
-              'flex-1 rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+              'flex-1 rounded-md px-2.5 py-1.5 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               activeTab === 'details'
                 ? 'bg-card font-semibold text-card-foreground shadow-2xs'
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',

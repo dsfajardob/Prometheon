@@ -76,26 +76,46 @@ function gateActionLabel(kind: GateKind | null): string {
   return kind === null ? tr('flows.open') : tr(`turnLine.gate.${kind}`);
 }
 
-/** The gate between two turns: the one `prev` waits for after it, else the one `next` waits for before it. */
-function gateBetween(session: Session, prev: SessionTurn | undefined, next: SessionTurn): GateKind | null {
-  const prevGate = prev === undefined ? null : (session.launch_snapshot?.flow.turns.find((t) => t.id === prev.step_id)?.gate?.kind ?? null);
-  const after = prevGate !== 'pre_turn_wait_for_me' ? prevGate : null;
-  const before = turnGateKind(session, next);
-  if (after !== null) return after;
-  return before === 'pre_turn_wait_for_me' ? before : null;
+/** A gate between two turns and the turn it belongs to: `prev`'s after it, else `next`'s before it. */
+interface GateAt {
+  readonly kind: GateKind;
+  readonly turn: SessionTurn;
 }
 
-function GateConnector(props: { readonly kind: GateKind | null; readonly auto: boolean; readonly started: boolean; readonly waiting: boolean; readonly testId: string }): ReactElement {
-  const { kind, auto, started, waiting, testId } = props;
+/** The gate between two turns: the one `prev` waits for after it, else the one `next` waits for before it. */
+function gateBetween(session: Session, prev: SessionTurn | undefined, next: SessionTurn): GateAt | null {
+  const prevGate = prev === undefined ? null : (session.launch_snapshot?.flow.turns.find((t) => t.id === prev.step_id)?.gate?.kind ?? null);
+  if (prev !== undefined && prevGate !== null && prevGate !== 'pre_turn_wait_for_me') return { kind: prevGate, turn: prev };
+  return turnGateKind(session, next) === 'pre_turn_wait_for_me' ? { kind: 'pre_turn_wait_for_me', turn: next } : null;
+}
+
+/**
+ * Where the session is at a gate: it waits there now (the turn the gate belongs to has one open),
+ * it went past it (the turn after it has begun), or it has not reached it yet.
+ */
+type GateState = 'waiting' | 'passed' | 'ahead';
+
+function gateState(waiting: boolean, started: boolean): GateState {
+  if (waiting) return 'waiting';
+  return started ? 'passed' : 'ahead';
+}
+
+function GateConnector(props: { readonly kind: GateKind | null; readonly auto: boolean; readonly started: boolean; readonly state: GateState; readonly testId: string }): ReactElement {
+  const { kind, auto, started, state, testId } = props;
   const line = started ? 'h-px bg-border' : 'h-0 border-t border-dashed border-border';
   if (kind === null) return <span data-testid={`${testId}-line`} data-started={started ? 'true' : 'false'} className={`w-4 shrink-0 ${line}`} />;
-  const title = tr(waiting ? 'turnLine.waitingHere' : auto ? 'turnLine.yoloDecides' : 'graph.waitsForYou');
-  const diamond = waiting ? 'size-2.5 fill-status-warning text-status-warning' : auto ? 'size-2.5 fill-status-warning/25 text-status-warning' : 'size-2.5 text-muted-foreground';
+  // Only the gate the session waits at now says so; one it went past reads as passed; one ahead is
+  // a plain outline, or YOLO's when YOLO will decide it.
+  const yolo = auto && state === 'ahead';
+  const title = tr(state === 'waiting' ? 'turnLine.waitingHere' : state === 'passed' ? 'turnLine.gatePassed' : yolo ? 'turnLine.yoloDecides' : 'turnLine.gateAhead');
+  const diamond = state === 'waiting' ? 'size-2.5 fill-status-warning text-status-warning'
+    : state === 'passed' ? 'size-2.5 fill-status-success text-status-success'
+      : yolo ? 'size-2.5 fill-status-warning/25 text-status-warning' : 'size-2.5 text-muted-foreground';
   return (
-    <span data-testid={testId} data-gate-kind={kind} data-auto={auto ? 'true' : 'false'} data-started={started ? 'true' : 'false'} data-waiting={waiting ? 'true' : 'false'} title={title} className="flex shrink-0 items-center gap-1 px-1">
+    <span data-testid={testId} data-gate-kind={kind} data-gate-state={state} data-auto={auto ? 'true' : 'false'} data-started={started ? 'true' : 'false'} data-waiting={state === 'waiting' ? 'true' : 'false'} title={title} className="flex shrink-0 items-center gap-1 px-1">
       <span className={`w-3 ${line}`} />
       <Icon name="diamond" aria-hidden="true" className={diamond} />
-      {auto ? <span className="text-3xs font-medium text-status-warning">{tr('turnLine.auto')}</span> : <span className="sr-only">{title}</span>}
+      {yolo ? <span className="text-3xs font-medium text-status-warning">{tr('turnLine.auto')}</span> : <span className="sr-only">{title}</span>}
       <span className={`w-3 ${line}`} />
     </span>
   );
@@ -314,10 +334,12 @@ export function SessionTurnLine(props: SessionTurnLineProps): ReactElement {
   const waitingEntry = line?.turns.find((e) => e.gate_waiting);
   const waitingTurn = session.turns.find((t) => t.id === waitingEntry?.turn_id);
   const connector = (prev: SessionTurn | undefined, next: SessionTurn): ReactElement => {
-    const kind = gateBetween(session, prev, next);
-    const waiting = entries.get(next.id)?.gate_waiting === true || (prev !== undefined && entries.get(prev.id)?.gate_waiting === true);
+    const gate = gateBetween(session, prev, next);
+    const kind = gate?.kind ?? null;
+    // A gate waits when its own turn has one open: the turn on its other side may wait at another.
+    const waiting = gate !== null && entries.get(gate.turn.id)?.gate_waiting === true;
     const started = next.status !== 'Pending' && next.status !== 'Skipped';
-    return <GateConnector kind={kind} auto={isAutoGate(kind, yolo)} started={started} waiting={kind !== null && waiting} testId={`turn-line-gate-${next.id}`} />;
+    return <GateConnector kind={kind} auto={isAutoGate(kind, yolo)} started={started} state={gateState(waiting, started)} testId={`turn-line-gate-${next.id}`} />;
   };
   const toggleRound = (round: number): void => {
     setExpandedRounds((open) => {

@@ -241,7 +241,7 @@ export function CompactLibraryPanel(
           }
         }}
         className={cn(
-          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-dashed px-2.5 py-2 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-dashed px-2.5 py-2 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
           isAllDropOver
             ? 'border-primary bg-primary/10 text-foreground'
             : pickedItem !== null && agentCount > 0

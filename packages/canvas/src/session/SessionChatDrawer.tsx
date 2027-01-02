@@ -90,7 +90,7 @@ export const CHAT_SLOT_TEST_ID = 'session-chat-slot';
 /** Where the focus is "inside the chat". */
 const CHAT_AREA = `[data-testid="${DRAWER_TEST_ID}"], [data-testid="${CHAT_SLOT_TEST_ID}"]`;
 /** The design system's ring for a raw focusable element, in place of the browser's outline. */
-const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
+const FOCUS_RING = 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 
 const ROLE_SURFACE: Readonly<Record<Exclude<ChatRole, 'system'>, string>> = {
   user: 'ml-10 bg-secondary',

@@ -47,7 +47,7 @@ const list = (text: string): string[] => text.split(',').map((t) => t.trim()).fi
 /** Rows of a text area that grows with what is typed, between `min` and `max`. */
 const rowsFor = (text: string, min: number, max: number): number => Math.min(max, Math.max(min, text.split('\n').length));
 
-const PILL_INPUT_CLASS = 'h-6 min-w-0 rounded-sm bg-secondary px-2 text-xs text-foreground transition-colors placeholder:text-muted-foreground hover:bg-accent focus:ring-2 focus:ring-ring/40 focus:outline-none';
+const PILL_INPUT_CLASS = 'h-6 min-w-0 rounded-sm bg-secondary px-2 text-xs text-foreground transition-colors placeholder:text-muted-foreground hover:bg-accent focus:ring-2 focus:ring-ring/50 focus:outline-none';
 // Borderless in the built-in look; the padding, pulled back by the margin, keeps the text off the
 // frame a theme pack may give every field, while the text still lines up with the captions.
 const BARE_TEXT_CLASS = '-mx-2 w-[calc(100%+1rem)] resize-none rounded-md bg-transparent px-2 py-1 text-foreground placeholder:text-muted-foreground focus:outline-none';

@@ -110,7 +110,7 @@ export function TermHint(props: TermHintProps): ReactElement {
           // Inside a <label> a click on the word explains it; it never flips the switch.
           event.preventDefault();
         }}
-        className="cursor-help rounded-sm underline decoration-muted-foreground decoration-dotted underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+        className="cursor-help rounded-sm underline decoration-muted-foreground decoration-dotted underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         {props.children ?? entry.label}
       </span>
@@ -128,7 +128,7 @@ export function TermHint(props: TermHintProps): ReactElement {
                   setOpen(false);
                   navigate(entry.id);
                 }}
-                className="rounded-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+                className="rounded-sm font-medium text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               >
                 {t('glossary.learnMore')}
               </button>

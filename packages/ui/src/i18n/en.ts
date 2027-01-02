@@ -3636,6 +3636,8 @@ export const en = {
   'turnLine.gate.node_human_review': 'Review',
   'turnLine.gate.pre_turn_wait_for_me': 'Start the next turn',
   'turnLine.gate.select_items': 'Choose what goes on',
+  'turnLine.gateAhead': 'Will wait for you here',
+  'turnLine.gatePassed': 'Passed',
   'turnLine.waitingHere': 'Waits for you here',
   'turnLine.yoloBadge': 'YOLO decides the stops marked auto',
   'turnLine.yoloDecides': 'YOLO decides this stop by itself',

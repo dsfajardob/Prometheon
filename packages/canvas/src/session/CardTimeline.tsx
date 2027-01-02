@@ -233,7 +233,7 @@ function CardLiveNow(props: LiveNowProps): ReactElement {
               data-testid="card-live-thinking-toggle"
               aria-expanded={open}
               onClick={() => { setOpen((v) => !v); }}
-              className="mt-0.5 cursor-pointer text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+              className="mt-0.5 cursor-pointer text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
             >
               {open ? tr('talk.showLess') : tr('talk.showMore')}
             </button>

@@ -358,7 +358,7 @@ export function ToggleGroupItem(props: ToggleGroupItemProps): ReactElement {
         }
       }}
       className={cn(
-        'inline-flex items-center justify-center gap-1.5 rounded-sm font-medium transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45 disabled:cursor-not-allowed disabled:opacity-45 [&_svg]:size-3.5 [&_svg]:shrink-0',
+        'inline-flex items-center justify-center gap-1.5 rounded-sm font-medium transition-colors select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-45 [&_svg]:size-3.5 [&_svg]:shrink-0',
         sizeClass,
         active
           ? 'bg-card text-card-foreground shadow-card'

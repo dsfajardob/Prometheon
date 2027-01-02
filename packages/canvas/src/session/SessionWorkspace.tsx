@@ -1167,7 +1167,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                     {...part('menu-item')}
                     data-testid="session-copy-to-project"
                     onClick={() => { setCopyDialogOpen(true); }}
-                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
                     <Icon name="copy" className="size-3.5 text-muted-foreground" />
                     {t('session.copyToProject')}
@@ -1177,7 +1177,7 @@ export function SessionWorkspace(props: SessionWorkspaceProps): ReactElement {
                     {...part('menu-item')}
                     data-testid="session-take-back-delivery"
                     onClick={() => { setSessionMenuOpen(false); setDeliveryNotice(null); setTakeBackOpen(true); }}
-                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                    className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-left text-xs text-popover-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                   >
                     <Icon name="undo-2" className="size-3.5 text-muted-foreground" />
                     <span className="truncate">{t('session.takeBack')}</span>

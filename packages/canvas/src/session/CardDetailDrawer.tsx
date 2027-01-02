@@ -151,7 +151,7 @@ function ReviewTab(props: { readonly session: Session; readonly card: SessionCar
                   aria-label={tr('cardDetail.openFile', { path: file.path })}
                   title={file.path}
                   onClick={() => { onOpenChanges(file.path); }}
-                  className="flex w-full items-center gap-2 rounded-sm px-1 py-0.5 text-left transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="flex w-full items-center gap-2 rounded-sm px-1 py-0.5 text-left transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
                   <span className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground">{file.path}</span>
                   <span className="shrink-0 tabular-nums text-status-success">{`+${String(file.insertions)}`}</span>

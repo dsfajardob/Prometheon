@@ -41,7 +41,7 @@ const STATUS_LABEL: Readonly<Record<ChildHandoverStatus, readonly [MessageKey, B
 };
 const QUIET = 'text-xs text-muted-foreground';
 const WELL = 'max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted/50 p-2 font-mono text-2xs leading-5 text-foreground';
-const DOWNLOAD_LINK = 'inline-flex h-6 shrink-0 items-center justify-center rounded-md bg-secondary px-2 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45';
+const DOWNLOAD_LINK = 'inline-flex h-6 shrink-0 items-center justify-center rounded-md bg-secondary px-2 text-2xs font-medium text-secondary-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50';
 
 interface FileRef { readonly hash: string; readonly mime: string; readonly filename: string; readonly sizeBytes: number }
 interface ParsedAssetMeta {

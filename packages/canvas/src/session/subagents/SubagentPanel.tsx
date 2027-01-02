@@ -215,7 +215,7 @@ function SubagentLane(props: {
           aria-expanded={open}
           aria-label={t(open ? 'subagents.collapse' : 'subagents.expand', { name: title })}
           onClick={(): void => { setOpen((was) => !was); }}
-          className={`${rowClass} cursor-pointer transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45`}
+          className={`${rowClass} cursor-pointer transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50`}
         >
           {row}
         </button>

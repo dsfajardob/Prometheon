@@ -63,7 +63,7 @@ export function PlanMeterStrip(props: { readonly client: PlanMeterClient | null;
       {...part('nav-item', { variant: 'sidebar' })}
       type="button" data-testid="sidebar-plan-meters" aria-label={`${t('shell.page.plans')}. ${bars.map((b) => b.text).join('; ')}`}
       onClick={(): void => { useNavigationStore.getState().setActivePage('plans'); }}
-      className={`flex min-h-6 shrink-0 cursor-pointer flex-col justify-center gap-1 rounded-md transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/40 ${compact ? 'mx-2 px-1 py-1.5' : 'mx-2 px-2 py-1.5'}`}
+      className={`flex min-h-6 shrink-0 cursor-pointer flex-col justify-center gap-1 rounded-md transition-colors hover:bg-sidebar-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${compact ? 'mx-2 px-1 py-1.5' : 'mx-2 px-2 py-1.5'}`}
     >
       {bars.map((bar) => (
         <span key={bar.id} title={bar.text} data-testid={`sidebar-plan-meter-${bar.id}`} data-tone={bar.tone} className="block h-1 w-full overflow-hidden rounded-full bg-muted-foreground/15">

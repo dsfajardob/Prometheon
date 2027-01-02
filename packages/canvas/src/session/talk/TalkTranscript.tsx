@@ -138,7 +138,7 @@ function ClampedText(props: { readonly text: string }): ReactElement {
           {...part('button', { variant: 'link', size: 'xs' })}
           aria-expanded={open}
           onClick={() => { setOpen((v) => !v); }}
-          className="mt-1 cursor-pointer text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+          className="mt-1 cursor-pointer text-2xs text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {open ? t('talk.showLess') : t('talk.showMore')}
         </button>

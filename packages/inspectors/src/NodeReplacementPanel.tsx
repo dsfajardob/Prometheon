@@ -337,7 +337,7 @@ function NodeReplacementPanelBody(
             onClick={(): void => {
               setConfirmation(null);
             }}
-            className="rounded-sm text-2xs font-medium text-status-success underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+            className="rounded-sm text-2xs font-medium text-status-success underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
             {t('nodeReplace.dismiss')}
           </button>
@@ -378,7 +378,7 @@ function NodeReplacementPanelBody(
               setKindFilter('all');
             }}
             className={cn(
-              'flex-1 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+              'flex-1 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               kindFilter === 'all'
                 ? 'bg-card font-semibold text-card-foreground shadow-2xs'
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -395,7 +395,7 @@ function NodeReplacementPanelBody(
               setKindFilter('agent');
             }}
             className={cn(
-              'flex-1 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+              'flex-1 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               kindFilter === 'agent'
                 ? 'bg-card font-semibold text-card-foreground shadow-2xs'
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -412,7 +412,7 @@ function NodeReplacementPanelBody(
               setKindFilter('node-kind');
             }}
             className={cn(
-              'flex-1 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45',
+              'flex-1 rounded-md px-2.5 py-1 text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50',
               kindFilter === 'node-kind'
                 ? 'bg-card font-semibold text-card-foreground shadow-2xs'
                 : 'font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground',
@@ -548,7 +548,7 @@ function NodeReplacementPanelBody(
           onClick={(): void => {
             setIsIncompatibleOpen((prev) => !prev);
           }}
-          className="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-left text-xs font-medium text-card-foreground transition-colors hover:border-border-strong hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/45"
+          className="flex w-full items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-left text-xs font-medium text-card-foreground transition-colors hover:border-border-strong hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           <span className="flex items-center gap-2">
             {isIncompatibleOpen ? (
