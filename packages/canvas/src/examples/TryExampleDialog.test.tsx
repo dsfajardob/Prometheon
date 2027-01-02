@@ -149,14 +149,23 @@ describe('Try an example (1440x900)', () => {
     act(() => { openTryExample(); });
     await screen.findByTestId('try-example-list');
 
+    const blocked = (id: string): boolean => row(id).getAttribute('aria-disabled') === 'true';
     expect(line('calc')).toBe('Claude Code · about 3 min');
-    expect(row('calc').disabled).toBe(false);
+    expect(blocked('calc')).toBe(false);
     expect(line('web')).toBe('Needs Antigravity, which is not installed.');
-    expect(row('web').disabled).toBe(true);
+    expect(blocked('web')).toBe(true);
     expect(line('scene')).toBe('Needs Blender, which was not found. If it is installed somewhere unusual, start Prometheon with BLENDER set to its path.');
-    expect(row('scene').disabled).toBe(true);
+    expect(blocked('scene')).toBe(true);
     expect(line('scene-found')).toBe('Claude Code · about 3 min · needs Blender');
-    expect(row('scene-found').disabled).toBe(false);
+    expect(blocked('scene-found')).toBe(false);
+    // A blocked row stays reachable (no disabled attribute), is read with its reason, and a
+    // click on it does nothing; its reason line is not dimmed.
+    expect(row('scene').disabled).toBe(false);
+    expect(row('scene').textContent).toContain('Needs Blender, which was not found.');
+    expect(screen.getByTestId('try-example-scene-line').className).not.toContain('opacity');
+    fireEvent.click(row('scene'));
+    expect(screen.getByTestId('try-example-list')).toBeTruthy();
+    expect(screen.queryByTestId('try-example-folder-name')).toBeNull();
 
     useAgentRosterStore.setState({ harnesses: makeHarnessOverviewsFromDefinitions() });
     await waitFor(() => { expect(line('web')).toBe('Antigravity and Claude Code · about 7 min · needs the internet'); });
@@ -167,6 +176,7 @@ describe('Try an example (1440x900)', () => {
     await openAndPick(client);
     expect(screen.getByTestId('try-example-parent').textContent).toBe(PARENT);
     expect(value('try-example-folder-name')).toBe('calc');
+    expect(document.activeElement).toBe(screen.getByTestId('try-example-folder-name'));
     const preview = await screen.findByTestId('try-example-preview');
     expect(preview.textContent).toBe(`This creates ${PARENT}/calc with 4 files and makes it a Git repository (1 commit). Nothing else is written.`);
     expect(client.copy.mock.calls.every(([, req]) => req.confirm === false)).toBe(true);
@@ -227,6 +237,7 @@ describe('Try an example (1440x900)', () => {
       </>,
     );
     expect(screen.getByTestId('projects-empty-state').textContent).toBe('No projects yet. Pick a local folder to start one, or try an example.');
+    expect(screen.getByTestId('projects-try-example').className.split(' ')).toContain('underline');
     fireEvent.click(screen.getByTestId('projects-try-example'));
     await screen.findByTestId('try-example-list');
     fireEvent.click(screen.getByTestId('try-example-cancel'));

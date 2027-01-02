@@ -87,18 +87,21 @@ function ExampleRow(props: {
 }): ReactElement {
   const { example, harnesses, onPick } = props;
   const reason = blockedReason(example, harnesses);
+  const blocked = reason !== null;
+  // A blocked row stays reachable and is read out with its reason; a click on it does nothing.
+  const dim = blocked ? ' opacity-55' : '';
   return (
     <li>
       <button
-        {...part('row', { state: { disabled: reason !== null } })}
+        {...part('row', { state: { disabled: blocked } })}
         type="button"
-        disabled={reason !== null}
+        aria-disabled={blocked ? true : undefined}
         data-testid={`try-example-${example.id}`}
-        onClick={(): void => { onPick(example); }}
-        className="flex w-full cursor-pointer flex-col gap-0.5 rounded-md px-3 py-2 text-left transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-55 disabled:hover:bg-transparent"
+        onClick={(): void => { if (!blocked) onPick(example); }}
+        className={`flex w-full flex-col gap-0.5 rounded-md px-3 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 ${blocked ? 'cursor-not-allowed' : 'cursor-pointer hover:bg-accent/60'}`}
       >
-        <span className="text-sm font-medium text-foreground">{example.name}</span>
-        <span className="text-xs text-muted-foreground">{example.pitch}</span>
+        <span className={`text-sm font-medium text-foreground${dim}`}>{example.name}</span>
+        <span className={`text-xs text-muted-foreground${dim}`}>{example.pitch}</span>
         <span data-testid={`try-example-${example.id}-line`} className="text-2xs text-muted-foreground">
           {reason ?? quietLine(example, harnesses)}
         </span>
@@ -215,7 +218,9 @@ export function TryExampleDialog(props: TryExampleDialogProps): ReactElement {
                 <label className="block space-y-1.5">
                   <span className="font-medium">{tr('examples.folderName')}</span>
                   <Input
+                    key={parent ?? ''}
                     value={folderName}
+                    autoFocus={true}
                     disabled={creating}
                     spellCheck={false}
                     autoComplete="off"

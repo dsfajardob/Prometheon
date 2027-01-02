@@ -156,7 +156,7 @@ function EmptyWithExample(): ReactElement {
         type="button"
         data-testid="projects-try-example"
         onClick={openTryExample}
-        className="cursor-pointer rounded-sm text-primary underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+        className="cursor-pointer rounded-sm text-primary underline underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
       >
         {t('examples.tryLink')}
       </button>
