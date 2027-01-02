@@ -18,7 +18,7 @@ use flow_contracts::{
 pub use crate::example_limits::{
     EXAMPLE_FILE_MAX_BYTES, EXAMPLE_ID_MAX_LEN, EXAMPLE_MAX_FILES, EXAMPLE_SKIPPED_NAMES,
     EXAMPLE_TOTAL_MAX_BYTES, ExampleFileFacts, example_file_problem, example_totals_problem,
-    is_copied_path, is_example_id,
+    is_copied_path, is_example_id, is_reserved_name,
 };
 
 /// The most usual places one app entry may list.
@@ -187,16 +187,21 @@ pub fn manifest_problems(manifest: &ExampleManifestFile, folder: &str) -> Vec<St
 }
 
 /// Whether `raw` is one folder name a copy may create: a safe relative path with no separator,
-/// not `.` or `..`, no leading or trailing space and no leading `-`.
+/// no leading or trailing space, no leading `-` and no leading `.` (so never `.`, `..`, `.git`
+/// or `.prometheon`, nor a hidden folder the person would not see).
 #[must_use]
 pub fn is_safe_folder_name(raw: &str) -> bool {
     is_safe_relative_path(raw)
         && raw.trim() == raw
         && raw.chars().count() <= EXAMPLE_FOLDER_NAME_MAX_LEN
         && !raw.contains(['/', '\\', ':'])
-        && !raw.starts_with('-')
-        && !matches!(raw, "." | "..")
+        && !raw.starts_with(['-', '.'])
         && !raw.chars().any(char::is_control)
+}
+
+/// A path of the copy that may be written: safe, and no part of it `.git` or `.prometheon`.
+fn is_writable_rel(rel: &str) -> bool {
+    is_safe_relative_path(rel) && !rel.split('/').any(is_reserved_name)
 }
 
 /// One commit of a copy: its message and the files it writes, as (path in the new folder,
@@ -224,7 +229,7 @@ pub fn copy_plan<'a>(files: &[(&'a str, &'a str)]) -> Result<Vec<PlannedCommit<'
     let mut history: BTreeMap<&'a str, HistoryFolder<'a>> = BTreeMap::new();
     for &(path, contents) in files {
         if let Some(rel) = path.strip_prefix(PROJECT_PREFIX) {
-            if !is_safe_relative_path(rel) {
+            if !is_writable_rel(rel) {
                 return Err(format!("{path} is not a safe path"));
             }
             start.push((rel, contents));
@@ -240,7 +245,7 @@ pub fn copy_plan<'a>(files: &[(&'a str, &'a str)]) -> Result<Vec<PlannedCommit<'
         if inner == MESSAGE_FILE {
             entry.message = Some(contents);
         } else if let Some(rel) = inner.strip_prefix(FILES_FOLDER)
-            && is_safe_relative_path(rel)
+            && is_writable_rel(rel)
         {
             entry.files.push((rel, contents));
         } else {
@@ -485,12 +490,56 @@ mod tests {
     }
 
     #[test]
+    fn each_embedded_file_is_a_small_plain_text_file_outside_git_and_the_app_folder() {
+        let facts = |path, bytes, utf8, link| ExampleFileFacts {
+            path,
+            bytes,
+            utf8,
+            link,
+        };
+        assert_eq!(
+            example_file_problem(&facts("project/a.py", 10, true, false)),
+            None
+        );
+        for (broken, says) in [
+            (facts("project/a", 1, true, true), "link"),
+            (
+                facts("project/a", EXAMPLE_FILE_MAX_BYTES + 1, true, false),
+                "bytes",
+            ),
+            (facts("project/a", 1, false, false), "UTF-8"),
+            (facts("project//a", 1, true, false), "plain relative"),
+            (facts("project/.git/config", 1, true, false), ".git"),
+            (
+                facts("history/02-a/files/.Prometheon/x", 1, true, false),
+                ".prometheon",
+            ),
+        ] {
+            let problem = example_file_problem(&broken).unwrap_or_default();
+            assert!(problem.contains(says), "{}: {problem}", broken.path);
+        }
+    }
+
+    #[test]
     fn a_folder_name_is_one_safe_name() {
         for good in ["calculator-tdd", "My example", "ex.1"] {
             assert!(is_safe_folder_name(good), "{good}");
         }
         for bad in [
-            "", ".", "..", "a/b", "a\\b", "../x", "/abs", " x", "-x", "C:x", "a\nb",
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "../x",
+            "/abs",
+            " x",
+            "-x",
+            "C:x",
+            "a\nb",
+            ".git",
+            ".Prometheon",
+            ".hidden",
         ] {
             assert!(!is_safe_folder_name(bad), "{bad:?}");
         }
@@ -521,6 +570,13 @@ mod tests {
                 ("history/02-a/message.txt", "m"),
                 ("history/02-a/files/b", "b"),
             ][..],
+            &[("project/.git/config", "x")][..],
+            &[
+                ("project/a", "a"),
+                ("history/02-a/message.txt", "m"),
+                ("history/02-a/files/sub/.GIT/HEAD", "b"),
+            ][..],
+            &[("project/.prometheon/store.db", "x")][..],
         ] {
             assert!(copy_plan(broken).is_err(), "{broken:?}");
         }

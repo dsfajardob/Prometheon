@@ -69,7 +69,19 @@ pub fn example_file_problem(facts: &ExampleFileFacts<'_>) -> Option<String> {
     {
         return Some(format!("{path} is not a plain relative path"));
     }
+    if path.split('/').any(is_reserved_name) {
+        return Some(format!(
+            "{path}: .git and .prometheon are the repository's and the app's own, never an example's"
+        ));
+    }
     None
+}
+
+/// `.git` or `.prometheon`, case ignored: a path part no example writes (the copy's repository
+/// and the app's own folder; a case-insensitive disk takes `.GIT` for `.git`).
+#[must_use]
+pub fn is_reserved_name(part: &str) -> bool {
+    part.eq_ignore_ascii_case(".git") || part.eq_ignore_ascii_case(".prometheon")
 }
 
 /// What is wrong with the copied files of one example taken together, if anything.

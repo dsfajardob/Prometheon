@@ -7,9 +7,10 @@
 
 //! "Try an example" (W8-EXAMPLES §5.5): the embedded list, a preview that writes nothing, a
 //! copy that makes the repository and the project, every refusal before anything is written,
-//! and `missing_apps` worked out by looking only. It names only `calculator-tdd` of the
-//! shipped examples and the test-only fixture `fixture-two-commits`
-//! (`tests/fixtures/examples/`).
+//! the person's hooks and signing kept out of the example's commits, and `missing_apps` worked
+//! out by looking only. It names only `calculator-tdd` of the shipped examples and the
+//! test-only fixture `fixture-two-commits` (`tests/fixtures/examples/`), which a test switches
+//! in with `set_example_fixtures_for_tests`.
 
 mod support;
 
@@ -28,7 +29,10 @@ use axum::{
 use flow_contracts::{
     CopyExampleResponse, ExampleSummary, ExamplesResponse, LinkedFolder, Project,
 };
-use flow_daemon::{DaemonConfig, RunningDaemon, examples::set_example_env_for_tests};
+use flow_daemon::{
+    DaemonConfig, RunningDaemon,
+    examples::{set_example_env_for_tests, set_example_fixtures_for_tests},
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -231,7 +235,7 @@ async fn a_preview_writes_nothing_and_a_copy_makes_the_repository_and_the_projec
         "registered as a project"
     );
 
-    // A second copy into the same folder is refused and the first one is left as it was.
+    // A second copy into the same folder (the project's now) is refused, the first left as it was.
     let kept = snapshot(&target)?;
     let (st, bytes) = copy(
         &daemon,
@@ -246,7 +250,7 @@ async fn a_preview_writes_nothing_and_a_copy_makes_the_repository_and_the_projec
         "{}",
         String::from_utf8_lossy(&bytes)
     );
-    assert_eq!(field_code(&bytes), "folder_not_empty");
+    assert_eq!(field_code(&bytes), "already_a_project");
     assert_eq!(snapshot(&target)?, kept);
     assert_eq!(git(&target, &["log", "--format=%s"])?, "Start");
     daemon.shutdown().await;
@@ -255,6 +259,7 @@ async fn a_preview_writes_nothing_and_a_copy_makes_the_repository_and_the_projec
 
 #[tokio::test]
 async fn an_example_with_history_gets_its_commits_in_order_and_its_check_command() -> TestResult {
+    set_example_fixtures_for_tests(true);
     let tmp = TempDir::new()?;
     let (daemon, api) = boot(&tmp, support::test_git_config()).await?;
     let parent = std::fs::canonicalize(tmp.path())?;
@@ -313,29 +318,100 @@ async fn an_example_with_history_gets_its_commits_in_order_and_its_check_command
 
 #[tokio::test]
 async fn with_no_git_identity_the_commits_use_the_app_fallback() -> TestResult {
+    // No identity at all, an e-mail without a name, and an empty name: each is no identity,
+    // and the commits get both fallback values, never a mix with the person's.
+    for (i, config) in [
+        "",
+        "[user]\n\temail = person@example.com\n",
+        "[user]\n\tname =\n\temail = person@example.com\n",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let tmp = TempDir::new()?;
+        let sandbox = tmp.path().join("git-home");
+        std::fs::create_dir_all(&sandbox)?;
+        std::fs::write(sandbox.join(".gitconfig"), config)?;
+        let (daemon, api) = boot(&tmp, Some(sandbox.join(".gitconfig"))).await?;
+        let parent = std::fs::canonicalize(tmp.path())?;
+        let (st, bytes) = copy(
+            &daemon,
+            &api,
+            "calculator-tdd",
+            &json!({ "parent_path": parent, "confirm": true }),
+        )
+        .await?;
+        assert_eq!(
+            st,
+            StatusCode::OK,
+            "{i}: {}",
+            String::from_utf8_lossy(&bytes)
+        );
+        let target = parent.join("calculator-tdd");
+        assert_eq!(
+            git(&target, &["log", "--format=%an <%ae> / %cn <%ce>"])?,
+            "Prometheon <prometheon@local> / Prometheon <prometheon@local>",
+            "config {i}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sandbox.join(".gitconfig"))?,
+            config,
+            "no Git config written"
+        );
+        daemon.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_persons_hooks_and_signing_stay_out_of_the_examples_commits() -> TestResult {
     let tmp = TempDir::new()?;
-    let sandbox = tmp.path().join("git-home");
-    std::fs::create_dir_all(&sandbox)?;
-    std::fs::write(sandbox.join(".gitconfig"), "")?;
-    let (daemon, api) = boot(&tmp, Some(sandbox.join(".gitconfig"))).await?;
-    let parent = std::fs::canonicalize(tmp.path())?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let (hooks, marker) = (root.join("hooks"), root.join("hook-ran"));
+    std::fs::create_dir_all(&hooks)?;
+    for hook in ["pre-commit", "commit-msg", "post-commit"] {
+        let script = hooks.join(hook);
+        std::fs::write(
+            &script,
+            format!("#!/bin/sh\necho {hook} >> '{}'\nexit 1\n", marker.display()),
+        )?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    let config = root.join("gitconfig");
+    std::fs::write(
+        &config,
+        format!(
+            "[user]\n\tname = Example Person\n\temail = person@example.com\n\
+             [core]\n\thooksPath = {}\n\
+             [commit]\n\tgpgsign = true\n\
+             [gpg]\n\tprogram = {}\n",
+            hooks.display(),
+            root.join("no-such-gpg").display()
+        ),
+    )?;
+    let (daemon, api) = boot(&tmp, Some(config)).await?;
+    let parent = root.join("parent");
+    std::fs::create_dir_all(&parent)?;
+    set_example_fixtures_for_tests(true);
     let (st, bytes) = copy(
         &daemon,
         &api,
-        "calculator-tdd",
+        FIXTURE,
         &json!({ "parent_path": parent, "confirm": true }),
     )
     .await?;
     assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
-    let target = parent.join("calculator-tdd");
+    let target = parent.join(FIXTURE);
     assert_eq!(
-        git(&target, &["log", "--format=%an <%ae>"])?,
-        "Prometheon <prometheon@local>"
+        git(&target, &["log", "--format=%s %ae %G?"])?,
+        "feat: a second commit person@example.com N\nStart person@example.com N",
+        "the person's identity, unsigned"
     );
-    assert!(
-        std::fs::read_to_string(sandbox.join(".gitconfig"))?.is_empty(),
-        "no Git config written"
-    );
+    assert!(!marker.exists(), "no hook of the person ran");
     daemon.shutdown().await;
     Ok(())
 }
@@ -398,6 +474,21 @@ async fn each_refusal_comes_before_anything_is_written() -> TestResult {
             "folder_not_empty",
         ),
         (
+            json!({ "parent_path": parent, "folder_name": ".git" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "dot_folder_name",
+        ),
+        (
+            json!({ "parent_path": parent, "folder_name": ".Prometheon" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "dot_folder_name",
+        ),
+        (
+            json!({ "parent_path": parent, "folder_name": ".hidden" }),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "dot_folder_name",
+        ),
+        (
             json!({ "parent_path": repo.join("inside") }),
             StatusCode::UNPROCESSABLE_ENTITY,
             "inside_git_repository",
@@ -409,6 +500,13 @@ async fn each_refusal_comes_before_anything_is_written() -> TestResult {
             let (st, bytes) = copy(&daemon, &api, "calculator-tdd", &body).await?;
             assert_eq!(st, status, "{body}: {}", String::from_utf8_lossy(&bytes));
             assert_eq!(field_code(&bytes), code, "{body}");
+            if code == "inside_git_repository" {
+                let said = String::from_utf8_lossy(&bytes).into_owned();
+                assert!(
+                    said.contains(&format!("'{}'", repo.display())),
+                    "names the repository's top folder: {said}"
+                );
+            }
         }
     }
     assert_eq!(snapshot(&root)?, before, "no refusal wrote anything");
@@ -417,7 +515,44 @@ async fn each_refusal_comes_before_anything_is_written() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_folder_that_is_still_a_project_is_refused_before_anything_is_written() -> TestResult {
+    let tmp = TempDir::new()?;
+    let (daemon, api) = boot(&tmp, support::test_git_config()).await?;
+    let parent = tmp.path().join("parent");
+    std::fs::create_dir_all(&parent)?;
+    let parent = std::fs::canonicalize(&parent)?;
+    let body = json!({ "parent_path": parent, "confirm": true });
+    let (st, bytes) = copy(&daemon, &api, "calculator-tdd", &body).await?;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+
+    // The person deletes the folder by hand, the project stays registered, and tries again.
+    std::fs::remove_dir_all(parent.join("calculator-tdd"))?;
+    let before = snapshot(&parent)?;
+    for confirm in [false, true] {
+        let body = json!({ "parent_path": parent, "confirm": confirm });
+        let (st, bytes) = copy(&daemon, &api, "calculator-tdd", &body).await?;
+        assert_eq!(
+            st,
+            StatusCode::CONFLICT,
+            "{}",
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(field_code(&bytes), "already_a_project");
+        assert!(String::from_utf8_lossy(&bytes).contains("Calculator"));
+    }
+    assert_eq!(snapshot(&parent)?, before, "nothing written");
+
+    // Another name is a new folder and a new project.
+    let body = json!({ "parent_path": parent, "folder_name": "again", "confirm": true });
+    let (st, bytes) = copy(&daemon, &api, "calculator-tdd", &body).await?;
+    assert_eq!(st, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    daemon.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn missing_apps_is_found_by_looking_only() -> TestResult {
+    set_example_fixtures_for_tests(true);
     let tmp = TempDir::new()?;
     let (daemon, api) = boot(&tmp, support::test_git_config()).await?;
     let fixture = |examples: &[ExampleSummary]| examples.iter().find(|e| e.id == FIXTURE).cloned();

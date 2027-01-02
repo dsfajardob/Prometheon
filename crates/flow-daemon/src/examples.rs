@@ -9,6 +9,7 @@
 //! `flow_engine::example_rules`; this is the shell around them.
 
 use std::{
+    collections::BTreeSet,
     ffi::OsString,
     path::{Path, PathBuf},
     process::Stdio,
@@ -34,7 +35,7 @@ use tokio::{io::AsyncWriteExt, process::Command};
 
 use crate::{
     error::{DaemonError, Spec002ApiError},
-    folder_probe::detect_git_repo_readonly,
+    folder_probe::git_repo_top_readonly,
     projects_routes::{create_project, open_project_store_for_write},
     routes::AppState,
     workspace_stores::validate_workspace_dir,
@@ -61,6 +62,9 @@ const ISOLATED_GIT_ENV_KEYS: [&str; 6] = [
 struct Example {
     manifest: ExampleManifestFile,
     plan: Vec<PlannedCommit<'static>>,
+    /// A test fixture (`tests/fixtures/examples/`, test builds only): listed and copied only
+    /// while a test has switched fixtures in.
+    fixture: bool,
 }
 
 /// Reads one embedded example: its manifest, its rules and its copy plan.
@@ -81,7 +85,11 @@ fn read_example(
         Vec::new()
     });
     if problems.is_empty() {
-        Ok(Example { manifest, plan })
+        Ok(Example {
+            manifest,
+            plan,
+            fixture: false,
+        })
     } else {
         Err(problems)
     }
@@ -92,15 +100,19 @@ fn read_example(
 fn catalog() -> &'static [Example] {
     static CATALOG: OnceLock<Vec<Example>> = OnceLock::new();
     CATALOG.get_or_init(|| {
-        let mut examples: Vec<Example> = embedded::EXAMPLES
-            .iter()
-            .filter_map(|(folder, files)| match read_example(folder, files) {
-                Ok(example) => Some(example),
-                Err(problems) => {
-                    tracing::warn!(example = folder, ?problems, "embedded example left out");
-                    None
-                }
-            })
+        let shipped = embedded::EXAMPLES.iter().map(|e| (e, false));
+        let fixtures = embedded::FIXTURE_EXAMPLES.iter().map(|e| (e, true));
+        let mut examples: Vec<Example> = shipped
+            .chain(fixtures)
+            .filter_map(
+                |((folder, files), fixture)| match read_example(folder, files) {
+                    Ok(example) => Some(Example { fixture, ..example }),
+                    Err(problems) => {
+                        tracing::warn!(example = folder, ?problems, "embedded example left out");
+                        None
+                    }
+                },
+            )
             .collect();
         examples.sort_by(|a, b| {
             (a.manifest.sort_index, &a.manifest.id).cmp(&(b.manifest.sort_index, &b.manifest.id))
@@ -114,9 +126,33 @@ fn catalog() -> &'static [Example] {
 pub fn embedded_example_problems() -> Vec<String> {
     embedded::EXAMPLES
         .iter()
+        .chain(embedded::FIXTURE_EXAMPLES)
         .filter_map(|(folder, files)| read_example(folder, files).err().map(|p| (folder, p)))
         .flat_map(|(folder, problems)| problems.into_iter().map(move |p| format!("{folder}: {p}")))
         .collect()
+}
+
+#[cfg(any(test, feature = "test-support"))]
+static FIXTURES_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tests only: list and copy the test fixtures (`tests/fixtures/examples/`) too, or not.
+#[cfg(any(test, feature = "test-support"))]
+pub fn set_example_fixtures_for_tests(on: bool) {
+    FIXTURES_ON.store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether the person sees `example`: every shipped one; a fixture only in a test that asked.
+fn is_offered(example: &Example) -> bool {
+    #[cfg(any(test, feature = "test-support"))]
+    if example.fixture {
+        return FIXTURES_ON.load(std::sync::atomic::Ordering::SeqCst);
+    }
+    !example.fixture
+}
+
+/// The examples the person sees, in their order.
+fn offered() -> impl Iterator<Item = &'static Example> {
+    catalog().iter().filter(|e| is_offered(e))
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -220,12 +256,9 @@ pub fn examples_router() -> Router<AppState> {
 }
 
 async fn list_examples() -> Result<Json<ExamplesResponse>, Spec002ApiError> {
-    let examples =
-        tokio::task::spawn_blocking(|| catalog().iter().map(summary).collect::<Vec<_>>())
-            .await
-            .map_err(|err| {
-                Spec002ApiError::internal(format!("listing the examples failed: {err}"))
-            })?;
+    let examples = tokio::task::spawn_blocking(|| offered().map(summary).collect::<Vec<_>>())
+        .await
+        .map_err(|err| Spec002ApiError::internal(format!("listing the examples failed: {err}")))?;
     Ok(Json(ExamplesResponse { examples }))
 }
 
@@ -271,6 +304,19 @@ async fn is_free(path: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// The name of the project already registered at `target`, if one is (its folder may have been
+/// deleted by hand since: copying again would write files and then fail to register them).
+async fn registered_project_at(
+    state: &AppState,
+    target: &Path,
+) -> Result<Option<String>, Spec002ApiError> {
+    let entries = state.db.list_workspaces().await?;
+    Ok(entries
+        .into_iter()
+        .find(|entry| entry.root_path == target)
+        .map(|entry| entry.name))
+}
+
 /// The checked parent and the new folder of a copy, or the refusal; writes nothing.
 async fn resolve_target(
     state: &AppState,
@@ -299,18 +345,28 @@ async fn resolve_target(
             return Err(unprocessable("parent_path", "invalid_directory", message));
         }
     };
-    if detect_git_repo_readonly(&parent) {
+    if let Some(top) = git_repo_top_readonly(&parent) {
         return Err(unprocessable(
             "parent_path",
             "inside_git_repository",
             format!(
-                "'{}' is inside a Git repository. Pick a folder outside it, so the example gets a repository of its own.",
-                parent.display()
+                "'{}' is inside the Git repository '{}'. Pick a folder outside it, so the example gets a repository of its own.",
+                parent.display(),
+                top.display()
             ),
         ));
     }
     let name = match req.folder_name.as_deref().map(str::trim) {
         None | Some("") => example.manifest.id.as_str(),
+        Some(name) if name.starts_with('.') && !name.contains(['/', '\\']) => {
+            return Err(unprocessable(
+                "folder_name",
+                "dot_folder_name",
+                format!(
+                    "'{name}' starts with a dot: such a folder is hidden, and .git and .prometheon belong to Git and the app. Pick a name without one."
+                ),
+            ));
+        }
         Some(name) if is_safe_folder_name(name) => name,
         Some(name) => {
             return Err(unprocessable(
@@ -321,6 +377,17 @@ async fn resolve_target(
         }
     };
     let target = parent.join(name);
+    if let Some(project) = registered_project_at(state, &target).await? {
+        return Err(refusal(
+            StatusCode::CONFLICT,
+            "folder_name",
+            "already_a_project",
+            format!(
+                "'{}' is already the project '{project}'. Remove that project first, or pick another folder or name; nothing was written.",
+                target.display()
+            ),
+        ));
+    }
     match is_free(&target).await {
         Ok(true) => Ok(target),
         Ok(false) => Err(folder_taken(&target)),
@@ -332,8 +399,8 @@ async fn resolve_target(
     }
 }
 
-/// Writes `contents` to the new file `rel` of `root`; an existing file is never replaced
-/// unless `replace` (a later commit of the example changing its own file).
+/// Writes `contents` to the file `rel` of `root`: a new file, never an existing one, unless
+/// `replace` (a later commit of the example changing a file an earlier one wrote).
 async fn write_file(root: &Path, rel: &str, contents: &str, replace: bool) -> std::io::Result<()> {
     let path = root.join(rel);
     if !path.starts_with(root) {
@@ -357,13 +424,40 @@ async fn write_file(root: &Path, rel: &str, contents: &str, replace: bool) -> st
     file.flush().await
 }
 
-/// Runs one git step in `dir` with the person's identity settings, no terminal prompt and a
-/// time limit; the message of a failure is git's own.
-async fn git(dir: &Path, identity: &IdentityEnv, args: &[&str]) -> Result<String, String> {
+/// Settings every git step of a copy runs with: the person's hooks and commit signing stay out
+/// of the example's own commits (a hook could change or refuse them, signing could wait on a
+/// prompt). Nothing is written to any Git config.
+const COPY_GIT_CONFIG: [&str; 4] = [
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "commit.gpgsign=false",
+];
+
+/// The fallback identity of the example's own commits when Git has none to commit with, as the
+/// app's snapshots use (flow-git-cas IDENTITY-FALLBACK); passed as `-c`, never written.
+const FALLBACK_IDENTITY: [&str; 4] = [
+    "-c",
+    "user.name=Prometheon",
+    "-c",
+    "user.email=prometheon@local",
+];
+
+/// Runs git for a copy: in `dir` when given, never looking above `ceiling` for a repository,
+/// with the person's identity settings, no terminal prompt and a time limit. `step` names it
+/// in a failure, which quotes git's own message.
+async fn run_git(
+    dir: Option<&Path>,
+    ceiling: Option<&Path>,
+    identity: &IdentityEnv,
+    step: &str,
+    args: &[&str],
+) -> Result<String, String> {
     let mut cmd = Command::new("git");
-    cmd.arg("-C")
-        .arg(dir)
-        .args(args)
+    if let Some(dir) = dir {
+        cmd.arg("-C").arg(dir).args(COPY_GIT_CONFIG);
+    }
+    cmd.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -372,17 +466,15 @@ async fn git(dir: &Path, identity: &IdentityEnv, args: &[&str]) -> Result<String
     for key in ISOLATED_GIT_ENV_KEYS {
         cmd.env_remove(key);
     }
+    if let Some(ceiling) = ceiling {
+        cmd.env("GIT_CEILING_DIRECTORIES", ceiling);
+    }
     for (key, value) in identity.vars() {
         match value {
             Some(v) => cmd.env(key, v),
             None => cmd.env_remove(key),
         };
     }
-    let step = args
-        .iter()
-        .find(|a| !a.starts_with('-'))
-        .copied()
-        .unwrap_or("git");
     let out = tokio::time::timeout(GIT_STEP_TIMEOUT, cmd.output())
         .await
         .map_err(|_| {
@@ -402,54 +494,79 @@ async fn git(dir: &Path, identity: &IdentityEnv, args: &[&str]) -> Result<String
     }
 }
 
-/// `-c` settings for a commit in a repository whose Git has no name or e-mail to commit with:
-/// the fallback identity the app's own snapshots use. Nothing is written to any Git config.
-async fn fallback_identity(dir: &Path, identity: &IdentityEnv) -> Vec<&'static str> {
-    let mut args = Vec::new();
-    if git(dir, identity, &["config", "--get", "user.name"])
-        .await
-        .is_err()
-    {
-        args.extend(["-c", "user.name=Prometheon"]);
-    }
-    if git(dir, identity, &["config", "--get", "user.email"])
-        .await
-        .is_err()
-    {
-        args.extend(["-c", "user.email=prometheon@local"]);
-    }
-    args
+/// The git steps of one copy: all in its new folder, none looking above its parent.
+struct CopyGit<'a> {
+    root: &'a Path,
+    parent: &'a Path,
+    identity: &'a IdentityEnv,
 }
 
-/// Makes `root` a repository on `main` and commits the plan, one commit per entry.
-async fn make_history(
-    root: &Path,
-    plan: &[PlannedCommit<'static>],
-    identity: &IdentityEnv,
-) -> Result<(), String> {
-    if git(root, identity, &["init", "-q", "-b", "main"])
+impl CopyGit<'_> {
+    async fn run(&self, step: &str, args: &[&str]) -> Result<String, String> {
+        run_git(
+            Some(self.root),
+            Some(self.parent),
+            self.identity,
+            step,
+            args,
+        )
+        .await
+    }
+
+    /// Whether this repository's Git has a name and an e-mail to commit with, asked once as
+    /// `has_git_identity` asks (an empty name counts as none).
+    async fn has_identity(&self) -> bool {
+        for who in ["GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT"] {
+            let asked = self
+                .run("var", &["-c", "user.useConfigOnly=true", "var", who])
+                .await;
+            if asked.is_err() {
+                return false;
+            }
+        }
+        true
+    }
+}
+
+/// Makes `root` a repository on `main` (its `.git` already claimed, empty) and commits the
+/// plan, one commit per entry, with the person's identity or else both fallback values.
+async fn make_history(git: &CopyGit<'_>, plan: &[PlannedCommit<'static>]) -> Result<(), String> {
+    if git
+        .run("init", &["init", "-q", "-b", "main"])
         .await
         .is_err()
     {
-        git(root, identity, &["init", "-q"]).await?;
-        git(root, identity, &["symbolic-ref", "HEAD", "refs/heads/main"]).await?;
+        // Git older than 2.28 has no `init -b`.
+        git.run("init", &["init", "-q"]).await?;
+        git.run("symbolic-ref", &["symbolic-ref", "HEAD", "refs/heads/main"])
+            .await?;
     }
-    flow_git_cas::worktree::ensure_workspace_git_exclude(root)
+    flow_git_cas::worktree::ensure_workspace_git_exclude(git.root)
         .await
         .map_err(|err| err.to_string())?;
-    let who = fallback_identity(root, identity).await;
+    let who: &[&str] = if git.has_identity().await {
+        &[]
+    } else {
+        &FALLBACK_IDENTITY
+    };
+    let mut written: BTreeSet<&str> = plan
+        .iter()
+        .take(1)
+        .flat_map(|c| c.files.iter().map(|(path, _)| *path))
+        .collect();
     for (i, commit) in plan.iter().enumerate() {
         if i > 0 {
-            for (rel, contents) in &commit.files {
-                write_file(root, rel, contents, true)
+            for &(rel, contents) in &commit.files {
+                write_file(git.root, rel, contents, written.contains(rel))
                     .await
                     .map_err(|err| format!("writing {rel} failed: {err}"))?;
+                written.insert(rel);
             }
         }
-        git(root, identity, &["add", "-A"]).await?;
-        let mut args: Vec<&str> = who.clone();
+        git.run("add", &["add", "-A"]).await?;
+        let mut args = who.to_vec();
         args.extend(["commit", "-q", "--no-verify", "-m", commit.message.as_str()]);
-        git(root, identity, &args).await?;
+        git.run("commit", &args).await?;
     }
     Ok(())
 }
@@ -482,12 +599,11 @@ async fn copy_example(
     AxumPath(id): AxumPath<String>,
     Json(req): Json<CopyExampleRequest>,
 ) -> Result<Json<CopyExampleResponse>, Spec002ApiError> {
-    let example = catalog()
-        .iter()
+    let example = offered()
         .find(|e| e.manifest.id == id)
         .ok_or_else(|| Spec002ApiError::not_found(format!("Example '{id}' not found")))?;
     let target = resolve_target(&state, example, &req).await?;
-    let mut answer = CopyExampleResponse {
+    let answer = CopyExampleResponse {
         root_path: target.display().to_string(),
         files: planned_paths(&example.plan),
         commit_count: count(example.plan.len()),
@@ -499,7 +615,37 @@ async fn copy_example(
     if !req.confirm {
         return Ok(Json(answer));
     }
+    let identity = state.workspaces.identity_env().clone();
+    if let Err(err) = run_git(None, None, &identity, "--version", &["--version"]).await {
+        return Err(unprocessable(
+            "git",
+            "git_unavailable",
+            format!(
+                "Git is needed to make the example a repository, and {err}. Nothing was written."
+            ),
+        ));
+    }
+    // The copy runs on its own task: a request dropped halfway never strands a half copy.
+    tokio::spawn(write_copy(state, example, target, answer, identity))
+        .await
+        .map_err(|err| Spec002ApiError::internal(format!("Copying the example stopped: {err}")))?
+}
 
+/// Claims the new folder, writes the files, makes the commits and registers the project.
+async fn write_copy(
+    state: AppState,
+    example: &'static Example,
+    target: PathBuf,
+    mut answer: CopyExampleResponse,
+    identity: IdentityEnv,
+) -> Result<Json<CopyExampleResponse>, Spec002ApiError> {
+    let not_created = |err: std::io::Error| {
+        unprocessable(
+            "folder_name",
+            "folder_not_created",
+            format!("'{}' could not be created: {err}", target.display()),
+        )
+    };
     match tokio::fs::create_dir(&target).await {
         Ok(()) => {}
         Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -507,29 +653,33 @@ async fn copy_example(
                 return Err(folder_taken(&target));
             }
         }
-        Err(err) => {
-            return Err(unprocessable(
-                "folder_name",
-                "folder_not_created",
-                format!("'{}' could not be created: {err}", target.display()),
-            ));
+        Err(err) => return Err(not_created(err)),
+    }
+    // Claim the folder: only the call that makes its `.git` goes on (`git init` fills it
+    // later), so two copies into one folder at once never mix their files.
+    match tokio::fs::create_dir(target.join(".git")).await {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(folder_taken(&target));
         }
+        Err(err) => return Err(not_created(err)),
     }
     let start = example.plan.first().map_or(&[][..], |c| c.files.as_slice());
     for (rel, contents) in start {
         if let Err(err) = write_file(&target, rel, contents, false).await {
-            // Another copy got there first: its files are kept, nothing of them replaced.
-            if err.kind() == std::io::ErrorKind::AlreadyExists {
-                return Err(folder_taken(&target));
-            }
             return Err(Spec002ApiError::internal(format!(
                 "Writing {rel} in '{}' failed: {err}",
                 target.display()
             )));
         }
     }
-    let identity = state.workspaces.identity_env().clone();
-    if let Err(err) = make_history(&target, &example.plan, &identity).await {
+    let parent = target.parent().unwrap_or(&target);
+    let git = CopyGit {
+        root: &target,
+        parent,
+        identity: &identity,
+    };
+    if let Err(err) = make_history(&git, &example.plan).await {
         return Err(refusal(
             StatusCode::INTERNAL_SERVER_ERROR,
             "git",
@@ -572,5 +722,24 @@ mod tests {
             catalog().iter().any(|e| e.manifest.id == "calculator-tdd"),
             "the calculator example is embedded"
         );
+        // Every example folder of the repository is in the catalog, none left out.
+        let folders = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|e| e.path().join("example.json").is_file())
+            .count();
+        assert_eq!(catalog().iter().filter(|e| !e.fixture).count(), folders);
+    }
+
+    #[test]
+    fn fixtures_are_offered_only_while_a_test_switches_them_in() {
+        let fixture_offered = || offered().any(|e| e.fixture);
+        assert!(!fixture_offered(), "hidden by default");
+        set_example_fixtures_for_tests(true);
+        assert!(fixture_offered());
+        set_example_fixtures_for_tests(false);
+        assert!(!fixture_offered());
+        assert!(offered().all(|e| !e.manifest.id.starts_with("fixture-")));
     }
 }
