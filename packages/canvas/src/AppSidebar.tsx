@@ -1,623 +1,244 @@
-import { useState } from 'react';
-import type { FormEvent, ReactElement } from 'react';
-import type { FlowId, FlowSummary } from '@prometheon/contracts';
+import { useMemo, useRef, useState } from 'react';
+import type { ReactElement } from 'react';
+import type { FlowId, FlowSummary, ProjectId } from '@prometheon/contracts';
 import {
-  APP_PAGES,
+  SIDEBAR_WIDTH_MAX_PX,
+  SIDEBAR_WIDTH_MIN_PX,
+  createPlanMeterClient,
   useNavigationStore,
-  useRunTelemetryStore,
 } from '@prometheon/domain';
-import type { AppPage, ProjectEntry } from '@prometheon/domain';
-import {
-  BookOpen,
-  Bot,
-  ChevronDown,
-  ChevronRight,
-  Eye,
-  Folder,
-  FolderGit2,
-  GitBranch,
-  Home,
-  LayoutDashboard,
-  PanelLeftClose,
-  PanelLeftOpen,
-  Plus,
-  Search,
-  Trash2,
-  Workflow,
-  X,
-} from 'lucide-react';
+import type { PlanMeterClient, PluginsApiClient, RecoveryClient, Spec002ApiClient, Spec003ApiClient } from '@prometheon/domain';
+import { Icon, IconContext, cn, part, useI18n, useThemeSlot } from '@prometheon/ui';
+import { resolveApiBaseUrl } from './origin';
+import { PlanMeterStrip } from './plans/PlanMeterStrip';
+import { NavBrand } from './shell/nav/NavBrand';
+import { NavAgentLibrary, NavFlows, NavShowArchived } from './shell/nav/NavFlows';
+import { NavFooterActions } from './shell/nav/NavFooterActions';
+import { NavPluginPageDialog, NavPluginPages } from './shell/nav/NavPluginPages';
+import { NavPrimaryItems } from './shell/nav/NavPrimaryItems';
+import { NavProjects, useOpenProject, useProjectTriggers } from './shell/nav/NavProjects';
+import { usePluginPageDialog } from './shell/nav/usePluginPageDialog';
+import { useStopEverything } from './shell/nav/useStopEverything';
 
 export interface AppSidebarProps {
   readonly savedFlows: readonly FlowSummary[];
   readonly activeFlowId: FlowId;
-  readonly flowNodeCount: number;
   readonly onSelectFlow: (flowId: FlowId) => void;
-  readonly onCreateNewFlowForProject: (project: ProjectEntry) => void;
-  readonly onApplyProjectRepo: (project: ProjectEntry) => void;
+  readonly onSelectWorkspaceProject?: (projectId: ProjectId | null) => void;
+  /** Opens the folder explorer (native OS dialog or FolderPickerModal) to create or open a project. */
+  readonly onAddProject?: (() => void) | undefined;
+  /** Opens the shell-level New Session modal (used by `AppDock` quick-create). */
+  readonly onNewSession?: (() => void) | undefined;
+  /** Navigates to Agents and opens the create-agent editor (used by `AppDock` quick-create). */
+  readonly onNewAgent?: (() => void) | undefined;
+  readonly onOpenAgentLibrary?: () => void;
+  readonly spec002Client?: Spec002ApiClient | undefined;
+  /** Where Stop everything goes; by default the session store's client, else the daemon here. */
+  readonly recoveryClient?: RecoveryClient | undefined;
+  /** Reads which plugins are on in the open project, for the plugin pages listed. */
+  readonly pluginsClient?: PluginsApiClient | undefined;
+  /** The plan windows of the meter strip; by default the daemon here when a daemon client is given. */
+  readonly planMeterClient?: PlanMeterClient | null | undefined;
+  /** Reads an expanded project's triggers; by default the session store's client. */
+  readonly triggersClient?: Pick<Spec003ApiClient, 'listProjectTriggers'> | undefined;
 }
 
-interface NavPageMeta {
-  readonly label: string;
-  readonly testId: string;
-  readonly icon: ReactElement;
+const RESIZE_STEP_PX = 16;
+
+/** The sidebar's fold button: `[` folds the sidebar and leaves the focus here, as a click does. */
+export const SIDEBAR_TOGGLE_ID = 'app-sidebar-toggle';
+
+/** `[`: folds or opens the sidebar and puts the focus on its fold button. */
+export function toggleSidebarFromKeyboard(): void {
+  useNavigationStore.getState().toggleSidebar();
+  document.getElementById(SIDEBAR_TOGGLE_ID)?.focus();
 }
 
-function getNavPageMeta(page: AppPage): NavPageMeta {
-  switch (page) {
-    case 'home':
-      return {
-        label: 'Home',
-        testId: 'nav-item-home',
-        icon: <Home className="h-4 w-4 shrink-0" aria-hidden="true" />,
-      };
-    case 'dashboard':
-      return {
-        label: 'Dashboard',
-        testId: 'nav-item-dashboard',
-        icon: (
-          <LayoutDashboard className="h-4 w-4 shrink-0" aria-hidden="true" />
-        ),
-      };
-    case 'watch':
-      return {
-        label: 'Watch',
-        testId: 'nav-item-watch',
-        icon: <Eye className="h-4 w-4 shrink-0" aria-hidden="true" />,
-      };
-    case 'agents':
-      return {
-        label: 'Agents',
-        testId: 'nav-item-agents',
-        icon: <Bot className="h-4 w-4 shrink-0" aria-hidden="true" />,
-      };
-    case 'library':
-      return {
-        label: 'Library',
-        testId: 'nav-item-library',
-        icon: <BookOpen className="h-4 w-4 shrink-0" aria-hidden="true" />,
-      };
-    case 'flows':
-      return {
-        label: 'Flows',
-        testId: 'nav-item-flows',
-        icon: <GitBranch className="h-4 w-4 shrink-0" aria-hidden="true" />,
-      };
-    default:
-      return page satisfies never;
-  }
-}
-
-// Isolated subscriber so 30 Hz run telemetry never re-renders the sidebar navigation shell.
-function WatchLiveIndicator(props: {
-  readonly compact: boolean;
-}): ReactElement | null {
-  const isRunning = useRunTelemetryStore(
-    (state) => state.runStatus === 'Running',
-  );
-  if (!isRunning) {
-    return null;
-  }
-  return (
-    <span
-      data-testid="nav-watch-live-dot"
-      aria-label="Run active"
-      className={
-        props.compact
-          ? 'absolute top-1.5 right-1.5 h-2 w-2 rounded-full bg-cyan-400 animate-pulse ring-2 ring-slate-950'
-          : 'ml-auto h-2 w-2 shrink-0 rounded-full bg-cyan-400 animate-pulse'
-      }
-    />
-  );
-}
-
+/**
+ * The `sidebar` navigation: today's column, resizable and collapsible. It owns only the width,
+ * the fold and the resize; what it lists are the sections of `shell/nav/`.
+ */
 export function AppSidebar(props: AppSidebarProps): ReactElement {
   const {
     savedFlows,
     activeFlowId,
-    flowNodeCount,
     onSelectFlow,
-    onCreateNewFlowForProject,
-    onApplyProjectRepo,
+    onSelectWorkspaceProject,
+    onAddProject,
+    onOpenAgentLibrary,
+    spec002Client,
+    recoveryClient,
+    pluginsClient,
   } = props;
+  const { t } = useI18n();
 
-  const activePage = useNavigationStore((state) => state.activePage);
   const sidebarCollapsed = useNavigationStore(
     (state) => state.sidebarCollapsed,
   );
-  const projects = useNavigationStore((state) => state.projects);
-  const activeProjectId = useNavigationStore((state) => state.activeProjectId);
-
+  // Without a daemon client (tests, an offline page) the strip reads nothing.
+  const planMeterClient = useMemo<PlanMeterClient | null>(
+    () => props.planMeterClient ?? (spec002Client === undefined ? null : createPlanMeterClient(resolveApiBaseUrl())),
+    [props.planMeterClient, spec002Client],
+  );
+  const pluginPages = usePluginPageDialog(pluginsClient);
+  const stop = useStopEverything(recoveryClient);
+  const openProject = useOpenProject(onSelectWorkspaceProject, spec002Client);
+  const projectTriggers = useProjectTriggers(props.triggersClient);
+  // Kept here, not in the list, so a fold and an unfold leave the search as it was.
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [isAddingProject, setIsAddingProject] = useState<boolean>(false);
-  const [projectName, setProjectName] = useState<string>('');
-  const [projectRepoPath, setProjectRepoPath] = useState<string>('');
-  const [projectDescription, setProjectDescription] = useState<string>('');
-  const [formError, setFormError] = useState<string | null>(null);
+  const sidebarWidthPx = useNavigationStore((state) => state.sidebarWidthPx);
+  const navSide = useThemeSlot('nav.side');
+  const isRight = navSide === 'right';
+  const [dragging, setDragging] = useState(false);
 
-  const normalizedQuery =
-    projects.length > 1 ? searchQuery.trim().toLowerCase() : '';
-  const filteredProjects =
-    normalizedQuery.length === 0
-      ? projects
-      : projects.filter(
-          (project) =>
-            project.name.toLowerCase().includes(normalizedQuery) ||
-            project.repoPath.toLowerCase().includes(normalizedQuery) ||
-            project.description.toLowerCase().includes(normalizedQuery),
-        );
+  const layout = { orientation: 'vertical', compact: sidebarCollapsed } as const;
+  const listLayout = { orientation: 'vertical', compact: false } as const;
+  const projectList = {
+    orientation: 'vertical', query: searchQuery, onQueryChange: setSearchQuery, flowCount: savedFlows.length,
+    triggers: projectTriggers, onOpenProject: openProject, onAddProject,
+    onExpand: (): void => { useNavigationStore.getState().setSidebarCollapsed(false); },
+  } as const;
 
-  const handleToggleAddProject = (): void => {
-    setIsAddingProject((prev) => !prev);
-    setFormError(null);
-  };
-
-  const handleCancelAddProject = (): void => {
-    setIsAddingProject(false);
-    setProjectName('');
-    setProjectRepoPath('');
-    setProjectDescription('');
-    setFormError(null);
-  };
-
-  const handleAddProjectSubmit = (event: FormEvent<HTMLFormElement>): void => {
-    event.preventDefault();
-    const trimmedName = projectName.trim();
-    const trimmedPath = projectRepoPath.trim();
-    const trimmedDesc = projectDescription.trim();
-
-    if (trimmedName.length === 0) {
-      setFormError('Project name is required.');
-      return;
-    }
-    if (trimmedPath.length === 0) {
-      setFormError('Local Git repository path is required.');
-      return;
-    }
-
-    try {
-      useNavigationStore.getState().addProject({
-        name: trimmedName,
-        repoPath: trimmedPath,
-        ...(trimmedDesc.length > 0 ? { description: trimmedDesc } : {}),
-      });
-      setProjectName('');
-      setProjectRepoPath('');
-      setProjectDescription('');
-      setFormError(null);
-      setIsAddingProject(false);
-    } catch (err: unknown) {
-      setFormError(
-        err instanceof Error ? err.message : 'Failed to add project.',
-      );
-    }
+  const drag = useRef<{ readonly startX: number; readonly startWidth: number } | null>(null);
+  // A drag saves the width once, when it ends, not at every pointer move.
+  const endDrag = (): void => {
+    if (drag.current === null) return;
+    drag.current = null;
+    setDragging(false);
+    useNavigationStore.getState().setSidebarWidth(useNavigationStore.getState().sidebarWidthPx);
   };
 
   return (
     <aside
+      {...part('nav', { variant: 'sidebar' })}
       data-testid="app-sidebar"
       data-collapsed={sidebarCollapsed ? 'true' : 'false'}
-      className={
-        sidebarCollapsed
-          ? 'flex h-full w-16 shrink-0 flex-col border-r border-slate-800 bg-slate-950 text-slate-100 select-none transition-[width] duration-150'
-          : 'flex h-full w-64 shrink-0 flex-col border-r border-slate-800 bg-slate-950 text-slate-100 select-none transition-[width] duration-150'
-      }
+      data-side={navSide}
+      className={cn(
+        'flex h-full shrink-0 flex-col border-sidebar-border bg-sidebar text-sidebar-foreground select-none',
+        isRight ? 'border-l' : 'border-r',
+        sidebarCollapsed ? 'w-14 transition-[width] duration-150' : 'relative',
+      )}
+      {...(sidebarCollapsed ? {} : { style: { width: `${String(sidebarWidthPx)}px` } })}
     >
+      {sidebarCollapsed ? null : (
+        <div
+          role="separator" aria-orientation="vertical" aria-label={t('shell.sidebar.width')} tabIndex={0} data-testid="sidebar-resize-handle"
+          {...part('resize-handle', { variant: 'vertical', state: dragging ? 'dragging' : undefined })}
+          aria-valuemin={SIDEBAR_WIDTH_MIN_PX} aria-valuemax={SIDEBAR_WIDTH_MAX_PX} aria-valuenow={sidebarWidthPx}
+          onPointerDown={(event): void => {
+            drag.current = { startX: event.clientX, startWidth: sidebarWidthPx };
+            setDragging(true);
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+          }}
+          onPointerMove={(event): void => {
+            const start = drag.current;
+            if (start !== null) {
+              const delta = isRight ? start.startX - event.clientX : event.clientX - start.startX;
+              useNavigationStore.getState().setSidebarWidth(start.startWidth + delta, false);
+            }
+          }}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onKeyDown={(event): void => {
+            const rawStep = event.key === 'ArrowRight' ? RESIZE_STEP_PX : event.key === 'ArrowLeft' ? -RESIZE_STEP_PX : 0;
+            if (rawStep === 0) return;
+            event.preventDefault();
+            useNavigationStore.getState().setSidebarWidth(sidebarWidthPx + (isRight ? -rawStep : rawStep));
+          }}
+          className={cn(
+            'absolute inset-y-0 z-10 w-2 cursor-col-resize transition-colors hover:bg-ring/20 focus-visible:bg-ring/40 focus-visible:outline-none',
+            isRight ? 'left-0' : 'right-0',
+          )}
+        />
+      )}
       {/* Top Header */}
+      <IconContext context="nav">
       <div
+        {...part('nav-header')}
         className={
           sidebarCollapsed
-            ? 'flex h-12 shrink-0 items-center justify-center border-b border-slate-800/80 px-2'
-            : 'flex h-12 shrink-0 items-center justify-between border-b border-slate-800/80 px-3'
+            ? 'flex h-12 shrink-0 items-center justify-center px-2'
+            : isRight
+              ? 'flex h-12 shrink-0 flex-row-reverse items-center justify-between pr-3 pl-2'
+              : 'flex h-12 shrink-0 items-center justify-between pr-2 pl-3'
         }
       >
-        {!sidebarCollapsed ? (
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              aria-hidden="true"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-            >
-              <Workflow className="h-4 w-4" />
-            </span>
-            <span className="truncate text-sm font-semibold tracking-tight text-slate-100">
-              Prometheon
-            </span>
-          </div>
-        ) : null}
+        {!sidebarCollapsed ? <NavBrand {...listLayout} /> : null}
 
         <button
           type="button"
+          id={SIDEBAR_TOGGLE_ID}
+          {...part('button', { variant: 'ghost', size: 'icon-sm' })}
           data-testid="sidebar-toggle"
-          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
-          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          aria-label={t(sidebarCollapsed ? 'shell.sidebar.expand' : 'shell.sidebar.collapse')}
+          title={t(sidebarCollapsed ? 'shell.sidebar.expand' : 'shell.sidebar.collapse')}
           onClick={(): void => {
             useNavigationStore.getState().toggleSidebar();
           }}
-          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border border-transparent text-slate-400 transition-colors hover:border-slate-800 hover:bg-slate-900 hover:text-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cyan-400/70"
+          className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
         >
           {sidebarCollapsed ? (
-            <PanelLeftOpen className="h-4 w-4" aria-hidden="true" />
+            <Icon name="panel-left-open" className={cn('h-4 w-4', isRight ? '-scale-x-100' : undefined)} aria-hidden="true" />
           ) : (
-            <PanelLeftClose className="h-4 w-4" aria-hidden="true" />
+            <Icon name="panel-left-close" className={cn('h-4 w-4', isRight ? '-scale-x-100' : undefined)} aria-hidden="true" />
           )}
         </button>
       </div>
 
-      {/* Primary Navigation */}
-      <nav aria-label="Primary navigation" className="shrink-0 space-y-0.5 p-2">
-        {APP_PAGES.map((page) => {
-          const meta = getNavPageMeta(page);
-          const isActive = activePage === page;
-          const ariaCurrent: 'page' | undefined = isActive ? 'page' : undefined;
+      {sidebarCollapsed ? (
+        <div
+          data-testid="sidebar-collapsed-scroll"
+          className="prometheon-sidebar-scroll flex min-h-0 flex-1 flex-col overflow-x-hidden overflow-y-auto"
+        >
+          {/* Primary Navigation */}
+          <nav aria-label={t('shell.sidebar.primary')} className="shrink-0 space-y-px px-2 pt-1 pb-2">
+            <NavPrimaryItems {...layout} onOpenProject={openProject} />
+            <NavPluginPages {...layout} dialog={pluginPages} />
+          </nav>
 
-          return (
-            <button
-              key={page}
-              type="button"
-              data-testid={meta.testId}
-              title={meta.label}
-              onClick={(): void => {
-                useNavigationStore.getState().setActivePage(page);
-              }}
-              className={
-                sidebarCollapsed
-                  ? isActive
-                    ? 'relative flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-cyan-500/50 bg-cyan-500/15 text-cyan-200 transition-colors'
-                    : 'relative flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-slate-400 transition-colors hover:bg-slate-900 hover:text-slate-100'
-                  : isActive
-                    ? 'relative flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md border border-cyan-500/45 bg-cyan-500/15 px-2.5 text-xs font-semibold text-cyan-200 transition-colors'
-                    : 'relative flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-md border border-transparent px-2.5 text-xs font-medium text-slate-400 transition-colors hover:bg-slate-900/90 hover:text-slate-100'
-              }
-              {...(ariaCurrent !== undefined
-                ? { 'aria-current': ariaCurrent }
-                : {})}
-            >
-              {meta.icon}
-              {!sidebarCollapsed ? (
-                <span className="truncate">{meta.label}</span>
-              ) : null}
-              {page === 'watch' ? (
-                <WatchLiveIndicator compact={sidebarCollapsed} />
-              ) : null}
-              {page === 'flows' && !sidebarCollapsed ? (
-                <span
-                  data-testid="nav-flows-node-count"
-                  className={
-                    isActive
-                      ? 'ml-auto rounded-full border border-cyan-500/40 bg-cyan-950/80 px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-cyan-200'
-                      : 'ml-auto rounded-full border border-slate-800 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-slate-400'
-                  }
-                >
-                  {String(flowNodeCount)}
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
-      </nav>
+          {/* Compact project expand button stays inside the scrollable rail so short viewports never collide with PlanMeterStrip. */}
+          <section
+            data-testid="workspace-project-switcher"
+            aria-label={t('shell.sidebar.projectsAndFlows')}
+            className="flex shrink-0 flex-col pb-2"
+          >
+            <NavProjects {...projectList} compact />
+          </section>
+        </div>
+      ) : (
+        <>
+          {/* Primary Navigation */}
+          <nav aria-label={t('shell.sidebar.primary')} className="shrink-0 space-y-px px-2 pt-1 pb-2">
+            <NavPrimaryItems {...layout} onOpenProject={openProject} />
+            <NavPluginPages {...layout} dialog={pluginPages} />
+          </nav>
 
-      {/* Projects Browser */}
-      <section
-        data-testid="projects-browser"
-        aria-label="Projects browser"
-        className="flex min-h-0 flex-1 flex-col border-t border-slate-800/80"
-      >
-        {sidebarCollapsed ? (
-          <div className="flex flex-col items-center p-2">
-            <button
-              type="button"
-              data-testid="projects-expand-button"
-              aria-label="Expand sidebar to browse projects"
-              title="Projects"
-              onClick={(): void => {
-                useNavigationStore.getState().setSidebarCollapsed(false);
-              }}
-              className="flex h-9 w-full cursor-pointer items-center justify-center rounded-md border border-transparent text-slate-400 transition-colors hover:border-slate-800 hover:bg-slate-900 hover:text-slate-100"
-            >
-              <Folder className="h-4 w-4" aria-hidden="true" />
-            </button>
-          </div>
-        ) : (
-          <>
-            <div className="flex shrink-0 items-center justify-between px-3 pt-2.5 pb-1.5">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                PROJECTS
-              </span>
-              <button
-                type="button"
-                data-testid="projects-add-toggle"
-                title="Add local Git project"
-                aria-label="Add local Git project"
-                onClick={handleToggleAddProject}
-                className="inline-flex h-5 w-5 cursor-pointer items-center justify-center rounded border border-slate-800 bg-slate-900 text-slate-300 transition-colors hover:border-cyan-500/50 hover:bg-slate-800 hover:text-cyan-200"
-              >
-                {isAddingProject ? (
-                  <X className="h-3 w-3" aria-hidden="true" />
-                ) : (
-                  <Plus className="h-3 w-3" aria-hidden="true" />
-                )}
-              </button>
+          {/* One project list: each row opens its project, and expands to its sessions and triggers; flows below. */}
+          <section
+            data-testid="workspace-project-switcher"
+            aria-label={t('shell.sidebar.projectsAndFlows')}
+            className="flex min-h-0 flex-1 flex-col"
+          >
+            <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-px overflow-y-auto px-2 pt-3 pb-3">
+              <NavProjects {...projectList} compact={false} />
+              <NavAgentLibrary {...listLayout} onOpenAgentLibrary={onOpenAgentLibrary} />
+              <NavFlows {...listLayout} savedFlows={savedFlows} activeFlowId={activeFlowId} onSelectFlow={onSelectFlow} query={searchQuery} />
+              <NavShowArchived {...listLayout} savedFlows={savedFlows} />
             </div>
+          </section>
+        </>
+      )}
 
-            {projects.length > 1 ? (
-              <div className="shrink-0 px-2.5 pb-2">
-                <div className="relative flex items-center">
-                  <Search
-                    className="pointer-events-none absolute left-2 h-3 w-3 text-slate-500"
-                    aria-hidden="true"
-                  />
-                  <input
-                    type="text"
-                    data-testid="projects-search-input"
-                    aria-label="Filter projects"
-                    value={searchQuery}
-                    onChange={(event): void => {
-                      setSearchQuery(event.target.value);
-                    }}
-                    placeholder="Filter projects..."
-                    className="h-7 w-full rounded-md border border-slate-800 bg-slate-900/90 pr-2 pl-6 text-[11px] text-slate-200 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
-                  />
-                </div>
-              </div>
-            ) : null}
+      <PlanMeterStrip client={planMeterClient} compact={sidebarCollapsed} />
 
-            {isAddingProject ? (
-              <form
-                data-testid="project-add-form"
-                onSubmit={handleAddProjectSubmit}
-                className="mx-2.5 mb-2 shrink-0 space-y-2 rounded-lg border border-slate-800 bg-slate-900/90 p-2.5"
-              >
-                <div className="space-y-1">
-                  <label
-                    htmlFor="sidebar-project-name"
-                    className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
-                  >
-                    Project Name
-                  </label>
-                  <input
-                    id="sidebar-project-name"
-                    type="text"
-                    data-testid="project-name-input"
-                    value={projectName}
-                    onChange={(event): void => {
-                      setProjectName(event.target.value);
-                      if (formError !== null) {
-                        setFormError(null);
-                      }
-                    }}
-                    placeholder="e.g. Prometheon Core"
-                    className="h-7 w-full rounded border border-slate-700 bg-slate-950 px-2 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
-                  />
-                </div>
+      {/* Sidebar footer: Stop everything, the local server, Plans, Help, Theme and Settings */}
+      <NavFooterActions {...layout} stop={stop} />
+      </IconContext>
 
-                <div className="space-y-1">
-                  <label
-                    htmlFor="sidebar-project-path"
-                    className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
-                  >
-                    Local Git Repo Path
-                  </label>
-                  <input
-                    id="sidebar-project-path"
-                    type="text"
-                    data-testid="project-path-input"
-                    value={projectRepoPath}
-                    onChange={(event): void => {
-                      setProjectRepoPath(event.target.value);
-                      if (formError !== null) {
-                        setFormError(null);
-                      }
-                    }}
-                    placeholder="/path/to/local/repo"
-                    className="h-7 w-full rounded border border-slate-700 bg-slate-950 px-2 font-mono text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
-                  />
-                </div>
-
-                <div className="space-y-1">
-                  <label
-                    htmlFor="sidebar-project-desc"
-                    className="block text-[10px] font-medium uppercase tracking-wider text-slate-400"
-                  >
-                    Description (optional)
-                  </label>
-                  <input
-                    id="sidebar-project-desc"
-                    type="text"
-                    data-testid="project-description-input"
-                    value={projectDescription}
-                    onChange={(event): void => {
-                      setProjectDescription(event.target.value);
-                    }}
-                    placeholder="Local workspace notes"
-                    className="h-7 w-full rounded border border-slate-700 bg-slate-950 px-2 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
-                  />
-                </div>
-
-                {formError !== null ? (
-                  <p
-                    role="alert"
-                    data-testid="project-add-error"
-                    className="text-[11px] text-rose-300"
-                  >
-                    {formError}
-                  </p>
-                ) : null}
-
-                <div className="flex items-center justify-end gap-1.5 pt-0.5">
-                  <button
-                    type="button"
-                    data-testid="project-add-cancel"
-                    onClick={handleCancelAddProject}
-                    className="h-6 cursor-pointer rounded border border-slate-700 bg-slate-950 px-2 text-[11px] font-medium text-slate-300 transition-colors hover:bg-slate-800 hover:text-slate-100"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    data-testid="project-add-submit"
-                    className="h-6 cursor-pointer rounded border border-cyan-500/60 bg-cyan-500/20 px-2.5 text-[11px] font-semibold text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/30"
-                  >
-                    Save
-                  </button>
-                </div>
-              </form>
-            ) : null}
-
-            <div className="prometheon-sidebar-scroll min-h-0 flex-1 space-y-1 overflow-y-auto px-2 pb-3">
-              {filteredProjects.length === 0 ? (
-                <p className="px-2 py-3 text-center text-[11px] text-slate-500">
-                  No projects match "{searchQuery.trim()}"
-                </p>
-              ) : (
-                filteredProjects.map((project) => {
-                  const isActive = project.id === activeProjectId;
-                  return (
-                    <div
-                      key={project.id}
-                      data-testid={`project-item-${project.id}`}
-                      data-active={isActive ? 'true' : 'false'}
-                      className={
-                        isActive
-                          ? 'rounded-lg border border-cyan-500/40 bg-slate-900/90 transition-colors'
-                          : 'rounded-lg border border-transparent bg-transparent transition-colors hover:border-slate-800 hover:bg-slate-900/50'
-                      }
-                    >
-                      <button
-                        type="button"
-                        onClick={(): void => {
-                          useNavigationStore
-                            .getState()
-                            .selectProject(project.id);
-                        }}
-                        className="flex w-full cursor-pointer items-start gap-2 px-2 py-2 text-left"
-                      >
-                        <span className="mt-0.5 shrink-0 text-slate-400">
-                          {isActive ? (
-                            <ChevronDown
-                              className="h-3.5 w-3.5 text-cyan-400"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <ChevronRight
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </span>
-                        <FolderGit2
-                          className={
-                            isActive
-                              ? 'mt-0.5 h-3.5 w-3.5 shrink-0 text-cyan-300'
-                              : 'mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400'
-                          }
-                          aria-hidden="true"
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-xs font-medium text-slate-100">
-                            {project.name}
-                          </div>
-                          <div
-                            title={project.repoPath}
-                            className="truncate font-mono text-[10px] text-slate-400"
-                          >
-                            {project.repoPath}
-                          </div>
-                        </div>
-                      </button>
-
-                      {isActive ? (
-                        <div className="space-y-2 border-t border-slate-800/80 px-2 pt-2 pb-2">
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              data-testid={`project-apply-repo-${project.id}`}
-                              onClick={(): void => {
-                                onApplyProjectRepo(project);
-                              }}
-                              className="flex-1 cursor-pointer rounded border border-cyan-500/45 bg-cyan-500/15 px-2 py-1 text-[10px] font-semibold text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/25"
-                            >
-                              Apply Repo
-                            </button>
-                            <button
-                              type="button"
-                              data-testid={`project-new-flow-${project.id}`}
-                              onClick={(): void => {
-                                onCreateNewFlowForProject(project);
-                              }}
-                              className="flex-1 cursor-pointer rounded border border-violet-500/45 bg-violet-500/15 px-2 py-1 text-[10px] font-semibold text-violet-200 transition-colors hover:border-violet-400 hover:bg-violet-500/25"
-                            >
-                              + Flow
-                            </button>
-                            {!project.isDefault ? (
-                              <button
-                                type="button"
-                                data-testid={`project-remove-${project.id}`}
-                                aria-label={`Remove ${project.name}`}
-                                title={`Remove ${project.name}`}
-                                onClick={(): void => {
-                                  useNavigationStore
-                                    .getState()
-                                    .removeProject(project.id);
-                                }}
-                                className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded border border-rose-500/40 bg-rose-500/10 text-rose-300 transition-colors hover:border-rose-400 hover:bg-rose-500/20"
-                              >
-                                <Trash2
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                              </button>
-                            ) : null}
-                          </div>
-
-                          <div className="space-y-1">
-                            <div className="px-1 text-[9px] font-semibold uppercase tracking-wider text-slate-500">
-                              Saved Flows
-                            </div>
-                            {savedFlows.length === 0 ? (
-                              <p className="px-1 text-[10px] text-slate-500">
-                                No saved flows yet
-                              </p>
-                            ) : (
-                              <ul className="space-y-0.5">
-                                {savedFlows.map((flow) => {
-                                  const isFlowActive = flow.id === activeFlowId;
-                                  return (
-                                    <li key={flow.id}>
-                                      <button
-                                        type="button"
-                                        data-testid={`project-flow-${flow.id}`}
-                                        onClick={(): void => {
-                                          onSelectFlow(flow.id);
-                                        }}
-                                        className={
-                                          isFlowActive
-                                            ? 'flex w-full cursor-pointer items-center gap-1.5 rounded bg-slate-800/90 px-1.5 py-1 text-left text-[11px] font-medium text-cyan-200'
-                                            : 'flex w-full cursor-pointer items-center gap-1.5 rounded px-1.5 py-1 text-left text-[11px] text-slate-300 transition-colors hover:bg-slate-800/60 hover:text-slate-100'
-                                        }
-                                      >
-                                        <GitBranch
-                                          className="h-3 w-3 shrink-0 text-slate-500"
-                                          aria-hidden="true"
-                                        />
-                                        <span className="truncate">
-                                          {flow.name}
-                                        </span>
-                                      </button>
-                                    </li>
-                                  );
-                                })}
-                              </ul>
-                            )}
-                          </div>
-                        </div>
-                      ) : null}
-                    </div>
-                  );
-                })
-              )}
-            </div>
-          </>
-        )}
-      </section>
+      <IconContext context="default">
+        <NavPluginPageDialog dialog={pluginPages} />
+      </IconContext>
     </aside>
   );
 }

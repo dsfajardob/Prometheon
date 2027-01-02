@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "harness_id": "ClaudeCode",
+  "harness_class": "ClaudeCodeHarness",
+  "display_name": "Claude Code",
+  "binary_name": "claude",
+  "checked_versions": "2.1.352",
+  "sub_agent_token_accounting": "included_in_parent",
+  "sort_index": 10,
+  "estimate_defaults": {
+    "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
+    "m": { "duration_secs": { "min": 240, "max": 720 }, "tokens": { "min": 60000, "max": 200000 } },
+    "l": { "duration_secs": { "min": 480, "max": 1200 }, "tokens": { "min": 150000, "max": 500000 } },
+    "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
+    "cache_read_ratio": 0.95
+  },
+  "login_env_names": [
+    "CLAUDE_CODE_OAUTH_TOKEN"
+  ],
+  "billing_env_vars": [
+    { "name": "ANTHROPIC_API_KEY", "effect": "Claude Code then uses this Anthropic API key and bills that account per use instead of the plan you signed in with." }
+  ],
+  "billing_signal": { "field": "apiKeySource of the stream's init line", "checked_versions": "" },
+  "isolation_limits": [
+    "Settings your organization manages for Claude Code still apply: a clean run turns off your user, project and local settings files, not those.",
+    "Whether CLAUDE.md files in the working folder and the folders above it are read is not confirmed: Claude Code's help names only --bare and --safe-mode for that, and --bare does not use your plan sign-in.",
+    "Claude Code's own memory is switched off with a variable its help does not list, so this cannot be confirmed."
+  ],
+  "commands": [
+    {
+      "command": "/usage",
+      "label": "Usage",
+      "description": "How much of your Claude plan is used, per rolling window",
+      "args": [
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands"
+      ],
+      "output_parser": "usage"
+    },
+    {
+      "command": "/model",
+      "label": "Models",
+      "description": "The models this Claude Code offers, as it reports them; /model inside the CLI picks one",
+      "args": [
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--setting-sources",
+        "",
+        "--strict-mcp-config",
+        "--disable-slash-commands"
+      ],
+      "output_parser": "models"
+    },
+    {
+      "command": "/doctor",
+      "label": "Health check",
+      "description": "claude doctor: install, updates, sign-in and connection checks",
+      "args": ["doctor"]
+    },
+    {
+      "command": "/status",
+      "label": "Sign-in",
+      "description": "claude auth status: the account Claude Code is signed in with, and until when",
+      "args": ["auth", "status"]
+    },
+    {
+      "command": "/context",
+      "label": "Context",
+      "description": "How full the conversation's context window is"
+    },
+    {
+      "command": "/compact",
+      "label": "Compact",
+      "description": "Summarize the conversation so far to free context"
+    },
+    {
+      "command": "/agents",
+      "label": "Sub-agents",
+      "description": "List, create and edit the sub-agents Claude Code can start"
+    },
+    {
+      "command": "/mcp",
+      "label": "MCP servers",
+      "description": "See the connected MCP servers and sign in to them"
+    },
+    {
+      "command": "/memory",
+      "label": "Memory",
+      "description": "Edit the CLAUDE.md files Claude Code reads"
+    },
+    {
+      "command": "/permissions",
+      "label": "Permissions",
+      "description": "Allow or deny tools for this project"
+    },
+    {
+      "command": "/review",
+      "label": "Review",
+      "description": "Review a pull request or the current changes"
+    }
+  ],
+  "models": []
+}

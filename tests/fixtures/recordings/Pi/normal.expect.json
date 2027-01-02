@@ -1,0 +1,9 @@
+{
+  "source": "tests/fixtures/subagents/pi-first.stdout.jsonl line 1 and lines 74-83 (the last turn)",
+  "exit_code": 0,
+  "quota": "healthy",
+  "events": [
+    "session_started|conversation",
+    "text|result|final"
+  ]
+}

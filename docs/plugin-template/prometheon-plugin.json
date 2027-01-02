@@ -1,0 +1,37 @@
+{
+  "schema_version": 2,
+  "plugin_id": "starter-plugin",
+  "name": "Starter plugin",
+  "version": "0.1.0",
+  "description": "A minimal v2 plugin: one tool, one action, one table screen and one setting.",
+  "license": "MIT",
+  "capabilities": ["mcp_tools"],
+  "env_names": [],
+  "settings_schema": [
+    {
+      "key": "greeting",
+      "label": "Greeting",
+      "field_type": "string",
+      "default_value": "Hello",
+      "description": "The word the table starts each row with."
+    }
+  ],
+  "mcp_server": { "command": "node", "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"], "transport": "stdio" },
+  "host_api": { "min": 2, "max": 2 },
+  "contributes": {
+    "data_globs": ["table.json"],
+    "actions": [
+      { "id": "refresh", "label": "Refresh the table", "tool": "refresh_table", "timeout_seconds": 10 }
+    ],
+    "surfaces": [
+      {
+        "id": "starter-table",
+        "title": "Starter table",
+        "slot": "project_section",
+        "view": "table",
+        "data_file": "table.json",
+        "actions": ["refresh"]
+      }
+    ]
+  }
+}

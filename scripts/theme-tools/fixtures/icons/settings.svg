@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+  <defs><path id="tooth" d="M12 2V5"/></defs>
+  <circle cx="12" cy="12" r="4"/>
+  <use href="#tooth"/>
+  <use xlink:href="#tooth" transform="rotate(90 12 12)"/>
+  <use href="#tooth" y="17"/>
+</svg>

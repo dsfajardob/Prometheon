@@ -1,0 +1,221 @@
+{
+  "schema_version": 1,
+  "definition_version": 2,
+  "flow_id": "tpl_bounded_loop",
+  "sort_index": 70,
+  "name": "Iterative Verification Rounds",
+  "description": "Runs iterative implementation rounds until a round approves or round limits break, then writes an exit summary.",
+  "is_template": true,
+  "template_badge": "2-Step DAG · Fix Rounds",
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1304,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_iterate",
+      "order_index": 1,
+      "title": "1 Fix Rounds",
+      "description": "Iterate on implementation fixes until verification passes",
+      "output_name": "solution",
+      "output_kind": "Code",
+      "conversation_turns": null
+    },
+    {
+      "id": "turn_2_summary",
+      "order_index": 2,
+      "title": "2 Exit Summary",
+      "description": "Summarize final round exit status and deliverables",
+      "output_name": "exit_summary",
+      "output_kind": "Text",
+      "conversation_turns": null
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    },
+    {
+      "node_id": "input-prompt",
+      "label": "Prompt",
+      "media_kind": "Text",
+      "value": {
+        "Text": "Iterate on fixes until verification checks pass."
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 248
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "harness-loop-body",
+      "label": "Iterative Worker",
+      "agent_id": "agt_starter_backend",
+      "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Iterate on fixes until the checks pass. Start with the bare word approved or rejected on its own line, approved only when they pass, then give your evidence."
+      },
+      "turn_id": "turn_1_iterate",
+      "round_id": null,
+      "parent_loop_id": "loop-controller",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "solution.txt"
+      ],
+      "position": {
+        "x": 612,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "harness-exit",
+      "label": "Exit Summary",
+      "agent_id": "agt_starter_writer",
+      "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Summarize final round exit status and deliverables."
+      },
+      "turn_id": "turn_2_summary",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 992,
+        "y": 184
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "loop-controller",
+      "label": "Fix Rounds",
+      "turn_id": "turn_1_iterate",
+      "round_id": null,
+      "member_node_ids": [
+        "harness-loop-body"
+      ],
+      "policy": {
+        "max_iterations": 5,
+        "max_duration_ms": 120000,
+        "max_loop_tokens": 50000,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": "approved == true"
+      },
+      "position": {
+        "x": 472,
+        "y": 120
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-loop-start",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "loop-controller",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-loop-entry",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "loop-controller",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-loop-prompt",
+      "from_node": "input-prompt",
+      "from_port": "out",
+      "to_node": "harness-loop-body",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-loop-workspace",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "harness-loop-body",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-loop-continue",
+      "from_node": "loop-controller",
+      "from_port": "continue",
+      "to_node": "harness-loop-body",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-loop-feedback",
+      "from_node": "harness-loop-body",
+      "from_port": "text",
+      "to_node": "loop-controller",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-loop-exit",
+      "from_node": "loop-controller",
+      "from_port": "exit",
+      "to_node": "harness-exit",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-loop-body-exit-ws",
+      "from_node": "harness-loop-body",
+      "from_port": "workspace",
+      "to_node": "harness-exit",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "language": "es",
+  "name": "Español",
+  "english_name": "Spanish",
+  "version": "1.0.0",
+  "author": "Prometheon test fixture",
+  "license": "MIT",
+  "core": { "min": "0.1.0" },
+  "catalog": "catalog.json"
+}

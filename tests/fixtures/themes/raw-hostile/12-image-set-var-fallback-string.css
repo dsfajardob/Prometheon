@@ -1,0 +1,3 @@
+.a {
+  background-image: image-set(var(--unset, "https://evil.invalid/pic.png") 1x);
+}

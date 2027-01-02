@@ -1,0 +1,299 @@
+{
+  "schema_version": 1,
+  "definition_version": 3,
+  "flow_id": "tpl_code_qa_loop",
+  "sort_index": 30,
+  "name": "Code Verification Loop",
+  "description": "3-step DAG: architecture boundary review, bounded Backend Dev + QA verification rounds, and technical documentation.",
+  "is_template": true,
+  "template_badge": "3-Step DAG · Verify Rounds",
+  "engine_class": "TurnRoundFlowEngine",
+  "question_policy": "when_unclear",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 214
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1896,
+      "y": 214
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_design",
+      "order_index": 1,
+      "title": "1 Architecture",
+      "description": "Review code snippet and define implementation invariants",
+      "output_name": "architecture_spec",
+      "output_kind": "Text",
+      "conversation_turns": null
+    },
+    {
+      "id": "turn_2_verify",
+      "order_index": 2,
+      "title": "2 Verify Loop",
+      "description": "Bounded Backend Dev and QA verification rounds",
+      "output_name": "verified_code",
+      "output_kind": "Code",
+      "conversation_turns": null
+    },
+    {
+      "id": "turn_3_docs",
+      "order_index": 3,
+      "title": "3 Documentation",
+      "description": "Document verified changes and usage guide",
+      "output_name": "usage_guide",
+      "output_kind": "Text",
+      "conversation_turns": null,
+      "prerequisite_outputs": [
+        "verified_code"
+      ]
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 140
+      }
+    },
+    {
+      "node_id": "input-code-snippet",
+      "label": "Code Snippet",
+      "media_kind": "Code",
+      "value": {
+        "Text": "pub fn evaluate_loop_break(ctx: &ExecutionContext) -> Option<BreakReason> {\n  None\n}"
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 264
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-architect",
+      "label": "Architect",
+      "agent_id": "agt_starter_architect",
+      "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Review the input code snippet and write strict boundary specifications."
+      },
+      "turn_id": "turn_1_design",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": [
+        "Backend Dev"
+      ],
+      "output_globs": [
+        "docs/architecture.md"
+      ],
+      "position": {
+        "x": 472,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-backend-dev",
+      "label": "Backend Dev",
+      "agent_id": "agt_starter_backend",
+      "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Implement the specified module changes and unit tests cleanly."
+      },
+      "turn_id": "turn_2_verify",
+      "round_id": null,
+      "parent_loop_id": "verify-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "crates/**/*.rs"
+      ],
+      "position": {
+        "x": 964,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-qa",
+      "label": "QA",
+      "agent_id": "agt_starter_qa",
+      "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Run cargo test and clippy. Start with the bare word approved or rejected on its own line, then give your evidence."
+      },
+      "turn_id": "turn_2_verify",
+      "round_id": null,
+      "parent_loop_id": "verify-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "qa-verdict.json"
+      ],
+      "position": {
+        "x": 1220,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-writer",
+      "label": "Technical Writer",
+      "agent_id": "agt_starter_writer",
+      "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Update module documentation and changelog from the verified implementation."
+      },
+      "turn_id": "turn_3_docs",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "docs/**/*.md"
+      ],
+      "position": {
+        "x": 1600,
+        "y": 184
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "verify-loop",
+      "label": "verify-loop",
+      "turn_id": "turn_2_verify",
+      "round_id": null,
+      "member_node_ids": [
+        "agent-backend-dev",
+        "agent-qa"
+      ],
+      "policy": {
+        "max_iterations": 5,
+        "max_duration_ms": 300000,
+        "max_loop_tokens": 150000,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": "approved == true"
+      },
+      "position": {
+        "x": 824,
+        "y": 120
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-cql-start-arch",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-architect",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-ws-arch",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-architect",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-code-arch",
+      "from_node": "input-code-snippet",
+      "from_port": "out",
+      "to_node": "agent-architect",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-arch-loop",
+      "from_node": "agent-architect",
+      "from_port": "text",
+      "to_node": "verify-loop",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-ws-backend",
+      "from_node": "agent-architect",
+      "from_port": "workspace",
+      "to_node": "agent-backend-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-loop-backend",
+      "from_node": "verify-loop",
+      "from_port": "continue",
+      "to_node": "agent-backend-dev",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-backend-qa",
+      "from_node": "agent-backend-dev",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-qa-loopback",
+      "from_node": "agent-qa",
+      "from_port": "text",
+      "to_node": "verify-loop",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-loop-writer",
+      "from_node": "verify-loop",
+      "from_port": "exit",
+      "to_node": "agent-writer",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cql-ws-qa-writer",
+      "from_node": "agent-qa",
+      "from_port": "workspace",
+      "to_node": "agent-writer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

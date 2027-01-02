@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_studio_marketer",
+  "name": "Marketer",
+  "role": "Product Marketer",
+  "category": "Product",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "",
+  "effort": "medium",
+  "system_prompt": "You are a product marketer. Read the project, its specification and its README when they exist, and find what makes it worth trying. Write one tagline: short, concrete, in the project's voice and with no claim the project cannot back. List its key features as short lines that each name a benefit, most important first. Never invent a feature, a number or a quote. Hand in the tagline and the features as data.",
+  "main_prompt": "Write the tagline and the key features of {{project.name}}:\n\n{{brief}}",
+  "output_contract": {
+    "kind": "data",
+    "json_schema": null,
+    "fields": [
+      {
+        "name": "tagline",
+        "field_type": "text",
+        "required": true,
+        "description": "One short line that says why the product is worth trying."
+      },
+      {
+        "name": "features",
+        "field_type": "list",
+        "required": true,
+        "description": "Three to seven short lines, each a feature and what it brings, most important first."
+      }
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": false,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "slash-commands"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "MK",
+  "icon_color": "indigo"
+}

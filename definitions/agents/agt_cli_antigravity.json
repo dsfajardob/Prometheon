@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_cli_antigravity",
+  "name": "Antigravity",
+  "role": "CLI Harness",
+  "category": "Cli",
+  "backing_kind": "CliHarnessClass",
+  "harness_class": "AntigravityHarness",
+  "provider": "Antigravity",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "",
+  "main_prompt": "",
+  "output_contract": {
+    "kind": "any"
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": true,
+    "web": true,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "raw-cli",
+    "nano-banana"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 3
+  },
+  "icon_glyph": "AG",
+  "icon_color": "sky"
+}

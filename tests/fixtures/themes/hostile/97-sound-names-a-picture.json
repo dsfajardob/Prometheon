@@ -1,0 +1,30 @@
+{
+  "why": "A sound slot that names a picture: assets.sounds takes an asset of the kind sound.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/sounds/notify"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "assets/smoke.png": {
+      "$hex": "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000000000000049444154000000000000000049454e44ae426082"
+    },
+    "theme.json": {
+      "sounds": {
+        "notify": "smoke"
+      }
+    }
+  }
+}

@@ -1,0 +1,97 @@
+{
+  "flow_id": "tpl_game_studio",
+  "step_ids": [
+    "turn_1_art",
+    "turn_2_game",
+    "turn_3_launch"
+  ],
+  "nodes": [
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "team-art",
+      "kind": "SubFlow",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_1_art",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "team-game",
+      "kind": "SubFlow",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_game",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "team-marketing",
+      "kind": "SubFlow",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_3_launch",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "team-art",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "team-art",
+      "source_port": "text",
+      "target_node": "team-game",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "team-art",
+      "source_port": "workspace",
+      "target_node": "team-game",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "team-game",
+      "source_port": "text",
+      "target_node": "team-marketing",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "team-game",
+      "source_port": "workspace",
+      "target_node": "team-marketing",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

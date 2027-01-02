@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "harness_id": "OpenCode",
+  "harness_class": "OpenCodeHarness",
+  "display_name": "OpenCode",
+  "binary_name": "opencode",
+  "checked_versions": "2.6.7",
+  "sub_agent_token_accounting": "added_separately",
+  "sort_index": 60,
+  "estimate_defaults": {
+    "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
+    "m": { "duration_secs": { "min": 240, "max": 720 }, "tokens": { "min": 60000, "max": 200000 } },
+    "l": { "duration_secs": { "min": 480, "max": 1200 }, "tokens": { "min": 150000, "max": 500000 } },
+    "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
+    "cache_read_ratio": 0.95
+  },
+  "isolation_limits": [
+    "A run gets a private OpenCode configuration folder and has project configuration switched off through two variables OpenCode's help does not list, so neither can be confirmed.",
+    "Your global OpenCode settings, MCP servers and instruction files may still reach a run, and the run may be served by your background OpenCode service."
+  ],
+  "commands": [
+    {
+      "command": "/models",
+      "label": "Models",
+      "description": "The models OpenCode can use, local and configured",
+      "args": ["models", "--standalone"],
+      "output_parser": "models"
+    },
+    {
+      "command": "/agents",
+      "label": "Agents",
+      "description": "opencode debug agents: every agent OpenCode knows, sub-agents included, with its permissions",
+      "args": ["debug", "agents"]
+    },
+    {
+      "command": "/stats",
+      "label": "Usage figures",
+      "description": "opencode stats: sessions, sub-agents, prompts and tokens this year",
+      "args": ["stats"]
+    },
+    {
+      "command": "/sessions",
+      "label": "Sessions",
+      "description": "Open a stored session"
+    },
+    {
+      "command": "/new",
+      "label": "New session",
+      "description": "Start a new session"
+    },
+    {
+      "command": "/undo",
+      "label": "Undo",
+      "description": "Undo the last message and its file changes"
+    },
+    {
+      "command": "/redo",
+      "label": "Redo",
+      "description": "Redo what /undo took back"
+    },
+    {
+      "command": "/editor",
+      "label": "Editor",
+      "description": "Write the message in your own editor"
+    }
+  ],
+  "models": []
+}

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "id": "calculator-tdd",
+  "sort_index": 10,
+  "name": "Calculator, test first",
+  "pitch": "An agent writes failing tests, a program runs them, and another agent writes the code until they pass.",
+  "shows": ["A program checks the agents' work", "A loop that stops on a printed value", "Rounds"],
+  "flow_id": "tpl_calculator_tdd",
+  "needs": { "clis": ["ClaudeCode"], "programs": ["python3"], "internet": false },
+  "minutes": { "usual": 3, "cap": 17 },
+  "brief": "Add division."
+}

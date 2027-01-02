@@ -2,7 +2,21 @@ import type { ReactElement } from 'react';
 import type { NodeRunStatus, RunStatus } from '@prometheon/contracts';
 import { Badge } from './Badge';
 import type { BadgeTone } from './Badge';
-import { joinClassNames } from './classNames';
+import { cn } from './classNames';
+import { useI18n } from './i18n';
+import type { MessageKey } from './i18n';
+import {
+  STATUS_GLYPH_FAMILIES,
+  STATUS_SHAPES,
+  StatusGlyph,
+  statusShapeToStatus,
+} from './statusGlyphs';
+import type { StatusGlyphFamily, StatusGlyphProps, StatusShape } from './statusGlyphs';
+import { part } from './theming/part';
+import { useEffectsLevel, useThemeSlot } from './theming/runtime';
+
+export { STATUS_GLYPH_FAMILIES, STATUS_SHAPES, StatusGlyph };
+export type { StatusGlyphFamily, StatusGlyphProps, StatusShape };
 
 export type UiRunStatus = RunStatus;
 
@@ -12,131 +26,174 @@ export type UiQuotaKind = 'Healthy' | 'Warning' | 'Exhausted';
 
 export interface RunStatusBadgeProps {
   readonly status: UiRunStatus;
-  readonly testId?: string;
+  readonly testId?: string | undefined;
 }
 
 export interface NodeStatusBadgeProps {
   readonly status: UiNodeStatus;
-  readonly testId?: string;
+  readonly testId?: string | undefined;
 }
 
 export interface QuotaStatusBadgeProps {
   readonly kind: UiQuotaKind;
-  readonly detail?: string;
-  readonly testId?: string;
+  readonly detail?: string | undefined;
+  readonly testId?: string | undefined;
 }
 
-interface StatusPresentation {
+interface QuotaPresentation {
   readonly tone: BadgeTone;
-  readonly label: string;
+  readonly label: MessageKey;
   readonly dotClass: string;
+  readonly glyphClass: string;
+  readonly shape: StatusShape;
 }
 
-function getRunStatusPresentation(status: UiRunStatus): StatusPresentation {
+interface ShapedPresentation {
+  readonly tone: BadgeTone;
+  readonly label: MessageKey;
+  readonly shape: StatusShape;
+}
+
+export interface StatusIndicatorProps {
+  readonly shape: StatusShape;
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
+}
+
+/** A small status glyph following `status.glyph` and `data-effects`; only `running` pulses. */
+export function StatusIndicator(props: StatusIndicatorProps): ReactElement {
+  const { shape, className, testId } = props;
+  const family = useThemeSlot('status.glyph');
+  const effectsLevel = useEffectsLevel();
+  return (
+    <StatusGlyph
+      family={family}
+      shape={shape}
+      effectsLevel={effectsLevel}
+      partAttrs={part('status-glyph', { variant: family, status: statusShapeToStatus(shape) })}
+      className={className}
+      testId={testId}
+    />
+  );
+}
+
+function getRunStatusPresentation(status: UiRunStatus): ShapedPresentation {
   switch (status) {
     case 'Queued':
       return {
         tone: 'neutral',
-        label: 'Queued',
-        dotClass: 'bg-slate-400',
+        label: 'status.queued',
+        shape: 'waiting',
       };
     case 'Running':
       return {
         tone: 'info',
-        label: 'Running',
-        dotClass: 'bg-cyan-400 animate-pulse',
+        label: 'status.running',
+        shape: 'running',
       };
     case 'Succeeded':
       return {
         tone: 'success',
-        label: 'Succeeded',
-        dotClass: 'bg-emerald-400',
+        label: 'status.succeeded',
+        shape: 'done',
       };
     case 'Failed':
       return {
         tone: 'danger',
-        label: 'Failed',
-        dotClass: 'bg-rose-400',
+        label: 'status.failed',
+        shape: 'failed',
       };
     case 'Cancelled':
       return {
         tone: 'neutral',
-        label: 'Cancelled',
-        dotClass: 'bg-slate-500',
+        label: 'status.cancelled',
+        shape: 'skipped',
+      };
+    case 'Interrupted':
+      return {
+        tone: 'warning',
+        label: 'status.interrupted',
+        shape: 'stuck',
       };
     default:
       return status satisfies never;
   }
 }
 
-function getNodeStatusPresentation(status: UiNodeStatus): StatusPresentation {
+function getNodeStatusPresentation(status: UiNodeStatus): ShapedPresentation {
   switch (status) {
     case 'Pending':
       return {
         tone: 'neutral',
-        label: 'Pending',
-        dotClass: 'bg-slate-400',
+        label: 'status.pending',
+        shape: 'idle',
       };
     case 'Running':
       return {
         tone: 'info',
-        label: 'Running',
-        dotClass: 'bg-cyan-400 animate-pulse',
+        label: 'status.running',
+        shape: 'running',
       };
     case 'Succeeded':
       return {
         tone: 'success',
-        label: 'Succeeded',
-        dotClass: 'bg-emerald-400',
+        label: 'status.succeeded',
+        shape: 'done',
       };
     case 'Skipped':
       return {
         tone: 'neutral',
-        label: 'Skipped',
-        dotClass: 'bg-slate-500',
+        label: 'status.skipped',
+        shape: 'skipped',
       };
     case 'Failed':
       return {
         tone: 'danger',
-        label: 'Failed',
-        dotClass: 'bg-rose-400',
+        label: 'status.failed',
+        shape: 'failed',
       };
     case 'Cancelled':
       return {
         tone: 'neutral',
-        label: 'Cancelled',
-        dotClass: 'bg-slate-500',
+        label: 'status.cancelled',
+        shape: 'skipped',
       };
     case 'RolledBack':
       return {
         tone: 'warning',
-        label: 'Rolled Back',
-        dotClass: 'bg-amber-400',
+        label: 'status.rolledBack',
+        shape: 'blocked',
       };
     default:
       return status satisfies never;
   }
 }
 
-function getQuotaPresentation(kind: UiQuotaKind): StatusPresentation {
+function getQuotaPresentation(kind: UiQuotaKind): QuotaPresentation {
   switch (kind) {
     case 'Healthy':
       return {
         tone: 'success',
-        label: 'Quota Healthy',
-        dotClass: 'bg-emerald-400',
+        label: 'status.quotaHealthy',
+        dotClass: 'bg-status-success',
+        glyphClass: 'text-status-success-glyph',
+        shape: 'done',
       };
     case 'Warning':
       return {
         tone: 'warning',
-        label: 'Quota Warning',
-        dotClass: 'bg-amber-400',
+        label: 'status.quotaWarning',
+        dotClass: 'bg-status-warning',
+        glyphClass: 'text-status-warning-glyph',
+        shape: 'blocked',
       };
     case 'Exhausted':
       return {
         tone: 'danger',
-        label: 'Quota Exhausted',
-        dotClass: 'bg-rose-400',
+        label: 'status.quotaExhausted',
+        dotClass: 'bg-status-error',
+        glyphClass: 'text-status-error-glyph',
+        shape: 'failed',
       };
     default:
       return kind satisfies never;
@@ -145,48 +202,48 @@ function getQuotaPresentation(kind: UiQuotaKind): StatusPresentation {
 
 export function RunStatusBadge(props: RunStatusBadgeProps): ReactElement {
   const { status, testId } = props;
+  const { t } = useI18n();
+  const labelMode = useThemeSlot('status.label');
   const presentation = getRunStatusPresentation(status);
+  const foldedStatus = statusShapeToStatus(presentation.shape);
 
   return (
     <Badge
       tone={presentation.tone}
+      part={part('status', { status: foldedStatus })}
       {...(testId !== undefined ? { testId } : {})}
     >
-      <span
-        aria-hidden="true"
-        className={joinClassNames(
-          'h-1.5 w-1.5 shrink-0 rounded-full',
-          presentation.dotClass,
-        )}
-      />
-      <span>{presentation.label}</span>
+      <StatusIndicator shape={presentation.shape} />
+      <span data-status-label={labelMode}>{t(presentation.label)}</span>
     </Badge>
   );
 }
 
 export function NodeStatusBadge(props: NodeStatusBadgeProps): ReactElement {
   const { status, testId } = props;
+  const { t } = useI18n();
+  const labelMode = useThemeSlot('status.label');
   const presentation = getNodeStatusPresentation(status);
+  const foldedStatus = statusShapeToStatus(presentation.shape);
 
   return (
     <Badge
       tone={presentation.tone}
+      part={part('status', { status: foldedStatus })}
       {...(testId !== undefined ? { testId } : {})}
     >
-      <span
-        aria-hidden="true"
-        className={joinClassNames(
-          'h-1.5 w-1.5 shrink-0 rounded-full',
-          presentation.dotClass,
-        )}
-      />
-      <span>{presentation.label}</span>
+      <StatusIndicator shape={presentation.shape} />
+      <span data-status-label={labelMode}>{t(presentation.label)}</span>
     </Badge>
   );
 }
 
 export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
   const { kind, detail, testId } = props;
+  const { t } = useI18n();
+  const family = useThemeSlot('status.glyph');
+  const labelMode = useThemeSlot('status.label');
+  const effectsLevel = useEffectsLevel();
   const presentation = getQuotaPresentation(kind);
   const trimmedDetail = detail?.trim();
 
@@ -195,17 +252,28 @@ export function QuotaStatusBadge(props: QuotaStatusBadgeProps): ReactElement {
       tone={presentation.tone}
       {...(testId !== undefined ? { testId } : {})}
     >
-      <span
-        aria-hidden="true"
-        className={joinClassNames(
-          'h-1.5 w-1.5 shrink-0 rounded-full',
-          presentation.dotClass,
-        )}
-      />
-      <span>{presentation.label}</span>
+      {family === 'dot' ? (
+        <span
+          aria-hidden="true"
+          {...part('status-glyph', { variant: 'dot', tone: presentation.tone })}
+          className={cn(
+            'size-2 shrink-0 rounded-full',
+            presentation.dotClass,
+          )}
+        />
+      ) : (
+        <StatusGlyph
+          family={family}
+          shape={presentation.shape}
+          effectsLevel={effectsLevel}
+          partAttrs={part('status-glyph', { variant: family, tone: presentation.tone })}
+          colorClass={presentation.glyphClass}
+        />
+      )}
+      <span data-status-label={labelMode}>{t(presentation.label)}</span>
       {trimmedDetail !== undefined && trimmedDetail.length > 0 ? (
         <span
-          className="max-w-[180px] truncate font-mono text-[10px] opacity-80"
+          className="max-w-[180px] truncate font-mono text-3xs opacity-85"
           title={trimmedDetail}
         >
           {trimmedDetail}

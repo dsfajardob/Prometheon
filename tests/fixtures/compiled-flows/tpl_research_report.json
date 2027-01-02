@@ -1,0 +1,131 @@
+{
+  "flow_id": "tpl_research_report",
+  "step_ids": [
+    "turn_1_gather",
+    "turn_2_verify",
+    "turn_3_report"
+  ],
+  "nodes": [
+    {
+      "id": "agent-researcher",
+      "kind": "Agent",
+      "agent_id": "agt_starter_researcher",
+      "required_output": "Text",
+      "step_id": "turn_1_gather",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-reviewer",
+      "kind": "Agent",
+      "agent_id": "agt_starter_reviewer",
+      "required_output": "Verdict",
+      "step_id": "turn_2_verify",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-writer",
+      "kind": "Agent",
+      "agent_id": "agt_starter_writer",
+      "required_output": "Text",
+      "step_id": "turn_3_report",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-brief",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-researcher",
+      "source_port": "text",
+      "target_node": "agent-reviewer",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-researcher",
+      "source_port": "workspace",
+      "target_node": "agent-reviewer",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-reviewer",
+      "source_port": "result",
+      "target_node": "agent-writer",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-reviewer",
+      "source_port": "workspace",
+      "target_node": "agent-writer",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-brief",
+      "source_port": "out",
+      "target_node": "agent-researcher",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-researcher",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-researcher",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

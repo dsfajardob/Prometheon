@@ -1,0 +1,24 @@
+{
+  "why": "G03: a part of a guarded surface is checked before it is left out.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/answer-key/base/position"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "answer-key": {
+          "base": {
+            "position": "absolute"
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

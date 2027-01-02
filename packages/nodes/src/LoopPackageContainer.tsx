@@ -1,26 +1,39 @@
-import type { CSSProperties, ReactElement } from 'react';
+import type { ReactElement } from 'react';
 import {
   CANONICAL_PORTS,
   createDefaultPortsForKind,
+  describeLoopEndCondition,
 } from '@prometheon/contracts';
 import type {
   DataPredicate,
   FlowNode,
   LoopPolicy,
   NodeId,
+  NodeRunStatus,
   NodeRuntimeState,
-  PortDataType,
   PortSpec,
+  ThemePartVariant,
 } from '@prometheon/contracts';
 import {
   Badge,
+  Icon,
   NodeStatusBadge,
   QuotaStatusBadge,
+  Segments,
+  StatusIndicator,
   TokenChip,
+  formatNumber,
+  getLocale,
+  part,
+  translate,
+  useI18n,
+  joinClassNames,
 } from '@prometheon/ui';
+import type { UiQuotaKind } from '@prometheon/ui';
 import { Handle, NodeResizer, Position } from '@xyflow/react';
-import { Clock, CornerDownLeft, Plus, Repeat, Shield } from 'lucide-react';
-import { joinClassNames } from './classNames';
+import { DEFAULT_PORT_SHAPE, resolveNodePartStatus } from './NodeCardShell';
+import { resolveNodeStatusShape } from './nodeCard/nodeCardParts';
+import { loopEndConditionText } from './loopEndConditionText';
 import {
   extractQuotaUiProps,
   formatBreakReason,
@@ -33,45 +46,32 @@ export interface LoopPackageContainerProps {
   readonly selected: boolean;
   readonly runtime: NodeRuntimeState | undefined;
   readonly packagedStepCount?: number;
+  readonly minWidth?: number | undefined;
+  readonly minHeight?: number | undefined;
   readonly onAddStepInsideLoop?: (loopNodeId: NodeId) => void;
+  /** How many of the loop's members are flow steps: with any, the box frames them and counts passes. */
+  readonly subflowMemberCount?: number | undefined;
+  readonly portShape?: ThemePartVariant<'port'> | undefined;
 }
-
-const NUMBER_FORMATTER: Intl.NumberFormat = new Intl.NumberFormat('en-US');
-
-const LOOP_GRID_STYLE: CSSProperties = {
-  backgroundImage: [
-    'linear-gradient(to right, rgba(139, 92, 246, 0.11) 1px, transparent 1px)',
-    'linear-gradient(to bottom, rgba(139, 92, 246, 0.11) 1px, transparent 1px)',
-    'linear-gradient(to right, rgba(167, 139, 250, 0.22) 1px, transparent 1px)',
-    'linear-gradient(to bottom, rgba(167, 139, 250, 0.22) 1px, transparent 1px)',
-  ].join(', '),
-  backgroundSize: '20px 20px, 20px 20px, 100px 100px, 100px 100px',
-  backgroundPosition: '-1px -1px',
-};
 
 interface PositionedPort {
   readonly port: PortSpec;
   readonly topPercent: number;
 }
 
-interface PortRailStyle {
-  readonly handleClass: string;
-  readonly pillClass: string;
-  readonly dotClass: string;
-}
-
 function formatTokenBudgetSummary(policy: LoopPolicy): string {
+  const locale = getLocale();
   const parts: string[] = [];
   if (
     policy.max_loop_tokens !== null &&
     policy.max_loop_tokens !== undefined
   ) {
-    parts.push(`${NUMBER_FORMATTER.format(policy.max_loop_tokens)} loop tok`);
+    parts.push(translate(locale, 'nodes.loop.loopTokens', { count: formatNumber(policy.max_loop_tokens, locale) }));
   }
   if (policy.max_run_tokens !== null && policy.max_run_tokens !== undefined) {
-    parts.push(`${NUMBER_FORMATTER.format(policy.max_run_tokens)} run tok`);
+    parts.push(translate(locale, 'nodes.loop.runTokens', { count: formatNumber(policy.max_run_tokens, locale) }));
   }
-  return parts.length > 0 ? parts.join(' · ') : 'Unlimited tokens';
+  return parts.length > 0 ? parts.join(' · ') : translate(locale, 'nodes.loop.unlimitedTokens');
 }
 
 function formatPredicateSummary(predicate: DataPredicate): string {
@@ -89,12 +89,9 @@ function formatPredicateSummary(predicate: DataPredicate): string {
 
 function formatPackagedStepLabel(count: number): string {
   if (count <= 0) {
-    return 'Empty grid';
+    return translate(getLocale(), 'nodes.loop.emptyGrid');
   }
-  if (count === 1) {
-    return '1 step packaged';
-  }
-  return `${String(count)} steps packaged`;
+  return translate(getLocale(), count === 1 ? 'nodes.loop.steps.one' : 'nodes.loop.steps.other', { count });
 }
 
 function sanitizeStepCount(raw: number | undefined): number {
@@ -142,122 +139,79 @@ function positionInputPorts(
 
 function positionOutputPorts(
   outputs: readonly PortSpec[],
-): readonly PositionedPort[] {
+): {
+  readonly innerLeftOutputs: readonly PositionedPort[];
+  readonly outerRightOutputs: readonly PositionedPort[];
+} {
+  const innerLeftOutputs: PositionedPort[] = [];
+  const rightCandidates: PortSpec[] = [];
+
+  for (const port of outputs) {
+    if (port.id === CANONICAL_PORTS.LOOP_CONTINUE) {
+      innerLeftOutputs.push({ port, topPercent: 42 });
+    } else {
+      rightCandidates.push(port);
+    }
+  }
+
   const seen = new Set<string>();
-  const allCanonical = outputs.every((port) => {
+  const allRightCanonical = rightCandidates.every((port) => {
     if (seen.has(port.id)) {
       return false;
     }
     seen.add(port.id);
     return (
-      port.id === CANONICAL_PORTS.LOOP_CONTINUE ||
       port.id === CANONICAL_PORTS.LOOP_EXIT ||
       port.id === CANONICAL_PORTS.LOOP_BREAK_REASON
     );
   });
 
-  if (allCanonical) {
-    return outputs.map((port) => {
-      if (port.id === CANONICAL_PORTS.LOOP_CONTINUE) {
-        return { port, topPercent: 28 };
-      }
-      if (port.id === CANONICAL_PORTS.LOOP_EXIT) {
-        return { port, topPercent: 56 };
-      }
-      return { port, topPercent: 80 };
-    });
+  if (allRightCanonical) {
+    const outerRightOutputs = rightCandidates.map((port) => ({
+      port,
+      topPercent: port.id === CANONICAL_PORTS.LOOP_EXIT ? 38 : 68,
+    }));
+    return { innerLeftOutputs, outerRightOutputs };
   }
 
-  return distributePortsEvenly(outputs);
+  return {
+    innerLeftOutputs,
+    outerRightOutputs: distributePortsEvenly(rightCandidates),
+  };
 }
 
-function getFallbackPortStyle(dataType: PortDataType): PortRailStyle {
-  switch (dataType) {
-    case 'Text':
-      return {
-        handleClass: '!bg-sky-400 !border-2 !border-slate-950',
-        pillClass: 'border-sky-500/45 bg-slate-950/90 text-sky-200',
-        dotClass: 'bg-sky-400',
-      };
-    case 'Json':
-      return {
-        handleClass: '!bg-violet-400 !border-2 !border-slate-950',
-        pillClass: 'border-violet-500/45 bg-slate-950/90 text-violet-200',
-        dotClass: 'bg-violet-400',
-      };
-    case 'Asset':
-      return {
-        handleClass: '!bg-emerald-400 !border-2 !border-slate-950',
-        pillClass: 'border-emerald-500/45 bg-slate-950/90 text-emerald-200',
-        dotClass: 'bg-emerald-400',
-      };
-    case 'Workspace':
-      return {
-        handleClass: '!bg-amber-400 !border-2 !border-slate-950',
-        pillClass: 'border-amber-500/45 bg-slate-950/90 text-amber-200',
-        dotClass: 'bg-amber-400',
-      };
-    case 'Any':
-      return {
-        handleClass: '!bg-slate-400 !border-2 !border-slate-950',
-        pillClass: 'border-slate-600/70 bg-slate-950/90 text-slate-200',
-        dotClass: 'bg-slate-400',
-      };
-    default:
-      return dataType satisfies never;
+function getLoopProgressFillClass(
+  status: NodeRunStatus | undefined,
+  quotaKind: UiQuotaKind | undefined,
+): string {
+  if (status === 'Failed' || quotaKind === 'Exhausted') {
+    return 'bg-status-error';
   }
-}
-
-function getInputPortStyle(port: PortSpec): PortRailStyle {
-  if (port.is_loop_feedback || port.id === CANONICAL_PORTS.LOOP_FEEDBACK) {
-    return {
-      handleClass:
-        '!bg-amber-400 !border-2 !border-amber-200 ring-2 ring-amber-400/30',
-      pillClass:
-        'border-dashed border-amber-400/70 bg-amber-950/80 text-amber-200',
-      dotClass: 'bg-amber-400',
-    };
+  if (status === 'RolledBack' || quotaKind === 'Warning') {
+    return 'bg-status-warning';
   }
-  if (port.id === CANONICAL_PORTS.LOOP_IN) {
-    return {
-      handleClass: '!bg-sky-400 !border-2 !border-slate-950',
-      pillClass: 'border-sky-500/45 bg-slate-950/90 text-sky-200',
-      dotClass: 'bg-sky-400',
-    };
+  if (status === 'Running') {
+    return 'bg-status-running';
   }
-  return getFallbackPortStyle(port.data_type);
-}
-
-function getOutputPortStyle(port: PortSpec): PortRailStyle {
-  if (port.id === CANONICAL_PORTS.LOOP_CONTINUE) {
-    return {
-      handleClass: '!bg-cyan-400 !border-2 !border-slate-950',
-      pillClass: 'border-cyan-500/45 bg-slate-950/90 text-cyan-200',
-      dotClass: 'bg-cyan-400',
-    };
-  }
-  if (port.id === CANONICAL_PORTS.LOOP_EXIT) {
-    return {
-      handleClass: '!bg-emerald-400 !border-2 !border-slate-950',
-      pillClass: 'border-emerald-500/45 bg-slate-950/90 text-emerald-200',
-      dotClass: 'bg-emerald-400',
-    };
-  }
-  if (port.id === CANONICAL_PORTS.LOOP_BREAK_REASON) {
-    return {
-      handleClass: '!bg-violet-400 !border-2 !border-slate-950',
-      pillClass: 'border-violet-500/45 bg-slate-950/90 text-violet-200',
-      dotClass: 'bg-violet-400',
-    };
-  }
-  return getFallbackPortStyle(port.data_type);
+  return 'bg-status-success';
 }
 
 export function LoopPackageContainer(
   props: LoopPackageContainerProps,
 ): ReactElement {
-  const { node, selected, runtime, packagedStepCount, onAddStepInsideLoop } =
-    props;
+  const {
+    node,
+    selected,
+    runtime,
+    packagedStepCount,
+    minWidth,
+    minHeight,
+    onAddStepInsideLoop,
+    subflowMemberCount,
+    portShape = DEFAULT_PORT_SHAPE,
+  } = props;
+  const { t } = useI18n();
+  const partStatus = resolveNodePartStatus(runtime?.status);
 
   const resolvedPorts =
     node.inputs.length === 0 && node.outputs.length === 0
@@ -265,20 +219,64 @@ export function LoopPackageContainer(
       : { inputs: node.inputs, outputs: node.outputs };
 
   const positionedInputs = positionInputPorts(resolvedPorts.inputs);
-  const positionedOutputs = positionOutputPorts(resolvedPorts.outputs);
+  const { innerLeftOutputs, outerRightOutputs } = positionOutputPorts(
+    resolvedPorts.outputs,
+  );
 
   const policy =
     'LoopController' in node.kind ? node.kind.LoopController.policy : null;
+  const endCondition =
+    policy !== null ? describeLoopEndCondition(policy) : null;
   const stepCount = sanitizeStepCount(packagedStepCount);
+  const loopMemberIds = node.ui_meta?.loop_member_ids ?? [];
+  const loopMemberCount = loopMemberIds.length;
+  const flowMemberCount = sanitizeStepCount(subflowMemberCount);
+  const passWord = t(flowMemberCount > 0 ? 'nodes.loop.pass' : 'nodes.loop.round');
 
-  const borderClass = selected
-    ? 'border-violet-400/80 ring-2 ring-violet-400/25'
-    : 'border-violet-500/45 hover:border-violet-400/70';
+  const activeBreakGuards: string[] = [];
+  if (policy !== null && endCondition !== null) {
+    activeBreakGuards.push(
+      t(flowMemberCount > 0 ? 'nodes.loop.passes' : 'nodes.loop.rounds', { count: policy.max_iterations }),
+    );
+    if (
+      policy.max_duration_ms !== null &&
+      policy.max_duration_ms !== undefined
+    ) {
+      activeBreakGuards.push(t('nodes.loop.guard.timeout'));
+    }
+    if (
+      (policy.max_loop_tokens !== null &&
+        policy.max_loop_tokens !== undefined) ||
+      (policy.max_run_tokens !== null && policy.max_run_tokens !== undefined)
+    ) {
+      activeBreakGuards.push(t('nodes.loop.guard.tokens'));
+    }
+    if (endCondition.count > 0) {
+      activeBreakGuards.push(loopEndConditionText(endCondition));
+    }
+    if (policy.break_on_quota_warning) {
+      activeBreakGuards.push(t('nodes.loop.guard.quota'));
+    }
+  }
 
   const quotaUi =
     runtime !== undefined
       ? extractQuotaUiProps(runtime.quotaStatus)
       : undefined;
+
+  const borderClass = selected
+    ? 'border-primary'
+    : runtime?.status === 'Failed' || quotaUi?.kind === 'Exhausted'
+      ? 'border-status-error/65'
+      : runtime?.status === 'RolledBack' || quotaUi?.kind === 'Warning'
+        ? 'border-status-warning/60'
+        : runtime?.status === 'Running'
+          ? 'border-status-running'
+          : runtime?.status === 'Succeeded'
+            ? 'border-status-success/55'
+            : 'border-border hover:border-border-strong';
+
+  const isLoopSucceeded = runtime?.status === 'Succeeded';
 
   const trimmedError =
     runtime !== undefined && runtime.error !== null ? runtime.error.trim() : '';
@@ -287,346 +285,401 @@ export function LoopPackageContainer(
     policy !== null ? Math.max(1, policy.max_iterations) : undefined;
   const currentIteration =
     runtime !== undefined ? Math.max(0, runtime.iteration) : 0;
+  // The edge back of a loop of flow steps is lit while it is taken: a later pass runs on the
+  // work that came back. A loop of agents keeps the calm "round X / Y" alone (DESIGN.md §5.2).
+  const feedbackActive = flowMemberCount > 0 && runtime?.status === 'Running' && currentIteration > 1;
   const progressPercent =
     maxIterations !== undefined
-      ? Math.min(100, Math.max(0, Math.round((currentIteration / maxIterations) * 100)))
+      ? Math.min(
+          100,
+          Math.max(0, Math.round((currentIteration / maxIterations) * 100)),
+        )
       : 0;
 
-  const predicateCount = policy !== null ? policy.until_data.length : 0;
+  const predicateCount = endCondition !== null ? endCondition.count : 0;
   const firstPredicate = policy !== null ? policy.until_data[0] : undefined;
   const timeoutText =
     policy !== null &&
     policy.max_duration_ms !== null &&
     policy.max_duration_ms !== undefined
       ? formatDurationMs(policy.max_duration_ms)
-      : 'No timeout';
+      : t('nodes.loop.noTimeout');
   const tokenBudgetText =
-    policy !== null ? formatTokenBudgetSummary(policy) : 'Unlimited tokens';
+    policy !== null ? formatTokenBudgetSummary(policy) : t('nodes.loop.unlimitedTokens');
+
+  const containerMinStyle =
+    minWidth !== undefined || minHeight !== undefined
+      ? {
+          ...(minWidth !== undefined ? { minWidth } : {}),
+          ...(minHeight !== undefined ? { minHeight } : {}),
+        }
+      : undefined;
 
   return (
     <div
+      {...part('loop-frame', { state: { selected } })}
       data-node-id={node.id}
       data-selected={selected ? 'true' : 'false'}
+      data-feedback-active={feedbackActive ? 'true' : undefined}
       data-testid={`node-card-${node.id}`}
+      style={containerMinStyle}
       className={joinClassNames(
-        'relative flex h-full w-full min-h-[300px] min-w-[460px] flex-col rounded-2xl border-2 bg-slate-950/75 text-slate-100 shadow-2xl backdrop-blur-xs transition-colors',
+        'prometheon-node-card group/loop relative flex h-full w-full flex-col rounded-xl border border-dashed bg-card/55 text-card-foreground transition-[border-color,box-shadow,background-color]',
         borderClass,
       )}
     >
       <NodeResizer
         isVisible={selected}
-        minWidth={460}
-        minHeight={300}
-        color="#a78bfa"
-        handleClassName="!h-2.5 !w-2.5 !rounded-sm !border-violet-300 !bg-slate-950"
-        lineClassName="!border-violet-400/60"
+        {...(minWidth !== undefined ? { minWidth } : {})}
+        {...(minHeight !== undefined ? { minHeight } : {})}
+        color="var(--border-strong)"
+        handleClassName="!h-2 !w-2 !rounded-sm !border-border-strong !bg-card"
+        lineClassName="!border-border-strong/60"
       />
 
-      {/* Top Package Header */}
-      <header className="space-y-2 rounded-t-2xl border-b border-violet-500/30 bg-slate-900/90 px-3.5 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          {/* Left: Identity & packaged step count */}
-          <div className="flex min-w-0 items-center gap-2">
+      {/* Compact Single-Row 40px Header */}
+      <header
+        {...part('node-header', {
+          variant: 'standard',
+          kind: 'loop',
+          status: partStatus,
+        })}
+        className="flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-hidden rounded-t-xl border-b border-border px-3"
+      >
+        <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
+          <Icon name="arrow-left-right"
+            className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <span className="truncate text-xs font-semibold leading-4 tracking-tight text-card-foreground">
+            {node.label}
+          </span>
+          {isLoopSucceeded ? (
             <span
               aria-hidden="true"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-violet-500/40 bg-violet-500/15 text-violet-300"
+              className="shrink-0 text-xs font-semibold text-status-success"
             >
-              <Repeat className="h-3.5 w-3.5" aria-hidden="true" />
+              ✓
             </span>
-            <span className="truncate text-sm font-semibold leading-5 tracking-tight text-slate-100">
-              {node.label}
-            </span>
-            <Badge tone="accent">Loop Package</Badge>
-            <Badge
-              tone={stepCount > 0 ? 'info' : 'neutral'}
-              testId={`loop-step-count-${node.id}`}
+          ) : null}
+          {flowMemberCount > 0 ? (
+            <span
+              data-testid={`loop-flow-count-${node.id}`}
+              className="shrink-0 text-3xs leading-4 tabular-nums text-muted-foreground"
             >
-              {formatPackagedStepLabel(stepCount)}
-            </Badge>
-          </div>
+              {t(flowMemberCount === 1 ? 'nodes.loop.flows.one' : 'nodes.loop.flows.other', { count: flowMemberCount })}
+            </span>
+          ) : null}
+        </div>
 
-          {/* Center/Right: Iteration progress, runtime telemetry, and + Add Step */}
-          <div className="flex flex-wrap items-center justify-end gap-1.5">
-            {maxIterations !== undefined ? (
-              <div className="inline-flex items-center gap-1.5 rounded-full border border-violet-500/35 bg-slate-950/80 px-2 py-0.5">
-                <span
-                  data-testid={`node-iteration-${node.id}`}
-                  className="font-mono text-[11px] font-medium leading-4 whitespace-nowrap tabular-nums text-violet-200"
-                >
-                  {`iter ${String(currentIteration)} / ${String(maxIterations)}`}
-                </span>
-                <div
-                  role="progressbar"
-                  aria-label="Loop iteration progress"
-                  aria-valuemin={0}
-                  aria-valuemax={maxIterations}
-                  aria-valuenow={Math.min(currentIteration, maxIterations)}
-                  data-testid={`loop-iteration-progress-${node.id}`}
-                  className="h-1.5 w-14 overflow-hidden rounded-full bg-slate-800"
-                >
-                  <div
-                    className={joinClassNames(
-                      'h-full rounded-full transition-all duration-300',
-                      runtime !== undefined && runtime.breakReason !== null
-                        ? 'bg-emerald-400'
-                        : 'bg-violet-400',
+        <div className="flex shrink-0 items-center gap-2">
+          {activeBreakGuards.length > 0 ? (
+            <span
+              data-testid={`loop-guards-summary-${node.id}`}
+              className="truncate font-mono text-3xs leading-4 tabular-nums text-muted-foreground"
+            >
+              {activeBreakGuards.join(' · ')}
+            </span>
+          ) : null}
+
+          {runtime !== undefined ? (
+            <div className="flex shrink-0 items-center gap-1.5">
+              {maxIterations !== undefined ? (
+                <div {...part('pill', { tone: 'neutral' })} className="inline-flex items-center gap-1.5 rounded-sm border border-border bg-muted px-1.5 py-0.5">
+                  <span
+                    data-testid={`node-iteration-${node.id}`}
+                    className="font-mono text-3xs font-medium leading-4 whitespace-nowrap tabular-nums text-foreground"
+                  >
+                    {`${passWord} ${String(currentIteration)} / ${String(maxIterations)}`}
+                  </span>
+                  <Segments
+                    total={maxIterations}
+                    completed={
+                      runtime.status === 'Running' && currentIteration > 0
+                        ? Math.min(currentIteration - 1, maxIterations)
+                        : Math.min(currentIteration, maxIterations)
+                    }
+                    currentIndex={
+                      runtime.status === 'Running' && currentIteration > 0 && currentIteration <= maxIterations
+                        ? currentIteration - 1
+                        : undefined
+                    }
+                    valueNow={Math.min(currentIteration, maxIterations)}
+                    valueMax={maxIterations}
+                    progressPercent={progressPercent}
+                    ariaLabel={t('nodes.loop.progress')}
+                    testId={`loop-iteration-progress-${node.id}`}
+                    className="h-1 w-10"
+                    trackClassName="bg-secondary"
+                    fillClassName={joinClassNames(
+                      'transition-[width] duration-300',
+                      getLoopProgressFillClass(runtime.status, quotaUi?.kind),
                     )}
-                    style={{ width: `${String(progressPercent)}%` }}
                   />
                 </div>
-              </div>
-            ) : runtime !== undefined ? (
-              <Badge tone="neutral" testId={`node-iteration-${node.id}`}>
-                <span className="font-mono tabular-nums">
-                  {`iter ${String(currentIteration)}`}
+              ) : (
+                <span
+                  {...part('pill', { tone: 'neutral' })}
+                  data-testid={`node-iteration-${node.id}`}
+                  className="rounded-sm border border-border bg-muted px-1.5 py-0.5 font-mono text-3xs leading-4 tabular-nums text-foreground"
+                >
+                  {`${passWord} ${String(currentIteration)}`}
                 </span>
-              </Badge>
-            ) : null}
+              )}
 
-            {runtime !== undefined ? (
               <NodeStatusBadge
                 status={runtime.status}
                 testId={`node-status-${node.id}`}
               />
-            ) : null}
-
-            {runtime !== undefined ? (
               <TokenChip
                 inputTokens={runtime.tokenUsage.input_tokens}
                 outputTokens={runtime.tokenUsage.output_tokens}
                 compact
                 testId={`node-tokens-${node.id}`}
               />
-            ) : null}
+              {quotaUi !== undefined && quotaUi.kind !== 'Healthy' ? (
+                <QuotaStatusBadge
+                  kind={quotaUi.kind}
+                  testId={`node-quota-${node.id}`}
+                  {...(quotaUi.detail !== undefined
+                    ? { detail: quotaUi.detail }
+                    : {})}
+                />
+              ) : null}
+            </div>
+          ) : null}
 
-            {quotaUi !== undefined && quotaUi.kind !== 'Healthy' ? (
-              <QuotaStatusBadge
-                kind={quotaUi.kind}
-                testId={`node-quota-${node.id}`}
-                {...(quotaUi.detail !== undefined
-                  ? { detail: quotaUi.detail }
-                  : {})}
-              />
-            ) : null}
+          {onAddStepInsideLoop !== undefined ? (
+            <button
+              {...part('button', { variant: 'secondary', size: 'xs' })}
+              type="button"
+              data-testid={`loop-add-step-${node.id}`}
+              onMouseDown={(event) => {
+                event.stopPropagation();
+              }}
+              onClick={(event) => {
+                event.stopPropagation();
+                onAddStepInsideLoop(node.id);
+              }}
+              className="nodrag nopan inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-sm border border-border bg-secondary px-2 py-0.5 text-3xs font-medium leading-4 text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground"
+            >
+              <Icon name="plus" className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+              <span>{t('nodes.loop.agent')}</span>
+            </button>
+          ) : null}
 
-            {runtime !== undefined && runtime.breakReason !== null ? (
-              <Badge
-                tone={getBreakReasonTone(runtime.breakReason)}
-                testId={`node-break-reason-${node.id}`}
-              >
-                {formatBreakReason(runtime.breakReason)}
-              </Badge>
-            ) : null}
-
-            {onAddStepInsideLoop !== undefined ? (
-              <button
-                type="button"
-                data-testid={`loop-add-step-${node.id}`}
-                onMouseDown={(event) => {
-                  event.stopPropagation();
-                }}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onAddStepInsideLoop(node.id);
-                }}
-                className="nodrag nopan inline-flex cursor-pointer items-center gap-1 rounded-md border border-violet-400/50 bg-violet-500/20 px-2 py-0.5 text-[11px] font-medium leading-4 text-violet-100 transition-colors hover:border-violet-300 hover:bg-violet-500/35 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-violet-400"
-              >
-                <Plus className="h-3 w-3 shrink-0" aria-hidden="true" />
-                <span>Add Step</span>
-              </button>
-            ) : null}
-          </div>
+          <StatusIndicator
+            shape={resolveNodeStatusShape(runtime?.status, quotaUi?.kind)}
+            testId={`node-status-dot-${node.id}`}
+          />
         </div>
 
-        {/* Policy Breaker Metadata Strip */}
-        {policy !== null ? (
-          <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2 text-[11px]">
-            <Badge tone="accent" testId={`loop-max-iters-${node.id}`}>
-              <span className="font-mono tabular-nums">
-                max {String(policy.max_iterations)}{' '}
-                {policy.max_iterations === 1 ? 'iter' : 'iters'}
+        {/* Accessible screen-reader metadata preserving full policy & contract selectors */}
+        <div className="sr-only">
+          <span data-testid={`loop-step-count-${node.id}`}>
+            {formatPackagedStepLabel(stepCount)}
+          </span>
+          {loopMemberCount > 0 ? (
+            <span data-testid={`loop-member-count-${node.id}`}>
+              {t(loopMemberCount === 1 ? 'nodes.loop.agents.one' : 'nodes.loop.agents.other', { count: loopMemberCount })}
+            </span>
+          ) : null}
+          {runtime === undefined && maxIterations !== undefined ? (
+            <>
+              <span data-testid={`node-iteration-${node.id}`}>
+                {`${passWord} ${String(currentIteration)} / ${String(maxIterations)}`}
               </span>
-            </Badge>
-            <Badge tone="neutral" testId={`loop-timeout-${node.id}`}>
-              <Clock
-                className="h-3 w-3 shrink-0 text-slate-400"
-                aria-hidden="true"
+              <div
+                role="progressbar"
+                aria-label={t('nodes.loop.progress')}
+                aria-valuemin={0}
+                aria-valuemax={maxIterations}
+                aria-valuenow={Math.min(currentIteration, maxIterations)}
+                data-testid={`loop-iteration-progress-${node.id}`}
               />
-              <span className="font-mono tabular-nums">{timeoutText}</span>
-            </Badge>
-            <span
-              data-testid={`loop-token-budget-${node.id}`}
-              className="inline-flex items-center rounded-full border border-slate-800 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] leading-4 text-slate-300"
-            >
-              {tokenBudgetText}
-            </span>
-            <span
-              data-testid={`loop-predicate-count-${node.id}`}
-              className="inline-flex items-center rounded-full border border-slate-800 bg-slate-950/75 px-2 py-0.5 font-mono text-[10px] leading-4 text-slate-300"
-            >
-              {String(predicateCount)}{' '}
-              {predicateCount === 1 ? 'predicate' : 'predicates'}
-            </span>
+            </>
+          ) : null}
+          {runtime !== undefined && runtime.breakReason !== null ? (
             <Badge
-              tone={policy.break_on_quota_warning ? 'warning' : 'neutral'}
-              testId={`loop-quota-warn-policy-${node.id}`}
+              tone={getBreakReasonTone(runtime.breakReason)}
+              testId={`node-break-reason-${node.id}`}
             >
-              <Shield className="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
-              <span>
-                {policy.break_on_quota_warning
-                  ? 'Break on quota warn'
-                  : 'Quota warn: continue'}
-              </span>
+              {formatBreakReason(runtime.breakReason)}
             </Badge>
-            {firstPredicate !== undefined ? (
-              <span
-                data-testid={`loop-predicate-preview-${node.id}`}
-                title={formatPredicateSummary(firstPredicate)}
-                className="max-w-[200px] truncate rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 font-mono text-[10px] leading-4 text-slate-400"
-              >
-                {formatPredicateSummary(firstPredicate)}
+          ) : null}
+          {policy !== null ? (
+            <>
+              <span data-testid={`loop-max-iters-${node.id}`}>
+                {t(policy.max_iterations === 1 ? 'nodes.loop.maxRounds.one' : 'nodes.loop.maxRounds.other', { count: policy.max_iterations })}
               </span>
-            ) : null}
-          </div>
-        ) : (
-          <p className="border-t border-slate-800/80 pt-1.5 text-xs text-rose-300">
-            Mismatched node kind for LoopController plugin.
-          </p>
-        )}
-
-        {trimmedError.length > 0 ? (
-          <p
-            data-testid={`node-error-${node.id}`}
-            title={trimmedError}
-            className="truncate rounded border border-rose-500/40 bg-rose-950/40 px-2 py-1 font-mono text-[10px] text-rose-300"
-          >
-            {trimmedError}
-          </p>
-        ) : null}
+              <span data-testid={`loop-timeout-${node.id}`}>{timeoutText}</span>
+              <span data-testid={`loop-token-budget-${node.id}`}>
+                {tokenBudgetText}
+              </span>
+              <span data-testid={`loop-predicate-count-${node.id}`}>
+                {t(predicateCount === 1 ? 'nodes.loop.predicates.one' : 'nodes.loop.predicates.other', { count: predicateCount })}
+              </span>
+              <span data-testid={`loop-quota-warn-policy-${node.id}`}>
+                {policy.break_on_quota_warning
+                  ? t('nodes.loop.quotaBreak')
+                  : t('nodes.loop.quotaContinue')}
+              </span>
+              {firstPredicate !== undefined ? (
+                <span data-testid={`loop-predicate-preview-${node.id}`}>
+                  {formatPredicateSummary(firstPredicate)}
+                </span>
+              ) : endCondition !== null && endCondition.hasExitWhen ? (
+                <span data-testid={`loop-predicate-preview-${node.id}`}>
+                  {loopEndConditionText(endCondition)}
+                </span>
+              ) : null}
+            </>
+          ) : (
+            <span>Mismatched node kind for LoopController plugin.</span>
+          )}
+        </div>
       </header>
 
-      {/* Recessed Execution Grid & Edge Handle Rails */}
-      <div className="relative flex min-h-[200px] flex-1">
+      {/* Inner Execution Well & Accessible 14px Port Handle Rails */}
+      <div className="relative flex min-h-0 flex-1">
         <div
+          {...part('well')}
           data-testid={`loop-package-grid-${node.id}`}
-          style={LOOP_GRID_STYLE}
-          className="prometheon-loop-grid relative flex-1 overflow-hidden rounded-b-2xl bg-slate-950/60 shadow-inner"
+          className="relative flex-1 overflow-hidden rounded-b-xl bg-card/40"
         >
-          {/* Top-left grid HUD chip */}
-          <div className="pointer-events-none absolute top-2.5 left-3 z-10 inline-flex items-center gap-1.5 rounded border border-violet-500/25 bg-slate-950/80 px-2 py-0.5 font-mono text-[10px] tracking-wider text-violet-300/80">
-            <span
-              aria-hidden="true"
-              className="h-1.5 w-1.5 rounded-full bg-violet-400/80"
-            />
-            <span>LOOP EXECUTION GRID • 20px</span>
-          </div>
-
-          {/* Empty-grid hint when no steps are packaged */}
           {stepCount === 0 ? (
             <div
               data-testid={`loop-empty-grid-hint-${node.id}`}
               className="pointer-events-none absolute inset-0 flex items-center justify-center px-16 py-10"
             >
-              <div className="max-w-sm rounded-xl border border-dashed border-violet-500/35 bg-slate-950/75 px-4 py-3 text-center text-xs leading-relaxed text-slate-400">
-                No steps packaged in this loop yet — click + Add Step or wire
-                continue → Harness → feedback
+              <div {...part('empty')} className="max-w-sm rounded-xl border border-dashed border-border bg-card/90 px-4 py-3 text-center text-xs leading-relaxed text-muted-foreground">
+                {t('nodes.loop.emptyHint')}
               </div>
             </div>
           ) : null}
 
-          {/* Bottom-left LoopBack feedback indicator chip */}
-          <div className="pointer-events-none absolute bottom-2.5 left-3 z-10 inline-flex items-center gap-1.5 rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 font-mono text-[10px] tracking-wide text-amber-300/90">
-            <CornerDownLeft
-              className="h-3 w-3 shrink-0"
-              aria-hidden="true"
-            />
-            <span>LoopBack → feedback</span>
-          </div>
+          {trimmedError.length > 0 ? (
+            <p
+              data-testid={`node-error-${node.id}`}
+              title={trimmedError}
+              className="pointer-events-none absolute bottom-1.5 left-3 z-10 max-w-[320px] truncate rounded-sm border border-status-error/40 bg-status-error/12 px-2 py-0.5 font-mono text-3xs leading-4 text-status-error"
+            >
+              {trimmedError}
+            </p>
+          ) : null}
         </div>
 
         {/* Outer Left Input Handles */}
-        {positionedInputs.map(({ port, topPercent }) => {
-          const portStyle = getInputPortStyle(port);
+        {positionedInputs.map(({ port: portSpec, topPercent }) => {
+          const portTitle = `${portSpec.label} (${portSpec.data_type})`;
+          const isFeedback =
+            portSpec.is_loop_feedback || portSpec.id === CANONICAL_PORTS.LOOP_FEEDBACK;
+          const isLit = isFeedback && feedbackActive;
           return (
             <div
-              key={port.id}
-              data-testid={`port-row-in-${port.id}`}
+              key={portSpec.id}
+              data-testid={`port-row-in-${portSpec.id}`}
+              data-port-rail="outer-left"
+              data-feedback-active={isLit ? 'true' : undefined}
               style={{ top: `${String(topPercent)}%` }}
-              className="pointer-events-none absolute left-0 z-20 flex -translate-y-1/2 items-center"
+              className={joinClassNames(
+                'pointer-events-none absolute left-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center',
+                isLit && 'rounded-full ring-2 ring-status-running/45',
+              )}
             >
               <Handle
+                {...part('port', { variant: portShape, kind: 'input' })}
                 type="target"
                 position={Position.Left}
-                id={port.id}
-                className={joinClassNames(
-                  '!pointer-events-auto !h-3 !w-3',
-                  portStyle.handleClass,
-                )}
+                id={portSpec.id}
+                title={portTitle}
+                data-port-type={portSpec.data_type}
+                data-port-direction="Input"
+                data-port-node-id={node.id}
+                data-port-id={portSpec.id}
+                {...(isFeedback ? { 'data-port-feedback': 'true' } : {})}
+                className="prometheon-port-handle !pointer-events-auto"
               />
               <span
-                data-port-type={port.data_type}
+                className="sr-only"
+                data-port-type={portSpec.data_type}
                 data-direction="Input"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
-                className={joinClassNames(
-                  'ml-3 inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 shadow-sm backdrop-blur-xs',
-                  portStyle.pillClass,
-                )}
+                data-loop-feedback={portSpec.is_loop_feedback ? 'true' : 'false'}
               >
-                <span
-                  aria-hidden="true"
-                  className={joinClassNames(
-                    'h-1.5 w-1.5 shrink-0 rounded-full',
-                    portStyle.dotClass,
-                  )}
-                />
-                <span className="whitespace-nowrap">{port.label}</span>
-                {port.is_loop_feedback ? (
-                  <span className="rounded border border-amber-400/50 bg-amber-500/20 px-1 font-mono text-[9px] uppercase tracking-wider text-amber-300">
-                    Loop
-                  </span>
-                ) : null}
+                {portTitle}
+              </span>
+            </div>
+          );
+        })}
+
+        {/* Inner Left Dispatch Output Handle (continue -> leftmost packaged step) */}
+        {innerLeftOutputs.map(({ port: portSpec, topPercent }) => {
+          const portTitle = `${portSpec.label} (${portSpec.data_type})`;
+          return (
+            <div
+              key={portSpec.id}
+              data-testid={`port-row-out-${portSpec.id}`}
+              data-port-rail="inner-left"
+              style={{ top: `${String(topPercent)}%` }}
+              className="pointer-events-none absolute left-2 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center"
+            >
+              <Handle
+                {...part('port', { variant: portShape, kind: 'output' })}
+                type="source"
+                position={Position.Right}
+                id={portSpec.id}
+                title={portTitle}
+                data-port-type={portSpec.data_type}
+                data-port-direction="Output"
+                data-port-node-id={node.id}
+                data-port-id={portSpec.id}
+                className="prometheon-port-handle !pointer-events-auto"
+              />
+              <span
+                className="sr-only"
+                data-port-type={portSpec.data_type}
+                data-direction="Output"
+                data-loop-feedback={portSpec.is_loop_feedback ? 'true' : 'false'}
+              >
+                {portTitle}
               </span>
             </div>
           );
         })}
 
         {/* Outer Right Output Handles */}
-        {positionedOutputs.map(({ port, topPercent }) => {
-          const portStyle = getOutputPortStyle(port);
+        {outerRightOutputs.map(({ port: portSpec, topPercent }) => {
+          const portTitle = `${portSpec.label} (${portSpec.data_type})`;
+          const isExit = portSpec.id === CANONICAL_PORTS.LOOP_EXIT;
           return (
             <div
-              key={port.id}
-              data-testid={`port-row-out-${port.id}`}
+              key={portSpec.id}
+              data-testid={`port-row-out-${portSpec.id}`}
+              data-port-rail="outer-right"
               style={{ top: `${String(topPercent)}%` }}
-              className="pointer-events-none absolute right-0 z-20 flex -translate-y-1/2 items-center justify-end"
+              className="pointer-events-none absolute right-0 z-20 flex h-3.5 w-3.5 -translate-y-1/2 items-center justify-end"
             >
-              <span
-                data-port-type={port.data_type}
-                data-direction="Output"
-                data-loop-feedback={port.is_loop_feedback ? 'true' : 'false'}
-                className={joinClassNames(
-                  'mr-3 inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-medium leading-4 shadow-sm backdrop-blur-xs',
-                  portStyle.pillClass,
-                )}
-              >
-                <span className="whitespace-nowrap">{port.label}</span>
-                <span
-                  aria-hidden="true"
-                  className={joinClassNames(
-                    'h-1.5 w-1.5 shrink-0 rounded-full',
-                    portStyle.dotClass,
-                  )}
-                />
-              </span>
               <Handle
+                {...part('port', { variant: portShape, kind: 'output' })}
                 type="source"
                 position={Position.Right}
-                id={port.id}
-                className={joinClassNames(
-                  '!pointer-events-auto !h-3 !w-3',
-                  portStyle.handleClass,
-                )}
+                id={portSpec.id}
+                title={portTitle}
+                data-port-type={portSpec.data_type}
+                data-port-direction="Output"
+                data-port-node-id={node.id}
+                data-port-id={portSpec.id}
+                {...(isExit ? { 'data-port-exit': 'true' } : {})}
+                className="prometheon-port-handle !pointer-events-auto"
               />
+              <span
+                className="sr-only"
+                data-port-type={portSpec.data_type}
+                data-direction="Output"
+                data-loop-feedback={portSpec.is_loop_feedback ? 'true' : 'false'}
+              >
+                {portTitle}
+              </span>
             </div>
           );
         })}

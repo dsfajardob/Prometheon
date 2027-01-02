@@ -1,0 +1,62 @@
+{
+  "flow_id": "tpl_tool_assets",
+  "step_ids": [
+    "turn_1_make"
+  ],
+  "nodes": [
+    {
+      "id": "agent-model",
+      "kind": "Agent",
+      "agent_id": "agt_studio_model_maker",
+      "required_output": "Asset",
+      "step_id": "turn_1_make",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-sprite",
+      "kind": "Agent",
+      "agent_id": "agt_studio_sprite_maker",
+      "required_output": "Asset",
+      "step_id": "turn_1_make",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-model",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-sprite",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

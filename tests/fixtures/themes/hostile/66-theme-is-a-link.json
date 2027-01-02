@@ -1,0 +1,11 @@
+{
+  "why": "theme.json is a link.",
+  "expect": {
+    "code": "unreadable"
+  },
+  "patch": {
+    "theme.json": {
+      "$link": true
+    }
+  }
+}

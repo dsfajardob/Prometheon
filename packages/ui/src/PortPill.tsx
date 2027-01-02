@@ -1,6 +1,8 @@
 import type { ReactElement } from 'react';
-import type { PortDataType, PortDirection } from '@prometheon/contracts';
-import { joinClassNames } from './classNames';
+import type { PortDataType, PortDirection, ThemePartKind } from '@prometheon/contracts';
+import { cn } from './classNames';
+import { useI18n } from './i18n';
+import { part } from './theming/part';
 
 export type UiPortDataType = PortDataType;
 
@@ -8,11 +10,12 @@ export interface PortPillProps {
   readonly label: string;
   readonly dataType: UiPortDataType;
   readonly direction: PortDirection;
-  readonly isLoopFeedback?: boolean;
-  readonly className?: string;
+  readonly isLoopFeedback?: boolean | undefined;
+  readonly className?: string | undefined;
 }
 
 interface PortDataTypeStyle {
+  readonly kind: ThemePartKind<'port-pill'>;
   readonly dotClass: string;
   readonly tagClass: string;
 }
@@ -21,28 +24,33 @@ function getPortDataTypeStyle(dataType: UiPortDataType): PortDataTypeStyle {
   switch (dataType) {
     case 'Text':
       return {
-        dotClass: 'bg-sky-400',
-        tagClass: 'border-sky-500/40 bg-sky-500/10 text-sky-300',
+        kind: 'text',
+        dotClass: 'bg-status-running',
+        tagClass: 'border-status-running/35 bg-status-running/12 text-status-running',
       };
     case 'Json':
       return {
-        dotClass: 'bg-violet-400',
-        tagClass: 'border-violet-500/40 bg-violet-500/10 text-violet-300',
+        kind: 'json',
+        dotClass: 'bg-status-accent',
+        tagClass: 'border-status-accent/35 bg-status-accent/12 text-status-accent',
       };
     case 'Asset':
       return {
-        dotClass: 'bg-emerald-400',
-        tagClass: 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300',
+        kind: 'asset',
+        dotClass: 'bg-status-success',
+        tagClass: 'border-status-success/35 bg-status-success/12 text-status-success',
       };
     case 'Workspace':
       return {
-        dotClass: 'bg-amber-400',
-        tagClass: 'border-amber-500/40 bg-amber-500/10 text-amber-300',
+        kind: 'workspace',
+        dotClass: 'bg-status-warning',
+        tagClass: 'border-status-warning/40 bg-status-warning/12 text-status-warning',
       };
     case 'Any':
       return {
-        dotClass: 'bg-slate-400',
-        tagClass: 'border-slate-600/70 bg-slate-800/80 text-slate-300',
+        kind: 'any',
+        dotClass: 'bg-status-idle',
+        tagClass: 'border-border bg-secondary text-secondary-foreground',
       };
     default:
       return dataType satisfies never;
@@ -68,41 +76,43 @@ export function PortPill(props: PortPillProps): ReactElement {
     isLoopFeedback = false,
     className,
   } = props;
+  const { t } = useI18n();
 
   const typeStyle = getPortDataTypeStyle(dataType);
 
   return (
     <div
+      {...part('port-pill', { kind: typeStyle.kind })}
       data-port-type={dataType}
       data-direction={direction}
       data-loop-feedback={isLoopFeedback ? 'true' : 'false'}
-      className={joinClassNames(
+      className={cn(
         'inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs',
         getDirectionClasses(direction),
         isLoopFeedback
-          ? 'border-amber-500/50 bg-amber-500/10 text-amber-100'
-          : 'border-slate-800 bg-slate-900/85 text-slate-200',
+          ? 'border-status-warning/50 bg-status-warning/12 text-status-warning'
+          : 'border-border bg-muted text-foreground',
         className,
       )}
     >
       <span
         aria-hidden="true"
-        className={joinClassNames(
-          'h-1.5 w-1.5 shrink-0 rounded-full',
-          isLoopFeedback ? 'bg-amber-400' : typeStyle.dotClass,
+        className={cn(
+          'size-1.5 shrink-0 rounded-full',
+          isLoopFeedback ? 'bg-status-warning' : typeStyle.dotClass,
         )}
       />
       <span className="truncate font-medium leading-4">{label}</span>
       <span
-        className={joinClassNames(
-          'rounded border px-1 py-0 font-mono text-[10px] leading-4',
+        className={cn(
+          'rounded-xs border px-1 py-0 font-mono text-3xs leading-4',
           typeStyle.tagClass,
         )}
       >
         {dataType}
       </span>
       {isLoopFeedback ? (
-        <span className="inline-flex items-center gap-0.5 rounded border border-amber-500/50 bg-amber-500/15 px-1 py-0 font-mono text-[10px] leading-4 uppercase tracking-wider text-amber-300">
+        <span className="inline-flex items-center gap-0.5 rounded-xs border border-status-warning/50 bg-status-warning/15 px-1 py-0 font-mono text-3xs leading-4 text-status-warning">
           <svg
             aria-hidden="true"
             viewBox="0 0 16 16"
@@ -111,12 +121,12 @@ export function PortPill(props: PortPillProps): ReactElement {
             strokeWidth={1.75}
             strokeLinecap="round"
             strokeLinejoin="round"
-            className="h-2.5 w-2.5 shrink-0"
+            className="size-2.5 shrink-0"
           >
             <path d="M12.5 5.5A4.75 4.75 0 1 0 12.75 9" />
             <path d="M12.5 2.75V5.5H9.75" />
           </svg>
-          <span>Loop</span>
+          <span>{t('glossary.loop.label')}</span>
         </span>
       ) : null}
     </div>

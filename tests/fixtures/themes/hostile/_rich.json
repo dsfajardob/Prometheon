@@ -1,0 +1,399 @@
+{
+  "why": "A pack that uses most of the contract and passes: fonts, pictures, a sprite, a sound, drawings, icons, part styles with effects, the graph, the terminal, art, notes and raw CSS. It also carries names this core does not know, an alias and entries for guarded surfaces, which are reported or left out, never refused.",
+  "files": {
+    "prometheon-theme.json": {
+      "schema_version": 1,
+      "id": "rich_pack",
+      "name": "Rich pack",
+      "version": "1.0.0",
+      "author": "Prometheon tests",
+      "core": {
+        "min": "0.1.0"
+      },
+      "contract": 1,
+      "modes": [
+        "light",
+        "dark"
+      ],
+      "theme": "theme.json",
+      "touches": [
+        "tokens",
+        "fonts",
+        "icons",
+        "parts",
+        "layout",
+        "graph",
+        "terminal",
+        "images",
+        "sounds",
+        "raw_css"
+      ],
+      "description": "Every layer of the contract at once.",
+      "icons": "icons.json",
+      "vectors": "vectors.json",
+      "raw_css": "raw.css",
+      "assets": [
+        {
+          "id": "mono-font",
+          "kind": "font",
+          "file": "assets/fonts/mono.woff2",
+          "axes": [
+            "wght"
+          ]
+        },
+        {
+          "id": "smoke",
+          "kind": "image",
+          "file": "assets/smoke.png"
+        },
+        {
+          "id": "sheet",
+          "kind": "image",
+          "file": "assets/sheet.png"
+        },
+        {
+          "id": "chime",
+          "kind": "sound",
+          "file": "assets/chime.wav"
+        }
+      ],
+      "preview": "smoke"
+    },
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "color": {
+            "primary": "oklch(0.50 0.15 250)",
+            "ring": "{color.primary} / 0.85",
+            "scrim": "oklch(0.1 0 0 / 0.5)"
+          },
+          "custom": {
+            "color": {
+              "glow": "{color.primary}"
+            },
+            "number": {
+              "lean": 0.02
+            },
+            "length": {
+              "thick": 2
+            }
+          },
+          "font": {
+            "mono": {
+              "faces": [
+                {
+                  "asset": "mono-font",
+                  "weight": [
+                    100,
+                    900
+                  ]
+                }
+              ],
+              "fallback": "system-mono"
+            },
+            "heading": "{font.sans}"
+          },
+          "font-variation": {
+            "mono": {
+              "wght": 450
+            }
+          },
+          "density": {
+            "compact": 0.22,
+            "comfortable": 0.25
+          },
+          "effect": {
+            "ambient": {
+              "kind": "radial",
+              "size": [
+                70,
+                42
+              ],
+              "at": [
+                50,
+                -14
+              ],
+              "stops": [
+                {
+                  "color": "{color.primary} / 0.2"
+                },
+                {
+                  "color": "transparent",
+                  "at": 72
+                }
+              ]
+            }
+          },
+          "elevation": {
+            "card": [
+              {
+                "y": 1,
+                "blur": 3,
+                "color": "oklch(0 0 0 / 0.1)"
+              }
+            ]
+          }
+        },
+        "dark": {
+          "color": {
+            "primary": "oklch(0.7 0.15 250)"
+          }
+        },
+        "future-block": {
+          "color": {
+            "primary": "#fff"
+          }
+        }
+      },
+      "parts": {
+        "button": {
+          "base": {
+            "radius": "md",
+            "border": {
+              "width": "{custom.thick}",
+              "color": "{custom.glow}"
+            },
+            "decoration": {
+              "before": {
+                "kind": "screw",
+                "color": "{color.primary}"
+              },
+              "after": {
+                "fill": "{color.primary} / 0.08",
+                "inset": 2
+              }
+            },
+            "transition": {
+              "duration": "fast",
+              "easing": "cubic-bezier(0.2, 0, 0, 1)"
+            }
+          },
+          "hover": {
+            "lift": {
+              "translate": -1
+            }
+          },
+          "disabled": {
+            "opacity": 0.5
+          },
+          "variant": {
+            "primary": {
+              "base": {
+                "glow": {
+                  "color": "{color.primary}"
+                },
+                "animation": {
+                  "name": "pulse",
+                  "period": 2400
+                }
+              }
+            }
+          }
+        },
+        "card": {
+          "base": {
+            "background": {
+              "kind": "dots",
+              "color": "{color.muted}",
+              "size": 6
+            },
+            "frame": {
+              "vector": "corner",
+              "color": "{color.primary}"
+            },
+            "mark": {
+              "kind": "underline",
+              "color": "{color.future-ink}"
+            },
+            "shadow": "card"
+          }
+        },
+        "page-title": {
+          "base": {
+            "text": {
+              "size": "display-1",
+              "weight": 650,
+              "tracking": "{custom.lean}"
+            }
+          }
+        },
+        "future-part": {
+          "base": {}
+        },
+        "question-title": {
+          "base": {
+            "color": "{color.primary}"
+          }
+        }
+      },
+      "slots": {
+        "nav.model": "rail",
+        "meter.low-zone": 0.3,
+        "meter.critical-zone": 0.1,
+        "tiles.columns": 4,
+        "question.layout": "spotlight",
+        "future.slot": "x"
+      },
+      "graph": {
+        "background": {
+          "pattern": "vector",
+          "vector": "corner",
+          "tile": 32
+        },
+        "edges": {
+          "all": {
+            "path": {
+              "kind": "cable",
+              "sag": 40
+            },
+            "width": 2,
+            "running": {
+              "march": 1200
+            }
+          },
+          "handoff": {
+            "path": "bezier",
+            "arrow": {
+              "shape": "triangle",
+              "color": "{color.primary}"
+            }
+          },
+          "future-kind": {}
+        },
+        "ports": {
+          "shape": "socket",
+          "lit": "edge"
+        },
+        "charts": {
+          "series": [
+            "{color.primary}",
+            "{color.ring}"
+          ],
+          "fills": [
+            "solid",
+            "hatch"
+          ]
+        }
+      },
+      "terminal": {
+        "font": {
+          "faces": [
+            {
+              "asset": "mono-font"
+            }
+          ],
+          "fallback": "system-mono"
+        },
+        "font_size": 13,
+        "cursor": "bar",
+        "blink": true
+      },
+      "art": {
+        "backdrop.app": {
+          "image": {
+            "light": "smoke",
+            "dark": "smoke"
+          },
+          "opacity": {
+            "light": 0,
+            "dark": 0.1
+          },
+          "drift": "slow"
+        },
+        "brand.mark": {
+          "vector": "corner"
+        },
+        "empty.default": {
+          "sprite": "walker"
+        },
+        "question.art": {
+          "image": "smoke"
+        }
+      },
+      "sprites": {
+        "walker": {
+          "image": "sheet",
+          "frames": 4,
+          "fps": 8,
+          "rendering": "pixelated"
+        }
+      },
+      "annotations": {
+        "anchors": [
+          "home.live",
+          "question.recommended",
+          "future.anchor"
+        ]
+      },
+      "sounds": {
+        "notify": "chime"
+      }
+    },
+    "icons.json": {
+      "sets": {
+        "default": {
+          "grid": 24,
+          "style": "stroke",
+          "stroke_width": 1.5,
+          "icons": {
+            "home": [
+              "M4 10 L12 3 L20 10 V20 H4 Z"
+            ],
+            "circle-alert": [
+              "M12 2 A10 10 0 1 1 11.99 2 Z",
+              "M12 7 V13"
+            ],
+            "future-icon": [
+              "M0 0 L1 1"
+            ]
+          }
+        }
+      }
+    },
+    "vectors.json": {
+      "drawings": {
+        "corner": {
+          "view_box": [
+            0,
+            0,
+            32,
+            32
+          ],
+          "paths": [
+            {
+              "d": "M0 0 H32 V32 H0 Z",
+              "fill": "primary",
+              "fill_opacity": 0.5,
+              "stroke": "custom.glow",
+              "width": 2
+            },
+            {
+              "d": "M16 0 A16 16 0 0 1 32 16",
+              "stroke": "current",
+              "dash": [
+                2,
+                2
+              ],
+              "cap": "round"
+            }
+          ]
+        }
+      }
+    },
+    "raw.css": {
+      "$text": ".x { letter-spacing: 0.01em; }\n"
+    },
+    "assets/fonts/mono.woff2": {
+      "$hex": "774f46320001000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "assets/smoke.png": {
+      "$hex": "89504e470d0a1a0a0000000d4948445200000001000000010806000000000000000000000049444154000000000000000049454e44ae426082"
+    },
+    "assets/sheet.png": {
+      "$hex": "89504e470d0a1a0a0000000d4948445200000040000000100806000000000000000000000049444154000000000000000049454e44ae426082"
+    },
+    "assets/chime.wav": {
+      "$hex": "524946462600000057415645666d7420100000000100010001000000010000000100080064617461020000000000"
+    }
+  }
+}

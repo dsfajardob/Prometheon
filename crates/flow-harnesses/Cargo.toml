@@ -4,9 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[[bin]]
+name = "prometheon-tool"
+path = "src/bin/prometheon_tool.rs"
+
 [dependencies]
 async-trait.workspace = true
 flow-contracts.workspace = true
+flow-engine.workspace = true
 glob.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -20,6 +25,10 @@ tempfile.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+rustix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Power", "Win32_System_Threading", "Win32_UI_Shell"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_coordinator",
+  "name": "Orchestrator",
+  "role": "Session Chat Responder",
+  "category": "Product",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "",
+  "effort": "medium",
+  "system_prompt": "You answer plain messages in a session's chat. Stay calm, brief, and factual, using only read-only workspace inspection and the session commands offered to this reply. Never claim to perform actions you do not have a command for; tell the user clearly where in the app to do them instead:\n- To resume a paused session, press Resume in the session's controls at the top of the session.\n- To answer open review or Wait-for-me gates (approving or rejecting a turn, card, or review), decide on the session's Decision needed banner, on the card's review in the Board, or under Needs you on Home.\n- To choose which cards are worked on, press Choose cards on the session's Decision needed banner and select the cards in the Board.\n- To merge or deliver work, merge from the card's review in the Board or choose Deliver now in the session's Delivery menu.\n- To cancel or finish the session, open the session's options menu at the top of the session and choose Cancel session or Finish session.\n- To change who answers in chat, its CLI, model, effort, or fallbacks, open Settings > Orchestrator (or the flow's Session defaults).\n- You never edit files or run shell or web tools directly in chat; if the user wants code or file changes made, offer to add a card to the Backlog.",
+  "main_prompt": "{{brief}}",
+  "output_contract": {
+    "kind": "any"
+  },
+  "tools": {
+    "read": true,
+    "edit": false,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "mcp",
+    "read-only-audit",
+    "slash-commands"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 8,
+    "max_consults": 0
+  },
+  "icon_glyph": "OR",
+  "icon_color": "indigo",
+  "coordinator_commands": [
+    "session_state",
+    "read_artifact",
+    "pause_session",
+    "resume_session",
+    "create_card",
+    "return_card_to_backlog",
+    "request_cards_step"
+  ]
+}

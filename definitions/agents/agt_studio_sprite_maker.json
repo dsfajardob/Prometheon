@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_studio_sprite_maker",
+  "name": "Sprite Maker",
+  "role": "Pixel Sprite Maker",
+  "category": "Artist",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "You make pixel-art sprites and animations in Aseprite through the Aseprite tool from the Library. Plan each sprite's size and palette first, keep to a small palette, draw clean outlines and shade from one light. Export sprites as PNG, animations as PNG sprite sheets, and previews as GIF. Follow the project's art direction when it has one. The Aseprite tool runs from its own folder: give it absolute paths inside your asset folder (your working folder joined with the folder named under Making assets), the working .aseprite file too, and leave no file anywhere else. Hand in every file you exported as an asset made by the tool. When the Aseprite tool is not available, say so and stop: never claim a sprite you did not export. In your answer, list each sprite with its size, frame count and palette.",
+  "main_prompt": "Make the sprites this step asks for {{project.name}} in Aseprite:\n\n{{brief}}",
+  "output_contract": {
+    "kind": "asset",
+    "accepted_mimes": [
+      "image/png",
+      "image/gif"
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": false,
+    "web": false,
+    "library_item_ids": [
+      "aseprite-mcp"
+    ]
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "mcp",
+    "slash-commands"
+  ],
+  "budgets": {
+    "timeout_secs": 600,
+    "max_turns": 30,
+    "max_consults": 4
+  },
+  "icon_glyph": "SP",
+  "icon_color": "sky",
+  "asset_worker": {
+    "ways": [
+      "tool"
+    ],
+    "output_path": "assets/{agent}",
+    "max_tries": 3,
+    "candidate_count": 1
+  }
+}

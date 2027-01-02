@@ -1,0 +1,12 @@
+{
+  "why": "The theme file climbs out of the pack.",
+  "expect": {
+    "code": "invalid_manifest",
+    "field": "theme"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "theme": "../theme.json"
+    }
+  }
+}

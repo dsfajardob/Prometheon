@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "harness_id": "Pi",
+  "harness_class": "PiHarness",
+  "display_name": "Pi",
+  "binary_name": "pi",
+  "install_hint": "npm install -g @earendil-works/pi-coding-agent",
+  "checked_versions": "1.8.0",
+  "sort_index": 40,
+  "estimate_defaults": {
+    "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
+    "m": { "duration_secs": { "min": 240, "max": 720 }, "tokens": { "min": 60000, "max": 200000 } },
+    "l": { "duration_secs": { "min": 480, "max": 1200 }, "tokens": { "min": 150000, "max": 500000 } },
+    "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
+    "cache_read_ratio": 0.95
+  },
+  "login_env_names": [
+    "ANTHROPIC_OAUTH_TOKEN"
+  ],
+  "billing_env_vars": [
+    { "name": "ANTHROPIC_AUTH_TOKEN", "effect": "Pi then uses this Anthropic bearer auth token and bills that account per use instead of the plan you signed in with." },
+    { "name": "ANTHROPIC_API_KEY", "effect": "Pi then uses this Anthropic Claude API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "ANT_LING_API_KEY", "effect": "Pi then uses this Ant Ling API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "OPENAI_API_KEY", "effect": "Pi then uses this OpenAI GPT API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "AZURE_OPENAI_API_KEY", "effect": "Pi then uses this Azure OpenAI API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "DEEPSEEK_API_KEY", "effect": "Pi then uses this DeepSeek API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "NVIDIA_API_KEY", "effect": "Pi then uses this NVIDIA NIM API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "GEMINI_API_KEY", "effect": "Pi then uses this Google Gemini API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "GROQ_API_KEY", "effect": "Pi then uses this Groq API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "CEREBRAS_API_KEY", "effect": "Pi then uses this Cerebras API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "XAI_API_KEY", "effect": "Pi then uses this xAI Grok API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "FIREWORKS_API_KEY", "effect": "Pi then uses this Fireworks API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "TOGETHER_API_KEY", "effect": "Pi then uses this Together AI API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "BASETEN_API_KEY", "effect": "Pi then uses this Baseten API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "OPENROUTER_API_KEY", "effect": "Pi then uses this OpenRouter API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "AI_GATEWAY_API_KEY", "effect": "Pi then uses this Vercel AI Gateway API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "ZAI_API_KEY", "effect": "Pi then uses this ZAI Coding Plan API key (Global) and bills that account per use instead of the plan you signed in with." },
+    { "name": "ZAI_CODING_CN_API_KEY", "effect": "Pi then uses this ZAI Coding Plan API key (China) and bills that account per use instead of the plan you signed in with." },
+    { "name": "MISTRAL_API_KEY", "effect": "Pi then uses this Mistral API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "MINIMAX_API_KEY", "effect": "Pi then uses this MiniMax API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "MOONSHOT_API_KEY", "effect": "Pi then uses this Moonshot AI API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "OPENCODE_API_KEY", "effect": "Pi then uses this OpenCode Zen/OpenCode Go API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "KIMI_API_KEY", "effect": "Pi then uses this Kimi For Coding API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "META_API_KEY", "effect": "Pi then uses this Meta Model API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "CLOUDFLARE_API_KEY", "effect": "Pi then uses this Cloudflare API token and bills that account per use instead of the plan you signed in with." },
+    { "name": "QWEN_TOKEN_PLAN_TEAM_API_KEY", "effect": "Pi then uses this Qwen Token Plan Team API key (international region) and bills that account per use instead of the plan you signed in with." },
+    { "name": "QWEN_TOKEN_PLAN_TEAM_CN_API_KEY", "effect": "Pi then uses this Qwen Token Plan Team API key (China region) and bills that account per use instead of the plan you signed in with." },
+    { "name": "QWEN_TOKEN_PLAN_INDIVIDUAL_API_KEY", "effect": "Pi then uses this Qwen Token Plan Individual API key (international region) and bills that account per use instead of the plan you signed in with." },
+    { "name": "QWEN_TOKEN_PLAN_INDIVIDUAL_CN_API_KEY", "effect": "Pi then uses this Qwen Token Plan Individual API key (China region) and bills that account per use instead of the plan you signed in with." },
+    { "name": "XIAOMI_API_KEY", "effect": "Pi then uses this Xiaomi MiMo API key and bills that account per use instead of the plan you signed in with." },
+    { "name": "XIAOMI_TOKEN_PLAN_CN_API_KEY", "effect": "Pi then uses this Xiaomi MiMo Token Plan API key (China region) and bills that account per use instead of the plan you signed in with." },
+    { "name": "XIAOMI_TOKEN_PLAN_AMS_API_KEY", "effect": "Pi then uses this Xiaomi MiMo Token Plan API key (Amsterdam region) and bills that account per use instead of the plan you signed in with." },
+    { "name": "XIAOMI_TOKEN_PLAN_SGP_API_KEY", "effect": "Pi then uses this Xiaomi MiMo Token Plan API key (Singapore region) and bills that account per use instead of the plan you signed in with." },
+    { "name": "AWS_ACCESS_KEY_ID", "effect": "Pi then uses this AWS access key for Amazon Bedrock and bills that account per use instead of the plan you signed in with." },
+    { "name": "AWS_SECRET_ACCESS_KEY", "effect": "Pi then uses this AWS secret key for Amazon Bedrock and bills that account per use instead of the plan you signed in with." },
+    { "name": "AWS_BEARER_TOKEN_BEDROCK", "effect": "Pi then uses this Bedrock API key (bearer token) and bills that account per use instead of the plan you signed in with." }
+  ],
+  "isolation_limits": [
+    "Your own Pi extensions load in every run.",
+    "Pi's own folder of settings, sign-in and resources is read by every run.",
+    "When a run has MCP servers of its own, your Pi MCP servers still connect, though their tools stay hidden."
+  ],
+  "commands": [
+    {
+      "command": "/login",
+      "label": "Sign-in & billing",
+      "description": "Whether Pi is signed in to a provider and how it bills; it runs here once its arguments name --provider or --model",
+      "args": ["auth", "check", "--json", "--no-refresh"],
+      "output_parser": "auth"
+    },
+    {
+      "command": "/models",
+      "label": "Models",
+      "description": "The models Pi can use, as provider/id",
+      "args": ["--list-models"],
+      "output_parser": "models"
+    },
+    {
+      "command": "/list",
+      "label": "Installed packages",
+      "description": "pi list: the extension packages Pi loads from its settings",
+      "args": ["list"]
+    },
+    {
+      "command": "/model",
+      "label": "Model",
+      "description": "Pick the model for this session"
+    },
+    {
+      "command": "/thinking",
+      "label": "Thinking",
+      "description": "Set the thinking level"
+    },
+    {
+      "command": "/session",
+      "label": "Session",
+      "description": "The current session's details and figures"
+    },
+    {
+      "command": "/tree",
+      "label": "Session tree",
+      "description": "Move around the session's branches"
+    },
+    {
+      "command": "/fork",
+      "label": "Fork",
+      "description": "Start a new session from an earlier message"
+    },
+    {
+      "command": "/compact",
+      "label": "Compact",
+      "description": "Summarize the conversation to free context"
+    },
+    {
+      "command": "/mcp",
+      "label": "MCP servers",
+      "description": "Sign in, reconnect, turn on or off the MCP servers"
+    }
+  ],
+  "models": []
+}

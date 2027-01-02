@@ -1,0 +1,412 @@
+{
+  "about": "Flow steps, the nodes that run another flow: the cases of flow_engine::subflow_validation, which the editor's twin reads too; and other flow checks of graph_codes, whose sentences both sides give alike. A case's flows are keyed '<flow id>' or '<flow id>@<pinned version>'. Each flow is defaults.flow, then flow_id and name set to the id of its key, then the case's own fields. Each step gets defaults.step and each agent and flow step defaults.node for the fields it does not give; a step's title and a node's label are its id unless given. A lookup of a flow by id and pinned version takes '<id>@<version>' when the case has it, else '<id>'. 'tree' is every problem validate_subflow_tree finds below the root flow; 'graph' is every problem validate_flow_diagnostics finds in the root flow with a code of graph_codes; 'uses', when given, is flow_uses of the root flow; 'warnings', when given, is every warning subflow_given_warnings finds for the root flow. Each list is compared as a set of code, node id and sentence.",
+  "defaults": {
+    "flow": {
+      "schema_version": 1,
+      "description": "",
+      "is_template": false,
+      "engine_class": "TurnRoundFlowEngine",
+      "start_node": { "node_id": "start", "label": "Start", "position": { "x": 0, "y": 0 } },
+      "end_node": { "node_id": "end", "label": "End", "position": { "x": 0, "y": 0 } },
+      "rounds": [],
+      "turns": [],
+      "inputs": [],
+      "agents": [],
+      "loops": [],
+      "connections": []
+    },
+    "step": { "order_index": 1, "description": "" },
+    "node": { "position": { "x": 0, "y": 0 }, "output_kind": "Any" }
+  },
+  "graph_codes": [
+    "step_disallows_subflow",
+    "talk_line_into_subflow",
+    "invalid_talk_line_endpoint",
+    "subflow_given_invalid",
+    "subflow_input_too_long",
+    "subflow_input_ref_invalid",
+    "non_exhaustive_conditional_branches"
+  ],
+  "cases": [
+    {
+      "about": "the flows a flow runs are its enabled flow steps, with the version each is pinned to",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }],
+          "subflow_nodes": [
+            { "node_id": "s1", "flow_id": "flw_b", "pinned_version": 2, "turn_id": "t1" },
+            { "node_id": "s2", "flow_id": "flw_c", "turn_id": "t1" },
+            { "node_id": "s3", "flow_id": "flw_a", "turn_id": "t1", "enabled": false }
+          ]
+        },
+        "flw_b@2": {},
+        "flw_c": {}
+      },
+      "uses": [["s1", "flw_b", 2], ["s2", "flw_c", null]]
+    },
+    {
+      "about": "a step that runs its own flow",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": { "subflow_nodes": [{ "node_id": "s1", "flow_id": "flw_a" }] }
+      },
+      "tree": [
+        { "code": "subflow_self_cycle", "node_id": "s1", "message": "A step cannot run its own flow." }
+      ]
+    },
+    {
+      "about": "a flow that runs itself through others",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": { "name": "Draft", "subflow_nodes": [{ "node_id": "s1", "flow_id": "flw_b" }] },
+        "flw_b": { "name": "Art", "subflow_nodes": [{ "node_id": "s2", "flow_id": "flw_c" }] },
+        "flw_c": { "name": "Polish", "subflow_nodes": [{ "node_id": "s3", "flow_id": "flw_a" }] }
+      },
+      "tree": [
+        { "code": "subflow_cycle", "node_id": "s1", "message": "'Draft' runs 'Art', which runs 'Draft' again: a flow cannot contain itself." }
+      ]
+    },
+    {
+      "about": "a circle and a flow that runs itself below the top are reported on the top's steps",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "subflow_nodes": [
+            { "node_id": "s1", "flow_id": "flw_b" },
+            { "node_id": "s2", "flow_id": "flw_d" }
+          ]
+        },
+        "flw_b": { "name": "Art", "subflow_nodes": [{ "node_id": "s3", "flow_id": "flw_c" }] },
+        "flw_c": { "name": "Polish", "subflow_nodes": [{ "node_id": "s4", "flow_id": "flw_b" }] },
+        "flw_d": { "subflow_nodes": [{ "node_id": "s5", "flow_id": "flw_d" }] }
+      },
+      "tree": [
+        { "code": "subflow_cycle", "node_id": "s1", "message": "'Art' runs 'Polish', which runs 'Art' again: a flow cannot contain itself." },
+        { "code": "subflow_self_cycle", "node_id": "s2", "message": "A step cannot run its own flow." }
+      ]
+    },
+    {
+      "about": "three levels of flows below the top are allowed, a fourth is not",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "subflow_nodes": [
+            { "node_id": "s1", "flow_id": "flw_b" },
+            { "node_id": "s2", "flow_id": "flw_e" }
+          ]
+        },
+        "flw_b": { "subflow_nodes": [{ "node_id": "s3", "flow_id": "flw_c" }] },
+        "flw_c": { "subflow_nodes": [{ "node_id": "s4", "flow_id": "flw_d" }] },
+        "flw_d": {},
+        "flw_e": { "subflow_nodes": [{ "node_id": "s5", "flow_id": "flw_f" }] },
+        "flw_f": { "subflow_nodes": [{ "node_id": "s6", "flow_id": "flw_g" }] },
+        "flw_g": { "subflow_nodes": [{ "node_id": "s7", "flow_id": "flw_h" }] },
+        "flw_h": {}
+      },
+      "tree": [
+        { "code": "subflow_max_depth", "node_id": "s2", "message": "This flow nests 4 levels of flows; at most 3 are allowed." }
+      ]
+    },
+    {
+      "about": "a flow two steps run is no circle",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "subflow_nodes": [
+            { "node_id": "s1", "flow_id": "flw_b" },
+            { "node_id": "s2", "flow_id": "flw_c" }
+          ]
+        },
+        "flw_b": { "subflow_nodes": [{ "node_id": "s3", "flow_id": "flw_d" }] },
+        "flw_c": { "subflow_nodes": [{ "node_id": "s4", "flow_id": "flw_d" }] },
+        "flw_d": {}
+      },
+      "uses": [["s1", "flw_b", null], ["s2", "flw_c", null]]
+    },
+    {
+      "about": "sixteen different flows and versions are allowed, the seventeenth is not",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "subflow_nodes": [
+            {"node_id":"s1","flow_id":"flw_b","pinned_version":1},
+            {"node_id":"s2","flow_id":"flw_b","pinned_version":2},
+            {"node_id":"s3","flow_id":"flw_b","pinned_version":3},
+            {"node_id":"s4","flow_id":"flw_b","pinned_version":4},
+            {"node_id":"s5","flow_id":"flw_b","pinned_version":5},
+            {"node_id":"s6","flow_id":"flw_b","pinned_version":6},
+            {"node_id":"s7","flow_id":"flw_b","pinned_version":7},
+            {"node_id":"s8","flow_id":"flw_b","pinned_version":8},
+            {"node_id":"s9","flow_id":"flw_b","pinned_version":9},
+            {"node_id":"s10","flow_id":"flw_b","pinned_version":10},
+            {"node_id":"s11","flow_id":"flw_b","pinned_version":11},
+            {"node_id":"s12","flow_id":"flw_b","pinned_version":12},
+            {"node_id":"s13","flow_id":"flw_b","pinned_version":13},
+            {"node_id":"s14","flow_id":"flw_b","pinned_version":14},
+            {"node_id":"s15","flow_id":"flw_b","pinned_version":15},
+            {"node_id":"s16","flow_id":"flw_b","pinned_version":16},
+            {"node_id":"s17","flow_id":"flw_b","pinned_version":17}
+          ]
+        },
+        "flw_b": {}
+      },
+      "tree": [
+        { "code": "subflow_tree_too_large", "node_id": "s17", "message": "This flow runs more than 16 different flows inside it; at most 16 are allowed." }
+      ]
+    },
+    {
+      "about": "a flow that is not there, or not in the version a step is pinned to",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "subflow_nodes": [
+            { "node_id": "s1", "label": "Art step", "flow_id": "flw_x" },
+            { "node_id": "s2", "flow_id": "flw_b", "pinned_version": 3 },
+            { "node_id": "s3", "flow_id": "flw_b", "pinned_version": 2 }
+          ]
+        },
+        "flw_b@2": {}
+      },
+      "tree": [
+        { "code": "subflow_target_missing", "node_id": "s1", "message": "The flow 'flw_x' that 'Art step' runs was not found." },
+        { "code": "subflow_target_missing", "node_id": "s2", "message": "The flow 'flw_b' that 's2' runs was not found." }
+      ]
+    },
+    {
+      "about": "a flow whose last step cannot return what its step needs",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "subflow_nodes": [
+            { "node_id": "s1", "flow_id": "flw_b", "output_kind": "Cards" },
+            { "node_id": "s2", "flow_id": "flw_c", "output_kind": "Cards" },
+            { "node_id": "s3", "flow_id": "flw_d", "output_kind": "Asset" },
+            { "node_id": "s4", "flow_id": "flw_e", "output_kind": "Verdict" },
+            { "node_id": "s5", "flow_id": "flw_e", "output_kind": "Any" }
+          ]
+        },
+        "flw_b": { "name": "Notes", "turns": [{ "id": "t1", "output_kind": "Text" }] },
+        "flw_c": {
+          "turns": [{ "id": "t1" }],
+          "agents": [
+            { "node_id": "pm", "turn_id": "t1", "output_kind": "Cards" },
+            { "node_id": "writer", "turn_id": "t1", "output_kind": "Text" }
+          ]
+        },
+        "flw_d": {
+          "name": "Sketch",
+          "turns": [
+            { "id": "t1", "order_index": 1, "output_kind": "Asset" },
+            { "id": "t2", "order_index": 2, "output_kind": "Text" }
+          ]
+        },
+        "flw_e": {}
+      },
+      "tree": [
+        { "code": "subflow_output_mismatch", "node_id": "s1", "message": "'Notes' cannot return Cards, which this place needs." },
+        { "code": "subflow_output_mismatch", "node_id": "s3", "message": "'Sketch' cannot return Asset, which this place needs." },
+        { "code": "subflow_output_mismatch", "node_id": "s4", "message": "'flw_e' cannot return Verdict, which this place needs." }
+      ]
+    },
+    {
+      "about": "a flow step that is switched off is not checked",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1", "allow_subflow": false }],
+          "subflow_nodes": [
+            {
+              "node_id": "s1", "flow_id": "flw_a", "turn_id": "t1", "enabled": false,
+              "given_bindings": [{ "name": "Bad", "value": { "from": "context", "source": "ghost.text" } }]
+            },
+            { "node_id": "s2", "flow_id": "flw_x", "output_kind": "Cards", "enabled": false }
+          ]
+        }
+      },
+      "uses": []
+    },
+    {
+      "about": "a step that does not allow a flow inside it",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [
+            { "id": "t1", "title": "Draw", "allow_subflow": false },
+            { "id": "t2", "order_index": 2, "allow_subflow": true }
+          ],
+          "subflow_nodes": [
+            { "node_id": "s1", "flow_id": "flw_b", "turn_id": "t1" },
+            { "node_id": "s2", "flow_id": "flw_b", "turn_id": "t2" }
+          ]
+        },
+        "flw_b": {}
+      },
+      "graph": [
+        { "code": "step_disallows_subflow", "node_id": "s1", "message": "'Draw' does not allow a flow inside it." }
+      ]
+    },
+    {
+      "about": "a talk line cannot end in a flow step nor start at one",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }],
+          "agents": [{ "node_id": "writer", "agent_id": "agt_writer", "turn_id": "t1" }],
+          "subflow_nodes": [{ "node_id": "s1", "flow_id": "flw_b", "turn_id": "t1" }],
+          "talk_lines": [
+            { "id": "tl_in", "from_node": "writer", "to_node": "s1" },
+            { "id": "tl_out", "from_node": "s1", "to_node": "writer" }
+          ]
+        },
+        "flw_b": {}
+      },
+      "graph": [
+        { "code": "talk_line_into_subflow", "node_id": "s1", "message": "A talk line cannot end in a flow step: nobody asks a flow." },
+        { "code": "invalid_talk_line_endpoint", "node_id": "s1", "message": "Bad 's1'" }
+      ]
+    },
+    {
+      "about": "the values a flow step hands its flow have names it can read and come from names of the flow context",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }],
+          "agents": [{ "node_id": "writer", "agent_id": "agt_writer", "turn_id": "t1" }],
+          "subflow_nodes": [
+            {
+              "node_id": "s1", "label": "Art", "flow_id": "flw_b", "turn_id": "t1",
+              "given_bindings": [
+                { "name": "brief", "value": { "from": "context", "source": "writer.text" } },
+                { "name": "round_no", "value": { "from": "context", "source": "round" } },
+                { "name": "tone", "value": { "from": "text", "text": "calm" } },
+                { "name": "Tone", "value": { "from": "text", "text": "calm" } },
+                { "name": "brief", "value": { "from": "text", "text": "again" } },
+                { "name": "plan", "value": { "from": "context", "source": "ghost.text" } },
+                { "name": "notes", "value": { "from": "context", "source": "writer.verdict" } },
+                { "name": "later", "value": { "from": "context", "source": "given.brief" } },
+                { "name": "bare", "value": { "from": "context", "source": "writer" } }
+              ]
+            }
+          ]
+        },
+        "flw_b": {}
+      },
+      "graph": [
+        { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands a value named 'Tone': a name has small letters, digits and _ only." },
+        { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'brief' twice." },
+        { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'plan': No agent or code node 'ghost' is in this flow, or it is switched off." },
+        { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'notes': 'writer' returns text: it has text, not 'verdict'." },
+        { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'later': This flow does not take a value 'brief'." },
+        { "code": "subflow_given_invalid", "node_id": "s1", "message": "'Art' hands 'bare': 'writer' needs a part after a dot: a field, text, verdict or findings." }
+      ]
+    },
+    {
+      "about": "a value its flow requires that a flow step does not hand breaks the step; one the flow does not take only warns",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }],
+          "subflow_nodes": [
+            {
+              "node_id": "s1", "label": "Art", "flow_id": "flw_b", "turn_id": "t1",
+              "given_bindings": [
+                { "name": "way", "value": { "from": "text", "text": "with ink" } },
+                { "name": "tone", "value": { "from": "text", "text": "calm" } }
+              ]
+            }
+          ]
+        },
+        "flw_b": {
+          "interface": { "takes": [{ "name": "way", "field_type": "text", "required": true }, { "name": "size", "field_type": "number", "required": true }] }
+        }
+      },
+      "tree": [
+        { "code": "subflow_missing_required_given", "node_id": "s1", "message": "'Art' does not hand 'size', which 'flw_b' requires." }
+      ],
+      "warnings": [
+        { "code": "subflow_unknown_given", "node_id": "s1", "message": "'Art' hands 'tone', which 'flw_b' does not take." }
+      ]
+    },
+    {
+      "about": "a flow step reads the nodes of its own step and of earlier ones, by order_index; a node of a later step has returned nothing yet, though last round's value of it may be read",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t3", "title": "Review", "order_index": 3 }, { "id": "t1", "title": "Write" }, { "id": "t2", "title": "Hand", "order_index": 2 }],
+          "agents": [
+            { "node_id": "writer", "agent_id": "agt_writer", "turn_id": "t1" },
+            { "node_id": "reviewer", "agent_id": "agt_reviewer", "turn_id": "t3" }
+          ],
+          "subflow_nodes": [
+            {
+              "node_id": "s2", "label": "Art", "flow_id": "flw_b", "turn_id": "t2",
+              "input_template": "Draw {writer.text} {s2.status} {reviewer.text} {previous.reviewer.text} {ghost.text}",
+              "given_bindings": [
+                { "name": "brief", "value": { "from": "context", "source": "writer.text" } },
+                { "name": "notes", "value": { "from": "context", "source": "reviewer.text" } }
+              ]
+            }
+          ]
+        },
+        "flw_b": {}
+      },
+      "graph": [
+        { "code": "subflow_input_ref_invalid", "node_id": "s2", "message": "'Art' hands its flow '{reviewer.text}': 'reviewer' runs in a later step, 'Review', so it has returned nothing yet." },
+        { "code": "subflow_input_ref_invalid", "node_id": "s2", "message": "'Art' hands its flow '{ghost.text}': No agent or code node 'ghost' is in this flow, or it is switched off." },
+        { "code": "subflow_given_invalid", "node_id": "s2", "message": "'Art' hands 'notes': 'reviewer' runs in a later step, 'Review', so it has returned nothing yet." }
+      ]
+    },
+    {
+      "about": "conditional branches that leave a flow step need a default: none of these two is it",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }, { "id": "t2", "order_index": 2 }],
+          "subflow_nodes": [{ "node_id": "s1", "label": "Art", "flow_id": "flw_b", "turn_id": "t1" }],
+          "agents": [{ "node_id": "a", "agent_id": "agt_a", "turn_id": "t2" }, { "node_id": "b", "agent_id": "agt_b", "turn_id": "t2" }],
+          "connections": [
+            { "id": "e1", "from_node": "s1", "from_port": "result", "to_node": "a", "to_port": "feedback", "kind": "Forward", "interaction": "OutputHandoff", "when": "s1.text == 'yes'" },
+            { "id": "e2", "from_node": "s1", "from_port": "result", "to_node": "b", "to_port": "feedback", "kind": "Forward", "interaction": "OutputHandoff", "when": "s1.text == 'no'" }
+          ]
+        },
+        "flw_b": {}
+      },
+      "graph": [
+        { "code": "non_exhaustive_conditional_branches", "node_id": "s1", "message": "Conditional branches from \"Art\" need a default or approved/rejected verdict paths." }
+      ]
+    },
+    {
+      "about": "conditional branches that leave a flow step, one of them the default",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }, { "id": "t2", "order_index": 2 }],
+          "subflow_nodes": [{ "node_id": "s1", "label": "Art", "flow_id": "flw_b", "turn_id": "t1" }],
+          "agents": [{ "node_id": "a", "agent_id": "agt_a", "turn_id": "t2" }, { "node_id": "b", "agent_id": "agt_b", "turn_id": "t2" }],
+          "connections": [
+            { "id": "e1", "from_node": "s1", "from_port": "result", "to_node": "a", "to_port": "feedback", "kind": "Forward", "interaction": "OutputHandoff", "when": "s1.text == 'yes'", "is_default": true },
+            { "id": "e2", "from_node": "s1", "from_port": "result", "to_node": "b", "to_port": "feedback", "kind": "Forward", "interaction": "OutputHandoff", "when": "s1.text == 'no'" }
+          ]
+        },
+        "flw_b": {}
+      }
+    },
+    {
+      "about": "a router whose routes all have a condition and none is the default",
+      "root": "flw_a",
+      "flows": {
+        "flw_a": {
+          "turns": [{ "id": "t1" }],
+          "routers": [{
+            "node_id": "r1", "label": "Card maker", "turn_id": "t1", "position": { "x": 0, "y": 0 },
+            "routes": [{ "id": "game", "when": "tag == 'game'", "is_default": false }, { "id": "art", "when": "tag == 'art'", "is_default": false }]
+          }]
+        }
+      },
+      "graph": [
+        { "code": "non_exhaustive_conditional_branches", "node_id": "r1", "message": "Router \"Card maker\" needs a default route or approved/rejected verdict routes." }
+      ]
+    }
+  ]
+}

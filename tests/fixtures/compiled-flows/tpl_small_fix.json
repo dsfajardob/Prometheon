@@ -1,0 +1,184 @@
+{
+  "flow_id": "tpl_small_fix",
+  "step_ids": [
+    "turn_1_plan",
+    "turn_2_implement",
+    "turn_3_summary"
+  ],
+  "nodes": [
+    {
+      "id": "agent-coder",
+      "kind": "Agent",
+      "agent_id": "agt_starter_systems",
+      "required_output": "Code",
+      "step_id": "turn_2_implement",
+      "parent_loop_id": "fix-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-fix-planner",
+      "kind": "Agent",
+      "agent_id": "agt_starter_fix_planner",
+      "required_output": "Text",
+      "step_id": "turn_1_plan",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-reviewer",
+      "kind": "Agent",
+      "agent_id": "agt_starter_reviewer",
+      "required_output": "Verdict",
+      "step_id": "turn_2_implement",
+      "parent_loop_id": "fix-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-writer",
+      "kind": "Agent",
+      "agent_id": "agt_starter_writer",
+      "required_output": "Text",
+      "step_id": "turn_3_summary",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "fix-loop",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_implement",
+      "parent_loop_id": null,
+      "loop_member_ids": [
+        "agent-coder",
+        "agent-reviewer"
+      ]
+    },
+    {
+      "id": "input-brief",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-coder",
+      "source_port": "text",
+      "target_node": "agent-reviewer",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-coder",
+      "source_port": "workspace",
+      "target_node": "agent-reviewer",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-fix-planner",
+      "source_port": "text",
+      "target_node": "fix-loop",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-fix-planner",
+      "source_port": "workspace",
+      "target_node": "agent-coder",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-reviewer",
+      "source_port": "text",
+      "target_node": "fix-loop",
+      "target_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-reviewer",
+      "source_port": "workspace",
+      "target_node": "agent-writer",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "fix-loop",
+      "source_port": "continue",
+      "target_node": "agent-coder",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "fix-loop",
+      "source_port": "exit",
+      "target_node": "agent-writer",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-brief",
+      "source_port": "out",
+      "target_node": "agent-fix-planner",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-fix-planner",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-fix-planner",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

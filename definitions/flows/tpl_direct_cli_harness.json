@@ -1,0 +1,121 @@
+{
+  "schema_version": 1,
+  "flow_id": "tpl_direct_cli_harness",
+  "sort_index": 40,
+  "name": "Direct CLI Harness",
+  "description": "Minimal 1-step DAG: Workspace + Prompt entry inputs feeding the raw Antigravity CLI harness directly.",
+  "is_template": true,
+  "template_badge": "1-Step DAG · Raw CLI",
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 768,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_exec",
+      "order_index": 1,
+      "title": "1 Execute",
+      "description": "Run raw Antigravity CLI harness directly against workspace",
+      "output_name": "execution_result",
+      "output_kind": "Any",
+      "conversation_turns": null
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    },
+    {
+      "node_id": "input-prompt",
+      "label": "Prompt",
+      "media_kind": "Text",
+      "value": {
+        "Text": "Inspect the repository and execute the requested task directly."
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 248
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-antigravity",
+      "label": "Antigravity",
+      "agent_id": "agt_cli_antigravity",
+      "output_kind": "Any",
+      "turn_id": "turn_1_exec",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "**/*"
+      ],
+      "position": {
+        "x": 472,
+        "y": 172
+      }
+    }
+  ],
+  "loops": [],
+  "connections": [
+    {
+      "id": "edge-cli-start-agy",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-antigravity",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cli-ws-agy",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-antigravity",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-cli-prompt-agy",
+      "from_node": "input-prompt",
+      "from_port": "out",
+      "to_node": "agent-antigravity",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

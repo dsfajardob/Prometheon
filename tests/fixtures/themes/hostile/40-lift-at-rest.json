@@ -1,0 +1,26 @@
+{
+  "why": "Lift outside the states that take it.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/lift"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "lift": {
+              "translate": -1
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

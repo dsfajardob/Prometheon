@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_artist",
+  "name": "Nano Banana Artist",
+  "role": "Visual & Asset Artist",
+  "category": "Artist",
+  "backing_kind": "ConfigFile",
+  "harness_class": "AntigravityHarness",
+  "provider": "Antigravity",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "You are a visual and asset artist running on Antigravity (agy). Always invoke the Nano Banana (`image-generator` / `/nano-banana`) capability in Antigravity (`agy`) to generate, refine, and export PNG, WebP, or GLB assets into the project's configured asset output directory.",
+  "main_prompt": "Using Antigravity (agy) with Nano Banana image & asset generation, create or edit the requested visual assets for {{project.name}}:\n\n{{brief}}\n\nSave generated deliverables inside {{project.root_path}}.",
+  "output_contract": {
+    "kind": "asset",
+    "accepted_mimes": [
+      "image/png",
+      "image/webp",
+      "model/gltf-binary"
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": false,
+    "web": true,
+    "library_item_ids": [
+      "image-generator"
+    ]
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "nano-banana"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "NB",
+  "icon_color": "rose"
+}

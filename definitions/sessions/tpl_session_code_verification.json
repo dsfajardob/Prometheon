@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "template_id": "tpl_session_code_verification",
+  "sort_index": 20,
+  "name": "Discovery & Verification Session",
+  "description": "Custom non-card engineering session (no Kanban board): context discovery, bounded Backend/QA verification loop, and documentation.",
+  "flow_id": "tpl_code_qa_loop",
+  "delivery_policy": "AfterFinalTurn",
+  "commit_author_mode": "KeepAgentName",
+  "yolo_default": false,
+  "turns": [
+    {
+      "id": "turn_context",
+      "order_index": 1,
+      "round": 1,
+      "title": "1 Context Scan",
+      "requires": "Repository root and focus prompt",
+      "output_spec": {
+        "requirement": "None",
+        "expected_kind": null,
+        "description": "Read-only exploration"
+      },
+      "human_gate": false,
+      "loop_label": null,
+      "agent_ids": [
+        "agt_starter_researcher"
+      ]
+    },
+    {
+      "id": "turn_verify",
+      "order_index": 2,
+      "round": 1,
+      "title": "2 Verify Loop",
+      "requires": "Target module invariants",
+      "output_spec": {
+        "requirement": "Required",
+        "expected_kind": "Code",
+        "description": "Passing workspace tests"
+      },
+      "human_gate": false,
+      "loop_label": "verify-loop",
+      "agent_ids": [
+        "agt_starter_backend",
+        "agt_starter_qa"
+      ]
+    },
+    {
+      "id": "turn_docs",
+      "order_index": 3,
+      "round": 1,
+      "title": "3 Documentation",
+      "requires": "Verified implementation",
+      "output_spec": {
+        "requirement": "Optional",
+        "expected_kind": "Text",
+        "description": "Updated technical guide"
+      },
+      "human_gate": true,
+      "loop_label": null,
+      "agent_ids": [
+        "agt_starter_writer"
+      ]
+    }
+  ]
+}

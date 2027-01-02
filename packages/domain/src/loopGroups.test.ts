@@ -11,6 +11,12 @@ import type {
   NodeKind,
   NodePosition,
 } from '@prometheon/contracts';
+import {
+  TURN_GROUP_PAD_BOTTOM,
+  TURN_GROUP_PAD_TOP,
+  TURN_GROUP_PAD_X,
+  turnRoundFlowEngine,
+} from './flowEngineClass';
 import { useFlowGraphStore } from './flowGraphStore';
 import {
   detectLoopExecutionGroups,
@@ -22,8 +28,9 @@ import {
   LOOP_PACKAGE_MIN_WIDTH,
   LOOP_PACKAGE_PADDING_BOTTOM,
   LOOP_PACKAGE_PADDING_X,
+  LOOP_PACKAGE_ROUTER_LANE_WIDTH,
 } from './loopGroups';
-import { createBoundedLoopFlow } from './templates';
+import { findBuiltInFlowGraphTemplate } from './flowTemplatesLibrary';
 import { validateFlowGraph } from './validation';
 
 function makeNode(
@@ -79,7 +86,7 @@ function makeLoopControllerNode(
 
 describe('detectLoopExecutionGroups & getLoopParentMap', () => {
   it('detects Iterative Harness inside Loop Controller in createBoundedLoopFlow and excludes Input and Exit Summary', () => {
-    const flow = createBoundedLoopFlow('/tmp/repo');
+    const flow = findBuiltInFlowGraphTemplate('tpl_bounded_loop', '/tmp/repo');
     expect(validateFlowGraph(flow)).toEqual([]);
 
     const groups = detectLoopExecutionGroups(flow.nodes, flow.edges);
@@ -98,12 +105,12 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
       'edge-loop-feedback',
     ]);
 
-    // Loop Controller sits at (400, 120), Iterative Harness at (460, 240)
+    // Loop Controller sits at (472, 120), Iterative Worker at (612, 184).
     expect(group.bounds).toEqual({
-      x: 400,
+      x: 472,
       y: 120,
-      width: 480,
-      height: 374,
+      width: 380,
+      height: 184 + ESTIMATED_NODE_CARD_HEIGHT + LOOP_PACKAGE_PADDING_BOTTOM - 120,
     });
 
     const inputNode = flow.nodes.find((node) => node.id === 'input-workspace');
@@ -120,9 +127,9 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
       harnessNode !== undefined &&
       exitNode !== undefined
     ) {
-      // Packaged harness sits inside package bounds with header clearance
+      // Packaged harness sits inside package bounds with router lane and header clearance
       expect(harnessNode.position.x).toBeGreaterThanOrEqual(
-        group.bounds.x + LOOP_PACKAGE_PADDING_X,
+        group.bounds.x + LOOP_PACKAGE_ROUTER_LANE_WIDTH,
       );
       expect(harnessNode.position.y).toBeGreaterThanOrEqual(
         group.bounds.y + LOOP_PACKAGE_HEADER_HEIGHT,
@@ -148,7 +155,7 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
     expect(parentMap.get('harness-exit')).toBeUndefined();
   });
 
-  it('returns minimum 480x320 bounds for an empty LoopController', () => {
+  it('returns minimum 380x176 bounds for an empty LoopController', () => {
     const emptyLoop = makeLoopControllerNode('loop-empty', 'Empty Loop', {
       x: 320,
       y: 160,
@@ -168,8 +175,62 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
         },
       },
     ]);
-    expect(LOOP_PACKAGE_MIN_WIDTH).toBe(480);
-    expect(LOOP_PACKAGE_MIN_HEIGHT).toBe(320);
+    expect(LOOP_PACKAGE_MIN_WIDTH).toBe(380);
+    expect(LOOP_PACKAGE_MIN_HEIGHT).toBe(176);
+  });
+
+  it('fits Code Verification Loop inside its step frame and encloses every member card', () => {
+    const flow = findBuiltInFlowGraphTemplate('tpl_code_qa_loop', '/tmp/repo');
+    expect(validateFlowGraph(flow)).toEqual([]);
+
+    const groups = detectLoopExecutionGroups(flow.nodes, flow.edges);
+    const verifyLoop = groups.find((g) => g.loopNodeId === 'verify-loop');
+    expect(verifyLoop).toBeDefined();
+    if (verifyLoop === undefined) {
+      return;
+    }
+
+    expect(verifyLoop.memberNodeIds).toEqual(['agent-backend-dev', 'agent-qa']);
+
+    for (const memberId of verifyLoop.memberNodeIds) {
+      const member = flow.nodes.find((node) => node.id === memberId);
+      expect(member).toBeDefined();
+      if (member === undefined) {
+        continue;
+      }
+      expect(member.position.x).toBeGreaterThanOrEqual(
+        verifyLoop.bounds.x + LOOP_PACKAGE_ROUTER_LANE_WIDTH,
+      );
+      expect(member.position.y).toBeGreaterThanOrEqual(
+        verifyLoop.bounds.y + LOOP_PACKAGE_HEADER_HEIGHT,
+      );
+      expect(
+        member.position.x + ESTIMATED_NODE_CARD_WIDTH + LOOP_PACKAGE_PADDING_X,
+      ).toBeLessThanOrEqual(verifyLoop.bounds.x + verifyLoop.bounds.width);
+      expect(
+        member.position.y + ESTIMATED_NODE_CARD_HEIGHT + LOOP_PACKAGE_PADDING_BOTTOM,
+      ).toBeLessThanOrEqual(verifyLoop.bounds.y + verifyLoop.bounds.height);
+    }
+
+    const stepFrames = turnRoundFlowEngine.computeTurnGroupContainers(flow);
+    const verifyStep = stepFrames.find((step) => step.turn.id === 'turn_2_verify');
+    expect(verifyStep).toBeDefined();
+    if (verifyStep === undefined) {
+      return;
+    }
+
+    expect(verifyLoop.bounds.x).toBeGreaterThanOrEqual(
+      verifyStep.x + TURN_GROUP_PAD_X,
+    );
+    expect(verifyLoop.bounds.y).toBeGreaterThanOrEqual(
+      verifyStep.y + TURN_GROUP_PAD_TOP,
+    );
+    expect(verifyLoop.bounds.x + verifyLoop.bounds.width).toBeLessThanOrEqual(
+      verifyStep.x + verifyStep.width - TURN_GROUP_PAD_X,
+    );
+    expect(verifyLoop.bounds.y + verifyLoop.bounds.height).toBeLessThanOrEqual(
+      verifyStep.y + verifyStep.height - TURN_GROUP_PAD_BOTTOM,
+    );
   });
 
   it('handles multi-step chains inside a loop and expands bounds around all packaged steps', () => {
@@ -235,7 +296,10 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
       'e-loopback',
     ]);
 
-    const expectedX = 300;
+    const expectedX = Math.min(
+      loopNode.position.x,
+      step1.position.x - LOOP_PACKAGE_ROUTER_LANE_WIDTH,
+    );
     const expectedY = 100;
     const expectedRight =
       step2.position.x + ESTIMATED_NODE_CARD_WIDTH + LOOP_PACKAGE_PADDING_X;
@@ -352,7 +416,9 @@ describe('detectLoopExecutionGroups & getLoopParentMap', () => {
 
 describe('useFlowGraphStore loop package & project actions', () => {
   beforeEach(() => {
-    useFlowGraphStore.getState().loadFlow(createBoundedLoopFlow('/tmp/initial'));
+    useFlowGraphStore
+      .getState()
+      .loadFlow(findBuiltInFlowGraphTemplate('tpl_bounded_loop', '/tmp/initial'));
   });
 
   it('adds a step inside an existing LoopController with non-overlapping grid placement and valid auto-wired edges', () => {
@@ -457,7 +523,10 @@ describe('useFlowGraphStore loop package & project actions', () => {
     const state = useFlowGraphStore.getState();
     expect(validateFlowGraph(state.toFlowGraph())).toEqual([]);
     const placed = state.nodes.find((node) => node.id === 'step-first');
-    expect(placed?.position).toEqual({ x: 260, y: 220 });
+    expect(placed?.position).toEqual({ x: 340, y: 160 });
+    expect(placed?.position.x).toBeGreaterThanOrEqual(
+      emptyLoop.position.x + LOOP_PACKAGE_ROUTER_LANE_WIDTH,
+    );
 
     // Reject duplicate node ID
     const dupResult = useFlowGraphStore
@@ -465,95 +534,6 @@ describe('useFlowGraphStore loop package & project actions', () => {
       .addStepInsideLoop('loop-solo', makeHarnessNode('step-first', 'Duplicate'));
     expect(dupResult.ok).toBe(false);
     expect(useFlowGraphStore.getState().nodes.length).toBe(2);
-  });
-
-  it('updates Workspace Input repo_root paths via applyProjectRepoPath without touching non-Workspace inputs', () => {
-    const secondWorkspace = makeNode(
-      'input-workspace-2',
-      'Second Workspace',
-      { x: 40, y: 480 },
-      {
-        Input: {
-          value: {
-            Workspace: {
-              repo_root: '/tmp/other',
-              commit_sha: 'HEAD',
-              hidden_ref: 'HEAD',
-              diff_asset: null,
-            },
-          },
-        },
-      },
-    );
-    const textInput = makeNode(
-      'input-prompt',
-      'Prompt Input',
-      { x: 40, y: 60 },
-      { Input: { value: { Text: 'Keep untouched' } } },
-    );
-
-    const base = createBoundedLoopFlow('/tmp/initial');
-    useFlowGraphStore.getState().loadFlow({
-      ...base,
-      nodes: [...base.nodes, secondWorkspace, textInput],
-    });
-    expect(useFlowGraphStore.getState().isDirty).toBe(false);
-
-    const updatedCount = useFlowGraphStore
-      .getState()
-      .applyProjectRepoPath('/Users/dev/prometheon-demo');
-    expect(updatedCount).toBe(2);
-
-    const state = useFlowGraphStore.getState();
-    expect(state.isDirty).toBe(true);
-    expect(validateFlowGraph(state.toFlowGraph())).toEqual([]);
-
-    const ws1 = state.nodes.find((node) => node.id === 'input-workspace');
-    const ws2 = state.nodes.find((node) => node.id === 'input-workspace-2');
-    const txt = state.nodes.find((node) => node.id === 'input-prompt');
-
-    if (
-      ws1 !== undefined &&
-      'Input' in ws1.kind &&
-      ws1.kind.Input.value !== 'Skip' &&
-      'Workspace' in ws1.kind.Input.value
-    ) {
-      expect(ws1.kind.Input.value.Workspace.repo_root).toBe(
-        '/Users/dev/prometheon-demo',
-      );
-    } else {
-      throw new Error('Expected ws1 to remain a Workspace Input node');
-    }
-
-    if (
-      ws2 !== undefined &&
-      'Input' in ws2.kind &&
-      ws2.kind.Input.value !== 'Skip' &&
-      'Workspace' in ws2.kind.Input.value
-    ) {
-      expect(ws2.kind.Input.value.Workspace.repo_root).toBe(
-        '/Users/dev/prometheon-demo',
-      );
-    } else {
-      throw new Error('Expected ws2 to remain a Workspace Input node');
-    }
-
-    if (
-      txt !== undefined &&
-      'Input' in txt.kind &&
-      txt.kind.Input.value !== 'Skip' &&
-      'Text' in txt.kind.Input.value
-    ) {
-      expect(txt.kind.Input.value.Text).toBe('Keep untouched');
-    } else {
-      throw new Error('Expected txt to remain a Text Input node');
-    }
-
-    // Idempotent when already set to the same repoPath
-    const secondCallCount = useFlowGraphStore
-      .getState()
-      .applyProjectRepoPath('/Users/dev/prometheon-demo');
-    expect(secondCallCount).toBe(0);
   });
 
   it('atomically updates multiple node positions in a single store update via updateNodePositions', () => {

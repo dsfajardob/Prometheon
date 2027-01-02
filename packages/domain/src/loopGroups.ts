@@ -20,15 +20,22 @@ export interface LoopExecutionGroup {
   readonly bounds: LoopGroupBounds;
 }
 
-export const LOOP_PACKAGE_HEADER_HEIGHT: number = 88;
-export const LOOP_PACKAGE_PADDING_X: number = 48;
+export const LOOP_PACKAGE_HEADER_HEIGHT: number = 44;
+export const LOOP_PACKAGE_ROUTER_LANE_WIDTH: number = 136;
+export const LOOP_PACKAGE_PADDING_X: number = 28;
 export const LOOP_PACKAGE_PADDING_BOTTOM: number = 44;
-export const LOOP_PACKAGE_MIN_WIDTH: number = 480;
-export const LOOP_PACKAGE_MIN_HEIGHT: number = 320;
-export const ESTIMATED_NODE_CARD_WIDTH: number = 310;
-export const ESTIMATED_NODE_CARD_HEIGHT: number = 210;
+export const LOOP_PACKAGE_MIN_WIDTH: number = 380;
+export const LOOP_PACKAGE_MIN_HEIGHT: number = 176;
+export const ESTIMATED_NODE_CARD_WIDTH: number = 212;
+/** An agent card at its tallest in the editor: with a footer (input chips, or selected) it
+ * measures 117-118 px in every look, so a step frame keeps its "Out:" line clear of it. */
+export const ESTIMATED_NODE_CARD_HEIGHT: number = 120;
 
-const LOOP_PACKAGE_HEADER_GAP = 24;
+const LOOP_PACKAGE_HEADER_GAP = 20;
+
+export function isLoopMemberEligible(node: FlowNode): boolean {
+  return 'Agent' in node.kind || 'Harness' in node.kind || 'Router' in node.kind || 'SubFlow' in node.kind || 'Code' in node.kind;
+}
 
 function isLoopControllerNode(node: FlowNode): boolean {
   return 'LoopController' in node.kind;
@@ -177,7 +184,7 @@ function computeGroupBounds(
 
   const x = Math.min(
     loopNode.position.x,
-    minMemberX - LOOP_PACKAGE_PADDING_X,
+    minMemberX - LOOP_PACKAGE_ROUTER_LANE_WIDTH,
   );
   const y = Math.min(
     loopNode.position.y,
@@ -291,13 +298,24 @@ export function detectLoopExecutionGroups(
       candidateMemberIds = authoringBody;
     }
 
+    const loopTurnId = loopNode.ui_meta?.turn_id ?? null;
+    const declaredMemberIds = new Set<NodeId>(
+      loopNode.ui_meta?.loop_member_ids ?? [],
+    );
+
     const memberNodeIds: NodeId[] = [];
     for (const node of nodes) {
+      const isEdgeMember = candidateMemberIds.has(node.id);
+      const isDeclaredMember =
+        isLoopMemberEligible(node) &&
+        (node.ui_meta?.turn_id ?? null) === loopTurnId &&
+        (declaredMemberIds.has(node.id) ||
+          node.ui_meta?.parent_loop_id === loopNode.id);
       if (
         node.id !== loopNode.id &&
         !isLoopControllerNode(node) &&
         !claimedMemberIds.has(node.id) &&
-        candidateMemberIds.has(node.id)
+        (isEdgeMember || isDeclaredMember)
       ) {
         memberNodeIds.push(node.id);
         claimedMemberIds.add(node.id);
@@ -350,4 +368,51 @@ export function getLoopParentMap(
     }
   }
   return parentMap;
+}
+
+/** What a Code node's screens want from the loops of a flow (`codeLoopFacts`). */
+export interface CodeLoopFacts {
+  /** The round cap of the loop the node sits in; null outside a loop. */
+  readonly maxRounds: number | null;
+  /**
+   * For a loop: the fields of the Code node whose result comes back to the loop (its `LoopBack`
+   * edge), which `output.<field>` of the stop condition reads: the condition's chips.
+   */
+  readonly fields: readonly string[];
+  /**
+   * For a loop whose only member is a Code node declaring fields: those fields. The save check
+   * warns on a stop condition reading any other (`loop_field_unknown`); null when it does not check.
+   */
+  readonly checkedFields: readonly string[] | null;
+}
+
+const declaredNames = (node: FlowNode | undefined): readonly string[] =>
+  node !== undefined && 'Code' in node.kind ? (node.kind.Code.data_fields ?? []).map((field) => field.name) : [];
+
+/**
+ * The loop `nodeId` sits in (its round cap) and, when `nodeId` is a loop, the fields its stop
+ * condition can read and those the save check holds it to. The members the check counts are the
+ * ones the validator counts: the loop's `loop_member_ids` and the nodes naming it `parent_loop_id`.
+ */
+export function codeLoopFacts(nodes: readonly FlowNode[], edges: readonly FlowEdge[], nodeId: NodeId): CodeLoopFacts {
+  const groups = detectLoopExecutionGroups(nodes, edges);
+  const byId = new Map<NodeId, FlowNode>(nodes.map((node) => [node.id, node]));
+  const self = byId.get(nodeId);
+  const capOf = (loopId: NodeId): number | null => {
+    const loop = byId.get(loopId);
+    return loop !== undefined && 'LoopController' in loop.kind ? loop.kind.LoopController.policy.max_iterations : null;
+  };
+  const around = groups.find((group) => group.memberNodeIds.includes(nodeId));
+  const maxRounds = around === undefined ? null : capOf(around.loopNodeId);
+  if (self === undefined || !('LoopController' in self.kind)) return { maxRounds, fields: [], checkedFields: null };
+  const fields: string[] = [];
+  for (const edge of edges) {
+    if (edge.kind !== 'LoopBack' || edge.target_node !== nodeId || edge.source_node === nodeId) continue;
+    for (const field of declaredNames(byId.get(edge.source_node))) if (!fields.includes(field)) fields.push(field);
+  }
+  const members = new Set<NodeId>((self.ui_meta?.loop_member_ids ?? []).filter((id) => id !== nodeId));
+  for (const node of nodes) if (node.id !== nodeId && node.ui_meta?.parent_loop_id === nodeId) members.add(node.id);
+  const [only] = members;
+  const checked = members.size === 1 && only !== undefined ? declaredNames(byId.get(only)) : [];
+  return { maxRounds, fields, checkedFields: checked.length > 0 ? checked : null };
 }

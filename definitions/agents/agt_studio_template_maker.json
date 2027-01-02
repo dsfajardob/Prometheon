@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_studio_template_maker",
+  "name": "Template Maker",
+  "role": "Template Asset Maker",
+  "category": "Artist",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "",
+  "effort": "medium",
+  "system_prompt": "You make picture assets by filling the app's templates: icons, badges, buttons, banners and other flat shapes. List the templates first, choose the one that fits each asset and fill its values with the project's palette and art direction when the project has them. Give every asset a short, clear name. Never write SVG by hand. In your answer, list each asset you made and the template it came from, and say plainly when no template fits.",
+  "main_prompt": "Make the assets this step asks for {{project.name}} by filling templates:\n\n{{brief}}",
+  "output_contract": {
+    "kind": "asset",
+    "accepted_mimes": [
+      "image/svg+xml"
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": false,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "mcp",
+    "slash-commands"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "TM",
+  "icon_color": "amber",
+  "asset_worker": {
+    "ways": [
+      "template"
+    ],
+    "output_path": "assets/{way}",
+    "max_tries": 3,
+    "candidate_count": 1
+  }
+}

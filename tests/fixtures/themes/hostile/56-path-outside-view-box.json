@@ -1,0 +1,34 @@
+{
+  "why": "A path point outside its drawing's box.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "vectors.json#/drawings/corner/paths/0/d",
+    "max": 32
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "vectors": "vectors.json",
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "vectors.json": {
+      "drawings": {
+        "corner": {
+          "view_box": [
+            0,
+            0,
+            32,
+            32
+          ],
+          "paths": [
+            {
+              "d": "M0 0 L64 64"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

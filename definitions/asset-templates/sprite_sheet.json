@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "id": "sprite_sheet",
+  "name": "Sprite sheet",
+  "description": "Four frames side by side of a ball that bounces: high, falling, squashed on the ground, rising.",
+  "sort_index": 50,
+  "view_width": 256,
+  "view_height": 64,
+  "params": [
+    { "kind": "color", "name": "background", "default": "#00000000" },
+    { "kind": "color", "name": "body", "default": "#E4572E" },
+    { "kind": "color", "name": "outline", "default": "#2B2D42" },
+    { "kind": "size", "name": "width", "default": 512, "min": 64, "max": 4096 }
+  ],
+  "shapes": [
+    { "shape": "rect", "x": 0, "y": 0, "width": 256, "height": 64, "style": { "fill": { "param": "background" } } },
+    { "shape": "group", "dx": 0, "dy": -8, "shapes": [
+      { "shape": "circle", "cx": 32, "cy": 36, "r": 16, "style": { "fill": { "param": "body" }, "stroke": { "param": "outline" }, "stroke_width": 3 } },
+      { "shape": "circle", "cx": 26, "cy": 30, "r": 4, "style": { "fill": { "hex": "#FFFFFF" }, "opacity": 0.6 } }
+    ] },
+    { "shape": "group", "dx": 64, "dy": 0, "shapes": [
+      { "shape": "circle", "cx": 32, "cy": 36, "r": 16, "style": { "fill": { "param": "body" }, "stroke": { "param": "outline" }, "stroke_width": 3 } },
+      { "shape": "circle", "cx": 26, "cy": 30, "r": 4, "style": { "fill": { "hex": "#FFFFFF" }, "opacity": 0.6 } }
+    ] },
+    { "shape": "group", "dx": 128, "dy": 0, "shapes": [
+      { "shape": "ellipse", "cx": 32, "cy": 44, "rx": 19, "ry": 12, "style": { "fill": { "param": "body" }, "stroke": { "param": "outline" }, "stroke_width": 3 } },
+      { "shape": "ellipse", "cx": 25, "cy": 40, "rx": 5, "ry": 3, "style": { "fill": { "hex": "#FFFFFF" }, "opacity": 0.6 } }
+    ] },
+    { "shape": "group", "dx": 192, "dy": -4, "shapes": [
+      { "shape": "circle", "cx": 32, "cy": 36, "r": 16, "style": { "fill": { "param": "body" }, "stroke": { "param": "outline" }, "stroke_width": 3 } },
+      { "shape": "circle", "cx": 26, "cy": 30, "r": 4, "style": { "fill": { "hex": "#FFFFFF" }, "opacity": 0.6 } }
+    ] }
+  ]
+}

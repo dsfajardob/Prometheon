@@ -1,0 +1,150 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_image_assets",
+  "sort_index": 80,
+  "name": "Image assets",
+  "description": "Three makers make the assets of one brief side by side: the Template maker fills SVG templates (with a PNG copy when an SVG renderer is installed), the Code maker draws them in code and the Picture maker generates pictures. Choose one way at the start, or all three to compare them in Assets.",
+  "is_template": true,
+  "template_badge": "1 Step · 3 Ways",
+  "engine_class": "TurnRoundFlowEngine",
+  "interface": {
+    "takes": [
+      {
+        "name": "way",
+        "field_type": "text",
+        "required": false,
+        "description": "template, code or picture to run one maker; all, or nothing, runs the three side by side."
+      }
+    ]
+  },
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 220
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 920,
+      "y": 220
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_make",
+      "order_index": 1,
+      "title": "1 Make",
+      "description": "Each maker the way names makes the assets of the brief into assets/<way>",
+      "output_name": "assets",
+      "output_kind": "Asset"
+    }
+  ],
+  "inputs": [],
+  "agents": [
+    {
+      "node_id": "agent-template",
+      "label": "Template Maker",
+      "agent_id": "agt_studio_template_maker",
+      "output_kind": "Asset",
+      "turn_id": "turn_1_make",
+      "parent_loop_id": null,
+      "position": {
+        "x": 300,
+        "y": 60
+      }
+    },
+    {
+      "node_id": "agent-code",
+      "label": "Code Maker",
+      "agent_id": "agt_studio_code_maker",
+      "output_kind": "Asset",
+      "turn_id": "turn_1_make",
+      "parent_loop_id": null,
+      "position": {
+        "x": 300,
+        "y": 220
+      }
+    },
+    {
+      "node_id": "agent-picture",
+      "label": "Picture Maker",
+      "agent_id": "agt_studio_picture_maker",
+      "output_kind": "Asset",
+      "turn_id": "turn_1_make",
+      "parent_loop_id": null,
+      "position": {
+        "x": 300,
+        "y": 380
+      }
+    }
+  ],
+  "loops": [],
+  "code_nodes": [
+    {
+      "node_id": "code-svg-png",
+      "label": "SVG to PNG",
+      "language": "Shell",
+      "script": "#!/bin/sh\n# Optional: a PNG copy beside each SVG the Template maker made, when an SVG renderer is installed.\nif command -v rsvg-convert > /dev/null 2>&1; then\n  renderer=rsvg-convert\nelif command -v magick > /dev/null 2>&1; then\n  renderer=magick\nelse\n  echo '{\"text\": \"No SVG renderer is installed (rsvg-convert or ImageMagick), so the assets stay SVG only. Install one to get PNG copies.\"}'\n  exit 0\nfi\nmade=0\nfor svg in assets/template/*.svg; do\n  [ -f \"$svg\" ] || continue\n  png=\"${svg%.svg}.png\"\n  if [ \"$renderer\" = rsvg-convert ]; then\n    rsvg-convert -o \"$png\" \"$svg\" && made=$((made + 1))\n  else\n    magick \"$svg\" \"$png\" && made=$((made + 1))\n  fi\ndone\necho \"{\\\"text\\\": \\\"Made $made PNG copies with $renderer.\\\"}\"\n",
+      "output_kind": "Text",
+      "writes_code": true,
+      "timeout_secs": 120,
+      "env_names": [],
+      "reviewed": true,
+      "turn_id": "turn_1_make",
+      "position": {
+        "x": 600,
+        "y": 60
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-ia-start-template",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-template",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff",
+      "when": "given.way == 'template' or given.way == 'all'",
+      "is_default": true
+    },
+    {
+      "id": "edge-ia-start-code",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-code",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff",
+      "when": "given.way == 'code' or given.way == 'all'",
+      "is_default": true
+    },
+    {
+      "id": "edge-ia-start-picture",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-picture",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff",
+      "when": "given.way == 'picture' or given.way == 'all'",
+      "is_default": true
+    },
+    {
+      "id": "edge-ia-template-png",
+      "from_node": "agent-template",
+      "from_port": "workspace",
+      "to_node": "code-svg-png",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

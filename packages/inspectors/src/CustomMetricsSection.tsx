@@ -1,0 +1,293 @@
+import type { ReactElement } from 'react';
+import type {
+  CustomAgentKpi,
+  CustomAgentReportedToolCall,
+  InvocationRecord,
+} from '@prometheon/contracts';
+import { Badge, Button, Icon, Panel, formatDurationShort, formatNumber as formatLocaleNumber, getLocale, part, translate, useI18n } from '@prometheon/ui';
+
+export interface PluginTraceEntry {
+  readonly label: string;
+  readonly step: number;
+  readonly target: string;
+  readonly detail?: string | undefined;
+}
+
+export interface CustomMetricsSectionProps {
+  readonly invocation?: InvocationRecord | null | undefined;
+  readonly partialTotals?:
+    | {
+        readonly inputTokens: number;
+        readonly outputTokens: number;
+      }
+    | null
+    | undefined;
+  readonly pluginTraceTitle?: string | undefined;
+  readonly pluginTraceEntries?: readonly PluginTraceEntry[] | undefined;
+  readonly onViewStderrLogs?: (() => void) | undefined;
+}
+
+const NUMBER_OPTIONS: Intl.NumberFormatOptions = { maximumFractionDigits: 4 };
+
+function formatNumber(value: number): string {
+  return Number.isFinite(value) ? formatLocaleNumber(value, getLocale(), NUMBER_OPTIONS) : String(value);
+}
+
+function formatTokenCount(value: number): string {
+  return !Number.isFinite(value) || value < 0 ? '0' : formatLocaleNumber(Math.round(value), getLocale(), NUMBER_OPTIONS);
+}
+
+function renderIncompleteMetrics(
+  invocation: InvocationRecord,
+  partialTotals: CustomMetricsSectionProps['partialTotals'],
+): ReactElement {
+  const noInvocationUsage =
+    invocation.input_tokens === 0 && invocation.output_tokens === 0;
+  const hasExplicitPartial =
+    partialTotals != null &&
+    (partialTotals.inputTokens > 0 || partialTotals.outputTokens > 0);
+  const showPartialTotals = !noInvocationUsage || hasExplicitPartial;
+  const partialInput =
+    partialTotals != null && hasExplicitPartial
+      ? partialTotals.inputTokens
+      : invocation.input_tokens;
+  const partialOutput =
+    partialTotals != null && hasExplicitPartial
+      ? partialTotals.outputTokens
+      : invocation.output_tokens;
+  const partialSum = partialInput + partialOutput;
+
+  return (
+    <div className="space-y-2">
+      <div
+        role="status"
+        data-testid="custom-metrics-incomplete-banner"
+        className="flex items-start gap-2 rounded-md border border-status-warning/35 bg-status-warning/12 px-2.5 py-2 text-xs text-foreground"
+      >
+        <Icon name="alert-triangle"
+          aria-hidden="true"
+          className="mt-0.5 size-3.5 shrink-0 text-status-warning"
+        />
+        <span className="leading-4">
+          {translate(getLocale(), 'trialMetrics.incomplete')}
+        </span>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        {noInvocationUsage ? (
+          <Badge tone="warning" testId="custom-metrics-no-usage">
+            {translate(getLocale(), 'trialMetrics.noUsage')}
+          </Badge>
+        ) : null}
+        {showPartialTotals ? (
+          <span
+            {...part('pill', { tone: 'neutral' })}
+            data-testid="custom-metrics-partial-totals"
+            className="inline-flex items-center gap-1.5 rounded-sm bg-muted px-2 py-0.5 font-mono text-2xs leading-4 tabular-nums text-foreground"
+          >
+            {translate(getLocale(), 'trialMetrics.partial', { input: formatTokenCount(partialInput), output: formatTokenCount(partialOutput), total: formatTokenCount(partialSum) })}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
+function renderKpiGrid(kpis: readonly CustomAgentKpi[]): ReactElement {
+  return (
+    <div data-testid="custom-metrics-kpis" className="space-y-1.5">
+      <p className="text-2xs font-medium text-muted-foreground">{translate(getLocale(), 'customMetrics.kpis')}</p>
+      <dl className="grid grid-cols-2 gap-2">
+        {kpis.map((kpi, index) => (
+          <div
+            {...part('stat')}
+            key={`kpi-${String(index)}-${kpi.label}`}
+            className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5"
+          >
+            <dt className="truncate text-2xs text-muted-foreground">
+              {kpi.label}
+            </dt>
+            <dd className="mt-0.5 flex items-baseline gap-1 font-mono text-xs font-semibold tabular-nums text-foreground">
+              <span>{formatNumber(kpi.value)}</span>
+              {kpi.unit !== undefined &&
+              kpi.unit !== null &&
+              kpi.unit.trim().length > 0 ? (
+                <span className="text-2xs font-normal text-muted-foreground">
+                  {kpi.unit}
+                </span>
+              ) : null}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
+function renderToolCalls(
+  toolCalls: readonly CustomAgentReportedToolCall[],
+): ReactElement {
+  return (
+    <div data-testid="custom-metrics-tool-calls" className="space-y-1.5">
+      <p className="text-2xs font-medium text-muted-foreground">
+        {translate(getLocale(), 'trialMetrics.toolCalls', { count: toolCalls.length })}
+      </p>
+      <ul className="space-y-1.5">
+        {toolCalls.map((call, index) => (
+          <li
+            {...part('well')}
+            key={`tool-call-${String(index)}-${call.name}`}
+            className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate font-mono font-medium text-foreground">
+                {call.name}
+              </span>
+              {call.duration_ms !== undefined && call.duration_ms !== null ? (
+                <span className="shrink-0 font-mono text-2xs tabular-nums text-muted-foreground">
+                  {formatDurationShort(call.duration_ms, getLocale())}
+                </span>
+              ) : null}
+            </div>
+            {call.summary !== undefined &&
+            call.summary !== null &&
+            call.summary.trim().length > 0 ? (
+              <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
+                {call.summary}
+              </p>
+            ) : null}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function renderPluginTrace(
+  title: string,
+  entries: readonly PluginTraceEntry[],
+): ReactElement {
+  const ordered = [...entries].sort((a, b) => a.step - b.step);
+  return (
+    <div data-testid="plugin-inspector-trace" className="space-y-1.5">
+      <div className="flex items-center justify-between gap-2">
+        <p className="text-2xs font-medium text-muted-foreground">{title}</p>
+        <Badge tone="neutral" className="tabular-nums">
+          {String(ordered.length)}
+        </Badge>
+      </div>
+      <ol className="space-y-1.5">
+        {ordered.map((entry, index) => (
+          <li
+            {...part('well')}
+            key={`trace-${String(entry.step)}-${String(index)}-${entry.target}`}
+            className="rounded-md border border-border bg-muted/40 px-2.5 py-1.5 text-xs"
+          >
+            <div className="flex items-baseline gap-2">
+              <span className="shrink-0 font-mono text-2xs font-semibold tabular-nums text-muted-foreground">
+                #{String(entry.step)}
+              </span>
+              {entry.label.trim().length > 0 ? (
+                <span className="shrink-0 text-2xs font-medium text-muted-foreground">
+                  {entry.label}
+                </span>
+              ) : null}
+              <span className="min-w-0 truncate font-mono text-foreground">
+                {entry.target}
+              </span>
+            </div>
+            {entry.detail !== undefined && entry.detail.trim().length > 0 ? (
+              <p className="mt-0.5 text-2xs leading-4 text-muted-foreground">
+                {entry.detail}
+              </p>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+export function CustomMetricsSection(
+  props: CustomMetricsSectionProps,
+): ReactElement | null {
+  const {
+    invocation,
+    partialTotals,
+    pluginTraceTitle,
+    pluginTraceEntries,
+    onViewStderrLogs,
+  } = props;
+  const { t } = useI18n();
+
+  const hasTrace =
+    pluginTraceEntries !== undefined && pluginTraceEntries.length > 0;
+  if (invocation == null && !hasTrace) {
+    return null;
+  }
+
+  const kpis = invocation?.custom_kpis ?? [];
+  const toolCalls = invocation?.reported_tool_calls ?? [];
+  const reasoningText = invocation?.reasoning_text?.trim() ?? '';
+  const isIncomplete = invocation?.incomplete_metrics === true;
+  const hasStderrAction = invocation != null && onViewStderrLogs !== undefined;
+
+  if (
+    !isIncomplete &&
+    kpis.length === 0 &&
+    toolCalls.length === 0 &&
+    reasoningText.length === 0 &&
+    !hasStderrAction &&
+    !hasTrace
+  ) {
+    return null;
+  }
+
+  const resolvedTraceTitle =
+    pluginTraceTitle !== undefined && pluginTraceTitle.trim().length > 0 ? pluginTraceTitle : t('trialMetrics.pluginTrace');
+
+  return (
+    <Panel
+      title={t('trialMetrics.title')}
+      testId="custom-metrics-section"
+      headerRight={
+        hasStderrAction ? (
+          <Button
+            variant="outline"
+            size="xs"
+            onClick={onViewStderrLogs}
+            testId="custom-metrics-view-logs"
+          >
+            <Icon name="terminal" aria-hidden="true" />
+            <span>{t('trialMetrics.viewStderr')}</span>
+          </Button>
+        ) : undefined
+      }
+    >
+      <div className="space-y-3">
+        {invocation != null && isIncomplete
+          ? renderIncompleteMetrics(invocation, partialTotals)
+          : null}
+
+        {kpis.length > 0 ? renderKpiGrid(kpis) : null}
+
+        {toolCalls.length > 0 ? renderToolCalls(toolCalls) : null}
+
+        {reasoningText.length > 0 ? (
+          <div data-testid="custom-metrics-reasoning" className="space-y-1">
+            <p className="text-2xs font-medium text-muted-foreground">
+              {t('trialMetrics.reasoning')}
+            </p>
+            <pre {...part('code')} className="max-h-48 overflow-auto whitespace-pre-wrap rounded-md border border-border bg-muted p-2.5 text-xs leading-5 text-foreground">
+              {reasoningText}
+            </pre>
+          </div>
+        ) : null}
+
+        {hasTrace && pluginTraceEntries !== undefined
+          ? renderPluginTrace(resolvedTraceTitle, pluginTraceEntries)
+          : null}
+      </div>
+    </Panel>
+  );
+}

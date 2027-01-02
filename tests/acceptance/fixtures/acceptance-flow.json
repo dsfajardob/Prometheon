@@ -1,0 +1,165 @@
+{
+  "about": "Declarative data of the daemon acceptance stories (QUALITY-02): the fake CLI, the agents, and one flow, session request and expectation per story. Read by crates/flow-daemon/tests/acceptance_stories_integration.rs and acceptance_diagnostics_integration.rs. The fake CLI is a shell script; @STATE@ is its own state folder, where it logs each call by marker (calls), the prompts of spec writing (spec.prompts) and of each card's build (card.prompts). Its commits use the repository's own identity (the bench sets it) and never read the developer's global or system Git config, so no signing or hook of theirs runs. @CARDS@ is planner_cards as compact JSON, what ACC_MAKE_CARDS prints. While @STATE@/hold exists, ACC_HOLD keeps running.",
+  "planner_cards": [
+    { "code": "ACC-1", "title": "Login form", "brief": "Build the login form" },
+    { "code": "ACC-2", "title": "Logout link", "brief": "Add a logout link" }
+  ],
+  "cli": { "harness_id": "Hermes", "model": "hermes-default" },
+  "fake_cli": [
+    "#!/bin/sh",
+    "s='@STATE@'",
+    "p=\"$*\"",
+    "log() { printf '%s\\n' \"$1\" >> \"$s/calls\"; }",
+    "case \"$p\" in",
+    "*ACC_CHECK_SPEC*) log CHECK_SPEC; n=$(grep -c '^CHECK_SPEC$' \"$s/calls\")",
+    "  if [ \"$n\" -ge 2 ]; then echo approved; else echo 'rejected: acceptance criteria are not measurable'; fi ;;",
+    "*ACC_WRITE_SPEC*) log WRITE_SPEC; printf '%s' \"$p\" | tr '\\n' ' ' >> \"$s/spec.prompts\"; echo >> \"$s/spec.prompts\"; printf '# Spec\\n' > spec.md; echo written ;;",
+    "*ACC_BUILD_CARD*) log BUILD_CARD; printf '%s' \"$p\" | tr '\\n' ' ' >> \"$s/card.prompts\"; echo >> \"$s/card.prompts\"; echo built ;;",
+    "*ACC_MAKE_CARDS*) log MAKE_CARDS; printf '%s\\n' '@CARDS@' ;;",
+    "*ACC_HOLD*) log HOLD; : > \"$s/holding\"; while [ -f \"$s/hold\" ]; do sleep 0.05; done; echo held ;;",
+    "*ACC_COMMIT*) log COMMIT; printf 'work\\n' > out.txt; export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1; git add out.txt && git -c commit.gpgsign=false commit -q --no-verify -m 'Add out.txt'; echo committed ;;",
+    "*ACC_TOKENS_A*) log TOKENS_A; echo 'Counting tokens.'; echo '{\"type\": \"usage\", \"usage\": {\"input_tokens\": 120, \"output_tokens\": 45}}' ;;",
+    "*ACC_TOKENS_B*) log TOKENS_B; echo 'Counting tokens.'; echo '{\"type\": \"usage\", \"usage\": {\"input_tokens\": 80, \"output_tokens\": 20}}' ;;",
+    "*ACC_GATED*) log GATED; echo shipped ;;",
+    "*ACC_QUICK_B*) log QUICK_B; echo done ;;",
+    "*ACC_QUICK_A*) log QUICK_A; echo done ;;",
+    "*) log OTHER; echo done ;;",
+    "esac",
+    ""
+  ],
+  "agents": [
+    { "id": "agt_acc_quick_a", "name": "Outliner", "prompt": "ACC_QUICK_A", "contract": { "kind": "any" } },
+    { "id": "agt_acc_quick_b", "name": "Drafter", "prompt": "ACC_QUICK_B", "contract": { "kind": "any" } },
+    { "id": "agt_acc_hold", "name": "Slow worker", "prompt": "ACC_HOLD", "contract": { "kind": "any" } },
+    { "id": "agt_acc_writer", "name": "Spec writer", "prompt": "ACC_WRITE_SPEC", "contract": { "kind": "text", "expected_files": ["spec.md"] } },
+    { "id": "agt_acc_checker", "name": "Spec checker", "prompt": "ACC_CHECK_SPEC", "contract": { "kind": "verdict" } },
+    { "id": "agt_acc_planner", "name": "Planner", "prompt": "ACC_MAKE_CARDS", "contract": { "kind": "any" } },
+    { "id": "agt_acc_card_builder", "name": "Card builder", "prompt": "ACC_BUILD_CARD", "contract": { "kind": "any" } },
+    { "id": "agt_acc_gated", "name": "Shipper", "prompt": "ACC_GATED", "contract": { "kind": "any" } },
+    { "id": "agt_acc_committer", "name": "Committer", "prompt": "ACC_COMMIT", "contract": { "kind": "code", "check_command": null } },
+    { "id": "agt_acc_tokens_a", "name": "Counter A", "prompt": "ACC_TOKENS_A", "contract": { "kind": "any" } },
+    { "id": "agt_acc_tokens_b", "name": "Counter B", "prompt": "ACC_TOKENS_B", "contract": { "kind": "any" } }
+  ],
+  "stories": {
+    "session_launch": {
+      "flow_id": "flw_acc_launch",
+      "steps": [
+        { "id": "outline", "title": "Outline", "output_kind": "Any" },
+        { "id": "draft", "title": "Draft", "output_kind": "Any" }
+      ],
+      "nodes": [
+        { "node_id": "n_outline", "agent_id": "agt_acc_quick_a", "turn_id": "outline" },
+        { "node_id": "n_draft", "agent_id": "agt_acc_quick_b", "turn_id": "draft" }
+      ],
+      "links": [["start", "out", "n_outline"], ["n_outline", "text", "n_draft"]],
+      "session": { "title": "Launch story", "brief": "Outline, then draft.", "yolo_enabled": false, "max_rounds": 1 },
+      "expect": { "turn_titles": ["Outline", "Draft"], "calls": { "QUICK_A": 1, "QUICK_B": 1 } }
+    },
+    "checked_spec_retry": {
+      "flow_id": "flw_acc_spec",
+      "steps": [
+        { "id": "spec", "title": "Spec", "output_kind": "Text", "check_by": "n_check", "max_check_retries": 2 },
+        { "id": "build", "title": "Build", "output_kind": "Any" }
+      ],
+      "nodes": [
+        { "node_id": "n_spec", "agent_id": "agt_acc_writer", "turn_id": "spec" },
+        { "node_id": "n_check", "agent_id": "agt_acc_checker", "turn_id": "spec", "output_kind": "Verdict" },
+        { "node_id": "n_build", "agent_id": "agt_acc_quick_b", "turn_id": "build" }
+      ],
+      "links": [["start", "out", "n_spec"], ["n_spec", "text", "n_check"], ["n_spec", "text", "n_build"]],
+      "session": { "title": "Spec story", "brief": "Write a checked spec.", "yolo_enabled": false, "max_rounds": 1 },
+      "expect": {
+        "checked_step": "Spec",
+        "check_results": [false, true],
+        "finding": "acceptance criteria are not measurable",
+        "calls": { "WRITE_SPEC": 2, "CHECK_SPEC": 2, "QUICK_B": 1 }
+      }
+    },
+    "card_routing": {
+      "flow_id": "flw_acc_cards",
+      "steps": [
+        { "id": "plan", "title": "Plan", "output_kind": "Cards" },
+        { "id": "build", "title": "Build", "output_kind": "Any", "step_mode": "per_card_loop" }
+      ],
+      "nodes": [
+        { "node_id": "n_plan", "agent_id": "agt_acc_planner", "turn_id": "plan" },
+        { "node_id": "n_build", "agent_id": "agt_acc_card_builder", "turn_id": "build" }
+      ],
+      "links": [["start", "out", "n_plan"], ["n_plan", "text", "n_build"]],
+      "session": { "title": "Cards story", "brief": "Plan cards and build each.", "yolo_enabled": false, "max_rounds": 1 },
+      "expect": {
+        "cards": [["ACC-1", "Login form"], ["ACC-2", "Logout link"]],
+        "calls": { "MAKE_CARDS": 1, "BUILD_CARD": 2 }
+      }
+    },
+    "human_gate": {
+      "flow_id": "flw_acc_gate",
+      "steps": [
+        { "id": "prepare", "title": "Prepare", "output_kind": "Any" },
+        { "id": "ship", "title": "Ship", "output_kind": "Any", "gate": { "kind": "pre_turn_wait_for_me", "prompt": "Ship it now?" } }
+      ],
+      "nodes": [
+        { "node_id": "n_prepare", "agent_id": "agt_acc_quick_a", "turn_id": "prepare" },
+        { "node_id": "n_ship", "agent_id": "agt_acc_gated", "turn_id": "ship" }
+      ],
+      "links": [["start", "out", "n_prepare"], ["n_prepare", "text", "n_ship"]],
+      "session": { "title": "Gate story", "brief": "Prepare, then ship once approved.", "yolo_enabled": false, "max_rounds": 1 },
+      "expect": { "gate_prompt": "Ship it now?", "attention_kind": "HumanReviewGate", "gated_marker": "GATED" }
+    },
+    "pause_resume_restart": {
+      "flow_id": "flw_acc_pause",
+      "steps": [
+        { "id": "long", "title": "Long", "output_kind": "Any" },
+        { "id": "after", "title": "After", "output_kind": "Any" }
+      ],
+      "nodes": [
+        { "node_id": "n_long", "agent_id": "agt_acc_hold", "turn_id": "long" },
+        { "node_id": "n_after", "agent_id": "agt_acc_quick_b", "turn_id": "after" }
+      ],
+      "links": [["start", "out", "n_long"], ["n_long", "text", "n_after"]],
+      "session": { "title": "Pause story", "brief": "A long step, then another.", "yolo_enabled": false, "max_rounds": 1 },
+      "expect": { "calls": { "HOLD": 1, "QUICK_B": 1 } }
+    },
+    "git_delivery": {
+      "flow_id": "flw_acc_git",
+      "steps": [{ "id": "code", "title": "Code", "output_kind": "Code" }],
+      "nodes": [{ "node_id": "n_code", "agent_id": "agt_acc_committer", "turn_id": "code" }],
+      "links": [["start", "out", "n_code"]],
+      "session": { "title": "Git story", "brief": "Commit one file.", "yolo_enabled": true, "max_rounds": 1 },
+      "manual_policy": "Manual",
+      "expect": { "user_branch": "main", "user_head_ref": "refs/heads/main", "file": "out.txt", "content": "work", "deliveries": 1, "outcome": "delivered", "branch_prefix": "prometheon/", "run_branch_prefix": "prometheon/run-" }
+    },
+    "summary_usage": {
+      "flow_id": "flw_acc_usage",
+      "steps": [
+        { "id": "first", "title": "First", "output_kind": "Any" },
+        { "id": "second", "title": "Second", "output_kind": "Any" }
+      ],
+      "nodes": [
+        { "node_id": "n_first", "agent_id": "agt_acc_tokens_a", "turn_id": "first" },
+        { "node_id": "n_second", "agent_id": "agt_acc_tokens_b", "turn_id": "second" }
+      ],
+      "links": [["start", "out", "n_first"], ["n_first", "text", "n_second"]],
+      "session": { "title": "Usage story", "brief": "Two steps that report tokens.", "yolo_enabled": false, "max_rounds": 1 },
+      "expect": {
+        "invocations": 2,
+        "input_tokens": 200,
+        "output_tokens": 65,
+        "agents": [["Counter A", 1, 165], ["Counter B", 1, 100]]
+      }
+    },
+    "ws_replay": {
+      "flow_id": "flw_acc_ws",
+      "steps": [
+        { "id": "quick", "title": "Quick", "output_kind": "Any" },
+        { "id": "held", "title": "Held", "output_kind": "Any" }
+      ],
+      "nodes": [
+        { "node_id": "n_quick", "agent_id": "agt_acc_quick_a", "turn_id": "quick" },
+        { "node_id": "n_held", "agent_id": "agt_acc_hold", "turn_id": "held" }
+      ],
+      "links": [["start", "out", "n_quick"], ["n_quick", "text", "n_held"]],
+      "session": { "title": "Replay story", "brief": "A quick step, then a held one.", "yolo_enabled": false, "max_rounds": 1 }
+    }
+  }
+}

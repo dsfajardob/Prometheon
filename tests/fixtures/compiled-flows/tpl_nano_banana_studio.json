@@ -1,0 +1,184 @@
+{
+  "flow_id": "tpl_nano_banana_studio",
+  "step_ids": [
+    "turn_1_brief",
+    "turn_2_studio",
+    "turn_3_integrate"
+  ],
+  "nodes": [
+    {
+      "id": "agent-artist",
+      "kind": "Agent",
+      "agent_id": "agt_starter_artist",
+      "required_output": "Asset",
+      "step_id": "turn_2_studio",
+      "parent_loop_id": "asset-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-frontend-dev",
+      "kind": "Agent",
+      "agent_id": "agt_starter_frontend",
+      "required_output": "Code",
+      "step_id": "turn_3_integrate",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-pm",
+      "kind": "Agent",
+      "agent_id": "agt_starter_pm",
+      "required_output": "Cards",
+      "step_id": "turn_1_brief",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-qa",
+      "kind": "Agent",
+      "agent_id": "agt_starter_qa",
+      "required_output": "Verdict",
+      "step_id": "turn_2_studio",
+      "parent_loop_id": "asset-loop",
+      "loop_member_ids": []
+    },
+    {
+      "id": "asset-loop",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_2_studio",
+      "parent_loop_id": null,
+      "loop_member_ids": [
+        "agent-artist",
+        "agent-qa"
+      ]
+    },
+    {
+      "id": "input-reference-image",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "input-workspace",
+      "kind": "Input",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-artist",
+      "source_port": "text",
+      "target_node": "agent-qa",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-artist",
+      "source_port": "workspace",
+      "target_node": "agent-qa",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "result",
+      "target_node": "asset-loop",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-pm",
+      "source_port": "workspace",
+      "target_node": "agent-artist",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-qa",
+      "source_port": "text",
+      "target_node": "asset-loop",
+      "target_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-qa",
+      "source_port": "workspace",
+      "target_node": "agent-frontend-dev",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "asset-loop",
+      "source_port": "continue",
+      "target_node": "agent-artist",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "asset-loop",
+      "source_port": "exit",
+      "target_node": "agent-frontend-dev",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-reference-image",
+      "source_port": "out",
+      "target_node": "agent-pm",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "input-workspace",
+      "source_port": "out",
+      "target_node": "agent-pm",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-pm",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

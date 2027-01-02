@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "id": "tile",
+  "name": "Tile",
+  "description": "A square ground tile for a 2D game: a base colour, a thin edge, specks and a tuft.",
+  "sort_index": 30,
+  "view_width": 32,
+  "view_height": 32,
+  "params": [
+    { "kind": "color", "name": "base", "default": "#6B8E4E" },
+    { "kind": "color", "name": "edge", "default": "#4A6636" },
+    { "kind": "color", "name": "speck", "default": "#8FB36A" },
+    { "kind": "size", "name": "width", "default": 64, "min": 16, "max": 1024 }
+  ],
+  "shapes": [
+    { "shape": "rect", "x": 0, "y": 0, "width": 32, "height": 32, "style": { "fill": { "param": "base" } } },
+    { "shape": "rect", "x": 0.5, "y": 0.5, "width": 31, "height": 31, "style": { "fill": "none", "stroke": { "param": "edge" }, "stroke_width": 1 } },
+    { "shape": "group", "shapes": [
+      { "shape": "circle", "cx": 8, "cy": 9, "r": 1.5, "style": { "fill": { "param": "speck" } } },
+      { "shape": "circle", "cx": 22, "cy": 7, "r": 1, "style": { "fill": { "param": "speck" } } },
+      { "shape": "circle", "cx": 14, "cy": 21, "r": 1.5, "style": { "fill": { "param": "speck" } } },
+      { "shape": "circle", "cx": 25, "cy": 25, "r": 1, "style": { "fill": { "param": "speck" } } },
+      { "shape": "circle", "cx": 6, "cy": 26, "r": 1, "style": { "fill": { "param": "speck" } } }
+    ] },
+    { "shape": "polygon", "points": [[17, 15], [19, 10], [21, 15]], "style": { "fill": { "param": "edge" } } }
+  ]
+}

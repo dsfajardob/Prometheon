@@ -1,137 +1,564 @@
+@layer pm-guard, theme, base, components, utilities, vendor, host, pm-pack, pm-raw;
+
 @import "tailwindcss";
-@import "@xyflow/react/dist/style.css";
-@import "@xterm/xterm/css/xterm.css";
+@import "@xyflow/react/dist/style.css" layer(vendor);
+@import "@xterm/xterm/css/xterm.css" layer(vendor);
+@import "./theme.generated.css";
 
 @source "../../ui/src";
 @source "../../nodes/src";
 @source "../../inspectors/src";
 
-html,
-body,
-#root {
-  height: 100%;
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  background-color: #020617;
-  color: #f1f5f9;
-  color-scheme: dark;
+@custom-variant dark (&:is(.dark *));
+
+/* Names for Tailwind only. `reference` emits no variable, so `font-*`, `text-*`, `rounded-*`,
+   `ease-*` and `shadow-*` compile to var(--name, <value>) (or var(--elevation-*) for shadows)
+   and the `theme.generated.css` values are the ones in force. Each value here must equal its
+   `:root` value (`sync-builtin-theme.mjs --verify-css` and `themeTokens.test.ts` check it). */
+@theme reference {
+  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-heading: var(--font-sans);
+  --font-display: var(--font-sans);
+  --font-note: var(--font-sans);
+
+  --text-4xs: 9px;
+  --text-3xs: 10px;
+  --text-2xs: 11px;
+  --text-mid: 13px;
+  --text-display-1: 64px;
+  --text-display-2: 48px;
+  --text-display-3: 36px;
+  --text-display-4: 28px;
+  --text-heading-1: 20px;
+  --text-heading-2: 18px;
+  --text-heading-3: 16px;
+  --text-note: 16px;
+
+  --radius-xs: 6px;
+  --radius-sm: 6px;
+  --radius-md: 6px;
+  --radius-lg: 6px;
+  --radius-xl: 6px;
+  --radius-2xl: 6px;
+  --radius-pill: 6px;
+
+  --ease-standard: cubic-bezier(0.4, 0, 0.2, 1);
+  --ease-emphasized: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 0.2, 1);
+
+  --shadow-2xs: var(--elevation-2xs);
+  --shadow-xs: var(--elevation-xs);
+  --shadow-sm: var(--elevation-sm);
+  --shadow-md: var(--elevation-md);
+  --shadow-card: var(--elevation-card);
+  --shadow-raised: var(--elevation-raised);
+  --shadow-pop: var(--elevation-pop);
+  --shadow-primary: var(--elevation-primary);
 }
 
-.react-flow {
-  background-color: #020617;
+/* Tailwind's transition utilities follow the motion tokens. */
+@theme {
+  --default-transition-duration: var(--duration-fast);
+  --default-transition-timing-function: var(--ease-standard);
 }
 
-.react-flow__controls {
-  border: 1px solid #1e293b;
-  border-radius: 0.5rem;
-  overflow: hidden;
-  box-shadow: 0 10px 25px -5px rgba(2, 6, 23, 0.7);
+/* Color utilities. Words in a status color (`text-status-*`) take its text color; a drawn status
+   mark keeps the status color itself (`text-status-*-glyph`): Tailwind reads `--text-color-*`
+   before `--color-*` for `text-*`. */
+@theme inline {
+  --color-canvas: var(--canvas);
+  --color-canvas-dots: var(--canvas-dots);
+  --color-canvas-foreground: var(--canvas-foreground);
+  --color-canvas-muted-foreground: var(--canvas-muted-foreground);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
+  --color-input: var(--input);
+  --color-field: var(--field);
+  --color-scrim: var(--scrim);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-solid: var(--primary-solid);
+  --color-primary-solid-foreground: var(--primary-solid-foreground);
+  --color-ring: var(--ring);
+  --color-status-idle: var(--status-idle);
+  --color-status-running: var(--status-running);
+  --color-status-success: var(--status-success);
+  --color-status-warning: var(--status-warning);
+  --color-status-error: var(--status-error);
+  --color-status-accent: var(--status-accent);
+  --color-status-idle-text: var(--status-idle-text);
+  --color-status-running-text: var(--status-running-text);
+  --color-status-success-text: var(--status-success-text);
+  --color-status-warning-text: var(--status-warning-text);
+  --color-status-error-text: var(--status-error-text);
+  --color-status-accent-text: var(--status-accent-text);
+  --text-color-status-idle: var(--status-idle-text);
+  --text-color-status-running: var(--status-running-text);
+  --text-color-status-success: var(--status-success-text);
+  --text-color-status-warning: var(--status-warning-text);
+  --text-color-status-error: var(--status-error-text);
+  --text-color-status-accent: var(--status-accent-text);
+  --text-color-status-idle-glyph: var(--status-idle);
+  --text-color-status-running-glyph: var(--status-running);
+  --text-color-status-success-glyph: var(--status-success);
+  --text-color-status-warning-glyph: var(--status-warning);
+  --text-color-status-error-glyph: var(--status-error);
+  --text-color-status-accent-glyph: var(--status-accent);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-edge-default: var(--edge-default);
+  --color-edge-hover: var(--edge-hover);
+  --color-edge-active: var(--edge-active);
+  --color-edge-internal: var(--edge-internal);
+  --color-port-bg: var(--port-bg);
+  --color-port-border: var(--port-border);
+  --color-avatar-foreground: var(--avatar-foreground);
 }
 
-.react-flow__controls-button {
-  background-color: #0f172a;
-  border-bottom-color: #1e293b;
-  color: #cbd5e1;
-  fill: #cbd5e1;
-}
-
-.react-flow__controls-button:hover {
-  background-color: #1e293b;
-  color: #f8fafc;
-  fill: #f8fafc;
-}
-
-.react-flow__minimap {
-  background-color: #0f172a;
-  border: 1px solid #1e293b;
-  border-radius: 0.5rem;
-  overflow: hidden;
-}
-
-@keyframes prometheon-loopback-dash {
-  from {
-    stroke-dashoffset: 20;
+/* First layer: !important guards only. Among !important declarations the earliest layer wins,
+   so neither a theme pack (pm-pack) nor raw CSS (pm-raw) can override reduced motion or the
+   React Flow custom node chrome resets. */
+@layer pm-guard {
+  /* React Flow v12 Custom Node Chrome Reset */
+  .react-flow__node-prometheon-node,
+  .react-flow__node-prometheon-loop-package,
+  .react-flow__node-prometheon-turn-group,
+  .react-flow__node-graph-turn,
+  .react-flow__node-graph-gate,
+  .react-flow__node-graph-terminal {
+    background: transparent !important;
+    border: none !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
   }
-  to {
-    stroke-dashoffset: 0;
+
+  .react-flow__node-prometheon-node,
+  .react-flow__node-prometheon-turn-group,
+  .react-flow__node-graph-turn,
+  .react-flow__node-graph-gate,
+  .react-flow__node-graph-terminal {
+    width: auto !important;
+  }
+
+  .react-flow__node-prometheon-node:focus,
+  .react-flow__node-prometheon-node:focus-visible,
+  .react-flow__node-prometheon-loop-package:focus,
+  .react-flow__node-prometheon-turn-group:focus,
+  .react-flow__node-graph-turn:focus {
+    outline: none !important;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      animation-iteration-count: 1 !important;
+      transition-duration: 0.01ms !important;
+      scroll-behavior: auto !important;
+    }
+  }
+
+  /* Motion "Reduced" applies the same rules; the system's request above keeps applying in every mode. */
+  :root[data-motion='reduced'],
+  :root[data-motion='reduced'] *,
+  :root[data-motion='reduced'] *::before,
+  :root[data-motion='reduced'] *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Effects "Reduced" removes backdrop blurs from host utilities as well as theme packs. */
+  [data-effects='reduced'],
+  [data-effects='reduced'] *,
+  [data-effects='reduced'] *::before,
+  [data-effects='reduced'] *::after {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
   }
 }
 
-.prometheon-edge-loopback .react-flow__edge-path {
-  stroke: #f59e0b;
-  stroke-width: 2;
-  stroke-dasharray: 6 4;
-  animation: prometheon-loopback-dash 0.75s linear infinite;
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+  }
+
+  body {
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Tailwind resolves --default-* on :root; re-declare them on locked, guarded and preview
+     scopes so each subtree resolves transitions and base fonts from its own tokens. */
+  [data-protected='locked'],
+  [data-protected='guarded'],
+  [data-theme-preview] {
+    --default-transition-duration: var(--duration-fast);
+    --default-transition-timing-function: var(--ease-standard);
+    --default-font-family: var(--font-sans);
+    --default-mono-font-family: var(--font-mono);
+    font-family: var(--font-sans);
+  }
+
+  ::selection {
+    background-color: var(--selection);
+  }
+
+  /* Thin, quiet scrollbars everywhere (not only inside the sidebar) */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar) transparent;
+  }
+
+  /* Match native <select> popup menus to the active theme in light and dark modes. */
+  select option,
+  select optgroup {
+    background-color: var(--popover);
+    color: var(--popover-foreground);
+  }
+
+  /* Prevent desktop rubber-band overscroll on pointer-fine devices. */
+  @media (pointer: fine) {
+    html {
+      overscroll-behavior: none;
+    }
+  }
 }
 
-.prometheon-edge-forward.selected .react-flow__edge-path {
-  stroke: #7dd3fc;
-  stroke-width: 2.5;
-}
+@layer host {
+  /* A field's placeholder is a softer share of the field's own ink, whatever ink a theme gives
+     the part `field`, so a recoloured field never keeps a placeholder drawn for another surface.
+     Above the utilities, so it outweighs each field's own placeholder colour. */
+  [data-part='field']::placeholder {
+    color: color-mix(in oklab, currentColor 72%, transparent);
+  }
 
-.prometheon-edge-loopback.selected .react-flow__edge-path {
-  stroke: #fbbf24;
-  stroke-width: 2.5;
-}
+  /* Orange in a timeline: work that did not land (not merged, a conflict, a blocked card),
+     between an alert (yellow) and a failure (red). It has no color of its own: the warning and
+     error status colors mixed, so each look's values and their contrast carry over. A mark
+     takes the status colors, words the status text colors (`timelineTone.ts`). */
+  .prometheon-tone-caution-mark {
+    background-color: color-mix(in oklch, var(--status-warning) 50%, var(--status-error));
+  }
 
-/* Loop Execution Package Grid (20px minor / 100px major engineering grid) */
-.react-flow__node-prometheon-loop-package {
-  background: transparent;
-  border: none;
-  padding: 0;
-}
+  .prometheon-tone-caution-glyph {
+    color: color-mix(in oklch, var(--status-warning) 50%, var(--status-error));
+  }
 
-.prometheon-loop-grid {
-  background-color: rgba(2, 6, 23, 0.72);
-  background-image:
-    linear-gradient(to right, rgba(139, 92, 246, 0.11) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(139, 92, 246, 0.11) 1px, transparent 1px),
-    linear-gradient(to right, rgba(167, 139, 250, 0.22) 1px, transparent 1px),
-    linear-gradient(to bottom, rgba(167, 139, 250, 0.22) 1px, transparent 1px);
-  background-size:
-    20px 20px,
-    20px 20px,
-    100px 100px,
-    100px 100px;
-  background-position: -1px -1px;
-  box-shadow: inset 0 1px 18px rgba(15, 23, 42, 0.85);
-}
+  .prometheon-tone-caution-text {
+    color: color-mix(in oklch, var(--status-warning-text) 50%, var(--status-error-text));
+  }
 
-.react-flow__node-prometheon-loop-package.selected .prometheon-loop-grid,
-[data-selected='true'] .prometheon-loop-grid {
-  box-shadow:
-    inset 0 0 0 1px rgba(167, 139, 250, 0.45),
-    inset 0 0 26px rgba(139, 92, 246, 0.18);
-}
+  /* Ambient signal wash: one soft single-hue light behind page content. Applied to the
+     non-scrolling page frame so content scrolls over it. */
+  .prometheon-ambient {
+    background-image: var(--ambient);
+    background-repeat: no-repeat;
+  }
 
-.react-flow__node-prometheon-loop-package.selected > div {
-  box-shadow:
-    0 0 0 1px rgba(167, 139, 250, 0.55),
-    0 0 28px -4px rgba(139, 92, 246, 0.35),
-    0 20px 35px -10px rgba(2, 6, 23, 0.85);
-}
+  .prometheon-node-card {
+    box-shadow: var(--node-shadow);
+  }
 
-/* Subtle dark scrollbar for Sidebar Projects Browser and Workspace Pages */
-.prometheon-sidebar-scroll {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(51, 65, 85, 0.8) transparent;
-}
+  .prometheon-node-card[data-selected='true'],
+  .prometheon-node-card[data-state~='selected'] {
+    box-shadow: var(--node-shadow-selected);
+  }
 
-.prometheon-sidebar-scroll::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
+  /* Flip card (`FlipCard`, UIFIX-CARDSB): two half turns keyed by `data-turned`, only once the
+     card was turned (`data-flip-moved`). The leaving face turns edge-on in 150 ms and stays
+     visible while it does; then the arriving one turns in from the other edge in 170 ms. At rest
+     neither face has a transform and nothing is kept in 3D, so a face is never mirrored or
+     blurred and a theme's own transform on its part is untouched. Reduced motion and reduced
+     effects swap the faces at once: no animation at all, not a short one (the delay would stay). */
+  .prometheon-flip-card[data-turned='true'] > [data-flip-face='front'],
+  .prometheon-flip-card[data-turned='false'] > [data-flip-face='back'] {
+    visibility: hidden;
+  }
 
-.prometheon-sidebar-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
+  .prometheon-flip-card[data-flip-moved][data-turned='true'] > [data-flip-face='front'],
+  .prometheon-flip-card[data-flip-moved][data-turned='false'] > [data-flip-face='back'] {
+    animation: prometheon-flip-away 150ms var(--ease-exit);
+  }
 
-.prometheon-sidebar-scroll::-webkit-scrollbar-thumb {
-  background-color: rgba(51, 65, 85, 0.75);
-  border-radius: 9999px;
-}
+  .prometheon-flip-card[data-flip-moved][data-turned='true'] > [data-flip-face='back'],
+  .prometheon-flip-card[data-flip-moved][data-turned='false'] > [data-flip-face='front'] {
+    animation: prometheon-flip-arrive 170ms var(--ease-emphasized) 150ms backwards;
+  }
 
-.prometheon-sidebar-scroll::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(71, 85, 105, 0.95);
+  /* More of the back below its fold: its last lines fade out, so the reader knows to scroll. */
+  .prometheon-flip-card [data-flip-scroll][data-flip-more] {
+    mask-image: linear-gradient(to bottom, currentColor calc(100% - 1rem), transparent);
+  }
+
+  @keyframes prometheon-flip-away {
+    from {
+      visibility: visible;
+      transform: perspective(900px) rotateY(0deg);
+    }
+    to {
+      visibility: visible;
+      transform: perspective(900px) rotateY(90deg);
+    }
+  }
+
+  @keyframes prometheon-flip-arrive {
+    from {
+      transform: perspective(900px) rotateY(-90deg);
+    }
+    to {
+      transform: perspective(900px) rotateY(0deg);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .prometheon-flip-card > [data-flip-face] {
+      animation: none !important;
+    }
+  }
+
+  :root[data-motion='reduced'] .prometheon-flip-card > [data-flip-face],
+  [data-effects='reduced'] .prometheon-flip-card > [data-flip-face] {
+    animation: none !important;
+  }
+
+  .react-flow {
+    background-color: var(--canvas);
+  }
+
+  .react-flow:has(> .react-flow__background.prometheon-bg-transparent) {
+    background-color: transparent;
+  }
+
+  .react-flow__controls {
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    box-shadow: var(--node-shadow);
+  }
+
+  .react-flow__controls-button {
+    background-color: var(--popover);
+    border-bottom-color: var(--border);
+    color: var(--foreground);
+    fill: var(--foreground);
+    transition: background-color var(--duration-fast) var(--ease-emphasized), color var(--duration-fast) var(--ease-emphasized);
+  }
+
+  .react-flow__controls-button:hover {
+    background-color: var(--accent);
+    color: var(--accent-foreground);
+    fill: var(--accent-foreground);
+  }
+
+  .react-flow__minimap {
+    background-color: var(--card);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    box-shadow: var(--node-shadow);
+  }
+
+  .react-flow__attribution {
+    background: transparent !important;
+    color: var(--muted-foreground) !important;
+    opacity: 0.4;
+    font-size: 9px;
+  }
+
+  /* Accessible 14px+ Port Handle Hit Target around visible port shape */
+  .prometheon-port-handle.react-flow__handle {
+    width: 14px;
+    height: 14px;
+    min-width: 14px;
+    min-height: 14px;
+    border-radius: 9999px;
+    background: transparent;
+    border: 0 solid var(--port-border);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: crosshair;
+  }
+
+  .prometheon-port-handle.react-flow__handle::after {
+    content: "";
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    background-color: var(--port-bg);
+    border: 1.5px solid;
+    border-color: inherit;
+    transition:
+      transform var(--duration-fast) var(--ease-emphasized),
+      background-color var(--duration-fast) var(--ease-emphasized),
+      border-color var(--duration-fast) var(--ease-emphasized),
+      box-shadow var(--duration-fast) var(--ease-emphasized);
+  }
+
+  /* Theme port shapes (dot, square, ring, socket), each inside the 14px hit target. */
+  :where(.react-flow[data-port-shape='square'], .react-flow:has(> .react-flow__background.prometheon-port-shape-square)) .prometheon-port-handle.react-flow__handle::after,
+  .prometheon-port-handle:where([data-variant='square']).react-flow__handle::after {
+    border-radius: 0;
+  }
+
+  :where(.react-flow[data-port-shape='ring'], .react-flow:has(> .react-flow__background.prometheon-port-shape-ring)) .prometheon-port-handle.react-flow__handle::after,
+  .prometheon-port-handle:where([data-variant='ring']).react-flow__handle::after {
+    width: 9px;
+    height: 9px;
+    background-color: transparent;
+    border-width: 2px;
+  }
+
+  :where(.react-flow[data-port-shape='socket'], .react-flow:has(> .react-flow__background.prometheon-port-shape-socket)) .prometheon-port-handle.react-flow__handle::after,
+  .prometheon-port-handle:where([data-variant='socket']).react-flow__handle::after {
+    width: 10px;
+    height: 10px;
+    border-width: 2px;
+    box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  }
+
+  .prometheon-port-handle.react-flow__handle:hover::after {
+    transform: scale(1.25);
+    border-color: var(--primary);
+    background-color: var(--primary);
+  }
+
+  .prometheon-port-handle[data-port-feedback='true'].react-flow__handle::after {
+    border-color: var(--status-warning);
+  }
+
+  .prometheon-port-handle[data-port-exit='true'].react-flow__handle::after {
+    border-color: var(--status-success);
+  }
+
+  /* Live drag-time port compatibility feedback */
+  .react-flow[data-connecting='true'] .prometheon-port-handle[data-port-compatible='valid'].react-flow__handle::after {
+    transform: scale(1.3);
+    background-color: var(--status-success);
+    border-color: var(--status-success);
+    box-shadow: var(--port-shadow);
+  }
+
+  .react-flow[data-connecting='true'] .prometheon-port-handle[data-port-compatible='invalid'].react-flow__handle::after {
+    opacity: 0.28;
+    border-color: var(--status-error);
+    transform: scale(0.85);
+  }
+
+  @keyframes prometheon-edge-flow {
+    from {
+      stroke-dashoffset: var(--pm-edge-march-repeat, 18);
+    }
+    to {
+      stroke-dashoffset: 0;
+    }
+  }
+
+  .prometheon-edge-loopback .react-flow__edge-path {
+    stroke: var(--status-warning);
+    stroke-width: 1.75;
+    stroke-dasharray: 5 4;
+  }
+
+  .prometheon-edge-marching,
+  .prometheon-edge-executing .react-flow__edge-path:not(.prometheon-edge-still) {
+    animation: prometheon-edge-flow var(--pm-edge-march-period, 650ms) linear infinite;
+  }
+
+  [data-effects='reduced'] .prometheon-edge-marching,
+  [data-effects='reduced'] .prometheon-edge-executing .react-flow__edge-path {
+    animation: none;
+  }
+
+  .react-flow__edge:hover .react-flow__edge-path {
+    stroke: var(--edge-hover);
+    stroke-width: 2.25;
+  }
+
+  .prometheon-edge-forward.selected .react-flow__edge-path {
+    stroke: var(--edge-active);
+    stroke-width: 2.25;
+  }
+
+  .prometheon-edge-conversation.selected .react-flow__edge-path {
+    stroke: var(--status-accent);
+    stroke-width: 2.25;
+  }
+
+  .prometheon-edge-next-round.selected .react-flow__edge-path {
+    stroke: var(--edge-active);
+    stroke-width: 2.25;
+  }
+
+  .prometheon-edge-loopback.selected .react-flow__edge-path {
+    stroke: var(--status-warning);
+    stroke-width: 2.4;
+  }
+
+  /* Subtle dual-theme scrollbar */
+  .prometheon-sidebar-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar) transparent;
+  }
+
+  .prometheon-sidebar-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .prometheon-sidebar-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .prometheon-sidebar-scroll::-webkit-scrollbar-thumb {
+    background-color: var(--scrollbar);
+    border-radius: 9999px;
+  }
+
+  /*
+   * Compact density lowers Tailwind's spacing unit and scales control heights inside page
+   * columns only, so paddings, gaps and controls shrink together while text sizes stay. Flow
+   * canvases, terminals and status dots inside a page keep the normal unit and scale; the
+   * `.react-flow` reset stays until `graph-canvas` is tagged (GRAPH/SWEEP).
+   */
+  :root[data-density='compact'] .prometheon-page {
+    --spacing: var(--spacing-compact);
+    --control-scale: var(--control-scale-compact);
+  }
+
+  :root[data-density='compact'] .prometheon-page :is(.react-flow, .xterm, .rounded-full.size-2, .rounded-full.h-2) {
+    --spacing: 0.25rem;
+    --control-scale: 1;
+  }
 }

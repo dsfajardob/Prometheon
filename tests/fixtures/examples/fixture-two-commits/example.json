@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "id": "fixture-two-commits",
+  "sort_index": 900,
+  "name": "Fixture with history",
+  "pitch": "Only the daemon's tests see this example: two commits, a check command and an app to look for.",
+  "shows": ["History"],
+  "flow_id": "tpl_calculator_tdd",
+  "needs": {
+    "clis": ["ClaudeCode"],
+    "programs": ["python3"],
+    "internet": false,
+    "apps": [{ "name": "Fixture app", "env": "PROMETHEON_FIXTURE_APP", "command": "prometheon-fixture-app-nowhere", "paths": ["/nonexistent/prometheon-fixture/app"] }]
+  },
+  "minutes": { "usual": 1, "cap": 2 },
+  "brief": "Nothing to do.",
+  "check_command": "python3 -m unittest -q"
+}

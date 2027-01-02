@@ -1,268 +1,409 @@
+import { Suspense, useContext, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import type { ReactElement } from 'react';
-import type { FlowId, FlowSummary } from '@prometheon/contracts';
+import type {
+  ChosenBranch,
+  AgentId,
+  AgentProfile,
+  BrowseDirectoryResponse,
+  CheckDirectoryResponse,
+  CreateAgentProfileRequest,
+  CreateProjectRequest,
+  FlowGraph,
+  FlowId,
+  FlowSummary,
+  FlowTemplateId,
+  HarnessId,
+  HarnessOverview,
+  PluginRegistry,
+  Project,
+  ProjectId,
+  RunProjectFlowRequest,
+  Session,
+  SessionId,
+  SessionStatus,
+  SessionViewTab,
+  StartRunResponse,
+  UpdateAgentProfileRequest,
+  SearchHit,
+} from '@prometheon/contracts';
 import {
-  formatBreakReason,
+  Spec002ApiError,
+  buildRunPriceLookup,
+  leaveGoneSession,
+  useConnectionStore,
+  createAssetCatalogApiClient,
+  createDiagnosticsApiClient,
+  createPlatformApiClient,
+  createPlanMeterClient,
+  createSearchApiClient,
+  createSettingsApiClient,
+  computeSessionUsage,
+  useAgentRosterStore,
+  useCatalogStore,
+  useLocalModelsStore,
+  useNavigationStore,
+  useProjectStore,
   useRunTelemetryStore,
+  useSessionStore,
 } from '@prometheon/domain';
-import type { AppPage, ProjectEntry } from '@prometheon/domain';
+import { loadOfflineBundledAgents } from '../offlineDefinitions';
+import { resolveApiBaseUrl } from '../origin';
+import { useAsideSessionStore } from '../shell/nav/OpenSessionHeading';
+import { getSessionStatusTone } from '../session/sessionFormatters';
+import type {
+  AppPage,
+  AttentionResolutionDecision,
+  DiagnosticsApiClient,
+  PlanMeterClient,
+  AttentionRow,
+  CatalogApiClient,
+  EstimateApiClient,
+  EventStreamClient,
+  FlowApiClient,
+  GitDeliveryApiClient,
+  HarnessConfigApiClient,
+  LibraryApiClient,
+  SettingsApiClient,
+  Spec002ApiClient,
+  Spec003ApiClient,
+  StorageApiClient,
+  UpdateAgentRequestOptions,
+  WorkerApiClient,
+} from '@prometheon/domain';
 import {
+  ActionMenu,
   Badge,
   Button,
-  NodeStatusBadge,
-  Panel,
+  DropdownMenuItem,
+  ErrorBoundary,
+  Icon,
+  PageHeader,
   RunStatusBadge,
+  SectionHeading,
   TokenChip,
+  formatCurrency,
+  formatNumber,
+  part,
+  useI18n,
 } from '@prometheon/ui';
+import type { CreateFolderOptions, MessageKey } from '@prometheon/ui';
+import { GlossaryPage } from '../help/GlossaryPage';
+import { HomeOverviewPage } from '../home';
+import { ActivityCalendarSection } from '../home/ActivityCalendarSection';
+import { SessionsInsideCount, insideIndent, isTopSession, useOpenTrees, useSessionsInside, withRowsInside } from '../home/SessionsInside';
+import type { FlowsStartWith } from '../flows/FlowRunFacts';
 import {
-  Activity,
-  ArrowRight,
-  BookOpen,
-  Bot,
-  Boxes,
-  Cpu,
-  Eye,
-  FolderGit2,
-  GitBranch,
-  Home,
-  Layers,
-  LayoutDashboard,
-  Repeat,
-  ShieldCheck,
-  Terminal,
-  Workflow,
-} from 'lucide-react';
+  LazyAgentsTab,
+  LazyBuilderPage,
+  LazyDashboardPage,
+  LazyDiagnosticsPage,
+  LazyHarnessesPage,
+  LazyLibraryPage,
+  LazyPlansPage,
+  LazyProjectsPage,
+  LazySearchPage,
+  LazySessionComparePage,
+  LazySettingsPage,
+  LazySessionsPage,
+} from '../lazyRoutes';
+import { describeSessionRounds } from '../session/describeSessionRounds';
+import { DashboardClientContext } from '../dashboard/dashboardClientContext';
 
 export interface WorkspacePagesProps {
   readonly activePage: Exclude<AppPage, 'flows'>;
-  readonly activeProject: ProjectEntry | undefined;
+  readonly activeProject: Project | null | undefined;
   readonly savedFlows: readonly FlowSummary[];
+  readonly flowTemplates?: readonly FlowGraph[] | undefined;
+  readonly apiClient?: FlowApiClient | undefined;
+  readonly spec002Client: Spec002ApiClient;
+  readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly identityClient?: GitDeliveryApiClient | undefined;
+  readonly estimateClient?: EstimateApiClient | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly workerClient?: WorkerApiClient | undefined;
+  readonly storageClient?: StorageApiClient | null | undefined;
+  readonly libraryClient?: LibraryApiClient | undefined;
+  /** The model catalog, loaded once so removed-model warnings can show on every page. */
+  readonly catalogClient?: CatalogApiClient | null | undefined;
+  readonly registry: PluginRegistry;
   readonly onOpenFlows: () => void;
-  readonly onLoadTemplate: (template: 'parallel' | 'loop') => void;
+  /** Opens Flows with its New flow or Import JSON dialog, as Home's actions ask. */
+  readonly onOpenFlowsWith?: ((startWith: FlowsStartWith) => void) | undefined;
+  /** Opens Sessions, where the agents at work show. */
+  readonly onOpenSessions: () => void;
   readonly onSelectFlow: (flowId: FlowId) => void;
+  readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
+  /** Leaves the active project while staying on the dedicated Projects directory. */
+  readonly onBackToProjectsDirectory?: (() => void) | undefined;
+  /** Opens the shell-level folder explorer to create or open a project. */
+  readonly onAddProject?: (() => void) | undefined;
+  readonly onRunSingleAgentFlow: (
+    projectId: ProjectId,
+    req: RunProjectFlowRequest,
+    flowId: FlowTemplateId,
+  ) => Promise<StartRunResponse>;
+  readonly onBrowseDirectory?:
+    | ((
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly onCheckDirectory?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
+    | undefined;
+  readonly onCreateDirectory?:
+    | ((
+        parentPath: string,
+        name: string,
+        options?: CreateFolderOptions,
+      ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly renderSessionWorkspace?:
+    | ((session: Session) => ReactElement)
+    | undefined;
+  readonly onOpenNewSessionModal?: (() => void) | undefined;
+  /** Monotonic one-shot trigger opening the Agents page directly into the create-agent editor. */
+  readonly createAgentRequestSeq?: number | undefined;
+  /** Goes where a search hit is, as the Cmd-K palette does. */
+  readonly onOpenSearchHit?: ((hit: SearchHit) => void) | undefined;
+  /** True when the caller already wraps this switch in a persistent outer `<Suspense>` boundary. */
+  readonly hasOuterSuspense?: boolean | undefined;
 }
 
-interface HarnessCatalogEntry {
-  readonly id: string;
-  readonly name: string;
-  readonly transport: string;
-  readonly description: string;
+/** The Search page, on the daemon of this window. */
+function SearchRoute(props: { readonly onOpenHit: (hit: SearchHit) => void }): ReactElement {
+  const client = useMemo(() => createSearchApiClient(resolveApiBaseUrl()), []);
+  const projects = useProjectStore((state) => state.projects);
+  return <LazySearchPage client={client} projects={projects} onOpenHit={props.onOpenHit} />;
 }
 
-const HOST_CLI_HARNESSES: readonly HarnessCatalogEntry[] = [
-  {
-    id: 'claude',
-    name: 'claude',
-    transport: 'Headless JSON / PTY',
-    description:
-      'Inherits local Claude CLI login, terminal environment, and OS keychain.',
-  },
-  {
-    id: 'codex',
-    name: 'codex',
-    transport: 'Headless JSON / PTY',
-    description:
-      'Executes Codex CLI directly inside isolated per-branch git worktrees.',
-  },
-  {
-    id: 'agy',
-    name: 'agy',
-    transport: 'ACP / PTY',
-    description:
-      'Agent Client Protocol & PTY harness with structured telemetry capture.',
-  },
-  {
-    id: 'pi',
-    name: 'pi',
-    transport: 'PTY / Stream',
-    description:
-      'Local CLI coding agent inheriting active host shell subscriptions.',
-  },
-  {
-    id: 'hermes',
-    name: 'hermes',
-    transport: 'ACP / PTY',
-    description:
-      'Local host orchestration CLI with deterministic worktree snapshots.',
-  },
-];
+/** While a session's folder cannot be opened, its read is tried again this often. */
+const FOLDER_RETRY_MS = 30_000;
 
 function HomePage(props: {
-  readonly activeProject: ProjectEntry | undefined;
+  readonly spec002Client: Spec002ApiClient;
+  readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly identityClient?: GitDeliveryApiClient | undefined;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
   readonly savedFlows: readonly FlowSummary[];
-  readonly onOpenFlows: () => void;
-  readonly onLoadTemplate: (template: 'parallel' | 'loop') => void;
+  readonly flowTemplates?: readonly FlowGraph[] | undefined;
   readonly onSelectFlow: (flowId: FlowId) => void;
+  readonly onOpenFlowsWith?: ((startWith: FlowsStartWith) => void) | undefined;
+  readonly onSelectWorkspaceProject: (projectId: ProjectId | null) => void;
+  readonly onAddProject?: (() => void) | undefined;
+  readonly onBrowseDirectory?:
+    | ((
+        path?: string,
+        includeHidden?: boolean,
+      ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly onCheckDirectory?:
+    | ((path: string) => Promise<CheckDirectoryResponse>)
+    | undefined;
+  readonly onCreateDirectory?:
+    | ((
+        parentPath: string,
+        name: string,
+        options?: CreateFolderOptions,
+      ) => Promise<BrowseDirectoryResponse>)
+    | undefined;
+  readonly renderSessionWorkspace?:
+    | ((session: Session) => ReactElement)
+    | undefined;
+  readonly onOpenNewSessionModal?: (() => void) | undefined;
 }): ReactElement {
   const {
-    activeProject,
-    savedFlows,
-    onOpenFlows,
-    onLoadTemplate,
-    onSelectFlow,
+    spec002Client,
+    spec003Client,
+    identityClient,
+    harnessClient,
+    onSelectWorkspaceProject,
+    onAddProject,
+    onBrowseDirectory,
+    onCheckDirectory,
+    onCreateDirectory,
+    renderSessionWorkspace,
+    onOpenNewSessionModal,
   } = props;
 
-  return (
-    <main
-      data-testid="page-home"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
-    >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2">
-              <span
-                aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-              >
-                <Home className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-                Prometheon Workbench
-              </h1>
-            </div>
-            <p className="max-w-2xl text-sm text-slate-400">
-              Orchestrate host-native CLI LLM harnesses and bounded cyclic
-              execution graphs across isolated git worktrees.
-            </p>
-          </div>
+  const projects = useProjectStore((state) => state.projects);
+  const platformClient = useMemo(() => createPlatformApiClient(resolveApiBaseUrl()), []);
+  const activeBackendProjectId = useProjectStore(
+    (state) => state.activeProjectId,
+  );
+  const loadingProjects = useProjectStore((state) => state.loadingProjects);
+  const projectErrorMessage = useProjectStore((state) => state.errorMessage);
+  const projectFieldErrors = useProjectStore((state) => state.fieldErrors);
 
-          <Badge tone="success" testId="home-zero-credential-pill">
-            <ShieldCheck className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Host-Native · Zero Stored Credentials</span>
-          </Badge>
-        </header>
+  const { t } = useI18n();
+  const agents = useAgentRosterStore((state) => state.agents);
+  const sessions = useSessionStore((state) => state.sessions);
+  const activeSessionId = useNavigationStore((state) => state.activeSessionId);
+  const deferredSessionId = useDeferredValue(activeSessionId);
 
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
-          <Panel
-            title="Active Project"
-            className="lg:col-span-2"
-            testId="home-active-project"
-          >
-            <div className="flex items-start gap-3">
-              <span
-                aria-hidden="true"
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-cyan-500/35 bg-cyan-500/10 text-cyan-300"
-              >
-                <FolderGit2 className="h-5 w-5" />
-              </span>
-              <div className="min-w-0 flex-1 space-y-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="text-sm font-semibold text-slate-100">
-                    {activeProject?.name ?? 'Current Workspace'}
-                  </h2>
-                  {activeProject?.isDefault === true ? (
-                    <Badge tone="neutral">Default</Badge>
-                  ) : (
-                    <Badge tone="info">Local Repo</Badge>
-                  )}
-                </div>
-                <p className="truncate font-mono text-xs text-cyan-300/90">
-                  {activeProject?.repoPath ?? '.'}
-                </p>
-                {activeProject !== undefined &&
-                activeProject.description.length > 0 ? (
-                  <p className="text-xs text-slate-400">
-                    {activeProject.description}
-                  </p>
-                ) : null}
-              </div>
-            </div>
-          </Panel>
+  const listedSession =
+    deferredSessionId !== null
+      ? (sessions.find((session) => session.id === deferredSessionId) ?? null)
+      : null;
+  // An archived session is not in the everyday list: opened from Show archived, it is read on
+  // its own instead of the page falling back to Home.
+  const [readAside, setReadAside] = useState<Session | null>(null);
+  // The last copy the list held of a session shown here: it stays on screen while the list leaves
+  // the session out (its folder cannot be opened for a moment), rather than Home.
+  const [lastListed, setLastListed] = useState<Session | null>(null);
+  if (listedSession !== null && listedSession !== lastListed) setLastListed(listedSession);
+  const needsReading = deferredSessionId !== null && listedSession === null;
+  const reach = useConnectionStore((state) => state.reach);
+  const shownCopy = (copy: Session | null): Session | null => (copy !== null && copy.id === deferredSessionId ? copy : null);
+  // The session's project, when a copy of it is known: the daemon then looks in that folder only.
+  const projectHint = (shownCopy(readAside) ?? shownCopy(lastListed))?.project_id ?? null;
+  // The session whose folder cannot be opened now (its read answers 409).
+  const [folderUnavailable, setFolderUnavailable] = useState<string | null>(null);
+  useEffect(() => {
+    if (!needsReading || deferredSessionId === null || spec003Client === undefined || reach === 'offline') return undefined;
+    let live = true;
+    let reading = false;
+    let retry: ReturnType<typeof setTimeout> | null = null;
+    let stopWatchingList: (() => void) | null = null;
+    const read = (): void => {
+      if (!live || reading) return;
+      reading = true;
+      spec003Client.getSession(deferredSessionId, projectHint).then(
+        (session) => {
+          if (!live) return;
+          setFolderUnavailable(null);
+          setReadAside(session);
+        },
+        (err: unknown) => {
+          if (!live || !(err instanceof Spec002ApiError)) return;
+          // Only a session the daemon does not know (deleted, a wrong link: 404) closes, back to
+          // where it was opened from. An unreachable daemon keeps the page; it is read again once
+          // the daemon answers.
+          if (err.status === 404) { leaveGoneSession(deferredSessionId); return; }
+          if (err.status !== 409) return;
+          // Its folder cannot be opened now: said plainly, read again every 30 s and whenever the list changes.
+          setFolderUnavailable(deferredSessionId);
+          retry ??= setTimeout(() => { retry = null; read(); }, FOLDER_RETRY_MS);
+          stopWatchingList ??= useSessionStore.subscribe((next, prev) => { if (next.sessions !== prev.sessions) read(); });
+        },
+      ).finally(() => { reading = false; });
+    };
+    read();
+    return (): void => {
+      live = false;
+      if (retry !== null) clearTimeout(retry);
+      stopWatchingList?.();
+    };
+  }, [needsReading, deferredSessionId, spec003Client, reach, projectHint]);
+  const activeSession = listedSession ?? shownCopy(readAside) ?? shownCopy(lastListed);
+  const unavailableLine = needsReading && folderUnavailable === deferredSessionId ? (
+    <p data-testid="session-folder-unavailable" role="status" className="px-4 py-2 text-mid text-muted-foreground">{t('session.folderUnavailable')}</p>
+  ) : null;
+  // The top bar names a session read on its own too (an archived one the list does not hold).
+  const asideShown = listedSession === null ? activeSession : null;
+  useEffect(() => {
+    useAsideSessionStore.setState({ session: asideShown });
+    return (): void => { useAsideSessionStore.setState({ session: null }); };
+  }, [asideShown]);
 
-          <Panel title="Quick Actions" testId="home-quick-actions">
-            <div className="flex flex-col gap-2">
-              <Button
-                variant="primary"
-                onClick={onOpenFlows}
-                testId="home-open-flows"
-                className="w-full justify-between"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <Workflow className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Open Flow Editor</span>
-                </span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={(): void => {
-                  onLoadTemplate('parallel');
-                }}
-                testId="home-template-parallel"
-                className="w-full justify-start"
-              >
-                <GitBranch
-                  className="h-3.5 w-3.5 text-sky-400"
-                  aria-hidden="true"
-                />
-                <span>New Parallel Fan-Out</span>
-              </Button>
-              <Button
-                variant="secondary"
-                onClick={(): void => {
-                  onLoadTemplate('loop');
-                }}
-                testId="home-template-loop"
-                className="w-full justify-start"
-              >
-                <Repeat
-                  className="h-3.5 w-3.5 text-violet-400"
-                  aria-hidden="true"
-                />
-                <span>New Bounded Loop</span>
-              </Button>
-            </div>
-          </Panel>
-        </div>
-
-        <Panel title="Recent Saved Flows" testId="home-recent-flows">
-          {savedFlows.length === 0 ? (
-            <div className="flex items-center justify-between gap-4 py-2">
-              <p className="text-xs text-slate-400">
-                No saved flows loaded from the daemon yet. Open the Flow Editor
-                to save your first graph.
-              </p>
-              <Button variant="secondary" size="sm" onClick={onOpenFlows}>
-                Open Flows
-              </Button>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-800/80">
-              {savedFlows.map((flow) => (
-                <div
-                  key={flow.id}
-                  className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
-                >
-                  <div className="min-w-0">
-                    <div className="truncate text-xs font-semibold text-slate-100">
-                      {flow.name}
-                    </div>
-                    <div className="truncate text-[11px] text-slate-400">
-                      {flow.description.length > 0
-                        ? flow.description
-                        : `${String(flow.node_count)} nodes · ${String(flow.edge_count)} edges`}
-                    </div>
-                  </div>
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={(): void => {
-                      onSelectFlow(flow.id);
-                    }}
-                    testId={`home-open-flow-${flow.id}`}
-                  >
-                    <span>Open</span>
-                    <ArrowRight className="h-3 w-3" aria-hidden="true" />
-                  </Button>
-                </div>
-              ))}
-            </div>
-          )}
-        </Panel>
+  if (activeSession !== null && renderSessionWorkspace !== undefined) {
+    return (
+      <div
+        data-testid="page-home"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
+      >
+        {unavailableLine}
+        {renderSessionWorkspace(activeSession)}
       </div>
-    </main>
+    );
+  }
+  // No copy of it to show: the plain line, not a silent Home.
+  if (unavailableLine !== null) {
+    return <div data-testid="page-home" className="flex min-h-0 flex-1 flex-col text-foreground">{unavailableLine}</div>;
+  }
+
+  const handleCreateProject = (
+    req: CreateProjectRequest,
+  ): Promise<Project | null> =>
+    useProjectStore.getState().createProject(spec002Client, req);
+
+  const handleDeleteProject = (projectId: ProjectId, deleteBranches?: readonly ChosenBranch[]): Promise<boolean> =>
+    useProjectStore.getState().deleteProject(spec002Client, projectId, deleteBranches);
+
+  const handleClearProjectErrors = (): void => {
+    useProjectStore.getState().clearErrors();
+  };
+
+  const handleOpenSession = (
+    sessionId: SessionId,
+    tab?: SessionViewTab,
+  ): void => {
+    useNavigationStore.getState().openSession(sessionId, tab);
+  };
+
+  const handleResolveAttention = (
+    item: AttentionRow,
+    decision: AttentionResolutionDecision,
+  ): Promise<void> =>
+    useSessionStore
+      .getState()
+      .resolveAttentionItem(item, decision, spec003Client);
+
+  return (
+    <div
+      data-testid="page-home"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
+    >
+      <HomeOverviewPage
+        onOpenCompare={(): void => { useNavigationStore.getState().setActivePage('compare'); }}
+        dashboardClient={spec002Client}
+        agentsClient={spec002Client}
+        sessions={sessions}
+        agents={agents}
+        projects={projects}
+        activeProjectId={activeBackendProjectId}
+        loadingProjects={loadingProjects}
+        projectErrorMessage={projectErrorMessage}
+        projectFieldErrors={projectFieldErrors}
+        onOpenNewSession={onOpenNewSessionModal}
+        onOpenSession={handleOpenSession}
+        onResolveAttention={handleResolveAttention}
+        onOpenProject={onSelectWorkspaceProject}
+        onAddProject={onAddProject}
+        onCreateProject={handleCreateProject}
+        onDeleteProject={handleDeleteProject}
+        onClearProjectErrors={handleClearProjectErrors}
+        onBrowseDirectory={onBrowseDirectory}
+        onCheckDirectory={onCheckDirectory}
+        onCreateDirectory={onCreateDirectory}
+        identityClient={identityClient}
+        definitionUpdatesClient={harnessClient}
+        templates={props.flowTemplates}
+        flows={props.savedFlows}
+        onOpenFlow={props.onSelectFlow}
+        onOpenFlows={props.onOpenFlowsWith}
+        platformClient={platformClient}
+      />
+    </div>
   );
 }
+
+const SESSION_STATUS_LABELS: Readonly<Record<SessionStatus, MessageKey>> = {
+  BetweenRounds: 'workspacePages.sessionStatus.BetweenRounds',
+  BlockedNeedsYou: 'workspacePages.sessionStatus.BlockedNeedsYou',
+  Cancelled: 'status.cancelled',
+  Completed: 'workspacePages.sessionStatus.Completed',
+  Failed: 'status.failed',
+  NeedsYou: 'workspacePages.sessionStatus.NeedsYou',
+  Paused: 'workspacePages.sessionStatus.Paused',
+  Pausing: 'workspacePages.sessionStatus.Pausing',
+  Running: 'status.running',
+  Stopped: 'workspacePages.sessionStatus.Stopped',
+  StoppedAtLimit: 'workspacePages.sessionStatus.StoppedAtLimit',
+};
+
+/** Header cell recipe for rule-free tables: quiet label, no fill, no caps. */
+const TABLE_HEAD_CELL = 'pb-2 pr-4 text-2xs font-medium text-muted-foreground';
 
 function DashboardActiveRunCard(props: {
   readonly onOpenFlows: () => void;
@@ -270,480 +411,550 @@ function DashboardActiveRunCard(props: {
   const activeRunId = useRunTelemetryStore((state) => state.activeRunId);
   const runStatus = useRunTelemetryStore((state) => state.runStatus);
   const totalTokens = useRunTelemetryStore((state) => state.totalTokens);
+  const { t } = useI18n();
 
   if (activeRunId === null) {
     return null;
   }
 
   return (
-    <Panel title="Active Run Telemetry" testId="dashboard-active-run">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2.5">
-          <span className="font-mono text-xs text-slate-300">
-            {activeRunId}
-          </span>
-          {runStatus !== null ? <RunStatusBadge status={runStatus} /> : null}
-          <TokenChip
-            inputTokens={totalTokens.input_tokens}
-            outputTokens={totalTokens.output_tokens}
-          />
-        </div>
-        <Button variant="primary" size="sm" onClick={props.onOpenFlows}>
-          <span>Inspect in Flows</span>
-          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-        </Button>
-      </div>
-    </Panel>
+    <section
+      {...part('card')}
+      data-testid="dashboard-active-run"
+      aria-label={t('workspacePages.activeRun')}
+      className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3 shadow-card"
+    >
+      <span
+        aria-hidden="true"
+        className="size-2 shrink-0 animate-pulse rounded-full bg-status-running"
+      />
+      <span className="text-mid font-medium text-foreground">{t('workspacePages.activeRun')}</span>
+      <span
+        title={activeRunId}
+        className="min-w-0 truncate font-mono text-2xs text-muted-foreground"
+      >
+        {activeRunId}
+      </span>
+      {runStatus !== null ? <RunStatusBadge status={runStatus} /> : null}
+      <TokenChip
+        inputTokens={totalTokens.input_tokens}
+        outputTokens={totalTokens.output_tokens}
+      />
+      <Button
+        variant="primary"
+        size="sm"
+        onClick={props.onOpenFlows}
+        className="ml-auto"
+      >
+        <span>{t('workspacePages.inspectInFlows')}</span>
+        <Icon name="arrow-right" aria-hidden="true" />
+      </Button>
+    </section>
   );
 }
 
-function DashboardPage(props: {
+/**
+ * Sessions: every session the app holds, with the agents at work read from the daemon's
+ * cross-session feed when it serves one; the reader is kept stable.
+ */
+function SessionsRoute(props: {
+  readonly stream: EventStreamClient | undefined;
+  readonly getWatchActive: Spec003ApiClient['getWatchActive'];
+  readonly spec003Client?: Spec003ApiClient | undefined;
+  readonly onNewSession?: (() => void) | undefined;
   readonly onOpenFlows: () => void;
 }): ReactElement {
+  const { getWatchActive, stream } = props;
+  const sessions = useSessionStore((state) => state.sessions);
+  const loading = useSessionStore((state) => state.loading);
+  const reader = useMemo(() => (getWatchActive === undefined ? undefined : { getWatchActive }), [getWatchActive]);
+  const apiBaseUrl = useMemo(() => resolveApiBaseUrl(), []);
   return (
-    <main
-      data-testid="page-dashboard"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
-    >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
-              <span
-                aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-              >
-                <LayoutDashboard className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-                Dashboard
-              </h1>
-              <Badge tone="accent">Coming Soon</Badge>
-            </div>
-            <p className="max-w-2xl text-sm text-slate-400">
-              Cross-run analytics for token budget burn, deterministic loop
-              break reasons, and local CLI subscription quota health.
-            </p>
-          </div>
-          <Button variant="secondary" onClick={props.onOpenFlows}>
-            <span>Open Flows</span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </header>
-
-        <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
-
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-          <Panel title="Token Budget Burn">
-            <p className="text-xs leading-relaxed text-slate-400">
-              Aggregated input/output token tracking per flow run and per loop
-              iteration cap.
-            </p>
-          </Panel>
-          <Panel title="Loop Break Reasons">
-            <p className="text-xs leading-relaxed text-slate-400">
-              Historical distribution of data predicates, iteration caps,
-              wall-clock timeouts, and rollback snapshots.
-            </p>
-          </Panel>
-          <Panel title="Subscription Quota Health">
-            <p className="text-xs leading-relaxed text-slate-400">
-              Real-time warnings and backoff metrics parsed directly from host
-              CLI harness streams.
-            </p>
-          </Panel>
-        </div>
-      </div>
-    </main>
+    <LazySessionsPage
+      sessions={sessions}
+      loading={loading}
+      reader={reader}
+      stream={reader === undefined ? undefined : stream}
+      apiBaseUrl={apiBaseUrl}
+      loadInvocationDetail={props.spec003Client?.getInvocationDetail}
+      onOpenSession={(id, tab): void => { useNavigationStore.getState().openSession(id, tab); }}
+      onNewSession={props.onNewSession}
+      onOpenFlows={props.onOpenFlows}
+    />
   );
 }
 
-function WatchPage(props: { readonly onOpenFlows: () => void }): ReactElement {
-  const activeRunId = useRunTelemetryStore((state) => state.activeRunId);
-  const runStatus = useRunTelemetryStore((state) => state.runStatus);
-  const totalTokens = useRunTelemetryStore((state) => state.totalTokens);
-  const nodesById = useRunTelemetryStore((state) => state.nodesById);
-  const wsState = useRunTelemetryStore((state) => state.wsState);
-
-  const nodeSnapshots = Object.values(nodesById);
-
+/** The compare page over the sessions loaded in the app. */
+function ComparePageRoute(props: { readonly spec003Client?: Spec003ApiClient | undefined }): ReactElement {
+  const sessions = useSessionStore((state) => state.sessions);
+  const apiBaseUrl = useMemo(() => resolveApiBaseUrl().replace(/\/+$/, ''), []);
+  const catalogClient = useMemo(() => createAssetCatalogApiClient(apiBaseUrl), [apiBaseUrl]);
+  const client = props.spec003Client;
+  const { t } = useI18n();
+  if (client === undefined) {
+    return (
+      <div data-testid="page-compare" className="flex flex-col gap-4 p-6">
+        <PageHeader title={t('workspacePages.compare')} />
+        <p className="text-xs text-muted-foreground">{t('workspacePages.compareNeedsDaemon')}</p>
+      </div>
+    );
+  }
   return (
-    <main
-      data-testid="page-watch"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
-    >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
-              <span
-                aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-              >
-                <Eye className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-                Watch
-              </h1>
-              {activeRunId !== null ? (
-                <Badge tone="info">Live Run</Badge>
-              ) : (
-                <Badge tone="accent">Coming Soon</Badge>
-              )}
-            </div>
-            <p className="max-w-2xl text-sm text-slate-400">
-              Live execution monitor for active node telemetry, loop iterations,
-              and host CLI session streams.
-            </p>
-          </div>
-          <Button variant="primary" onClick={props.onOpenFlows}>
-            <span>
-              {activeRunId !== null ? 'Inspect in Flows' : 'Go to Flows'}
-            </span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </header>
+    <LazySessionComparePage
+      client={client}
+      sessions={sessions}
+      onOpenSession={(id) => { useNavigationStore.getState().openSession(id); }}
+      assetCatalogClient={catalogClient}
+      blobUrl={(hash) => `${apiBaseUrl}/api/assets/${encodeURIComponent(hash)}`}
+    />
+  );
+}
 
-        {activeRunId !== null ? (
-          <div className="space-y-4">
-            <Panel title="Active Run Summary" testId="watch-active-run">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <Activity
-                    className="h-4 w-4 text-cyan-400"
-                    aria-hidden="true"
-                  />
-                  <span className="font-mono text-xs text-slate-200">
-                    {activeRunId}
-                  </span>
-                  {runStatus !== null ? (
-                    <RunStatusBadge status={runStatus} />
-                  ) : null}
-                  <Badge tone="neutral">{`WS: ${wsState}`}</Badge>
-                </div>
-                <TokenChip
-                  inputTokens={totalTokens.input_tokens}
-                  outputTokens={totalTokens.output_tokens}
-                />
-              </div>
-            </Panel>
-
-            <Panel title="Per-Node Runtime Status">
-              {nodeSnapshots.length === 0 ? (
-                <p className="text-xs text-slate-400">
-                  Waiting for node execution events...
-                </p>
-              ) : (
-                <div className="overflow-x-auto">
-                  <table className="w-full border-collapse text-left text-xs">
-                    <thead>
-                      <tr className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
-                        <th className="py-2 pr-4 font-semibold">Node</th>
-                        <th className="py-2 pr-4 font-semibold">Status</th>
-                        <th className="py-2 pr-4 font-semibold">Iteration</th>
-                        <th className="py-2 pr-4 font-semibold">Tokens</th>
-                        <th className="py-2 font-semibold">Break Reason</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/70">
-                      {nodeSnapshots.map((snapshot) => (
-                        <tr key={snapshot.nodeId}>
-                          <td className="py-2 pr-4 font-mono text-slate-200">
-                            {snapshot.nodeId}
-                          </td>
-                          <td className="py-2 pr-4">
-                            <NodeStatusBadge status={snapshot.status} />
-                          </td>
-                          <td className="py-2 pr-4 font-mono tabular-nums text-slate-300">
-                            {String(snapshot.iteration)}
-                          </td>
-                          <td className="py-2 pr-4">
-                            <TokenChip
-                              inputTokens={snapshot.tokenUsage.input_tokens}
-                              outputTokens={snapshot.tokenUsage.output_tokens}
-                              compact
-                            />
-                          </td>
-                          <td className="py-2 text-slate-400">
-                            {snapshot.breakReason !== null
-                              ? formatBreakReason(snapshot.breakReason)
-                              : '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </Panel>
-          </div>
-        ) : (
-          <Panel title="Multi-Run Watch Stream" testId="watch-idle-placeholder">
-            <div className="flex flex-col items-start gap-3 py-2">
-              <p className="text-xs leading-relaxed text-slate-400">
-                No run is currently active. Start a flow from the Flows editor
-                to monitor live status, token usage, and per-node loop
-                iterations here. Multi-run fleet monitoring is coming soon.
-              </p>
-              <Button variant="secondary" size="sm" onClick={props.onOpenFlows}>
-                <span>Go to Flows</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            </div>
-          </Panel>
+/** The Dashboard: what runs used at four levels, then the sessions with their live states. */
+function DashboardRoute(props: { readonly onOpenFlows: () => void }): ReactElement {
+  const client = useContext(DashboardClientContext);
+  // The activity calendar lives here, with the other numbers, not on Home.
+  const activityClient = useSessionStore((state) => state.client);
+  const { t } = useI18n();
+  return (
+    <div data-testid="page-dashboard" className="prometheon-sidebar-scroll min-h-0 flex-1 overflow-y-auto text-foreground">
+      <LazyDashboardPage
+        client={client}
+        onWatch={(): void => { useNavigationStore.getState().setActivePage('sessions'); }}
+        actions={(
+          <ActionMenu ariaLabel={t('workspacePages.dashboardMenu')} testId="dashboard-menu">
+            <DropdownMenuItem testId="dashboard-open-compare" onSelect={(): void => { useNavigationStore.getState().setActivePage('compare'); }}>
+              {t('workspacePages.compare')}
+            </DropdownMenuItem>
+          </ActionMenu>
         )}
-      </div>
-    </main>
+      >
+        {activityClient?.getActivityCalendar !== undefined ? (
+          <ActivityCalendarSection client={activityClient} onOpenSession={(id): void => { useNavigationStore.getState().openSession(id); }} />
+        ) : null}
+        <DashboardSessions onOpenFlows={props.onOpenFlows} />
+      </LazyDashboardPage>
+    </div>
   );
 }
 
-function AgentsPage(props: { readonly onOpenFlows: () => void }): ReactElement {
+/** The sessions under the Dashboard's figures: a run going now, then each top session with those inside it. */
+function DashboardSessions(props: { readonly onOpenFlows: () => void }): ReactElement {
+  const sessions = useSessionStore((state) => state.sessions);
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const agents = useAgentRosterStore((state) => state.agents);
+  const priceOf = useMemo(() => buildRunPriceLookup(harnesses.map((h) => h.descriptor), agents), [harnesses, agents]);
+  // Top sessions, each followed by its sessions inside when the person shows them.
+  const topSessions = sessions.filter(isTopSession);
+  const sessionsInside = useSessionsInside(sessions);
+  const [openTrees, toggleTree] = useOpenTrees();
+  const { locale, t } = useI18n();
+  const n = (value: number): string => formatNumber(value, locale);
+
   return (
-    <main
-      data-testid="page-agents"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
-    >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
-              <span
-                aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-              >
-                <Bot className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-                Agents &amp; Harnesses
-              </h1>
-              <Badge tone="accent">Coming Soon</Badge>
-            </div>
-            <p className="max-w-2xl text-sm text-slate-400">
-              CLI LLM harnesses execute directly as your local OS user,
-              inheriting active terminal sessions, SSH agents, and OS keyrings —
-              zero API keys or secrets are ever stored in Prometheon.
+    <div className="space-y-4">
+      <DashboardActiveRunCard onOpenFlows={props.onOpenFlows} />
+        <section aria-label={t('workspacePages.usageBySession')} className="space-y-2">
+          <SectionHeading
+            title={t('workspacePages.usageBySession')}
+            count={topSessions.length > 0 ? topSessions.length : undefined}
+          />
+          {topSessions.length === 0 ? (
+            <p className="text-mid text-muted-foreground">
+              {t('workspacePages.noSessions')}
             </p>
-          </div>
-          <Button variant="secondary" onClick={props.onOpenFlows}>
-            <span>Configure in Flows</span>
-            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </header>
-
-        <Panel title="Supported Host-Native CLI Harnesses">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
-            {HOST_CLI_HARNESSES.map((harness) => (
-              <div
-                key={harness.id}
-                className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-cyan-300">
-                    <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-                    <span>{harness.name}</span>
-                  </span>
-                  <Badge tone="neutral">{harness.transport}</Badge>
-                </div>
-                <p className="text-[11px] leading-relaxed text-slate-400">
-                  {harness.description}
-                </p>
-              </div>
-            ))}
-          </div>
-        </Panel>
-
-        <Panel title="Coded Agent Workers (Upcoming)">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-slate-100">
-                  <Cpu className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
-                  <span>Bun TypeScript Worker</span>
-                </span>
-                <Badge tone="accent">Coming Soon</Badge>
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-400">
-                Local JSON-RPC TypeScript worker processes for custom transforms
-                and deterministic verification steps.
-              </p>
+          ) : (
+            <div {...part('card')} className="overflow-x-auto rounded-lg border border-border bg-card px-4 pt-3 pb-1 shadow-card">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr>
+                    <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.session')}</th>
+                    <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.project')}</th>
+                    <th className={TABLE_HEAD_CELL}>{t('workspacePages.col.status')}</th>
+                    <th className={`${TABLE_HEAD_CELL} text-right`}>{t('workspacePages.col.turns')}</th>
+                    <th className={`${TABLE_HEAD_CELL} text-right`}>{t('workspacePages.col.cards')}</th>
+                    <th className={`${TABLE_HEAD_CELL} text-right`}>{t('workspacePages.col.apiEq')}</th>
+                    <th className="pb-2">
+                      <span className="sr-only">{t('workspacePages.col.actions')}</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {withRowsInside(topSessions, sessionsInside, openTrees).map((session) => {
+                    const usage = computeSessionUsage(session, priceOf);
+                    const doneTurns = session.turns.filter(
+                      (turn) =>
+                        turn.status === 'Done' || turn.status === 'Skipped',
+                    ).length;
+                    const rounds = describeSessionRounds(session);
+                    return (
+                      <tr key={session.id} data-testid={`dashboard-session-row-${session.id}`} className="border-t border-border">
+                        <td className={`max-w-80 py-2 pr-4 font-medium text-foreground ${isTopSession(session) ? '' : insideIndent(session)}`}>
+                          <span className="flex min-w-0 items-center gap-2">
+                            <span className="truncate">{session.title}</span>
+                            <SessionsInsideCount inside={sessionsInside.get(session.id)} open={openTrees.has(session.id)} onToggle={(): void => { toggleTree(session.id); }} testId={`dashboard-session-inside-${session.id}`} />
+                          </span>
+                        </td>
+                        <td className="py-2 pr-4 text-muted-foreground">
+                          {session.project_name}
+                        </td>
+                        <td className="py-2 pr-4">
+                          <span className="flex min-w-0 items-center gap-2">
+                            <Badge tone={getSessionStatusTone(session.status)}>
+                              {t(SESSION_STATUS_LABELS[session.status])}
+                            </Badge>
+                            {rounds !== null ? (
+                              <span
+                                data-testid={`dashboard-session-rounds-${session.id}`}
+                                title={rounds}
+                                className="max-w-72 truncate tabular-nums text-muted-foreground"
+                              >
+                                {rounds}
+                              </span>
+                            ) : null}
+                          </span>
+                        </td>
+                        <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
+                          {`${n(doneTurns)} / ${n(session.turns.length)}`}
+                        </td>
+                        <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
+                          {`${n(usage.cardsDone)} / ${n(usage.cardsTotal)}`}
+                        </td>
+                        <td className="py-2 pr-4 text-right tabular-nums text-secondary-foreground">
+                          {usage.apiEquivalentUsd === null
+                            ? t('workspacePages.noPrice')
+                            : formatCurrency(usage.apiEquivalentUsd, locale)}
+                        </td>
+                        <td className="py-1.5 text-right">
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={(): void => {
+                              useNavigationStore
+                                .getState()
+                                .openSession(session.id, 'usage');
+                            }}
+                          >
+                            <span>{t('workspacePages.openUsage')}</span>
+                            <Icon name="arrow-right" aria-hidden="true" />
+                          </Button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
             </div>
-            <div className="rounded-lg border border-slate-800 bg-slate-950/70 p-3 space-y-1.5">
-              <div className="flex items-center justify-between">
-                <span className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-slate-100">
-                  <Cpu className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                  <span>uv Python Worker</span>
-                </span>
-                <Badge tone="accent">Coming Soon</Badge>
-              </div>
-              <p className="text-[11px] leading-relaxed text-slate-400">
-                Isolated local Python JSON-RPC workers managed via uv without
-                containers or cloud credential proxies.
-              </p>
-            </div>
-          </div>
-        </Panel>
-      </div>
-    </main>
+          )}
+        </section>
+    </div>
   );
 }
 
-function LibraryPage(props: {
-  readonly onLoadTemplate: (template: 'parallel' | 'loop') => void;
+function AgentsPage(props: {
+  readonly spec002Client: Spec002ApiClient;
+  readonly harnessClient?: HarnessConfigApiClient | undefined;
+  readonly workerClient?: WorkerApiClient | undefined;
+  readonly libraryClient?: LibraryApiClient | undefined;
+  readonly registry: PluginRegistry;
+  readonly createAgentRequestSeq?: number | undefined;
 }): ReactElement {
-  return (
-    <main
-      data-testid="page-library"
-      className="prometheon-sidebar-scroll flex-1 overflow-y-auto bg-slate-950 p-8"
-    >
-      <div className="mx-auto max-w-5xl space-y-6">
-        <header className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-800/80 pb-6">
-          <div className="space-y-2">
-            <div className="flex items-center gap-2.5">
-              <span
-                aria-hidden="true"
-                className="flex h-8 w-8 items-center justify-center rounded-lg border border-cyan-500/40 bg-cyan-500/15 text-cyan-300"
-              >
-                <BookOpen className="h-4 w-4" />
-              </span>
-              <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-                Library
-              </h1>
-              <Badge tone="accent">Coming Soon</Badge>
-            </div>
-            <p className="max-w-2xl text-sm text-slate-400">
-              Starter flow templates ready to launch into the Flows workbench,
-              plus upcoming reusable subflows and BLAKE3 CAS asset catalogs.
-            </p>
-          </div>
-        </header>
+  const { spec002Client, harnessClient, workerClient, registry, createAgentRequestSeq } = props;
 
-        <Panel title="Starter Flow Templates">
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div className="flex flex-col justify-between gap-4 rounded-lg border border-slate-800 bg-slate-950/75 p-4">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-100">
-                    <GitBranch
-                      className="h-4 w-4 text-sky-400"
-                      aria-hidden="true"
-                    />
-                    <span>Parallel Fan-Out</span>
-                  </span>
-                  <Badge tone="info">DAG</Badge>
-                </div>
-                <p className="text-xs leading-relaxed text-slate-400">
-                  Fans a local Git Workspace out to two parallel Harness nodes
-                  running in isolated git worktrees.
-                </p>
-              </div>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={(): void => {
-                  props.onLoadTemplate('parallel');
-                }}
-                testId="library-load-parallel"
-                className="self-start"
-              >
-                <span>Load Parallel Fan-Out</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            </div>
+  const activeHarnessId = useNavigationStore((state) => state.activeHarnessId);
+  const deferredHarnessId = useDeferredValue(activeHarnessId);
+  const agents = useAgentRosterStore((state) => state.agents);
+  const harnesses = useAgentRosterStore((state) => state.harnesses);
+  const loadingHarnesses = useAgentRosterStore(
+    (state) => state.loadingHarnesses,
+  );
+  const loadingAgents = useAgentRosterStore((state) => state.loadingAgents);
+  const errorMessage = useAgentRosterStore((state) => state.errorMessage);
+  const fieldErrors = useAgentRosterStore((state) => state.fieldErrors);
+  const { t } = useI18n();
 
-            <div className="flex flex-col justify-between gap-4 rounded-lg border border-violet-500/35 bg-slate-950/75 p-4">
-              <div className="space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-2 text-sm font-semibold text-slate-100">
-                    <Repeat
-                      className="h-4 w-4 text-violet-400"
-                      aria-hidden="true"
-                    />
-                    <span>Bounded Loop</span>
-                  </span>
-                  <Badge tone="accent">Loop Package Grid</Badge>
-                </div>
-                <p className="text-xs leading-relaxed text-slate-400">
-                  Packages iterative Harness steps inside a snap-to-grid Loop
-                  Execution Package with iteration caps, data predicates, and
-                  quota-safe rollback refs.
-                </p>
-              </div>
-              <Button
-                variant="primary"
-                size="sm"
-                onClick={(): void => {
-                  props.onLoadTemplate('loop');
-                }}
-                testId="library-load-loop"
-                className="self-start"
-              >
-                <span>Load Bounded Loop</span>
-                <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-              </Button>
-            </div>
-          </div>
-        </Panel>
+  const handleLoadStarterAgents = async (): Promise<void> => {
+    if (harnessClient !== undefined) {
+      try {
+        const seeded = await harnessClient.seedDefaultAgents();
+        useAgentRosterStore.setState({
+          agents: seeded,
+          errorMessage: null,
+          fieldErrors: {},
+        });
+      } catch (err: unknown) {
+        const message =
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message
+            : t('workspacePages.starterAgentsFailed');
+        useAgentRosterStore.setState({
+          errorMessage: message,
+          fieldErrors: {},
+        });
+      }
+      return;
+    }
 
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          <Panel title="Reusable Subflows">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-slate-400">
-                Save and share parameterized loop packages and verification
-                pipelines across local projects.
-              </p>
-              <Layers
-                className="h-4 w-4 shrink-0 text-slate-600"
-                aria-hidden="true"
-              />
-            </div>
-          </Panel>
-          <Panel title="CAS Asset Catalog">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs text-slate-400">
-                Browse content-addressed diffs, logs, images, and 3D models
-                produced by prior runs.
-              </p>
-              <Boxes
-                className="h-4 w-4 shrink-0 text-slate-600"
-                aria-hidden="true"
-              />
-            </div>
-          </Panel>
-        </div>
+    const starterList = await loadOfflineBundledAgents(harnessClient);
+    useAgentRosterStore.setState({
+      agents: [...starterList],
+      errorMessage: null,
+      fieldErrors: {},
+    });
+  };
+
+  if (deferredHarnessId !== null) {
+    return (
+      <div
+        data-testid="page-agents"
+        className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
+      >
+        <LazyHarnessesPage
+          harnessId={deferredHarnessId}
+          harnesses={harnesses.length > 0 ? harnesses : undefined}
+          harnessClient={harnessClient}
+          registry={registry}
+          onBack={(): void => {
+            useNavigationStore.getState().closeHarness();
+          }}
+        />
       </div>
-    </main>
+    );
+  }
+
+  return (
+    <div
+      data-testid="page-agents"
+      className="flex min-h-0 flex-1 flex-col overflow-hidden text-foreground"
+    >
+      <LazyAgentsTab
+        projectId={null}
+        agents={agents}
+        harnesses={
+          harnesses.length > 0 || loadingHarnesses ? harnesses : undefined
+        }
+        loadingHarnesses={loadingHarnesses}
+        loadingAgents={loadingAgents}
+        errorMessage={errorMessage}
+        fieldErrors={fieldErrors}
+        onLoadStarterAgents={handleLoadStarterAgents}
+        onRefreshHarnesses={(): Promise<readonly HarnessOverview[] | undefined> =>
+          harnessClient !== undefined
+            ? useAgentRosterStore.getState().loadHarnesses(harnessClient, true)
+            : Promise.resolve(undefined)
+        }
+        onCreateAgent={(
+          req: CreateAgentProfileRequest,
+        ): Promise<AgentProfile | null> =>
+          useAgentRosterStore.getState().createAgent(spec002Client, req)
+        }
+        onUpdateAgent={(
+          id: AgentId,
+          req: UpdateAgentProfileRequest,
+          options?: UpdateAgentRequestOptions,
+        ): Promise<AgentProfile | null> =>
+          useAgentRosterStore.getState().updateAgent(spec002Client, id, req, options)
+        }
+        onDuplicateAgent={(
+          agent: AgentProfile,
+        ): Promise<AgentProfile | null> =>
+          useAgentRosterStore
+            .getState()
+            .duplicateAgent(spec002Client, agent, null)
+        }
+        onDeleteAgent={(id: AgentId): Promise<boolean> =>
+          useAgentRosterStore.getState().deleteAgent(spec002Client, id)
+        }
+        onClearErrors={(): void => {
+          useAgentRosterStore.getState().clearErrors();
+        }}
+        onOpenHarness={(harnessId: HarnessId): void => {
+          useNavigationStore.getState().openHarness(harnessId);
+        }}
+        harnessClient={harnessClient}
+        workerClient={workerClient}
+        spec002Client={spec002Client}
+        createAgentRequestSeq={createAgentRequestSeq}
+      />
+    </div>
   );
 }
 
+/** Offers the local server's chat models to every agent form; checks the saved address once when a client is injected. */
 export function WorkspacePages(props: WorkspacePagesProps): ReactElement {
+  const { workerClient, hasOuterSuspense = false } = props;
+  const deferredPage = useDeferredValue(props.activePage);
+  // The page and what is open on it: another session, project or harness lets a crash go.
+  const openItem = useNavigationStore((s) => `${s.activeSessionId ?? ''}:${s.activeHarnessId ?? ''}`);
+  const openProject = useProjectStore((s) => s.activeProjectId ?? '');
+  useEffect((): void => {
+    if (workerClient !== undefined && useLocalModelsStore.getState().probe === null) void useLocalModelsStore.getState().check(workerClient);
+  }, [workerClient]);
+  const content = (
+    /* Each page in its own boundary: a crash leaves the sidebar and the strips working. */
+    <ErrorBoundary key={deferredPage} resetKey={`${openItem}:${openProject}`} page onHome={(): void => { useNavigationStore.getState().setActivePage('home'); }} testId="page-error-boundary">
+      <WorkspacePageSwitch {...props} activePage={deferredPage} />
+    </ErrorBoundary>
+  );
+  return hasOuterSuspense ? content : <Suspense fallback={null}>{content}</Suspense>;
+}
+
+function WorkspacePageSwitch(props: WorkspacePagesProps): ReactElement {
   const {
     activePage,
-    activeProject,
-    savedFlows,
+    apiClient,
+    spec002Client,
+    spec003Client,
+    identityClient,
+    estimateClient,
+    harnessClient,
+    workerClient,
+    storageClient,
+    registry,
     onOpenFlows,
-    onLoadTemplate,
-    onSelectFlow,
+    onOpenSessions,
+    onSelectWorkspaceProject,
+    onAddProject,
+    onRunSingleAgentFlow,
+    onBrowseDirectory,
+    onCheckDirectory,
+    onCreateDirectory,
+    renderSessionWorkspace,
+    onOpenNewSessionModal,
+    catalogClient,
   } = props;
+
+  useEffect((): void => {
+    if (catalogClient !== undefined && catalogClient !== null) useCatalogStore.getState().ensureLoaded(catalogClient);
+  }, [catalogClient]);
+  const settingsApiClient = useMemo<SettingsApiClient>(() => createSettingsApiClient(resolveApiBaseUrl()), []);
+  const planMeterClient = useMemo<PlanMeterClient>(() => createPlanMeterClient(resolveApiBaseUrl()), []);
+  const diagnosticsClient = useMemo<DiagnosticsApiClient>(() => createDiagnosticsApiClient(resolveApiBaseUrl()), []);
 
   switch (activePage) {
     case 'home':
       return (
         <HomePage
-          activeProject={activeProject}
-          savedFlows={savedFlows}
-          onOpenFlows={onOpenFlows}
-          onLoadTemplate={onLoadTemplate}
-          onSelectFlow={onSelectFlow}
+          spec002Client={spec002Client}
+          spec003Client={spec003Client}
+          identityClient={identityClient}
+          harnessClient={harnessClient}
+          savedFlows={props.savedFlows}
+          flowTemplates={props.flowTemplates}
+          onSelectFlow={props.onSelectFlow}
+          onOpenFlowsWith={props.onOpenFlowsWith}
+          onSelectWorkspaceProject={onSelectWorkspaceProject}
+          onAddProject={onAddProject}
+          onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
+          onCreateDirectory={onCreateDirectory}
+          renderSessionWorkspace={renderSessionWorkspace}
+          onOpenNewSessionModal={onOpenNewSessionModal}
         />
       );
+    case 'projects':
+      return (
+        <LazyProjectsPage
+          spec002Client={spec002Client}
+          apiClient={apiClient}
+          spec003Client={spec003Client}
+          identityClient={identityClient}
+          estimateClient={estimateClient}
+          harnessClient={harnessClient}
+          flows={props.flowTemplates}
+          onOpenSessions={onOpenSessions}
+          onSelectProject={onSelectWorkspaceProject}
+          onBackToDirectory={
+            props.onBackToProjectsDirectory ??
+            ((): void => {
+              void useProjectStore.getState().selectProject(spec002Client, null);
+              useNavigationStore.getState().setActivePage('projects');
+            })
+          }
+          onAddProject={onAddProject}
+          onRunSingleAgentFlow={onRunSingleAgentFlow}
+          onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
+          onCreateDirectory={onCreateDirectory}
+          onOpenNewSessionModal={onOpenNewSessionModal}
+        />
+      );
+    case 'search':
+      return <SearchRoute onOpenHit={props.onOpenSearchHit ?? ((): void => {})} />;
     case 'dashboard':
-      return <DashboardPage onOpenFlows={onOpenFlows} />;
-    case 'watch':
-      return <WatchPage onOpenFlows={onOpenFlows} />;
+      return <DashboardRoute onOpenFlows={onOpenFlows} />;
+    case 'sessions':
+      // Without a daemon that serves the agents at work (tests, an older daemon) it lists the sessions only.
+      return (
+        <SessionsRoute
+          stream={apiClient?.eventStreamClient?.()}
+          getWatchActive={spec003Client?.getWatchActive}
+          spec003Client={spec003Client}
+          onNewSession={onOpenNewSessionModal}
+          onOpenFlows={onOpenFlows}
+        />
+      );
     case 'agents':
-      return <AgentsPage onOpenFlows={onOpenFlows} />;
+      return (
+        <AgentsPage
+          spec002Client={spec002Client}
+          harnessClient={harnessClient}
+          workerClient={workerClient}
+          registry={registry}
+          createAgentRequestSeq={props.createAgentRequestSeq}
+        />
+      );
     case 'library':
-      return <LibraryPage onLoadTemplate={onLoadTemplate} />;
+      return (
+        <LazyLibraryPage
+          libraryClient={props.libraryClient}
+          activeProjectId={props.activeProject?.id}
+          onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
+          onCreateDirectory={onCreateDirectory}
+        />
+      );
+    case 'builder':
+      return (
+        <div
+          data-testid="page-builder"
+          className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-canvas text-foreground"
+        >
+          <LazyBuilderPage
+            registry={registry}
+            settingsClient={workerClient}
+            projectId={props.activeProject?.id}
+            savedFlows={props.savedFlows}
+            onBrowseDirectory={onBrowseDirectory}
+            onCheckDirectory={onCheckDirectory}
+            onCreateDirectory={onCreateDirectory}
+          />
+        </div>
+      );
+    case 'settings':
+      return (
+        <LazySettingsPage
+          workerClient={workerClient}
+          storageClient={storageClient}
+          catalogClient={catalogClient}
+          harnessClient={harnessClient}
+          onBrowseDirectory={onBrowseDirectory}
+          onCheckDirectory={onCheckDirectory}
+          onCreateDirectory={onCreateDirectory}
+          spec003Client={spec003Client}
+          spec002Client={spec002Client}
+          settingsApiClient={settingsApiClient}
+          registry={registry}
+        />
+      );
+    case 'compare':
+      return <ComparePageRoute spec003Client={spec003Client} />;
+    case 'glossary':
+      return <GlossaryPage />;
+    case 'plans':
+      return <LazyPlansPage client={workerClient === undefined && apiClient === undefined ? null : planMeterClient} workerClient={workerClient} />;
+    case 'diagnostics':
+      return <LazyDiagnosticsPage client={workerClient === undefined ? null : diagnosticsClient} />;
     default:
       return activePage satisfies never;
   }

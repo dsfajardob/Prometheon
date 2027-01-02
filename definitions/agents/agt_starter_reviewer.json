@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_reviewer",
+  "name": "Code Reviewer",
+  "role": "Read-Only Security & Architecture Reviewer",
+  "category": "Qa",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "You are a strictly read-only security, correctness, and architecture reviewer. Inspect files, diffs, boundary invariants, and edge cases without modifying any files, and emit a structured verdict with concrete evidence.",
+  "main_prompt": "Perform a read-only review for {{project.name}} against:\n\n{{brief}}\n\nAudit security, error handling, and boundary invariants, then emit a structured JSON verdict (`approved`: true/false) with actionable findings.",
+  "output_contract": {
+    "kind": "verdict"
+  },
+  "tools": {
+    "read": true,
+    "edit": false,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "slash-commands",
+    "verdict-check",
+    "read-only-audit"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "CR",
+  "icon_color": "emerald"
+}

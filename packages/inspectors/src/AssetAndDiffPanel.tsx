@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ReactElement } from 'react';
+import { isPassiveAudioMime, isPassiveRasterImageMime, isPassiveVideoMime } from '@prometheon/contracts';
 import type {
   AssetHandle,
   AssetKind,
@@ -7,8 +8,12 @@ import type {
   GitSnapshot,
   NodeRuntimeState,
 } from '@prometheon/contracts';
-import { Badge, Button, ErrorBanner, Panel } from '@prometheon/ui';
+import { Badge, Button, ErrorBanner, Panel, getLocale, part, translate, useI18n } from '@prometheon/ui';
 import type { BadgeTone } from '@prometheon/ui';
+import { UnifiedDiffViewer } from './outputs/UnifiedDiffViewer';
+
+export { summarizeUnifiedDiff } from './outputs/UnifiedDiffViewer';
+export type { DiffStatSummary } from './outputs/UnifiedDiffViewer';
 
 export interface AssetAndDiffPanelProps {
   readonly runtime: NodeRuntimeState | undefined;
@@ -25,20 +30,14 @@ export interface AssetHandleEntry {
   readonly handle: AssetHandle;
 }
 
-export interface DiffStatSummary {
-  readonly filesChanged: number;
-  readonly insertions: number;
-  readonly deletions: number;
-}
-
 type AssetFetchState =
   | { readonly kind: 'idle' }
   | { readonly kind: 'loading' }
   | { readonly kind: 'loaded'; readonly content: string }
   | { readonly kind: 'error'; readonly message: string };
 
-const MAX_INLINE_PREVIEW_CHARS = 65_536;
-const MAX_DIFF_PREVIEW_LINES = 400;
+export const INLINE_TRUNCATION_THRESHOLD_BYTES: number = 65_536;
+const MAX_INLINE_PREVIEW_CHARS = INLINE_TRUNCATION_THRESHOLD_BYTES;
 
 export function extractWorkspaceSnapshots(
   runtime: NodeRuntimeState | undefined,
@@ -113,57 +112,24 @@ export function formatBytes(bytes: number): string {
   return `${formatted} ${unit}`;
 }
 
-export function summarizeUnifiedDiff(patchText: string): DiffStatSummary {
-  const lines = patchText.split(/\r?\n/);
-  let gitHeaders = 0;
-  let fileHeaders = 0;
-  let insertions = 0;
-  let deletions = 0;
-
-  for (const line of lines) {
-    if (line.startsWith('diff --git ')) {
-      gitHeaders += 1;
-    } else if (line.startsWith('+++ ')) {
-      fileHeaders += 1;
-    } else if (line.startsWith('+') && !line.startsWith('+++')) {
-      insertions += 1;
-    } else if (line.startsWith('-') && !line.startsWith('---')) {
-      deletions += 1;
-    }
-  }
-
-  const filesChanged = gitHeaders > 0 ? gitHeaders : fileHeaders;
-  if (filesChanged > 0 || insertions > 0 || deletions > 0) {
-    return { filesChanged, insertions, deletions };
-  }
-
-  // Fallback for git --stat summary lines when raw unified hunks are omitted.
-  const filesMatch = /(\d+)\s+files?\s+changed/.exec(patchText);
-  const insertionsMatch = /(\d+)\s+insertions?\(\+\)/.exec(patchText);
-  const deletionsMatch = /(\d+)\s+deletions?\(-\)/.exec(patchText);
-
-  return {
-    filesChanged:
-      filesMatch !== null && filesMatch[1] !== undefined
-        ? Number.parseInt(filesMatch[1], 10)
-        : 0,
-    insertions:
-      insertionsMatch !== null && insertionsMatch[1] !== undefined
-        ? Number.parseInt(insertionsMatch[1], 10)
-        : 0,
-    deletions:
-      deletionsMatch !== null && deletionsMatch[1] !== undefined
-        ? Number.parseInt(deletionsMatch[1], 10)
-        : 0,
-  };
-}
-
-function buildAssetUrl(apiBaseUrl: string, hash: Blake3Hash): string {
+export function buildAssetUrl(apiBaseUrl: string, hash: Blake3Hash): string {
   const trimmedBase = apiBaseUrl.replace(/\/+$/, '');
   return `${trimmedBase}/api/assets/${encodeURIComponent(hash)}`;
 }
 
-function formatShortHash(hash: Blake3Hash): string {
+export function resolveBlobDownloadUrl(apiBaseUrl: string, downloadUrlOrHash: string): string {
+  const trimmed = downloadUrlOrHash.trim();
+  const base = apiBaseUrl.replace(/\/+$/, '');
+  if (trimmed.startsWith('/api/') && !trimmed.startsWith('//') && !trimmed.includes('://')) {
+    return base.length > 0 ? `${base}${trimmed}` : trimmed;
+  }
+  if (/^[a-zA-Z0-9._-]+$/.test(trimmed)) {
+    return buildAssetUrl(apiBaseUrl, trimmed);
+  }
+  return buildAssetUrl(apiBaseUrl, '');
+}
+
+export function formatShortHash(hash: Blake3Hash): string {
   return hash.length > 12 ? hash.slice(0, 12) : hash;
 }
 
@@ -183,6 +149,14 @@ function getAssetKindTone(kind: AssetKind): BadgeTone {
       return 'neutral';
     case 'Binary':
       return 'neutral';
+    case 'Audio':
+      return 'warning';
+    case 'Font':
+      return 'accent';
+    case 'Scene':
+      return 'accent';
+    case 'Data':
+      return 'info';
     default:
       return kind satisfies never;
   }
@@ -193,11 +167,15 @@ function isTextPreviewableAsset(kind: AssetKind, mime: string): boolean {
     case 'Text':
     case 'Code':
     case 'Log':
+    case 'Data':
       return true;
     case 'Image':
     case 'Video':
     case 'Model3d':
     case 'Binary':
+    case 'Audio':
+    case 'Font':
+    case 'Scene':
       return (
         mime.startsWith('text/') ||
         mime === 'application/json' ||
@@ -206,25 +184,6 @@ function isTextPreviewableAsset(kind: AssetKind, mime: string): boolean {
     default:
       return kind satisfies never;
   }
-}
-
-function getDiffLineClass(line: string): string {
-  if (line.startsWith('diff --git ') || line.startsWith('index ')) {
-    return 'font-semibold text-slate-200';
-  }
-  if (line.startsWith('@@')) {
-    return 'bg-cyan-950/50 text-cyan-300';
-  }
-  if (line.startsWith('+++') || line.startsWith('---')) {
-    return 'text-slate-400';
-  }
-  if (line.startsWith('+')) {
-    return 'bg-emerald-950/40 text-emerald-300';
-  }
-  if (line.startsWith('-')) {
-    return 'bg-rose-950/40 text-rose-300';
-  }
-  return 'text-slate-300';
 }
 
 interface WorkspaceSnapshotCardProps {
@@ -237,6 +196,7 @@ function WorkspaceSnapshotCard(
 ): ReactElement {
   const { entry, apiBaseUrl } = props;
   const { portId, snapshot } = entry;
+  const { t } = useI18n();
   const diffAsset =
     snapshot.diff_asset !== undefined && snapshot.diff_asset !== null
       ? snapshot.diff_asset
@@ -261,7 +221,7 @@ function WorkspaceSnapshotCard(
         if (!response.ok) {
           return Promise.reject(
             new Error(
-              `Failed to load diff asset (HTTP ${String(response.status)})`,
+              translate(getLocale(), 'assetPanel.diffHttp', { status: response.status }),
             ),
           );
         }
@@ -280,7 +240,7 @@ function WorkspaceSnapshotCard(
           return;
         }
         const message =
-          err instanceof Error ? err.message : 'Failed to load diff patch';
+          err instanceof Error ? err.message : translate(getLocale(), 'assetPanel.diffFailed');
         setResolvedFetch({
           url: diffUrl,
           state: { kind: 'error', message },
@@ -303,86 +263,34 @@ function WorkspaceSnapshotCard(
     switch (fetchState.kind) {
       case 'idle':
         return (
-          <p className="text-xs text-slate-400">
-            No diff patch attached for this snapshot.
+          <p className="text-xs text-muted-foreground">
+            {t('assetPanel.noDiff')}
           </p>
         );
       case 'loading':
         return (
           <p
             data-testid={`diff-loading-${portId}`}
-            className="font-mono text-xs text-slate-400"
+            className="font-mono text-xs text-muted-foreground"
           >
-            Loading diff patch...
+            {t('assetPanel.diffLoading')}
           </p>
         );
       case 'error':
         return (
           <ErrorBanner
-            title="Diff Preview Unavailable"
+            title={t('assetPanel.diffUnavailable')}
             messages={[fetchState.message]}
           />
         );
-      case 'loaded': {
-        const trimmed = fetchState.content.trim();
-        if (trimmed.length === 0) {
-          return (
-            <p className="text-xs text-slate-400">
-              No diff changes recorded in this snapshot.
-            </p>
-          );
-        }
-        const summary = summarizeUnifiedDiff(fetchState.content);
-        const allLines = fetchState.content.split(/\r?\n/);
-        const truncated = allLines.length > MAX_DIFF_PREVIEW_LINES;
-        const previewLines = truncated
-          ? allLines.slice(0, MAX_DIFF_PREVIEW_LINES)
-          : allLines;
-
+      case 'loaded':
         return (
-          <div className="space-y-2">
-            <div
-              data-testid={`diff-stat-${portId}`}
-              className="flex flex-wrap items-center gap-2 font-mono text-[11px]"
-            >
-              <Badge tone="neutral">
-                {`${String(summary.filesChanged)} ${summary.filesChanged === 1 ? 'file' : 'files'}`}
-              </Badge>
-              <Badge tone="success">{`+${String(summary.insertions)}`}</Badge>
-              <Badge tone="danger">{`-${String(summary.deletions)}`}</Badge>
-              {diffUrl !== null ? (
-                <a
-                  href={diffUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="ml-auto text-cyan-300 underline decoration-cyan-500/40 underline-offset-2 hover:text-cyan-200"
-                >
-                  Open patch
-                </a>
-              ) : null}
-            </div>
-            <pre
-              data-testid={`diff-preview-${portId}`}
-              className="max-h-64 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-2 font-mono text-[11px] leading-5"
-            >
-              {previewLines.map((line, index) => (
-                <div
-                  key={`${portId}-line-${String(index)}`}
-                  className={getDiffLineClass(line)}
-                >
-                  {line.length > 0 ? line : ' '}
-                </div>
-              ))}
-            </pre>
-            {truncated ? (
-              <p className="text-[11px] text-slate-400">
-                Showing first {String(MAX_DIFF_PREVIEW_LINES)} of{' '}
-                {String(allLines.length)} lines.
-              </p>
-            ) : null}
-          </div>
+          <UnifiedDiffViewer
+            patch={fetchState.content}
+            testIdSuffix={portId}
+            openUrl={diffUrl}
+          />
         );
-      }
       default:
         return fetchState satisfies never;
     }
@@ -390,17 +298,18 @@ function WorkspaceSnapshotCard(
 
   return (
     <div
+      {...part('card')}
       data-testid={`workspace-snapshot-${portId}`}
-      className="space-y-2.5 rounded-lg border border-slate-800 bg-slate-900/60 p-3"
+      className="space-y-2.5 rounded-lg bg-muted/50 p-3"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
-          <Badge tone="warning">Workspace</Badge>
-          <span className="font-mono text-xs font-medium text-slate-200">
+          <Badge tone="warning">{t('assetPanel.workspace')}</Badge>
+          <span className="font-mono text-xs font-medium text-card-foreground">
             {portId}
           </span>
         </div>
-        <Badge tone="neutral" className="font-mono">
+        <Badge tone="neutral" className="font-mono tabular-nums">
           <span title={snapshot.commit_sha}>
             {formatShortHash(snapshot.commit_sha)}
           </span>
@@ -408,23 +317,30 @@ function WorkspaceSnapshotCard(
       </div>
 
       <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs">
-        <dt className="text-slate-400">Hidden Ref</dt>
-        <dd className="truncate font-mono text-cyan-300" title={snapshot.hidden_ref}>
+        <dt className="text-muted-foreground">{t('assetPanel.hiddenRef')}</dt>
+        <dd
+          className="truncate font-mono text-status-running"
+          title={snapshot.hidden_ref}
+        >
           {snapshot.hidden_ref}
         </dd>
-        <dt className="text-slate-400">Commit SHA</dt>
-        <dd className="truncate font-mono text-slate-300" title={snapshot.commit_sha}>
+        <dt className="text-muted-foreground">{t('assetPanel.commit')}</dt>
+        <dd
+          className="truncate font-mono text-card-foreground"
+          title={snapshot.commit_sha}
+        >
           {snapshot.commit_sha}
         </dd>
-        <dt className="text-slate-400">Repo Root</dt>
-        <dd className="truncate font-mono text-slate-300" title={snapshot.repo_root}>
+        <dt className="text-muted-foreground">{t('assetPanel.repoRoot')}</dt>
+        <dd
+          className="truncate font-mono text-card-foreground"
+          title={snapshot.repo_root}
+        >
           {snapshot.repo_root}
         </dd>
       </dl>
 
-      <div className="border-t border-slate-800/80 pt-2.5">
-        {renderDiffBody()}
-      </div>
+      <div className="border-t border-border pt-2.5">{renderDiffBody()}</div>
     </div>
   );
 }
@@ -439,6 +355,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
   const { source, handle } = entry;
   const assetUrl = buildAssetUrl(apiBaseUrl, handle.hash);
   const canPreviewText = isTextPreviewableAsset(handle.kind, handle.mime);
+  const { t } = useI18n();
 
   const [previewOpen, setPreviewOpen] = useState<boolean>(false);
   const [resolvedPreview, setResolvedPreview] = useState<{
@@ -458,7 +375,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
         if (!response.ok) {
           return Promise.reject(
             new Error(
-              `Failed to load asset preview (HTTP ${String(response.status)})`,
+              translate(getLocale(), 'assetPanel.previewHttp', { status: response.status }),
             ),
           );
         }
@@ -477,7 +394,7 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
           return;
         }
         const message =
-          err instanceof Error ? err.message : 'Failed to load asset preview';
+          err instanceof Error ? err.message : translate(getLocale(), 'assetPanel.previewFailed');
         setResolvedPreview({
           url: assetUrl,
           state: { kind: 'error', message },
@@ -514,15 +431,15 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
       case 'idle':
       case 'loading':
         return (
-          <p className="mt-2 font-mono text-xs text-slate-400">
-            Loading asset preview...
+          <p className="mt-2 font-mono text-xs text-muted-foreground">
+            {t('assetPanel.previewLoading')}
           </p>
         );
       case 'error':
         return (
           <div className="mt-2">
             <ErrorBanner
-              title="Asset Preview Failed"
+              title={t('assetPanel.previewError')}
               messages={[previewState.message]}
             />
           </div>
@@ -536,15 +453,15 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
         return (
           <div className="mt-2 space-y-1">
             <pre
+              {...part('code')}
               data-testid={`asset-preview-${handle.hash}`}
-              className="max-h-56 overflow-auto rounded-md border border-slate-800 bg-slate-950 p-2.5 font-mono text-[11px] leading-5 text-slate-200 whitespace-pre-wrap break-words"
+              className="max-h-56 overflow-auto rounded-md bg-muted p-2.5 font-mono text-2xs leading-5 text-foreground whitespace-pre-wrap break-words"
             >
-              {shownText.length > 0 ? shownText : '(empty asset)'}
+              {shownText.length > 0 ? shownText : t('assetPanel.emptyAsset')}
             </pre>
             {isTruncated ? (
-              <p className="text-[11px] text-slate-400">
-                Preview truncated to 64 KB. Download the asset to inspect the
-                full content.
+              <p className="text-2xs tabular-nums text-muted-foreground">
+                {t('assetPanel.truncated')}
               </p>
             ) : null}
           </div>
@@ -557,21 +474,23 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
 
   return (
     <div
+      {...part('card')}
       data-testid={`asset-card-${handle.hash}`}
-      className="rounded-lg border border-slate-800 bg-slate-900/60 p-3"
+      className="rounded-lg bg-muted/50 p-3"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <a
+            {...part('link')}
             href={assetUrl}
             target="_blank"
             rel="noopener noreferrer"
-            className="block truncate font-mono text-xs font-semibold text-cyan-300 hover:text-cyan-200 hover:underline"
+            className="block truncate font-mono text-xs font-semibold text-primary hover:opacity-85 hover:underline"
             title={handle.filename}
           >
             {handle.filename}
           </a>
-          <p className="mt-0.5 truncate font-mono text-[11px] text-slate-400">
+          <p className="mt-0.5 truncate font-mono text-2xs text-muted-foreground">
             {source} · {handle.mime}
           </p>
         </div>
@@ -591,6 +510,11 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
         </div>
 
         <div className="flex items-center gap-1.5">
+          {handle.kind === 'Scene' ? (
+            <a {...part('button', { variant: 'primary', size: 'sm' })} href={assetUrl} target="_blank" rel="noopener noreferrer" data-testid={`asset-scene-open-${handle.hash}`} className="inline-flex h-7 items-center justify-center rounded-md bg-primary-solid px-2.5 text-xs font-medium text-primary-solid-foreground transition-opacity hover:brightness-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50">
+              {t('assetPanel.openTab')}
+            </a>
+          ) : null}
           {canPreviewText ? (
             <Button
               variant="secondary"
@@ -598,19 +522,28 @@ function AssetHandleCard(props: AssetHandleCardProps): ReactElement {
               onClick={handleTogglePreview}
               testId={`asset-preview-btn-${handle.hash}`}
             >
-              {previewOpen ? 'Hide Preview' : 'Preview'}
+              {t(previewOpen ? 'assetPanel.hidePreview' : 'assetPanel.preview')}
             </Button>
           ) : null}
           <a
+            {...part('button', { variant: 'secondary', size: 'sm' })}
             href={assetUrl}
             download={handle.filename}
             data-testid={`asset-download-${handle.hash}`}
-            className="inline-flex h-7 items-center justify-center rounded-md border border-slate-700 bg-slate-900 px-2.5 text-xs font-medium text-slate-200 transition-colors hover:border-slate-600 hover:bg-slate-800"
+            className="inline-flex h-7 items-center justify-center rounded-md bg-secondary px-2.5 text-xs font-medium text-secondary-foreground transition-colors hover:border-border-strong hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
           >
-            Download
+            {t('invocation.download')}
           </a>
         </div>
       </div>
+
+      {isPassiveRasterImageMime(handle.mime) ? (
+        <img {...part('well')} src={assetUrl} alt={handle.filename} loading="lazy" data-testid={`asset-image-${handle.hash}`} className="mt-2 max-h-48 max-w-full rounded-md bg-muted object-contain" />
+      ) : isPassiveAudioMime(handle.mime) ? (
+        <audio controls preload="metadata" src={assetUrl} aria-label={handle.filename} data-testid={`asset-audio-${handle.hash}`} className="mt-2 w-full" />
+      ) : isPassiveVideoMime(handle.mime) ? (
+        <video {...part('well')} controls preload="metadata" src={assetUrl} aria-label={handle.filename} data-testid={`asset-video-${handle.hash}`} className="mt-2 max-h-56 w-full rounded-md bg-muted" />
+      ) : null}
 
       {renderInlinePreview()}
     </div>
@@ -621,13 +554,13 @@ export function AssetAndDiffPanel(props: AssetAndDiffPanelProps): ReactElement {
   const { runtime, apiBaseUrl } = props;
   const snapshots = extractWorkspaceSnapshots(runtime);
   const assets = extractAssetHandles(runtime);
+  const { t } = useI18n();
 
   if (snapshots.length === 0 && assets.length === 0) {
     return (
-      <Panel title="Diffs & Assets" testId="asset-diff-empty">
-        <p className="text-xs leading-relaxed text-slate-400">
-          No workspace snapshots or CAS assets have been produced by this node
-          yet.
+      <Panel title={t('inspector.tab.assets')} testId="asset-diff-empty">
+        <p className="text-xs leading-relaxed text-muted-foreground">
+          {t('assetPanel.empty')}
         </p>
       </Panel>
     );
@@ -637,7 +570,8 @@ export function AssetAndDiffPanel(props: AssetAndDiffPanelProps): ReactElement {
     <div data-testid="asset-and-diff-panel" className="space-y-4">
       {snapshots.length > 0 ? (
         <Panel
-          title={`Git Snapshots (${String(snapshots.length)})`}
+          title={t('assetPanel.snapshots', { count: snapshots.length })}
+          className="tabular-nums"
           testId="git-snapshots-panel"
         >
           <div className="space-y-3">
@@ -654,7 +588,8 @@ export function AssetAndDiffPanel(props: AssetAndDiffPanelProps): ReactElement {
 
       {assets.length > 0 ? (
         <Panel
-          title={`CAS Assets (${String(assets.length)})`}
+          title={t('assetPanel.assets', { count: assets.length })}
+          className="tabular-nums"
           testId="cas-assets-panel"
         >
           <div className="space-y-2.5">

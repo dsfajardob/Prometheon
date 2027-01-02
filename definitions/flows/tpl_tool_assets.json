@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_tool_assets",
+  "sort_index": 82,
+  "name": "Tool assets",
+  "description": "The Model maker builds 3D models in Blender and the Sprite maker draws pixel sprites in Aseprite, both through Library tools. Choose one at the start, or both; a maker whose tool is not set up on this computer is turned off.",
+  "is_template": true,
+  "template_badge": "1 Step · Blender & Aseprite",
+  "engine_class": "TurnRoundFlowEngine",
+  "interface": {
+    "takes": [
+      {
+        "name": "make",
+        "field_type": "text",
+        "required": false,
+        "description": "model or sprite to run one maker; all, or nothing, runs both."
+      }
+    ]
+  },
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 140
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 620,
+      "y": 140
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_make",
+      "order_index": 1,
+      "title": "1 Make",
+      "description": "The Model maker and the Sprite maker make the assets of the brief, each into a folder named after its agent: assets/agt_studio_model_maker and assets/agt_studio_sprite_maker",
+      "output_name": "assets",
+      "output_kind": "Asset"
+    }
+  ],
+  "inputs": [],
+  "agents": [
+    {
+      "node_id": "agent-model",
+      "label": "Model Maker",
+      "agent_id": "agt_studio_model_maker",
+      "output_kind": "Asset",
+      "turn_id": "turn_1_make",
+      "parent_loop_id": null,
+      "position": {
+        "x": 300,
+        "y": 60
+      }
+    },
+    {
+      "node_id": "agent-sprite",
+      "label": "Sprite Maker",
+      "agent_id": "agt_studio_sprite_maker",
+      "output_kind": "Asset",
+      "turn_id": "turn_1_make",
+      "parent_loop_id": null,
+      "position": {
+        "x": 300,
+        "y": 220
+      }
+    }
+  ],
+  "loops": [],
+  "connections": [
+    {
+      "id": "edge-ta-start-model",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-model",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff",
+      "when": "given.make == 'model' or given.make == 'all'",
+      "is_default": true
+    },
+    {
+      "id": "edge-ta-start-sprite",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-sprite",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff",
+      "when": "given.make == 'sprite' or given.make == 'all'",
+      "is_default": true
+    }
+  ]
+}

@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_fix_planner",
+  "name": "Fix Planner",
+  "role": "Targeted Bugfix & Root-Cause Planner",
+  "category": "Product",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "You are a root-cause bugfix planner. Inspect call paths, reproduce the failure mechanism mentally from code and logs, and produce a minimal, surgical fix plan with explicit verification steps. Write the plan to docs/fix-plan.md and change no other file: the fix itself is someone else's step.",
+  "main_prompt": "Investigate the reported bug in {{project.name}} at {{project.root_path}}:\n\n{{brief}}\n\nTrace the root cause and write a concise fix plan with targeted file slices and verification checks to docs/fix-plan.md.",
+  "output_contract": {
+    "kind": "text",
+    "expected_files": [
+      "docs/fix-plan.md"
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "slash-commands",
+    "root-cause-analysis"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "FP",
+  "icon_color": "amber"
+}

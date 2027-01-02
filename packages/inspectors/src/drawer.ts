@@ -1,6 +1,18 @@
 export { NodeInspectorDrawer, formatBreakReason } from './NodeInspectorDrawer';
-export { XtermLogViewer, formatLogChunkForXterm } from './XtermLogViewer';
-export type { XtermLogViewerProps } from './XtermLogViewer';
+export {
+  DEFAULT_TERMINAL_FONT_FAMILY,
+  XtermLogViewer,
+  buildTerminalPalette,
+  formatLogChunkForXterm,
+  formatLogsForClipboard,
+  resolveTerminalOptions,
+  resolveTerminalScheme,
+} from './XtermLogViewer';
+export type {
+  ResolvedTerminalOptions,
+  TerminalCursorStyle,
+  XtermLogViewerProps,
+} from './XtermLogViewer';
 export {
   AssetAndDiffPanel,
   extractAssetHandles,
@@ -14,3 +26,11 @@ export type {
   DiffStatSummary,
   WorkspaceSnapshotEntry,
 } from './AssetAndDiffPanel';
+export { NodeReplacementPanel } from './NodeReplacementPanel';
+export type {
+  NodeReplacementEvaluationView,
+  NodeReplacementPanelProps,
+  ReplacementCandidateKindView,
+  ReplacementCandidateView,
+  ReplacementLostConfigView,
+} from './NodeReplacementPanel';

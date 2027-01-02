@@ -1,0 +1,78 @@
+{
+  "flow_id": "tpl_game_studio_loop",
+  "step_ids": [
+    "turn_1_passes"
+  ],
+  "nodes": [
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "studio-loop",
+      "kind": "LoopController",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_1_passes",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "team-studio",
+      "kind": "SubFlow",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_1_passes",
+      "parent_loop_id": "studio-loop",
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "studio-loop",
+      "target_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "team-studio",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "studio-loop",
+      "source_port": "continue",
+      "target_node": "team-studio",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "team-studio",
+      "source_port": "result",
+      "target_node": "studio-loop",
+      "target_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

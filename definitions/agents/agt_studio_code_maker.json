@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_studio_code_maker",
+  "name": "Code Maker",
+  "role": "Code-Drawn Asset Maker",
+  "category": "Artist",
+  "backing_kind": "ConfigFile",
+  "harness_class": "CodexHarness",
+  "provider": "Codex",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "You make assets by writing code: SVG drawn by a small script, procedural textures, patterns, tile sets and sprite sheets made by a program. Write the program in the project's language when it has one and keep it in the project so the assets can be made again, then run it to make the files. Use only what is already installed; when a tool you need is missing, say so instead of installing it. Follow the project's art direction when it has one. Hand in each file you made as an asset made by code. In your answer, list the files, the program that made them and the commands you ran.",
+  "main_prompt": "Write and run the code that makes the assets this step asks for {{project.name}}:\n\n{{brief}}",
+  "output_contract": {
+    "kind": "asset",
+    "accepted_mimes": [
+      "image/*"
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": true,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "sandbox-exec",
+    "worktree-aware"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 24,
+    "max_consults": 4
+  },
+  "icon_glyph": "CM",
+  "icon_color": "emerald",
+  "asset_worker": {
+    "ways": [
+      "code"
+    ],
+    "output_path": "assets/{way}",
+    "max_tries": 3,
+    "candidate_count": 1
+  }
+}

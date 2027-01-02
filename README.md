@@ -1,263 +1,115 @@
-# Prometheon
+<p align="center">
+  <img src="packages/canvas/public/favicon.svg" width="72" height="72" alt="Prometheon logo">
+</p>
 
-**Prometheon** is a cross-platform (**macOS**, **Windows**, **Linux**) desktop and web orchestrator for CLI-based LLM harnesses (`claude`, `codex`, `agy`, `pi`, `hermes`) and coded agents.
+<h1 align="center">Prometheon</h1>
 
-Everything in Prometheon is modeled as a **Flow**—a state-guarded directed graph supporting both parallel fan-out and **bounded cycles**. Nodes exchange strictly typed values (`Text`, `Json`, `Asset`, `Workspace`, `Skip`), run parallel branches inside isolated host-native `git worktree` checkouts, and persist outputs as content-addressed **Assets**. Every cycle enters through an explicit `LoopBack` edge guarded by a `LoopPolicy` that breaks deterministically on **ExecutionContext** signals: data predicates, CLI quota warnings/exhaustion, iteration caps (`NonZeroU32`), wall-clock timeouts, or loop/run token budgets.
+<p align="center">
+  <b>Your coding agents, working as one team on your project, with you in charge.</b><br>
+  For macOS, Windows and Linux, as a desktop app or in your browser.
+</p>
 
-> **Current status:** The **SPEC-001 Vertical Slice** is implemented end-to-end (headless CLI harnesses, graph validation & bounded-cycle execution, Git worktree checkpoints/rollback, BLAKE3 CAS, Axum HTTP/WS daemon, thin Tauri v2 desktop shell, and React 19 + React Flow v12 canvas with lazy `@xterm/xterm` & diff/asset inspector). Interactive PTY/ACP sessions, 3-way merge nodes, Bun/`uv` coded-agent workers, and 3D/video inspectors are planned for **SPEC-002** and **SPEC-003**—see [Implementation Status & Roadmap](#implementation-status--roadmap).
+<p align="center">
+  <img src="docs/images/home.png" alt="Prometheon Home: three sessions running, two waiting for you" width="900">
+</p>
 
-```mermaid
-flowchart LR
-    UI["Desktop (Tauri v2) / Browser UI — React 19 + @xyflow/react v12"]
-    Daemon["flow-daemon — Axum HTTP/WS (/api/*) + SQLite WAL"]
-    Engine["flow-engine — SCC Validator, Loop Breaker & FlowCoordinator"]
-    Harnesses["flow-harnesses — Headless CLI Runner & 30 Hz Coalescer"]
-    GitCas["flow-git-cas — Git Worktree Driver & BLAKE3/reflink CAS"]
-    Host["Host OS — Local CLI Sessions, Git Repos & Process Groups / Job Objects"]
+## What it does
 
-    UI <-->|"HTTP + WebSocket (/api/runs/{id}/ws)"| Daemon
-    Daemon --> Engine
-    Engine --> Harnesses
-    Engine --> GitCas
-    Harnesses --> Host
-    GitCas --> Host
-```
+<img src="docs/images/icons/bot.svg" width="18" alt=""> **A team made of the agents you already use.** Claude Code, Codex, Antigravity, Pi, OpenCode and Hermes work side by side on the same project, each on the part it is best at.
 
----
+<img src="docs/images/icons/workflow.svg" width="18" alt=""> **Flows of steps.** Work moves through steps you can see: plan, build, review, release notes. Start from a ready-made flow or draw your own.
 
-## Core Architectural Principles
+<img src="docs/images/icons/message-square-text.svg" width="18" alt=""> **Agents that talk, and ask you.** Agents ask each other while they work. When something is unclear, they ask you, and you answer with one click.
 
-1. **Zero-Credential Host-Native Execution:** Prometheon never stores API keys, secret vaults, OAuth tokens, `.env` LLM key loaders, or billing proxies. CLI harnesses execute directly as the local OS user so they inherit active terminal sessions, OS keyrings, SSH agents, and existing CLI subscriptions.
-2. **No Docker:** Containers break host TTY/ConPTY inheritance, OS keychain access, and local CLI subscriptions. All execution and workspace isolation is host-native.
-3. **Native `git worktree` Isolation & Hidden-Ref Snapshots:** Parallel Flow branches run in isolated detached `git worktree` checkouts tracked by SQLite leases (`worktree_leases`). Loop iterations checkpoint to hidden Git references (`refs/flows/<run_id>/<node_id>/iter_<n>`) without touching `refs/heads/*`, enabling zero-copy rollback when a loop breaks on quota exhaustion, timeout, or token budgets.
-4. **BLAKE3 / `reflink-copy` Content-Addressed Storage (CAS):** Outputs, unified diffs, and sealed execution logs are stored as immutable, read-only blobs under `<data-dir>/cas/blobs/{h[0..2]}/{h[2..4]}/{hash}` with copy-on-write (`reflink-copy`) materialization and HTTP `Range` streaming.
-5. **End-to-End Rust-to-TypeScript Contracts (`specta` v2):** All wire types, branded Newtype IDs (`FlowId`, `NodeId`, `PortId`, `RunId`, `Blake3Hash`), and tagged enums are defined once in `crates/flow-contracts` and exported to `packages/contracts/src/bindings.ts` via `specta` v2 (`specta-typescript`). Duplicate hand-written wire types are forbidden and drift is blocked by `pnpm run types:verify`.
-6. **Strict TypeScript 7 + Type-Aware `oxlint` & Safe Rust:**
-   - TypeScript uses the native Go compiler (`typescript@7.1.1-rc`) with parallel project references (`tsc --build --checkers 4`), `strict`, `noUncheckedIndexedAccess`, `exactOptionalPropertyTypes`, and `isolatedDeclarations`, paired with `oxlint --type-aware` (`oxlint-tsgolint@7`).
-   - Rust crates enforce `#![deny(clippy::unwrap_used, clippy::expect_used, clippy::wildcard_enum_match_arm)]` and `#![forbid(unsafe_code)]` everywhere except OS process-group/Job-Object syscalls isolated in `crates/flow-harnesses/src/platform.rs`.
-7. **Thin Tauri v2 Shell with 100% Browser Parity:** `crates/flow-tauri` contains zero orchestration IPC commands. It boots `flow-daemon` in-process on `127.0.0.1:0`, injects `window.__PROMETHEON_DAEMON_ORIGIN__` before any script executes, and renders the exact same React 19 + Vite 7 workbench over HTTP and WebSockets.
+<img src="docs/images/icons/rotate-cw.svg" width="18" alt=""> **Cards that turn over.** Each step is a card. Turn it over to see what it did and what it handed on.
 
----
+<img src="docs/images/icons/kanban.svg" width="18" alt=""> **Board.** Big jobs are split into cards and built a few at a time, so you can see what is done, in progress or blocked.
 
-## Workspace & Repository Structure
+<img src="docs/images/icons/gauge.svg" width="18" alt=""> **Usage.** See the time and tokens each session takes, and how much of your plan is left.
 
-### Rust Workspace (`crates/*`)
+<img src="docs/images/icons/image.svg" width="18" alt=""> **Assets.** Every file the agents made, in one place.
 
-| Crate | Path | Responsibility |
-| --- | --- | --- |
-| `flow-contracts` | [`crates/flow-contracts`](crates/flow-contracts) | Branded Newtype IDs, `FlowGraph`, `FlowValue`, `LoopPolicy`, `BreakReason`, `RunEvent`, async boundary traits (`WorktreeDriver`, `AssetStore`, `HarnessAdapter`, `NodeExecutor`, `RunEventSink`), and `export-types` (`specta` v2) binary. |
-| `flow-engine` | [`crates/flow-engine`](crates/flow-engine) | Pure functional `validate_flow()` (`petgraph` Tarjan SCC cycle validation + port compatibility), pure `evaluate_loop_break()` breaker precedence, and actor-driven async `FlowCoordinator` (parallel fan-out, bounded cycles, `Skip` propagation, rollback). |
-| `flow-git-cas` | [`crates/flow-git-cas`](crates/flow-git-cas) | Native `GitWorktreeDriver` (detached worktrees, `refs/flows/<run_id>/<node_id>/iter_<n>` checkpoints/rollbacks, SQLite lease pruning) and `FsAssetStore` (sharded BLAKE3 CAS + `reflink-copy` CoW materialization). |
-| `flow-harnesses` | [`crates/flow-harnesses`](crates/flow-harnesses) | `HeadlessHarnessAdapter` subprocess runner, template interpolation, stdout/stderr token & quota stream parser, 30 Hz (`33 ms`) log coalescer, and cross-platform process-tree termination (Unix `process_group(0)` / `SIGKILL`, Windows Job Objects `KILL_ON_JOB_CLOSE`). |
-| `flow-daemon` | [`crates/flow-daemon`](crates/flow-daemon) | Standalone & embeddable Axum HTTP/WebSocket daemon (`/api/*`), optional SPA static server (`--static-dir`), SQLite WAL persistence (`state.db`), `PersistingAssetStore`, and `RunManager` with replayable event history. |
-| `flow-tauri` | [`crates/flow-tauri`](crates/flow-tauri) | Thin Tauri v2 desktop wrapper (`1440x900` default window) embedding `flow-daemon` on `127.0.0.1:0`, honoring `FLOW_DATA_DIR`, injecting `window.__PROMETHEON_DAEMON_ORIGIN__`, and shutting down cleanly on exit. |
+<img src="docs/images/icons/palette.svg" width="18" alt=""> **Themes.** Light or dark, plus theme packs with a character of their own: some come with the app, more can be installed.
 
-### TypeScript Workspace (`packages/*`)
+<img src="docs/images/icons/shield-check.svg" width="18" alt=""> **Uses the subscriptions you already have.** Prometheon runs the CLIs you are already signed in to. It never asks for or stores an API key, and nothing runs in Docker.
 
-Compile-time `pnpm` workspace micro-modules wired via TypeScript 7 project references (`composite: true`) and a typed `PluginRegistry` (no Module Federation or iframes):
+<img src="docs/images/icons/folder-git-2.svg" width="18" alt=""> **Your code stays in your folder.** Agents work in your project folder, on their own branch. Nothing reaches your branches until you deliver it.
 
-| Package | Path | Responsibility |
-| --- | --- | --- |
-| `@prometheon/contracts` | [`packages/contracts`](packages/contracts) | Auto-generated `specta` v2 bindings (`src/bindings.ts`), canonical port constants, and typed UI plugin interfaces (`NodePlugin`, `InspectorPlugin`, `PluginRegistry`). |
-| `@prometheon/domain` | [`packages/domain`](packages/domain) | Pure TypeScript graph & port validator, loop-execution group detector (`detectLoopExecutionGroups`), starter Flow templates (`Parallel Fan-Out`, `Bounded Loop`), decoupled Zustand stores (`useFlowGraphStore`, `useRunTelemetryStore`, `useNavigationStore`), and typed HTTP/WS `FlowApiClient`. |
-| `@prometheon/ui` | [`packages/ui`](packages/ui) | Stateless Tailwind CSS v4 primitives (`Button`, `Badge`, `Panel`, `DrawerShell`, `ErrorBanner`, `PortPill`, `TokenChip`, `NodeStatusBadge`, `RunStatusBadge`, `QuotaStatusBadge`). |
-| `@prometheon/nodes` | [`packages/nodes`](packages/nodes) | Isolated `NodePlugin` cards and inspectors for `Input`, `Harness`, and the `LoopPackageContainer` execution-grid container (`LoopController`) (`STARTER_NODE_PLUGINS`). |
-| `@prometheon/inspectors` | [`packages/inspectors`](packages/inspectors) | Lazy-loaded `NodeInspectorDrawer` (`@prometheon/inspectors/drawer`) with `@xterm/xterm` log viewer, unified Git diff summary, and CAS asset previews/downloads—kept out of the initial canvas bundle. |
-| `@prometheon/canvas` | [`packages/canvas`](packages/canvas) | React 19 + Vite 7 + `@xyflow/react` v12 workbench (`FlowWorkbench`, collapsible `AppSidebar` with 6 pages & Projects Browser, `WorkspacePages`, subflow `FlowCanvas`, `WorkbenchToolbar`, `LazyInspectorHost`, `resolveApiBaseUrl()`). |
+## A look inside
 
-### Test Fixtures & Scripts
-
-| Path | Responsibility |
+| | |
 | --- | --- |
-| [`tests/fixtures/`](tests/fixtures) | Cross-platform deterministic fake CLI harness (`fake-harness`, `fake-harness.cmd`, `fake-harness.mjs`) simulating file edits, globbed artifacts, token usage JSON, iteration-gated pass conditions, quota warning/exhaustion signals, log bursts, and grandchild process cleanup. Automated tests never invoke paid CLIs. |
-| [`scripts/`](scripts) | `verify-types.mjs` (runs `export-types --check` for CI/local drift verification) and `vitest.setup.ts` (`1440x900` desktop viewport baseline for frontend tests). |
-| [`Makefile`](Makefile) | One-command shortcuts for running dev (`make dev`), production (`make prod`), desktop (`make dev-desktop` / `make prod-desktop`), builds (`make build`), and full checks (`make check`). |
+| <img src="docs/images/session-graph.png" alt="A session's steps as cards, with two developers talking"> | <img src="docs/images/talk.png" alt="The Talk list: one agent asks another, then both report"> |
+| **Steps as cards.** Two developers build side by side and talk; the finished Plan card is turned over. | **Talk.** What the agents asked each other, and what they answered. |
+| <img src="docs/images/question.png" alt="An agent asks which gift card amounts to offer"> | <img src="docs/images/board.png" alt="The Board with cards in Backlog, In progress, Done and Blocked"> |
+| **It asks you.** Pick an answer, write your own, or let the agent decide. | **Board.** Each card is built and checked on its own. |
 
----
+<p align="center">
+  <img src="docs/images/flow-editor.png" alt="The flow editor: Plan, Build with two agents, Review" width="900"><br>
+  <b>Flow editor.</b> Drag agents into steps and choose who may talk to whom.
+</p>
 
-## Prerequisites
+<p align="center">
+  <img src="docs/images/themes.png" alt="Four looks: Bored light, Kiln dark, Bitfire dark, Faceplate light" width="900"><br>
+  <b>Pick your look.</b> Four theme packs: Bored, Kiln, Bitfire and Faceplate.
+</p>
 
-- **Rust (stable, Edition 2024)** with `clippy` (`rustup component add clippy`)
-- **Node.js** (modern LTS with ESM support, used by workspace scripts and `tests/fixtures/fake-harness.mjs`)
-- **pnpm** (`pnpm@12.29.0` declared in `package.json`, installable via Corepack or standalone)
-- **git** CLI on `PATH` (required by `flow-git-cas` for detached `git worktree` and hidden-ref checkpoints)
-- **Native Tauri v2 WebView system libraries** (only required to build/run `flow-tauri`: macOS Xcode Command Line Tools, Windows WebView2, or Linux WebKitGTK)
+## Install
 
----
+<img src="docs/images/icons/download.svg" width="18" alt=""> **Install with a coding agent.** Paste this prompt into Claude Code, Codex or any other coding agent:
 
-## Quickstart
-
-### Makefile Shortcuts
-
-After running `pnpm install`, use the root [`Makefile`](Makefile) for day-to-day dev and prod runs:
-
-```bash
-make dev           # Build & run flow-daemon (127.0.0.1:3000) + Vite dev server (http://127.0.0.1:5173)
-make prod          # Build frontend + release flow-daemon serving SPA & API at http://127.0.0.1:3000
-make dev-desktop   # Run Vite dev server + Tauri v2 desktop window
-make prod-desktop  # Build frontend + release Tauri v2 desktop window
-make build         # Build production frontend bundle + release flow-daemon binary
-make check         # Run full Rust + Specta + TS 7 + oxlint + Vitest verification suite
-make help          # List targets and default variables
+```text
+Install Prometheon on this computer by following INSTALL-WITH-AN-AGENT.md in the Prometheon
+repository you are in; if you are not in one, ask me for its address and never search for it.
+Install it for my user only from a release archive (scripts/install.sh or scripts/install.ps1)
+after checking it against the release's SHA256SUMS; if it is already installed, use `prometheon
+update` and ask me before stopping it. Run `prometheon doctor --json` and explain
+anything that is not ok, and don't fix it without asking me: with no CLI installed it reports an
+error, which is expected. Then start it with `prometheon start` in the background (it keeps
+running) and tell me the address. Ask me first before any sign-in, any download of something you
+will run, installing any other software, and any sudo or administrator command; the commands doctor
+suggests are for me to approve. Never store or print API keys, tokens or passwords. Don't run paid
+CLIs to test it, never pass --remove-data, and never pass --yes unless I said yes to its list.
 ```
 
-Override defaults inline to run isolated instances side by side:
+The agent follows [INSTALL-WITH-AN-AGENT.md](INSTALL-WITH-AN-AGENT.md).
 
-```bash
-make dev PORT=3001 VITE_PORT=5174 DATA_DIR=/tmp/prometheon-2
-make prod PORT=4000 DATA_DIR=/tmp/prometheon-prod MAX_CONCURRENCY=8
+<img src="docs/images/icons/terminal.svg" width="18" alt=""> **Or by hand.** Download the archive for your computer from the Releases page, then:
+
+```sh
+sh scripts/install.sh --from-archive ./prometheon-macos-arm64.tar.gz    # macOS, Linux
+prometheon start                                                         # opens http://127.0.0.1:8421
 ```
 
-### 1. Install Dependencies
-
-```bash
-pnpm install
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\install.ps1 -FromArchive .\prometheon-windows-x64.zip
+prometheon start
 ```
 
-### 2. Export & Verify `specta` TypeScript Bindings
+You need Git 2.38 or newer and at least one of the CLIs above, installed and signed in. `prometheon doctor` tells you what is missing.
 
-Regenerate `packages/contracts/src/bindings.ts` from `crates/flow-contracts` whenever Rust contract types change, or verify that the committed bindings are in sync:
+## First steps
 
-```bash
-pnpm run types:export
-pnpm run types:verify
-```
+<img src="docs/images/icons/play.svg" width="18" alt="">
 
-### 3. Build the Frontend Bundle
+1. **Open a project folder.** Any folder on your computer; a Git repository works best.
+2. **Pick a flow.** A ready-made one, or ask the Builder to design a team for you.
+3. **Start a session.** Say what should be done, in your own words.
+4. **Answer when it needs you.** Questions and reviews wait on Home under *Needs you*.
+5. **Deliver.** When you like the result, deliver it to your branch as one commit, or open a pull request.
 
-Builds the production SPA bundle into `packages/canvas/dist` (with `@xterm/xterm` split into a lazy chunk):
+New here? **Try an example** (on Home and on the Flows page) makes a small project and starts a
+session on it. The seven examples are in [examples/](examples/README.md).
 
-```bash
-pnpm run build
-```
+## Learn more
 
-### 4. Run `flow-daemon` in Browser Mode
+<img src="docs/images/icons/book-open.svg" width="18" alt="">
 
-Serve both the `/api/*` HTTP/WebSocket backend and the built SPA directly from `flow-daemon`:
+- [TECHNICAL.md](TECHNICAL.md): how Prometheon is built, and how to build it yourself
+- [docs/THEMES.md](docs/THEMES.md): make a theme pack
+- [docs/PLUGINS.md](docs/PLUGINS.md): add a plugin
+- [docs/LANGUAGES.md](docs/LANGUAGES.md): translate the app
+- [docs/KNOWN_ISSUES.md](docs/KNOWN_ISSUES.md): what does not work yet
 
-```bash
-# Fixed local port (http://127.0.0.1:3000)
-cargo run -p flow-daemon -- \
-  --data-dir .flow-data \
-  --port 3000 \
-  --static-dir packages/canvas/dist
-```
-
-To run multiple isolated instances concurrently without port collisions, pass `--port 0` for an OS-assigned ephemeral port and a dedicated `--data-dir` (the daemon prints the resolved `http://127.0.0.1:<port>` origin on startup):
-
-```bash
-# Isolated instance on an ephemeral loopback port (127.0.0.1:0)
-cargo run -p flow-daemon -- \
-  --data-dir /tmp/prometheon-instance-1 \
-  --port 0 \
-  --static-dir packages/canvas/dist
-```
-
-<details>
-<summary><code>flow-daemon</code> CLI Flags</summary>
-
-| Flag | Environment Variable | Default | Description |
-| --- | --- | --- | --- |
-| `--data-dir <PATH>` | `FLOW_DATA_DIR` | `.flow-data` | Isolated root for `state.db`, `cas/`, worktrees, and run scratch/logs. |
-| `--host <HOST>` | — | `127.0.0.1` | Local bind host address. |
-| `--port <PORT>` | — | `3000` | Local bind port (`0` selects an OS-assigned ephemeral port). |
-| `--max-concurrency <N>` | — | `4` | Maximum concurrent harness executions per run (clamped to `>= 1`). |
-| `--static-dir <PATH>` | — | *(none)* | Optional directory containing built frontend static assets (SPA fallback to `index.html`). |
-
-</details>
-
-### 5. Run Frontend Dev Mode Alongside `flow-daemon`
-
-Run the daemon API server and the Vite 7 hot-reload dev server (`http://127.0.0.1:5173`) in two terminals:
-
-```bash
-# Terminal 1: start flow-daemon API/WS server
-cargo run -p flow-daemon -- --data-dir .flow-data --port 3000
-
-# Terminal 2: start Vite 7 dev server (proxies /api HTTP + WS to http://127.0.0.1:3000)
-pnpm run dev
-```
-
-If `flow-daemon` is bound to a non-default port, override the Vite proxy target via `FLOW_DAEMON_ORIGIN`:
-
-```bash
-FLOW_DAEMON_ORIGIN=http://127.0.0.1:41234 pnpm run dev
-```
-
-### 6. Run the Tauri v2 Desktop Shell
-
-Build the frontend assets first so the embedded daemon discovers `packages/canvas/dist`, then launch `flow-tauri`:
-
-```bash
-pnpm run build
-cargo run -p flow-tauri
-```
-
-`flow-tauri` boots `flow-daemon` in-process on `127.0.0.1:0`, injects `window.__PROMETHEON_DAEMON_ORIGIN__` into the WebView, and opens a `1440x900` window. Set `FLOW_DATA_DIR=/path/to/data` to override the default OS application data directory. If `packages/canvas/dist` has not been built yet, the shell opens `crates/flow-tauri/web-shell/index.html` showing live embedded daemon health and build hints.
-
----
-
-## Verification & Testing
-
-Prometheon uses a 5-step verification gate (matching [`AGENTS.md`](AGENTS.md)) before merging any feature branch into `main`:
-
-```bash
-# 1. Strict Rust compile & lint across all workspace targets
-cargo clippy --workspace --all-targets -- -D warnings
-
-# 2. Specta binding sync + TypeScript 7 native check + type-aware oxlint
-pnpm run types:verify && pnpm exec tsc --build --checkers 4 && pnpm exec oxlint --type-aware
-
-# 3. Backend unit, graph, cycle/rollback, Git/CAS, harness, daemon & Tauri tests
-cargo test --workspace
-
-# 4. Frontend core flow, plugin & UI tests (Vitest + happy-dom, 1440x900 baseline)
-pnpm test
-
-# 5. Branch diff review summary (run on feat/<feature-name> before human merge review)
-git log --oneline main..HEAD && git diff --stat main...HEAD
-```
-
-Shortcut scripts in `package.json`: `pnpm run typecheck` (`tsc --build --checkers 4`) and `pnpm run lint` (`oxlint --type-aware`). All automated backend and frontend tests use deterministic fixtures under [`tests/fixtures/`](tests/fixtures) and never call real paid LLM CLIs.
-
----
-
-## Implementation Status & Roadmap
-
-### Implemented — SPEC-001 (Vertical Slice)
-
-- **Contracts & Type Bridge:** Branded IDs, `FlowGraph`, `FlowValue`, `LoopPolicy`, `BreakReason`, `RunEvent`, async I/O traits, and `specta` v2 TypeScript generation with drift checking.
-- **Graph Validation & Bounded-Cycle Engine:** Pure `validate_flow()` (`petgraph` Tarjan SCC cycle validation + port typechecking), deterministic 6-tier `evaluate_loop_break()` precedence (`until_data` → `quota` → `max_iterations` → `max_duration_ms` → `max_loop_tokens` → `max_run_tokens`), parallel branch fan-out, `Skip` propagation, cancellation, and automatic rollback to prior `refs/flows/...` snapshots on quota/timeout/budget breaks.
-- **Host-Native Worktrees & CAS:** Detached `git worktree` lifecycle with SQLite lease pruning, hidden-ref checkpointing/rollback, unified diff capture, and sharded BLAKE3 CAS with `reflink-copy` CoW materialization.
-- **Headless CLI Harnesses:** Subprocess runner with template rendering, JSON/stdout token & quota parsing, 30 Hz (`33 ms`) log coalescing, and OS process-tree cleanup (Unix process groups + Windows Job Objects).
-- **HTTP/WS Daemon & SQLite WAL:** Axum API (`/api/health`, `/api/flows`, `/api/flows/{id}`, `/api/flows/{id}/runs`, `/api/runs/{id}`, `/api/runs/{id}/cancel`, `/api/runs/{id}/ws` & `/api/runs/{id}/events`, `/api/assets/{hash}` with HTTP `Range` + immutable caching), replayable WebSocket event streams, and optional SPA serving.
-- **Desktop & Web Workbench:** Thin Tauri v2 wrapper with full browser parity, React 19 + `@xyflow/react` v12 canvas, starter `Input` / `Harness` / `LoopController` node plugins, starter templates (`Parallel Fan-Out`, `Bounded Loop`), decoupled graph & telemetry Zustand stores, and lazy-loaded `NodeInspectorDrawer` (`@xterm/xterm` logs, unified diffs, CAS assets).
-
-### Deferred — SPEC-002 (Interactive PTY/ACP & Merge Nodes)
-
-- Interactive PTY (`portable-pty` + `vt100`) and Agent Client Protocol (`agent-client-protocol`) bidirectional harness adapters.
-- Interactive terminal attachment in the inspector drawer.
-- 3-way Git merge and conflict-resolution nodes for combining parallel `git worktree` branches.
-
-### Deferred — SPEC-003 (Coded Agent Workers & Rich Media Inspectors)
-
-- Local **Bun** (TypeScript) and **`uv`** (Python) JSON-RPC worker processes for Coded Agent and pure Code transform nodes.
-- Lazy-loaded rich asset inspectors: CodeMirror 6 editor/diff viewer, React Three Fiber (`.glb`/`.gltf` 3D models), and HTML5 `Range` video player.
-
----
-
-## Documentation Index
-
-| Document | Description |
-| --- | --- |
-| [`docs/architecture.md`](docs/architecture.md) | System architecture, functional core / imperative shell boundaries, data & control flow, Git worktree + CAS design, and Tauri/browser parity. |
-| [`docs/spec-001-implementation.md`](docs/spec-001-implementation.md) | Detailed breakdown of the SPEC-001 Vertical Slice implementation across all 6 Rust crates and 6 TypeScript packages, plus deferred SPEC-002/003 scope. |
-| [`docs/api-reference.md`](docs/api-reference.md) | Complete `flow-daemon` HTTP/WebSocket endpoint catalog, `specta` wire types, `RunEvent` streaming semantics, and CAS HTTP `Range` serving. |
-| [`docs/development-and-testing.md`](docs/development-and-testing.md) | Local dev workflows, parallel git worktree contributor workflow, `fake-harness` fixture reference, and the 5-step verification gate. |
-| [`AGENTS.md`](AGENTS.md) | Authoritative project architecture, coding invariants, zero-credential/no-Docker policy, and multi-agent operating manual. |
-
----
-
-## License
-
-Dual-licensed under **MIT OR Apache-2.0** (see [`Cargo.toml`](Cargo.toml)).
+Licensed under the [Apache License 2.0](LICENSE). Icons from [Lucide](https://lucide.dev) (ISC).
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Code of Conduct](CODE_OF_CONDUCT.md).

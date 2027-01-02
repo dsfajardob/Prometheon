@@ -1,0 +1,331 @@
+{
+ "info": {
+  "id": "ses_d64e723dbffeZFAcaHq3AGlizF",
+  "projectID": "30f0057c374f93ae1c5d2e2c9db186b65e3e3689",
+  "cost": 0,
+  "tokens": {
+   "input": 4937,
+   "output": 213,
+   "reasoning": 966,
+   "cache": {
+    "read": 21504,
+    "write": 0
+   }
+  },
+  "outcome": "succeeded",
+  "time": {
+   "created": 1797898427445,
+   "updated": 1797898453737,
+   "busy": 1797898428230,
+   "idle": 1797898453745
+  },
+  "title": "Sub-agent tool test",
+  "location": {
+   "directory": "/scratch/opencode"
+  }
+ },
+ "messages": [
+  {
+   "id": "msg_29b18dc3c001aK1ULTcRb9SHk3",
+   "time": {
+    "created": 1797898428240
+   },
+   "text": "This is a short test of your tools. Do exactly this and nothing else:\n1. Start two sub-agents (use your sub-agent, task or delegation tool). The first one gets this task: \"Read the file notes.txt and reply with its first line.\" Start this one in the background if your tool allows it. The second one gets this task: \"Count the files in this folder, hidden ones left out, and reply with the number.\"\n2. While they work, run this shell command yourself and wait for it to finish: sleep 10 && echo slept\n3. When both sub-agents have replied and the command has finished, reply with one line: done, then the first line of notes.txt, then the file count.\nIf you have no way to start a sub-agent, say so in one line, then do the two tasks and step 2 yourself.",
+   "files": [],
+   "type": "user"
+  },
+  {
+   "id": "msg_29b18df5a001sK63HxKjS7XA6D",
+   "time": {
+    "created": 1797898428252,
+    "firstToken": 1797898430700,
+    "streamed": 1797898439489,
+    "completed": 1797898449767
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "big-pickle",
+    "providerID": "opencode"
+   },
+   "credentialID": "cred_218820da9001WB5oQcOmEM96dL",
+   "content": [
+    {
+     "type": "reasoning",
+     "text": "**Following instructions**\n\nThe user gave very specific instructions, so I need to follow them carefully. First, I’ll start two sub-agents: one to read the first line of \"notes.txt\" and another to count the files in the folder (excluding hidden ones). I’ll run those in the background if possible. While they’re working, I’ll run a shell command myself to wait for 10 seconds and then echo \"slept.\" I’ll just wait for everything to finish and make sure I’m on track.\n\n**Planning the task flow**\n\nOkay, I need to start two subagents in parallel: one to read the first line of \"notes.txt\" and another to count the files. Both will run in the background automatically. While they work, I’ll run a shell command that sleeps for 10 seconds. By the time the sleep finishes, the subagents should be done. I’ll check for their results after the sleep. I’ll use the \"explore\" agent for both tasks since they’re simple. Everything should run in parallel, and I’ll wait for the results after the sleep. Let’s get started!\n\n**Crafting the calls**\n\nAlright, I need to create the calls for the tasks. I’ll start by setting up the two subagents to read the first line of \"notes.txt\" and count the files. Then, I’ll run the shell command to sleep for 10 seconds. The subagents should finish by the time the sleep ends. I’ll make sure everything runs in parallel, so the tasks can work simultaneously. Once the sleep finishes, I’ll check for the results from the subagents. Let’s get everything set up!",
+     "native": {
+      "reasoningField": "reasoning_content",
+      "reasoningDetails": [
+       {
+        "type": "reasoning.encrypted",
+        "data": "o2d2ZXJzaW9uAW5lbmNyeXB0ZWRfZGVrc4GiZmtla19pZHhANGFmZWQyNWRhNWM2Yjc1NDQ1NDVkMDAzYjdhODQzZTEyZmU3ZWU2MTEwZTI4ZWU4MWU0ZTA2NjI3YWVkZjVjMm1lbmNyeXB0ZWRfZGVrWQEAGpFq3JKDPJHQARpVHs1CwKfKwljZdlWwoJ7wy6-5YB3-pQNJ34MkZhYb_bimWOkbPWy_nTgoBOp46_afLSz5okLLYhxrYtlCPz1wGfeqT83jk9zS2i-9INK1mMq8RoqQK_-A18gX53Q1m5WIyWyCvP2wYZuBYP0qUqIoQfLPkRFylulQ3F2C65nx4BdYf_X2YxytVNNq0Jq3ncmwiJCm9z-54aHhwBZfeG3mwyQQWSRhMvnQ2mH_GeeZgx1uBJZRlaLutHNzUW3w7hX7_wczQexgwK35y0qbkn6jz4u84T19GVckaeMGbYqnMz4Oy5Nu1dsvMGWLurgXFPlhb8aYbXFlbmNyeXB0ZWRfY29udGVudFkL-GdBQUFBQUJyS2NESDdrNUlPNm9pQlpwRHlic2E3ZmIxa191TktuVkhxVzc2N2VXcXc3UWVwMWp2WldWaHhqUnZvcFdfTjNzNC1uSnNFZm1ra203MksxUHpjZWE4X2E2Rm5YVGNJaTVLVS1WTnl6RGtTQlZmYWVETFhPc3dLdkRjSGZMeC1USlZrMUUxajZQT0FKZUUxVGc2THp2WG85YXIyM04wdk5mQ00xbS1zM1pwS3BsODRzOE1WbXdtNXFyWDVFVzJSLXpENnh4b2dPZzRHWW02U3d3X283MlVONy11eWhwazV3ajh0aEktQjhhcUJfQ3VmeE9fY05KNVlnaEZwendvd1l3REpVa1NkOFp2cVJPQVZpTUk4R3JZVXN4Q3ZhZUlzdjZYWVExbDZRZ3RZMjVwNEduTFJXMXlva2RzcWRacEpWYVo1NV9wLXFxYlZrNGtVSm82TlR3dDh6QUNsS0doS3RUWnIzdTU1cmV4TmNicmIxUzhGS3dCWlVWdHFpcWNJbFB5M2tsOUEzX016azZFaXU3UW03REwzM2pBZzc1SUMwVjViUGRGZHVVeGE0OFhnQ0ctTmNRbmlhemUtRG0teVdnQ3lGMEpmVVFaamZ2ZU5pQkptZlphOU9nUGZQR2kxWFZMZ2hfeXhEWmFUUzZMLUdHY2N4UEdXRFItLVdhVTgwdDZiZ1IwdEh4dkU4dTMyeFpsODJEeXAwa0luZENES0d2OTJXOUVPM1E4bVhiVmt3RDBvdm1mXzlTU0NIRWltZWlNVmlnOGVoZUVmOVlTRTVLV09OakRBdkVLNGp3R2U3WFRqQ2pCdm4zX0gyOUV2SDlxclBsWGxNelRqTGZZWW9iSU9tOFpSVmRLdzd2QXVCZm00ajhsQjY5UFU4S3RmNVpLU0VTcTBrSkNjdXprYlA5aGo0c0c2V0ZjWlNBczVVNk9Ya0lGR3dXeGJVT3lDTkFsbHNCd25DcC1saFdUU3FHTWkzV2Z2YUVVRElOc29iR1J3clktSkhhYW1PS3FYZVpmZnhTT2ZPSWxXN2ExNFJ6c2IybE9LZU9UQnA2OXI1UGh6X2tFM3lIZmN3UHpTbktsSTZFcV93UDg2U3pZbkF6T3JTUTZkQ1RYNkZ0ZGoyaWlNUktadldQN2F5XzdOZEFVNjZCTXVKb1AyOG5SMHB0Q2ZPcHdYemRmRHloaDg2OWR5M3Ezb1k2Y2lQUHU4RVFNTEZ3RW5LVXFBNWlEQllsUGR0VEE2RVJPZjlJX3oweXNZRk9HM1FoNkFidTVEZG9UT1FxZmdsNDhDYWJ3NUM1RlZvS1F1RXRJRnUtUFVkT1pGR29qdzdSODNjVEdyRFFfNW5iaUdBRy1XNklDdDJvT3FNTFk3eHcwR213WVRHZFFMeHlPTVp4Sm45RWR6X2Yxa1VRMTY1dk9SMXlVei14NXlKTjlLa3JycVBoTDI0SEVnMndRNXFENkl5UjliOTNZcTVxUUdTX1ItRkJFb1dXNk5IT1FfTDZZeFRZZEhEbHVET2VZVXdxRFNZQk9kblFlVFllajVXRnBUMnNpcXBUdFN4ZGRFZ2t0VjJlR1hzRmJFT3J0UGwydlVUTGEwRUg4U1I2bExJSjU1MXJmVkpYRFZheVBTWTJzc3V0YTBUN2xZa2xVOVNOdHhEWEhKSFBUMzFLdzRBTFhfMkJTdnhtMkR5Z3VkSVJ0T2pMbktfQndGTXVsV04yMnc3dTdBdDh4UGVKVm5yS3ZCTmpzdkh6anB1cnFsbjhwQVk0LVpqa212MUpLckRVaUxEOVN6N2lDd1VxOExtYkZ4UHJGaE8yTkVkX1BIUmhUc1VQdzJzcmJXMGxJSEFHelEwTlhfV2tEUTA4RGFLOHJXa0RIT3FGdi1kUy1Hc3NleldXbjdNaGpnVUE1eXgySU5ZWGR2c21McG9zMnZCOFpnREwxZXQyM1RUVkRubDN6aFJhNWJJd3VOclI0R0NtejRvWU5HcjA0MFNuRkN4WE92ZXltMm04Y1F4T0VOcjJJeUJ1MFRBZmpQR1JlVm5Jakdqd2lsVm5fNVozai10WVFIYlJybUltcHVORWgtdmtlNE52QnpvOHh3Y1ZTNXFWTzU5TmhHWEFxdVg4QXc2SnNrRU9zUXBIekdGQUVWcERCRVZNanhKejdyMFJSd0NNbzZRWE9HVTZtcEJZMFFURTNPZzl6ZFRoRWQ1aFFaVkx0dlc1X0dYM3hpUVJCT1V2aENTMzhNOEM5VW5JdUZWNE5QRWVwdGpyOER0WUNVemNjb1BzT0ZINGwwTTQ1RlNzdXZTeXNac1BrMmpWM2Jsby1Jb0hRYk5FLUFWMUJBd3pyZ19wYXlUcFJGc05sUzQ5dGI0STQtUlBhTElWdHBzNkotZWdZa3huaXg4Ym84a3g1Nm1wZnNHcnVkTDhZOUx2bXhqcnhNUC1Pd25GWEVfNXFPb2FKRmowVVk3bzJ1WFR4R2NVc3czc3k3bG9fRzl0VHAwS1ZhT29Camh1SFhjVXpzTEdHRE1SS3lqRnZRWmdHSmItbVFmbEt0SE9FcUJLU1ZPdmNlcGtuempXVkowVFR3eTJpQ1czN2w5MzI4VWJKOGJ2amNKeXMxUGxRMzl0YXNBT3hSYkxCS1BnNklGcTJLX0Jua2FhV1I1VnJ0aE0zaHY5T3RPY0NJdnliUlFQZGNvVUZlTmNSbHFrUnB3OFZiT0I3M3NyVHk5cHVNc2dsX2V4b2l0ekQ0U1M1RW5sR3RvTEZ4ZkhxTkt3Sl9rQUNwRzIxQzdGYWhKcHpaUGlPMktkRm41RW45cU5MdmVBNGZzaFltQ2diVEpJN3lzRHBjbjlyRmxHbm8zRHhUc1plb3IxeVpXTmVNeUlRbmtkdE81NXBObzFWbHFzR1FIVlFtREJWVENUUVdGakIxbEVYaFFDZ04wMW96MkF4TlNBZ0R2Wkh4c1BHVmtQa21iR3pkcmF6SzB6MmJ6dDd4NXFMWTh4THlDQ2NXSjlZWl9KVE9TVlRubjg0LUlhdUZsN1F0VVl2SFdWOTN3WXV5MWw4N2EzS3VxUUFreVdQVEF6aXd6OUlKX0Z4NGhJdmg5OTN6TXJLX3VFbmRnTWlsWjZXeWM5eU9KNFp2QzloOW01OTA3WU5tSnFESzE1dXJJUzhfMDk4eG90MmljeUVSejl0Vy1KeURLNFVlMWtTODA2U3FzXzNRMlFYaEh5ZW15MzVzSzZLVDgwVHZWdlp4aXlsNUlybWRZWXlFeGp0VUx5NEYyZEdiZFRTYmM1TzE2LS10TWdyTnNDQ09sTlpKTE9yUC05THdvN1AtdTliWTFQbFNEa2U3b1RnVzNNalItRjlSU0VQRXFkNkx3eU5DTWMwdGxxWkRINXR0UmxHcThESFdsZVBObDFxb0Nib1ZwVjIyUUExanpHaV93RmJOekJ5eFF5UU9SS0UzR2VSRjdUOVA1aF9wWHV0enBrR0J2Q3IzS1VvQ3JMUDBnaEVGX3Q0Z3pTTTJNcmNfRWY1QUFFVFBtbUk5ZGpaNF96RWlOQUJxb1lXc3YyaTEzajBXaENXUF9sUGdHLTZMQ1FfT3RGQjhRUDlsRDQ2MXFRZ2NPc045YmFhZnRQRkZ3ZlE2aVRMR1pQZ1BEX3g2UTJ3YmVnb1NhSVUwaUdmOWNRbXpMd0lwdUxZUFk0TzZaUXl1emppeDAxcWYxeGoxVFFSMjhONk5vbXNuX1BCbmRyQ05BVDd5ZDQ1VG5odk12V1ctaUxHTUJBZk1uR2NvWnpmLUVRQUZKUDFOYnhtamhkSUJRUTQxLWp4c3Q0cW5qdDVVYU1QVUVUZzBDbjFkSjVnaFh3WjY4U2JTNTF3OGZtZTBUdEtrd3VDUGZ4aG9NT1FkTWxlM2ZUWC02UDNXMkZHZV90dHczaXYxUVFlby1WRm5yYUxWOG1kbjZYVjVMMlJTQmhYcW40SDNSZ2lsSlNFSVRfMlg0bTJpMS1XV1NGNmxacGZTSjNYczZuRUNOR2RxZVNEdXpPS195ckVJcUVsMWluZjk2cVo4SFBkQllfdndvdmhFYzUtS3FmOGp6bEhGYnJpTEhuUWM5VT0=",
+        "format": "nested-reasoning-summary"
+       }
+      ]
+     },
+     "time": {
+      "created": 1797898430701,
+      "completed": 1797898439483
+     }
+    },
+    {
+     "type": "tool",
+     "id": "f776c8a2-4411-488c-ac99-ba4ea9ddb32b",
+     "name": "subagent",
+     "executed": false,
+     "state": {
+      "status": "completed",
+      "input": {
+       "agent": "explore",
+       "description": "Read notes.txt",
+       "prompt": "Read the file notes.txt in the current working directory and reply with only its first line. Nothing else."
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "The subagent is working in the background (sessionID: ses_d64e6f4bbffe11XAXOtcimcFM2). You will receive a <background-result kind=\"subagent\"> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+       }
+      ],
+      "metadata": {
+       "sessionID": "ses_d64e6f4bbffe11XAXOtcimcFM2",
+       "status": "running",
+       "truncated": false
+      }
+     },
+     "time": {
+      "created": 1797898439197,
+      "ran": 1797898439486,
+      "completed": 1797898439496
+     }
+    },
+    {
+     "type": "tool",
+     "id": "c1f0c703-6dcf-43b5-99e8-e5458222d17a",
+     "name": "subagent",
+     "executed": false,
+     "state": {
+      "status": "completed",
+      "input": {
+       "agent": "explore",
+       "description": "Count files",
+       "prompt": "Count the files in the current working directory (/scratch/opencode), hidden ones left out. Reply with only the number. Nothing else."
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "The subagent is working in the background (sessionID: ses_d64e6f4bbffdqcaA2x4TzAkJdB). You will receive a <background-result kind=\"subagent\"> message when it goes idle, and again after each later round of work.\nDO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.\nWork on non-overlapping tasks, or briefly tell the user what you launched and end your response.\nTo send it follow-ups or change its instructions while it runs, call subagent again with this sessionID."
+       }
+      ],
+      "metadata": {
+       "sessionID": "ses_d64e6f4bbffdqcaA2x4TzAkJdB",
+       "status": "running",
+       "truncated": false
+      }
+     },
+     "time": {
+      "created": 1797898439202,
+      "ran": 1797898439487,
+      "completed": 1797898439499
+     }
+    },
+    {
+     "type": "tool",
+     "id": "de231449-c4a7-4f54-953a-e3e23f7f4002",
+     "name": "shell",
+     "executed": false,
+     "state": {
+      "status": "completed",
+      "input": {
+       "command": "sleep 10 && echo slept"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "slept\n"
+       }
+      ],
+      "metadata": {
+       "status": "completed",
+       "truncated": false,
+       "exit": 0
+      }
+     },
+     "time": {
+      "created": 1797898439268,
+      "ran": 1797898439488,
+      "completed": 1797898449755
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "783f1c44e9a9474b85283c9008b02d9ec8f879a0",
+    "end": "783f1c44e9a9474b85283c9008b02d9ec8f879a0",
+    "files": []
+   },
+   "finish": "tool-calls",
+   "rawFinish": "tool_calls",
+   "cost": 0,
+   "tokens": {
+    "input": 3653,
+    "output": 136,
+    "reasoning": 497,
+    "cache": {
+     "read": 4608,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_29b190b48001k598f36GL2GEsu",
+   "metadata": {
+    "source": "subagent",
+    "childID": "ses_d64e6f4bbffe11XAXOtcimcFM2",
+    "agent": "Explore",
+    "state": "completed"
+   },
+   "time": {
+    "created": 1797898449771
+   },
+   "text": "<background-result kind=\"subagent\" sessionID=\"ses_d64e6f4bbffe11XAXOtcimcFM2\" state=\"completed\" description=\"Read notes.txt\">\nfirst line of the notes\n</background-result>",
+   "description": "Read notes.txt",
+   "type": "synthetic"
+  },
+  {
+   "id": "msg_29b19336f001z6UtgExgNkVS16",
+   "time": {
+    "created": 1797898449777,
+    "firstToken": 1797898451552,
+    "streamed": 1797898451565,
+    "completed": 1797898451576
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "big-pickle",
+    "providerID": "opencode"
+   },
+   "credentialID": "cred_218820da9001WB5oQcOmEM96dL",
+   "content": [
+    {
+     "type": "text",
+     "text": "Started two background sub-agents (one to read `notes.txt`, one to count visible files). Waiting for the second sub-agent result to finish."
+    },
+    {
+     "type": "reasoning",
+     "text": "",
+     "native": {
+      "reasoningField": "reasoning_content",
+      "reasoningDetails": [
+       {
+        "type": "reasoning.encrypted",
+        "data": "o2d2ZXJzaW9uAW5lbmNyeXB0ZWRfZGVrc4GiZmtla19pZHhANGFmZWQyNWRhNWM2Yjc1NDQ1NDVkMDAzYjdhODQzZTEyZmU3ZWU2MTEwZTI4ZWU4MWU0ZTA2NjI3YWVkZjVjMm1lbmNyeXB0ZWRfZGVrWQEAabuZHnZRKEfTgvHhUSO2qJz10bc6VD3Q83PEN2EnoIlWAYKxTL3bioDToRu8zu-4m0ohDS-DrsrpMygxUMQNYSyNwHZvuvx50ISYh2gtHcJZSaabagtzpjL8STGXI6oWRt4Fj-27g0nDHZjjUdKEY3OA0NCaXKkX7M-kQ_HRDDiBoOQQSj3ocgqDw0zOmRgBJGI0SGo5kKy9irECW7HTHBmZmzJmSg-jShdfzI4GjEDJDwZ19mLK5TSuDm901-bZhYgJactFMcVH7yBRXOgJIcpQblOHxyVlliHRewgUpQ_lCgmagpNc9uPw3qmpA49qt6qYpkLexFdpRnvCQ3cqQnFlbmNyeXB0ZWRfY29udGVudFiMZ0FBQUFBQnJLY0RUbVh3UVlxSzQyOVUtb0xuTk0yQ3djejdLWlhuLWZyWlk0cV9TUTQwWE43a2xmQVVNUmpLUlNMeG9vcmJRQWRtVjF5bWl6TVd5NWJvZFZsRGdSOHdaTDVIdnRvYnY2amFQaUZ0OW9sSHBIajRQeVRmR1NoLTg1bTBpYmxYNDBGZjI=",
+        "format": "nested-reasoning-summary"
+       }
+      ]
+     },
+     "time": {
+      "created": 1797898451560,
+      "completed": 1797898451563
+     }
+    }
+   ],
+   "snapshot": {
+    "start": "783f1c44e9a9474b85283c9008b02d9ec8f879a0",
+    "end": "783f1c44e9a9474b85283c9008b02d9ec8f879a0",
+    "files": []
+   },
+   "finish": "stop",
+   "rawFinish": "stop",
+   "cost": 0,
+   "tokens": {
+    "input": 535,
+    "output": 41,
+    "reasoning": 10,
+    "cache": {
+     "read": 8192,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_29b190b4b001ltAloVMYVGEVrz",
+   "metadata": {
+    "source": "subagent",
+    "childID": "ses_d64e6f4bbffdqcaA2x4TzAkJdB",
+    "agent": "Explore",
+    "state": "completed"
+   },
+   "time": {
+    "created": 1797898451581
+   },
+   "text": "<background-result kind=\"subagent\" sessionID=\"ses_d64e6f4bbffdqcaA2x4TzAkJdB\" state=\"completed\" description=\"Count files\">\n3\n\n\n</background-result>",
+   "description": "Count files",
+   "type": "synthetic"
+  },
+  {
+   "id": "msg_29b193a80001R3T34V65C7ab8Y",
+   "time": {
+    "created": 1797898451586,
+    "firstToken": 1797898453161,
+    "streamed": 1797898453730,
+    "completed": 1797898453737
+   },
+   "type": "assistant",
+   "agent": "build",
+   "model": {
+    "id": "big-pickle",
+    "providerID": "opencode"
+   },
+   "credentialID": "cred_218820da9001WB5oQcOmEM96dL",
+   "content": [
+    {
+     "type": "reasoning",
+     "text": "**Wrapping up the task**\n\nOkay, both subagents are done, and the shell command finished. Now, I just need to reply with a quick message: \"done,\" followed by the first line from notes.txt, and then the file count. I’ll make sure to keep it short and clear. I’m just double-checking that everything is in order before I send it off.",
+     "native": {
+      "reasoningField": "reasoning_content",
+      "reasoningDetails": [
+       {
+        "type": "reasoning.encrypted",
+        "data": "o2d2ZXJzaW9uAW5lbmNyeXB0ZWRfZGVrc4GiZmtla19pZHhANGFmZWQyNWRhNWM2Yjc1NDQ1NDVkMDAzYjdhODQzZTEyZmU3ZWU2MTEwZTI4ZWU4MWU0ZTA2NjI3YWVkZjVjMm1lbmNyeXB0ZWRfZGVrWQEANlKMKyg6IXbW9ErHbvNInkPQl92hCHKn83VMK3uyQ_uAwbe3bAcrWmmnrydlndxRI9NB9d_DWt6hJYKZepZH9IFO196Q6B4DelpikcD-76aetU-FVCntvWiXvdXX3JpXanpJHLNWXRdFVQboh-6oiFvzGRnHf1PocJtWYorcDhumnM4WIHQLFhuVkHnQCr-e7e752mZ_JIeJYFQhc6zagcBk1ViZU6J5GBNtUALL7OxVg_BhBTL07sgwyj348k8KWMKFMCe7J1QB8PLl89iyzaHCjhevTjnrRnAVHli1uWx73UVgTy6AtsPvgQ1is5aZMxNlYbIwA88ny4afYeyw4XFlbmNyeXB0ZWRfY29udGVudFkBJGdBQUFBQUJyS2NEVks3cUVOWkFZaVJiNENDT01taDNEdFJlQ3ZLZUppSWRCc1cxMnRIN2Nnam9CbFJObWM4NFdWVmpkQXhDUVppWWl3R2hyNWxuSkJCV1hZaDRhN3VNYzVCRUhoS2RSa3dwdzFyX09INGZRb1lMRXN5RlRXdjhWWWRNQ1VDalV3ak1LejBzT1JNc0dPWkhBUGtzSmNuXy15Tmh6cFV1emNPZE0ybmxVcnRYcU9IOUs3bi04QjZId0ZtMW9fUFdBQi1FV3M0enBNVkc1VUw0bk5TNTJ4d3dvZXhHRDRreFh0ZlhOZnJyR0lFVjJjM2xxbmMyeDRVQTZBcTRUOEJtSmZiWUs3TVZZYWVRZVlNYU5NejJWUmlNMUNRPT0=",
+        "format": "nested-reasoning-summary"
+       }
+      ]
+     },
+     "time": {
+      "created": 1797898453161,
+      "completed": 1797898453729
+     }
+    },
+    {
+     "type": "text",
+     "text": "done, first line of the notes, 3"
+    }
+   ],
+   "snapshot": {
+    "start": "783f1c44e9a9474b85283c9008b02d9ec8f879a0",
+    "end": "783f1c44e9a9474b85283c9008b02d9ec8f879a0",
+    "files": []
+   },
+   "finish": "stop",
+   "rawFinish": "stop",
+   "cost": 0,
+   "tokens": {
+    "input": 117,
+    "output": 21,
+    "reasoning": 34,
+    "cache": {
+     "read": 8704,
+     "write": 0
+    }
+   }
+  },
+  {
+   "id": "msg_29b1942f1001CE9dEqYqOIZTe9",
+   "time": {
+    "created": 1797898453745
+   },
+   "type": "idle",
+   "outcome": "succeeded"
+  }
+ ]
+}

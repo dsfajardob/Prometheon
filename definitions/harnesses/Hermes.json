@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "harness_id": "Hermes",
+  "harness_class": "HermesHarness",
+  "display_name": "Hermes",
+  "binary_name": "hermes",
+  "default_model": "hermes-default",
+  "sort_index": 50,
+  "estimate_defaults": {
+    "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
+    "m": { "duration_secs": { "min": 240, "max": 720 }, "tokens": { "min": 60000, "max": 200000 } },
+    "l": { "duration_secs": { "min": 480, "max": 1200 }, "tokens": { "min": 150000, "max": 500000 } },
+    "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
+    "cache_read_ratio": 0.95
+  },
+  "isolation_limits": [
+    "Hermes was not checked: what its runs read from your machine is not known."
+  ],
+  "commands": [
+    {
+      "command": "/status",
+      "label": "Hermes Status",
+      "description": "Inspect active Hermes session and model configuration"
+    },
+    {
+      "command": "/usage",
+      "label": "Usage & Quota",
+      "description": "Show Hermes token usage and rate limits"
+    },
+    {
+      "command": "/doctor",
+      "label": "Hermes Doctor",
+      "description": "Check Hermes host binary and workspace prerequisites"
+    }
+  ],
+  "models": [
+    {
+      "id": "hermes-default",
+      "label": "Hermes Default",
+      "efforts": ["low", "medium", "high"]
+    },
+    {
+      "id": "hermes-fast",
+      "label": "Hermes Fast",
+      "efforts": []
+    }
+  ]
+}

@@ -1,0 +1,2759 @@
+{
+  "version": 1,
+  "about": "What a theme pack may name and set (EPC-025). Inside one version names are only added; a renamed name keeps an entry in aliases; removing a name raises version. A name this file lacks is reported and ignored, never an error. The history of additions inside this version is in changes. A pack tunes its values to meet a floor; no floor is lowered for a pack. After an edit: node scripts/export-theme-contract.mjs --format, then node scripts/export-theme-contract.mjs",
+  "changes": {
+    "1.1": "CONTRACT-03. Added: left_out on the fields that only_with made required; tape and a 23 px face on more titles; the trimmed extremes of a picture, what dim is, and opacity and dim per mode; the hero parts and the count-sentence voice; attention on nav-item; six edge kinds (next-round, internal, router-on, router-back, step-order, conditional-default), the entry all of graph.edges, the edge states hover and selected, opacity and march, and an arrowhead with a color of its own; canvas-muted-foreground and its pair; contrast_advisories, with an edge measured at its opacity; glass on dialog; marks on node-card, step-frame, step-title and meter-numeral; switch; tones on status-glyph; port.lit; the gauge parts and the unit of a meter (meter-unit); the states first, last and critical; meter.critical-zone and meter.good-zone; the drawn icons sun, moon and monitor; the sketch of a mark and the reach of a drawn frame; a font that refers to a role; what touches counts; the opacity of a vector color. Widened: heading steps from 14 to 48 px (16 to 40); page-title to 128 px (96), meter-numeral to 128 px (96). step-title stays at 54 px, the header of a Step. Nothing was renamed or removed.",
+    "1.2": "CONTRACT-04. Added: the art section of theme.json (assets.art) and the json line of sounds (assets.sounds); the keys of theme.json (theme_file); the value type sprite and the id of a sprite; the grammar of a pack id (naming.pack_id); the texts of the manifest, a description of up to 500 characters; what pack_bytes counts; the tests of touches as data (touches.found_by), where annotations that name their anchors count as layout; at_most and at_least, which order the meter zones; follows, by which heading, display and note are set in sans and the terminal in mono when nothing sets them; the arcs of a path and the text a path is measured as, written back; how aliases are written and that a reference follows them; the parts command, command-input, menu-label, dialog-header and resize-handle, and a pair for each of the four that set text; the state open on button; the parts a dragged card may tilt (or_state_parts: card, board-card and node-card); what happens to an art that holds two forms, none, or one its slot does not take (assets.art.outcomes). A scroll area is no part: its scrollbar is the browser's, in the token scrollbar. The destructive confirmation is now marked in packages/ui/src/overlays/Dialog.tsx, the file that renders its <Protected>. Nothing was renamed or removed.",
+    "1.3": "UIFIX-TOKENS. Added: a text color for each status, status-idle-text, status-running-text, status-success-text, status-warning-text, status-error-text and status-accent-text, for the words drawn in a status color (labels, the text of chips and badges, the headline of a banner); base gives each the value of its status color, so a pack that leaves them out looks as before. The status colors stay the color of dots, strokes, bars and edges. A pair for each on background, card and popover at the signal floor, the floor of the status colors, and an advisory for each at the text floor (contrast_advisories.status_text). Nothing was renamed or removed."
+  },
+  "naming": {
+    "names": "Lowercase kebab-case. Slot, anchor and asset slot names are kebab-case words joined by dots; a token is <group>.<key>.",
+    "fields": "snake_case, as are the flags.",
+    "pack_names": {
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "max_bytes": 64,
+      "note": "The names a pack gives its own things: an asset, a drawing, a sprite, a custom token. One pattern, where the name is written and where it is referred to."
+    },
+    "pack_id": {
+      "pattern": "^[a-z][a-z0-9_-]{1,39}$",
+      "device_names": "^(con|prn|aux|nul|com[0-9]|lpt[0-9])$",
+      "note": "The id of a theme pack (the manifest's id): 2 to 40 characters, a lowercase letter, then lowercase letters, digits, - or _ (kiln, ink_2). It is the folder name once installed, so an id that is a device name of Windows (device_names) is refused, and so is a reserved id (reserved_ids) unless the pack is the built-in one."
+    }
+  },
+  "manifest": {
+    "file": "prometheon-theme.json",
+    "texts": {
+      "fields": ["name", "author", "version", "homepage", "license"],
+      "max_chars": 200,
+      "note": "The cap every kind of pack shares for the texts of its manifest."
+    },
+    "description": {
+      "max_chars": 500,
+      "note": "The description of the theme, which says more than a name: the built-in pack's tells what base is for in a few sentences."
+    },
+    "rule": "A text of the manifest is shown as text in the theme list and the notice. It is counted in characters, is not blank, holds no control character and nothing that looks like a credential (definitions/secret-patterns.json)."
+  },
+  "theme_file": {
+    "file": "theme.json",
+    "sections": {
+      "tokens": {
+        "json": "tokens: { <block>: { <group>: { <key>: value }, custom: { <group>: { <name>: value } } } }",
+        "described": "token_blocks"
+      },
+      "parts": { "json": "parts: { <part>: part style }", "described": "part_style" },
+      "slots": { "json": "slots: { <slot>: one of its values, or a number }", "described": "slots" },
+      "graph": { "json": "graph: { ... }", "described": "graph" },
+      "terminal": { "json": "terminal: { ... }", "described": "terminal" },
+      "art": { "json": "art: { <art slot>: art }", "described": "assets.art" },
+      "sprites": { "json": "sprites: { <id>: sprite }", "described": "assets.sprite" },
+      "annotations": { "json": "annotations: { anchors: [...] }", "described": "annotations" },
+      "sounds": { "json": "sounds: { <sound slot>: <asset id> }", "described": "assets.sounds" }
+    },
+    "note": "The keys of theme.json, each with the section of this file that describes it. Every key may be left out. A key this list lacks is reported and ignored."
+  },
+  "modes": ["light", "dark"],
+  "layers": ["pm-guard", "theme", "base", "components", "utilities", "vendor", "host", "pm-pack", "pm-raw"],
+  "touches": {
+    "rule": "The touches of a manifest names what the pack changes. The host works the list out from the pack by the tests below and refuses a manifest whose list differs (touches_mismatch). The two are compared as sets: the order in the manifest is free.",
+    "counts": "What is there counts, not its value: a token set to the value base has is still set, and an asset the manifest lists counts even where nothing uses it.",
+    "names": {
+      "tokens": "tokens of theme.json holds at least one token, of any group and in any block, custom tokens and the colors of the terminal included.",
+      "fonts": "A token of the group font is set (a font value, with local families or faces, or a reference to a role), terminal.font is set, or the manifest lists an asset of the kind font. Weights, tracking, variation axes and type sizes are tokens only.",
+      "icons": "The manifest names an icon set (icons).",
+      "parts": "parts of theme.json holds at least one part.",
+      "layout": "slots of theme.json holds at least one slot, whatever the slot picks: the arrangement of the shell, an alternative, a voice, the margin notes. Or annotations of theme.json names its anchors (annotations.select), even as an empty list: which margin notes may show.",
+      "graph": "graph of theme.json holds at least one field.",
+      "terminal": "terminal of theme.json holds at least one field. A terminal color or terminal.scheme alone is tokens.",
+      "images": "The manifest lists an asset of the kind image, or names a drawings file (vectors), whatever that file holds.",
+      "sounds": "The manifest lists an asset of the kind sound.",
+      "raw_css": "The manifest names a raw CSS file (raw_css)."
+    },
+    "found_by": {
+      "rule": "The tests of names, as data. A touch is found when one of its terms holds. A term looks at the files as the author wrote them, before anything unknown or guarded is left out, so a name this core does not know counts as well.",
+      "terms": {
+        "theme": "A JSON pointer into theme.json, in which * stands for any key or index. It holds when the pointer reaches at least one value, whatever that value is, that no pointer of its except reaches as well.",
+        "manifest": "A field of the manifest. It holds when the manifest has it.",
+        "asset_kind": "A kind of asset. It holds when the manifest lists an asset of that kind."
+      },
+      "tests": {
+        "tokens": [{ "theme": "/tokens/*/*/*", "except": ["/tokens/*/custom/*"] }, { "theme": "/tokens/*/custom/*/*" }],
+        "fonts": [{ "theme": "/tokens/*/font/*" }, { "theme": "/terminal/font" }, { "asset_kind": "font" }],
+        "icons": [{ "manifest": "icons" }],
+        "parts": [{ "theme": "/parts/*" }],
+        "layout": [{ "theme": "/slots/*" }, { "theme": "/annotations/anchors" }],
+        "graph": [{ "theme": "/graph/*" }],
+        "terminal": [{ "theme": "/terminal/*" }],
+        "images": [{ "asset_kind": "image" }, { "manifest": "vectors" }],
+        "sounds": [{ "asset_kind": "sound" }],
+        "raw_css": [{ "manifest": "raw_css" }]
+      }
+    }
+  },
+  "descriptor": {
+    "note": "Every token, property and field of this file is described with these keys.",
+    "type": "One of value_types.",
+    "unit": "The one unit of a length or a time: a bare number takes it, and a written unit must be it.",
+    "css_unit": "The unit the host writes after a plain number (em, deg, %).",
+    "min": "The lowest value allowed, in that unit.",
+    "max": "The highest value allowed, in that unit.",
+    "values": "The allowed values of a choice.",
+    "default": "What holds when the value is left out. A token has none here: the built-in pack holds its value.",
+    "left_out": "What leaving the value out means, where that is not a default value: usually that nothing of it is drawn.",
+    "required": "The value may not be left out.",
+    "only_with": "The field is read only while a sibling field has one of these values. It is then required unless it has a default or says left_out, and is refused with any other value.",
+    "per_mode": "true: the value is given once for both modes, or as { light, dark } with one value for each.",
+    "flag": "The flag a part needs before a theme may set this on it.",
+    "value_flags": "The flag a part needs for each value of a choice.",
+    "states": "The only states in which this may be set.",
+    "fields": "The fields of an object. A field this file lacks is reported and ignored.",
+    "forms": "The forms of a one-of, told apart by their JSON shape.",
+    "items": "What each entry of a list is; min_items and max_items bound its length.",
+    "surface": "The guarded surface that a slot, an anchor, an art slot or a part is drawn inside.",
+    "guarded": "true on what is drawn inside a guarded surface: it does nothing until the guarded section lists it.",
+    "display_max": "The largest size in px a display part is set at; the host holds a display step to it.",
+    "or_state": "The state in which a part without the flag may set this effect as well.",
+    "or_state_parts": "The only parts that or_state opens the effect to. Each has that state.",
+    "at_most": "The slot named here, which this number slot may not be above. Both are read as the theme sets them, else as base sets them, else at their default. A theme that breaks the order is refused (invalid_value) at a slot it sets.",
+    "at_least": "The same, for the slot this number slot may not be under.",
+    "follows": "The font role whose family a font is set in when the theme and base both leave it out, whatever the theme makes that role: as if it were written {font.<role>}."
+  },
+  "defaults": {
+    "tokens": "A token a theme leaves out keeps the value of base.",
+    "part_style": "A property, or a field of a property, that a theme leaves out keeps what base draws for that part.",
+    "graph": "A field of graph that a theme leaves out keeps the value of base.",
+    "terminal": "A field of terminal that a theme leaves out keeps the value of base.",
+    "slots": "A slot a theme leaves out keeps its first value; a number slot keeps its default.",
+    "effects": "base draws no effect, so a field of an effect has no value to keep. Each one has a default here, is required, or says what leaving it out means (left_out). The same holds for the fields of an edge path form, of an edge casing and of an edge glow."
+  },
+  "value_rules": {
+    "max_bytes": 128,
+    "max_bytes_note": "The longest text of one value: a number, a length, a color, an easing or a name. Path data has its own cap.",
+    "refused": [
+      "a call of a function the type does not name (url, var, expression)", "an at-rule", "a comment", "a backslash",
+      "a semicolon", "a brace outside one whole token reference", "a quote", "an exclamation mark", "an angle bracket",
+      "a control character or a character outside ASCII"
+    ],
+    "written_back": "The host parses every value into a typed value and writes the stylesheet from the typed fields. No text of a theme reaches CSS."
+  },
+  "value_types": {
+    "number": {
+      "json": "A number, or the same number as text.",
+      "decimals": 4,
+      "max_magnitude": 1000000,
+      "refused": ["an exponent", "NaN", "an infinity"],
+      "reference": "Or {custom.<name>} of a custom number token, as the whole value."
+    },
+    "integer": { "json": "A number with no fraction." },
+    "boolean": { "json": "true or false." },
+    "choice": { "json": "One of the listed values." },
+    "list": { "json": "A list." },
+    "object": { "json": "An object." },
+    "one-of": { "json": "One of several forms." },
+    "length": {
+      "json": "A number, or text that ends in the property's unit.",
+      "units": ["px", "rem", "%"],
+      "rule": "One unit per property. A bare number takes the property's unit; a written unit must be that unit; bounds are in that unit.",
+      "reference": "Or {custom.<name>} of a custom length token, as the whole value, where the property is in px."
+    },
+    "time": { "json": "A number, or text that ends in ms.", "unit": "ms" },
+    "corners": {
+      "json": "One length for all four corners, or a list of four: top-left, top-right, bottom-right, bottom-left."
+    },
+    "color": {
+      "forms": [
+        "oklch(L C H)", "oklch(L C H / A)", "#rgb", "#rgba", "#rrggbb", "#rrggbbaa", "rgb(R G B)", "rgb(R G B / A)",
+        "rgba(R, G, B, A)", "transparent", "{color.<token>}", "{color.<token>} / A", "{custom.<name>}",
+        "{custom.<name>} / A"
+      ],
+      "bounds": { "lightness": [0, 1], "chroma": [0, 0.5], "hue": [0, 360], "alpha": [0, 1], "rgb_channel": [0, 255] },
+      "stored_as": "OKLCH with an alpha, four decimals.",
+      "reference": {
+        "color": "The CSS variable of that color token: the css of tokens.color.<token>.",
+        "custom": "The CSS variable of the theme's own token: custom_tokens.css_prefix followed by its name.",
+        "css": "var(<variable>)",
+        "css_with_alpha": "color-mix(in oklab, var(<variable>) <alpha as a percentage>, transparent)",
+        "name": { "pattern": "^[a-z][a-z0-9_-]*$", "max_bytes": 64 },
+        "cycle": "A token that refers to itself, directly or through other tokens, is refused."
+      }
+    },
+    "token-color": {
+      "json": "A reference only, in braces: {color.<token>} or {custom.<name>}, with an optional alpha ({color.primary} / 0.4). Never a literal color.",
+      "where": "In theme.json: the color of an effect, of an edge and of a chart series.",
+      "why": "The host resolves it per mode and per tone, so a generated picture follows the colors of the theme."
+    },
+    "easing": {
+      "keywords": ["linear", "ease", "ease-in", "ease-out", "ease-in-out"],
+      "cubic_bezier": { "form": "cubic-bezier(x1, y1, x2, y2)", "x": [0, 1], "y": [-1, 2] },
+      "steps": { "form": "steps(n)", "min": 1, "max": 32 }
+    },
+    "animation": {
+      "json": "The name of an animation, or an object { name, period, steps }.",
+      "fields": {
+        "name": {
+          "type": "choice",
+          "values": ["pulse", "shimmer", "scan", "spin", "breathe", "shift", "blink", "draw-in", "sprite"],
+          "required": true
+        },
+        "period": {
+          "type": "time",
+          "unit": "ms",
+          "left_out": "The default period of that name.",
+          "note": "One turn of the loop. Its bounds and default are per name, in names."
+        },
+        "steps": {
+          "type": "integer",
+          "min": 2,
+          "max": 32,
+          "left_out": "Smooth motion.",
+          "note": "Moves in that many jumps per turn."
+        }
+      },
+      "names": {
+        "pulse": { "period": { "min": 1000, "max": 4000, "default": 2000 } },
+        "shimmer": { "period": { "min": 1000, "max": 4000, "default": 1500 } },
+        "scan": { "period": { "min": 1000, "max": 8000, "default": 3000 } },
+        "spin": { "period": { "min": 600, "max": 4000, "default": 1000 } },
+        "breathe": { "period": { "min": 2000, "max": 8000, "default": 4000 } },
+        "shift": { "period": { "min": 500, "max": 4000, "default": 1000 } },
+        "blink": { "period": { "min": 1000, "max": 4000, "default": 1000 }, "note": "At most once a second." },
+        "draw-in": { "period": { "min": 100, "max": 1200, "default": 200 }, "once": true },
+        "sprite": { "note": "Plays the sprite of the part; its speed is the fps of the sprite." }
+      },
+      "reduced": "All stop; the element shows its resting frame."
+    },
+    "shadow": {
+      "json": "A list of layers; an empty list is no shadow.",
+      "max_layers": 6,
+      "layer": {
+        "x": { "type": "length", "unit": "px", "min": -32, "max": 32, "default": 0 },
+        "y": { "type": "length", "unit": "px", "min": -32, "max": 32, "default": 0 },
+        "blur": { "type": "length", "unit": "px", "min": 0, "max": 96, "default": 0 },
+        "spread": { "type": "length", "unit": "px", "min": -32, "max": 32, "default": 0 },
+        "color": { "type": "color", "required": true },
+        "inset": { "type": "boolean", "default": false }
+      }
+    },
+    "gradient": {
+      "json": "An object: kind, the fields of that kind, and stops.",
+      "kinds": {
+        "linear": { "angle": { "type": "number", "min": 0, "max": 360, "default": 180, "css_unit": "deg" } },
+        "radial": {
+          "shape": { "type": "choice", "values": ["ellipse", "circle"], "default": "ellipse" },
+          "size": {
+            "type": "list",
+            "items": { "type": "number", "min": 1, "max": 200, "css_unit": "%" },
+            "min_items": 2,
+            "max_items": 2,
+            "note": "Width and height of an ellipse. A circle takes no size: size with shape circle is refused.",
+            "only_with": { "shape": ["ellipse"] },
+            "left_out": "The gradient reaches the farthest corner."
+          },
+          "at": {
+            "type": "list",
+            "items": { "type": "number", "min": -50, "max": 150, "css_unit": "%" },
+            "min_items": 2,
+            "max_items": 2,
+            "default": [50, 50]
+          }
+        },
+        "conic": {
+          "angle": { "type": "number", "min": 0, "max": 360, "default": 0, "css_unit": "deg" },
+          "at": {
+            "type": "list",
+            "items": { "type": "number", "min": 0, "max": 100, "css_unit": "%" },
+            "min_items": 2,
+            "max_items": 2,
+            "default": [50, 50]
+          }
+        }
+      },
+      "stops": {
+        "min_items": 2,
+        "max_items": 8,
+        "stop": {
+          "color": { "type": "color", "required": true },
+          "at": { "type": "number", "min": 0, "max": 100, "css_unit": "%" }
+        }
+      }
+    },
+    "font": {
+      "json": "An object: where the face comes from, in this order. Or a reference to another role (reference).",
+      "reference": {
+        "json": "The text {font.<role>} as the whole value: this role is set in the family of that role, whatever a theme makes it.",
+        "roles": "The keys of tokens.font.",
+        "css": "var(<the CSS variable of that role>)",
+        "cycle": "A role that refers to itself, directly or through other roles, is refused.",
+        "note": "How the built-in pack says that heading, display and note are sans. The font of the terminal may refer to a role as well."
+      },
+      "fields": {
+        "faces": {
+          "type": "list",
+          "min_items": 1,
+          "max_items": 6,
+          "left_out": "No font file: the role is set in the local families and the fallback.",
+          "items": {
+            "type": "object",
+            "fields": {
+              "asset": { "type": "asset", "kind": "font", "required": true },
+              "weight": {
+                "type": "one-of",
+                "default": 400,
+                "forms": {
+                  "one": { "type": "font-weight", "min": 100, "max": 900 },
+                  "range": {
+                    "type": "list",
+                    "items": { "type": "font-weight", "min": 100, "max": 900 },
+                    "min_items": 2,
+                    "max_items": 2,
+                    "note": "The lowest and the highest weight of a variable font."
+                  }
+                }
+              },
+              "style": { "type": "choice", "values": ["normal", "italic"], "default": "normal" }
+            }
+          },
+          "note": "The font files of the pack for this role, written as one family: a regular and a bold, a roman and its italic. No two faces cover the same weight and style."
+        },
+        "local": {
+          "type": "list",
+          "items": { "type": "font-family" },
+          "max_items": 4,
+          "note": "Fonts the user may have installed."
+        },
+        "fallback": {
+          "type": "choice",
+          "values": ["system-sans", "system-serif", "system-mono", "system-rounded"],
+          "required": true
+        }
+      },
+      "fallbacks": {
+        "system-sans": ["-apple-system", "BlinkMacSystemFont", "Segoe UI", "Roboto", "sans-serif"],
+        "system-serif": ["ui-serif", "Georgia", "Cambria", "Times New Roman", "Times", "serif"],
+        "system-mono": ["ui-monospace", "SFMono-Regular", "Menlo", "Monaco", "Consolas", "monospace"],
+        "system-rounded": ["ui-rounded", "SF Pro Rounded", "system-ui", "sans-serif"]
+      },
+      "family": {
+        "role": "theme-<role>",
+        "terminal": "theme-terminal",
+        "note": "The one family name the faces of a font value are written under."
+      },
+      "css": "One @font-face per face under that family, each with its weight or weight range and its style. font-family is then that family, each local family in quotes, and the fallback list."
+    },
+    "font-family": {
+      "json": "Text: letters, digits, single spaces and hyphens. No underscore, quote or comma.",
+      "pattern": "^[A-Za-z0-9-]+( [A-Za-z0-9-]+)*$",
+      "max_bytes": 64,
+      "css": "Always written in quotes."
+    },
+    "font-weight": { "json": "A whole number.", "min": 100, "max": 900 },
+    "font-axes": {
+      "json": "An object from axis to number.",
+      "axes": {
+        "wdth": { "min": 75, "max": 125 },
+        "wght": { "min": 100, "max": 900 },
+        "slnt": { "min": -12, "max": 0 },
+        "opsz": { "min": 8, "max": 144 },
+        "ital": { "min": 0, "max": 1, "integer": true }
+      },
+      "rule": "Only the axes the manifest declares for that font."
+    },
+    "path": {
+      "json": "Text in the SVG path grammar.",
+      "commands": "M L H V C S Q T A Z, in both cases.",
+      "max_bytes": 8192,
+      "max_bytes_note": "Held twice: on the text as written, and on the text the host writes back (written_back). A path is refused when either is longer.",
+      "rule": "Every end point and control point lies inside the view box, and so does the control point that S and T mirror. Arc radii are at most the box's larger side; arc rotation is -360 to 360. An arc lies inside the box as drawn (arcs).",
+      "arcs": "Each point where an arc is furthest left, right, up or down, and that lies within its sweep, is inside the box, give or take arc_slack units of the box. The arc is taken in its centre form (SVG 1.1, implementation notes F.6.5 and F.6.6), its radii first scaled up where they are too small to reach its end point, as a browser does. An arc with a radius of 0, or that ends where it starts, is drawn as a line or not at all: only its end point is checked.",
+      "arc_slack": 0.001,
+      "written_back": "The text the host writes from a checked path: each command with its own letter (an implicit repeat written out, a relative command in lower case), a space before every command but the first, the first number right after the letter and a space between numbers, arc flags as 0 or 1, and every number with at most four decimals (number.decimals), no trailing zero and a digit before the point (0.5, never .5). It can be longer than the text as written. The stylesheet and the generated pictures carry this text."
+    },
+    "view-box": {
+      "json": "A list of four numbers: min_x, min_y, width, height.",
+      "min_x": { "type": "number", "min": -4096, "max": 4096 },
+      "min_y": { "type": "number", "min": -4096, "max": 4096 },
+      "width": { "type": "number", "min": 1, "max": 4096 },
+      "height": { "type": "number", "min": 1, "max": 4096 }
+    },
+    "asset": {
+      "json": "The id of an asset that the manifest lists. Never a path or an address.",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "max_bytes": 64,
+      "css": { "picture": "var(--asset-<id>)" }
+    },
+    "vector": { "json": "The id of a drawing in vectors.json.", "pattern": "^[a-z][a-z0-9_-]*$", "max_bytes": 64 },
+    "sprite": {
+      "json": "The id of a sprite in sprites of theme.json.",
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "max_bytes": 64
+    },
+    "vector-color": {
+      "json": "A color by name only, written bare with no braces and no alpha: the key of a color token (foreground), custom.<name>, current (the color of the text around it) or none.",
+      "where": "In vectors.json: the fill and the stroke of a path.",
+      "examples": ["foreground", "status-running", "custom.glow", "current", "none"],
+      "not": "The braces form of token-color ({color.foreground}) is refused here, and the bare form is refused in theme.json. A drawing color that is partly see-through takes fill_opacity or stroke_opacity."
+    }
+  },
+  "token_blocks": {
+    "blocks": ["shared", "light", "dark"],
+    "rule": "In theme.json, tokens.<block>.<group>.<key>. Any token may sit in any block; a mode block lies over shared. What a theme leaves out keeps the built-in value."
+  },
+  "token_groups": {
+    "color": { "note": "Colors. A color may refer to another color token." },
+    "font": {
+      "note": "The five font roles. heading, display and note follow sans (follows): base leaves them out, and a theme that leaves them out too sets them in the family of its sans. A theme may say the same in words, with {font.sans}."
+    },
+    "font-weight": {
+      "note": "The weight each role uses for the four weight steps of the UI (font-normal, font-medium, font-semibold, font-bold). Any whole number, so a variable font's 540 is allowed."
+    },
+    "font-variation": { "note": "Variation axes per role." },
+    "font-tracking": { "note": "Letter spacing per role." },
+    "font-min": { "note": "Text of that role under this size is set in font-sans." },
+    "text": {
+      "canvas": "host",
+      "note": "Type sizes. A step with a reference moves between 0.85 and 1.25 times the size the components are laid out for, and never under 9 px. The display, heading and note steps have no reference: a part style picks one (text.size) on a part flagged for it, and a part that picks none keeps the size its component gives it."
+    },
+    "radius": { "note": "Corner radii, one value or one per corner. True circles (dots, avatars) stay circles." },
+    "density": {
+      "canvas": "host",
+      "at_most": { "compact": "comfortable" },
+      "note": "The page spacing unit for Comfortable and for Compact. The user's Density setting picks which. Compact is never larger than Comfortable."
+    },
+    "control": {
+      "canvas": "host",
+      "density": "scaled",
+      "min_scaled_px": 18,
+      "note": "Control heights at Comfortable. At Compact the host multiplies each by density.compact / density.comfortable, and never goes under min_scaled_px."
+    },
+    "elevation": {
+      "note": "Shadows. 2xs to md are the small shadows of chips and fields; a flat theme sets them to an empty list."
+    },
+    "motion": {
+      "note": "Durations and the three easings: ease for a change of state, ease-emphasized for what enters, ease-exit for what leaves."
+    },
+    "effect": {
+      "note": "The blur steps of floating chrome, the saturation of glass, and the ambient wash (a gradient, or none)."
+    },
+    "shell": { "canvas": "unread", "note": "Lengths of the shell. The flow canvas does not read them." },
+    "terminal": {
+      "note": "scheme: follow gives the terminal the colors of the current mode; dark keeps the dark colors in both modes."
+    }
+  },
+  "tokens": {
+    "color": {
+      "canvas": { "css": "--canvas", "type": "color", "role": "The flow canvas, below the cards" },
+      "canvas-dots": { "css": "--canvas-dots", "type": "color", "role": "The dot grid of the flow canvas" },
+      "canvas-foreground": {
+        "css": "--canvas-foreground",
+        "type": "color",
+        "role": "Text drawn straight on the flow canvas. base gives it the value of foreground."
+      },
+      "canvas-muted-foreground": {
+        "css": "--canvas-muted-foreground",
+        "type": "color",
+        "role": "Secondary text drawn straight on the flow canvas. base gives it the value of muted-foreground."
+      },
+      "background": { "css": "--background", "type": "color", "role": "The page and the inspector body" },
+      "foreground": { "css": "--foreground", "type": "color", "role": "Text on background and on canvas" },
+      "card": { "css": "--card", "type": "color", "role": "Cards and node surfaces" },
+      "card-foreground": { "css": "--card-foreground", "type": "color", "role": "Text on card" },
+      "popover": { "css": "--popover", "type": "color", "role": "Menus, popovers, tooltips and floating panels" },
+      "popover-foreground": { "css": "--popover-foreground", "type": "color", "role": "Text on popover" },
+      "sidebar": { "css": "--sidebar", "type": "color", "role": "The navigation surface" },
+      "sidebar-foreground": { "css": "--sidebar-foreground", "type": "color", "role": "Text on sidebar" },
+      "sidebar-border": { "css": "--sidebar-border", "type": "color", "role": "The edge of the navigation" },
+      "sidebar-accent": {
+        "css": "--sidebar-accent",
+        "type": "color",
+        "role": "The current and hovered place in the navigation"
+      },
+      "sidebar-accent-foreground": {
+        "css": "--sidebar-accent-foreground",
+        "type": "color",
+        "role": "Text on sidebar-accent"
+      },
+      "secondary": { "css": "--secondary", "type": "color", "role": "Secondary buttons and quiet fills" },
+      "secondary-foreground": { "css": "--secondary-foreground", "type": "color", "role": "Text on secondary" },
+      "muted": { "css": "--muted", "type": "color", "role": "Muted fills" },
+      "muted-foreground": { "css": "--muted-foreground", "type": "color", "role": "Secondary text" },
+      "accent": { "css": "--accent", "type": "color", "role": "Hovered rows and controls" },
+      "accent-foreground": { "css": "--accent-foreground", "type": "color", "role": "Text on accent" },
+      "border": { "css": "--border", "type": "color", "role": "Hairlines" },
+      "border-strong": { "css": "--border-strong", "type": "color", "role": "Stronger hairlines and hovered borders" },
+      "input": { "css": "--input", "type": "color", "role": "The border of fields" },
+      "field": { "css": "--field", "type": "color", "role": "The fill of fields" },
+      "scrim": {
+        "css": "--scrim",
+        "type": "color",
+        "role": "The veil behind dialogs",
+        "alpha": { "min": 0.2, "max": 0.85 },
+        "darkens": "background"
+      },
+      "primary": {
+        "css": "--primary",
+        "type": "color",
+        "role": "The accent of links, selection and the focused control"
+      },
+      "primary-foreground": { "css": "--primary-foreground", "type": "color", "role": "Text on primary" },
+      "primary-solid": { "css": "--primary-solid", "type": "color", "role": "The fill of primary buttons" },
+      "primary-solid-foreground": {
+        "css": "--primary-solid-foreground",
+        "type": "color",
+        "role": "Text on primary-solid"
+      },
+      "ring": { "css": "--ring", "type": "color", "role": "The focus ring" },
+      "status-idle": { "css": "--status-idle", "type": "color", "role": "Signal: nothing is happening" },
+      "status-running": { "css": "--status-running", "type": "color", "role": "Signal: running" },
+      "status-success": { "css": "--status-success", "type": "color", "role": "Signal: done" },
+      "status-warning": { "css": "--status-warning", "type": "color", "role": "Signal: needs attention" },
+      "status-error": { "css": "--status-error", "type": "color", "role": "Signal: failed" },
+      "status-accent": {
+        "css": "--status-accent",
+        "type": "color",
+        "role": "Signal: agents that can talk, and other highlights"
+      },
+      "status-idle-text": {
+        "css": "--status-idle-text",
+        "type": "color",
+        "role": "Status words in the color of status-idle (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-idle: dots, strokes, bars and edges keep status-idle."
+      },
+      "status-running-text": {
+        "css": "--status-running-text",
+        "type": "color",
+        "role": "Status words in the color of status-running (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-running: dots, strokes, bars and edges keep status-running."
+      },
+      "status-success-text": {
+        "css": "--status-success-text",
+        "type": "color",
+        "role": "Status words in the color of status-success (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-success: dots, strokes, bars and edges keep status-success."
+      },
+      "status-warning-text": {
+        "css": "--status-warning-text",
+        "type": "color",
+        "role": "Status words in the color of status-warning (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-warning: dots, strokes, bars and edges keep status-warning."
+      },
+      "status-error-text": {
+        "css": "--status-error-text",
+        "type": "color",
+        "role": "Status words in the color of status-error (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-error: dots, strokes, bars and edges keep status-error."
+      },
+      "status-accent-text": {
+        "css": "--status-accent-text",
+        "type": "color",
+        "role": "Status words in the color of status-accent (labels, the text of chips and badges, the headline of a banner). base gives it the value of status-accent: dots, strokes, bars and edges keep status-accent."
+      },
+      "destructive": { "css": "--destructive", "type": "color", "role": "Destructive actions" },
+      "destructive-foreground": { "css": "--destructive-foreground", "type": "color", "role": "Text on destructive" },
+      "edge-default": { "css": "--edge-default", "type": "color", "role": "Edges at rest" },
+      "edge-hover": { "css": "--edge-hover", "type": "color", "role": "Hovered edges" },
+      "edge-active": { "css": "--edge-active", "type": "color", "role": "Selected and running edges" },
+      "edge-internal": { "css": "--edge-internal", "type": "color", "role": "Edges inside a Step" },
+      "port-bg": { "css": "--port-bg", "type": "color", "role": "The fill of a port" },
+      "port-border": { "css": "--port-border", "type": "color", "role": "The border of a port" },
+      "selection": { "css": "--selection", "type": "color", "role": "Selected text" },
+      "scrollbar": {
+        "css": "--scrollbar",
+        "type": "color",
+        "role": "Scrollbar thumbs",
+        "note": "The thumb of every scrollbar. A scroll area is no part: ScrollArea (packages/ui/src/ShadcnLayout.tsx) is a box that scrolls, and its scrollbar is the browser's own, drawn in this color everywhere (scrollbar-color), with no element a part could style. No design styles one."
+      },
+      "minimap-mask": { "css": "--minimap-mask", "type": "color", "role": "The area of the mini map outside the view" },
+      "minimap-node": { "css": "--minimap-node", "type": "color", "role": "Nodes in the mini map" },
+      "avatar-0": { "css": "--avatar-0", "type": "color", "role": "Avatar color 1 of 10" },
+      "avatar-1": { "css": "--avatar-1", "type": "color", "role": "Avatar color 2 of 10" },
+      "avatar-2": { "css": "--avatar-2", "type": "color", "role": "Avatar color 3 of 10" },
+      "avatar-3": { "css": "--avatar-3", "type": "color", "role": "Avatar color 4 of 10" },
+      "avatar-4": { "css": "--avatar-4", "type": "color", "role": "Avatar color 5 of 10" },
+      "avatar-5": { "css": "--avatar-5", "type": "color", "role": "Avatar color 6 of 10" },
+      "avatar-6": { "css": "--avatar-6", "type": "color", "role": "Avatar color 7 of 10" },
+      "avatar-7": { "css": "--avatar-7", "type": "color", "role": "Avatar color 8 of 10" },
+      "avatar-8": { "css": "--avatar-8", "type": "color", "role": "Avatar color 9 of 10" },
+      "avatar-9": { "css": "--avatar-9", "type": "color", "role": "Avatar color 10 of 10" },
+      "avatar-foreground": { "css": "--avatar-foreground", "type": "color", "role": "Letters on an avatar color" },
+      "term-background": { "css": "--term-background", "type": "color", "role": "The terminal" },
+      "term-foreground": { "css": "--term-foreground", "type": "color", "role": "Terminal text" },
+      "term-cursor": { "css": "--term-cursor", "type": "color", "role": "The terminal cursor" },
+      "term-selection": { "css": "--term-selection", "type": "color", "role": "Selected terminal text" },
+      "term-ansi-0": { "css": "--term-ansi-0", "type": "color", "role": "Terminal color 0" },
+      "term-ansi-1": { "css": "--term-ansi-1", "type": "color", "role": "Terminal color 1" },
+      "term-ansi-2": { "css": "--term-ansi-2", "type": "color", "role": "Terminal color 2" },
+      "term-ansi-3": { "css": "--term-ansi-3", "type": "color", "role": "Terminal color 3" },
+      "term-ansi-4": { "css": "--term-ansi-4", "type": "color", "role": "Terminal color 4" },
+      "term-ansi-5": { "css": "--term-ansi-5", "type": "color", "role": "Terminal color 5" },
+      "term-ansi-6": { "css": "--term-ansi-6", "type": "color", "role": "Terminal color 6" },
+      "term-ansi-7": { "css": "--term-ansi-7", "type": "color", "role": "Terminal color 7" },
+      "term-ansi-8": { "css": "--term-ansi-8", "type": "color", "role": "Terminal color 8" },
+      "term-ansi-9": { "css": "--term-ansi-9", "type": "color", "role": "Terminal color 9" },
+      "term-ansi-10": { "css": "--term-ansi-10", "type": "color", "role": "Terminal color 10" },
+      "term-ansi-11": { "css": "--term-ansi-11", "type": "color", "role": "Terminal color 11" },
+      "term-ansi-12": { "css": "--term-ansi-12", "type": "color", "role": "Terminal color 12" },
+      "term-ansi-13": { "css": "--term-ansi-13", "type": "color", "role": "Terminal color 13" },
+      "term-ansi-14": { "css": "--term-ansi-14", "type": "color", "role": "Terminal color 14" },
+      "term-ansi-15": { "css": "--term-ansi-15", "type": "color", "role": "Terminal color 15" }
+    },
+    "font": {
+      "sans": { "css": "--font-sans", "type": "font" },
+      "mono": { "css": "--font-mono", "type": "font" },
+      "heading": { "css": "--font-heading", "type": "font", "follows": "sans" },
+      "display": { "css": "--font-display", "type": "font", "follows": "sans" },
+      "note": { "css": "--font-note", "type": "font", "follows": "sans" }
+    },
+    "font-weight": {
+      "sans-normal": { "css": "--font-sans-weight-normal", "type": "font-weight", "min": 100, "max": 900 },
+      "sans-medium": { "css": "--font-sans-weight-medium", "type": "font-weight", "min": 100, "max": 900 },
+      "sans-semibold": { "css": "--font-sans-weight-semibold", "type": "font-weight", "min": 100, "max": 900 },
+      "sans-bold": { "css": "--font-sans-weight-bold", "type": "font-weight", "min": 100, "max": 900 },
+      "mono-normal": { "css": "--font-mono-weight-normal", "type": "font-weight", "min": 100, "max": 900 },
+      "mono-medium": { "css": "--font-mono-weight-medium", "type": "font-weight", "min": 100, "max": 900 },
+      "mono-semibold": { "css": "--font-mono-weight-semibold", "type": "font-weight", "min": 100, "max": 900 },
+      "mono-bold": { "css": "--font-mono-weight-bold", "type": "font-weight", "min": 100, "max": 900 },
+      "heading-normal": { "css": "--font-heading-weight-normal", "type": "font-weight", "min": 100, "max": 900 },
+      "heading-medium": { "css": "--font-heading-weight-medium", "type": "font-weight", "min": 100, "max": 900 },
+      "heading-semibold": { "css": "--font-heading-weight-semibold", "type": "font-weight", "min": 100, "max": 900 },
+      "heading-bold": { "css": "--font-heading-weight-bold", "type": "font-weight", "min": 100, "max": 900 },
+      "display-normal": { "css": "--font-display-weight-normal", "type": "font-weight", "min": 100, "max": 900 },
+      "display-medium": { "css": "--font-display-weight-medium", "type": "font-weight", "min": 100, "max": 900 },
+      "display-semibold": { "css": "--font-display-weight-semibold", "type": "font-weight", "min": 100, "max": 900 },
+      "display-bold": { "css": "--font-display-weight-bold", "type": "font-weight", "min": 100, "max": 900 },
+      "note-normal": { "css": "--font-note-weight-normal", "type": "font-weight", "min": 100, "max": 900 },
+      "note-medium": { "css": "--font-note-weight-medium", "type": "font-weight", "min": 100, "max": 900 },
+      "note-semibold": { "css": "--font-note-weight-semibold", "type": "font-weight", "min": 100, "max": 900 },
+      "note-bold": { "css": "--font-note-weight-bold", "type": "font-weight", "min": 100, "max": 900 }
+    },
+    "font-variation": {
+      "sans": { "css": "--font-sans-variation", "type": "font-axes" },
+      "mono": { "css": "--font-mono-variation", "type": "font-axes" },
+      "heading": { "css": "--font-heading-variation", "type": "font-axes" },
+      "display": { "css": "--font-display-variation", "type": "font-axes" },
+      "note": { "css": "--font-note-variation", "type": "font-axes" }
+    },
+    "font-tracking": {
+      "sans": { "css": "--font-sans-tracking", "type": "number", "css_unit": "em", "min": -0.05, "max": 0.12 },
+      "mono": { "css": "--font-mono-tracking", "type": "number", "css_unit": "em", "min": -0.05, "max": 0.12 },
+      "heading": { "css": "--font-heading-tracking", "type": "number", "css_unit": "em", "min": -0.05, "max": 0.12 },
+      "display": { "css": "--font-display-tracking", "type": "number", "css_unit": "em", "min": -0.05, "max": 0.12 },
+      "note": { "css": "--font-note-tracking", "type": "number", "css_unit": "em", "min": -0.05, "max": 0.12 }
+    },
+    "font-min": {
+      "heading": { "css": "--font-heading-min-px", "type": "length", "unit": "px", "min": 0, "max": 28 },
+      "note": { "css": "--font-note-min-px", "type": "length", "unit": "px", "min": 0, "max": 28 }
+    },
+    "text": {
+      "4xs": { "css": "--text-4xs", "type": "length", "unit": "px", "min": 9, "max": 11.25, "reference": 9 },
+      "3xs": { "css": "--text-3xs", "type": "length", "unit": "px", "min": 9, "max": 12.5, "reference": 10 },
+      "2xs": { "css": "--text-2xs", "type": "length", "unit": "px", "min": 9.35, "max": 13.75, "reference": 11 },
+      "xs": { "css": "--text-xs", "type": "length", "unit": "px", "min": 10.2, "max": 15, "reference": 12 },
+      "mid": { "css": "--text-mid", "type": "length", "unit": "px", "min": 11.05, "max": 16.25, "reference": 13 },
+      "sm": { "css": "--text-sm", "type": "length", "unit": "px", "min": 11.9, "max": 17.5, "reference": 14 },
+      "base": { "css": "--text-base", "type": "length", "unit": "px", "min": 13.6, "max": 20, "reference": 16 },
+      "lg": { "css": "--text-lg", "type": "length", "unit": "px", "min": 15.3, "max": 22.5, "reference": 18 },
+      "xl": { "css": "--text-xl", "type": "length", "unit": "px", "min": 17, "max": 25, "reference": 20 },
+      "2xl": { "css": "--text-2xl", "type": "length", "unit": "px", "min": 20.4, "max": 30, "reference": 24 },
+      "3xl": { "css": "--text-3xl", "type": "length", "unit": "px", "min": 25.5, "max": 37.5, "reference": 30 },
+      "display-1": {
+        "css": "--text-display-1",
+        "type": "length",
+        "unit": "px",
+        "min": 28,
+        "max": 200,
+        "flag": "display"
+      },
+      "display-2": {
+        "css": "--text-display-2",
+        "type": "length",
+        "unit": "px",
+        "min": 28,
+        "max": 200,
+        "flag": "display"
+      },
+      "display-3": {
+        "css": "--text-display-3",
+        "type": "length",
+        "unit": "px",
+        "min": 28,
+        "max": 200,
+        "flag": "display"
+      },
+      "display-4": {
+        "css": "--text-display-4",
+        "type": "length",
+        "unit": "px",
+        "min": 28,
+        "max": 200,
+        "flag": "display"
+      },
+      "heading-1": {
+        "css": "--text-heading-1",
+        "type": "length",
+        "unit": "px",
+        "min": 14,
+        "max": 48,
+        "flag": "heading"
+      },
+      "heading-2": {
+        "css": "--text-heading-2",
+        "type": "length",
+        "unit": "px",
+        "min": 14,
+        "max": 48,
+        "flag": "heading"
+      },
+      "heading-3": {
+        "css": "--text-heading-3",
+        "type": "length",
+        "unit": "px",
+        "min": 14,
+        "max": 48,
+        "flag": "heading"
+      },
+      "note": { "css": "--text-note", "type": "length", "unit": "px", "min": 16, "max": 28, "flag": "note_text" }
+    },
+    "radius": {
+      "xs": { "css": "--radius-xs", "type": "corners", "unit": "px", "min": 0, "max": 32 },
+      "sm": { "css": "--radius-sm", "type": "corners", "unit": "px", "min": 0, "max": 32 },
+      "md": { "css": "--radius-md", "type": "corners", "unit": "px", "min": 0, "max": 32 },
+      "lg": { "css": "--radius-lg", "type": "corners", "unit": "px", "min": 0, "max": 32 },
+      "xl": { "css": "--radius-xl", "type": "corners", "unit": "px", "min": 0, "max": 32 },
+      "2xl": { "css": "--radius-2xl", "type": "corners", "unit": "px", "min": 0, "max": 32 },
+      "pill": { "css": "--radius-pill", "type": "corners", "unit": "px", "min": 0, "max": 32 }
+    },
+    "density": {
+      "comfortable": { "css": "--spacing", "type": "length", "unit": "rem", "min": 0.2, "max": 0.3 },
+      "compact": { "css": "--spacing-compact", "type": "length", "unit": "rem", "min": 0.2, "max": 0.3 }
+    },
+    "control": {
+      "height-xs": { "css": "--control-height-xs", "type": "length", "unit": "px", "min": 20, "max": 44 },
+      "height-sm": { "css": "--control-height-sm", "type": "length", "unit": "px", "min": 20, "max": 44 },
+      "height-md": { "css": "--control-height-md", "type": "length", "unit": "px", "min": 20, "max": 44 }
+    },
+    "elevation": {
+      "2xs": { "css": "--elevation-2xs", "type": "shadow" },
+      "xs": { "css": "--elevation-xs", "type": "shadow" },
+      "sm": { "css": "--elevation-sm", "type": "shadow" },
+      "md": { "css": "--elevation-md", "type": "shadow" },
+      "card": { "css": "--elevation-card", "type": "shadow" },
+      "raised": { "css": "--elevation-raised", "type": "shadow" },
+      "pop": { "css": "--elevation-pop", "type": "shadow" },
+      "primary": { "css": "--elevation-primary", "type": "shadow" },
+      "node": { "css": "--node-shadow", "type": "shadow" },
+      "node-selected": { "css": "--node-shadow-selected", "type": "shadow" },
+      "port": { "css": "--port-shadow", "type": "shadow" }
+    },
+    "motion": {
+      "fast": { "css": "--duration-fast", "type": "time", "unit": "ms", "min": 0, "max": 400 },
+      "slow": { "css": "--duration-slow", "type": "time", "unit": "ms", "min": 0, "max": 800 },
+      "enter": { "css": "--duration-enter", "type": "time", "unit": "ms", "min": 0, "max": 600 },
+      "exit": { "css": "--duration-exit", "type": "time", "unit": "ms", "min": 0, "max": 600 },
+      "ease": { "css": "--ease-standard", "type": "easing" },
+      "ease-emphasized": { "css": "--ease-emphasized", "type": "easing" },
+      "ease-exit": { "css": "--ease-exit", "type": "easing" }
+    },
+    "effect": {
+      "blur-xs": { "css": "--blur-xs", "type": "length", "unit": "px", "min": 0, "max": 40 },
+      "blur-sm": { "css": "--blur-sm", "type": "length", "unit": "px", "min": 0, "max": 40 },
+      "blur-md": { "css": "--blur-md", "type": "length", "unit": "px", "min": 0, "max": 40 },
+      "saturate-glass": { "css": "--saturate-glass", "type": "number", "min": 1, "max": 1.6 },
+      "ambient": { "css": "--ambient", "type": "gradient", "none": true }
+    },
+    "shell": {
+      "nav-rail-width": { "css": "--nav-rail-width", "type": "length", "unit": "px", "min": 72, "max": 128 },
+      "nav-bar-height": { "css": "--nav-bar-height", "type": "length", "unit": "px", "min": 40, "max": 72 },
+      "dock-clearance": { "css": "--dock-clearance", "type": "length", "unit": "px", "min": 64, "max": 112 },
+      "command-line-height": { "css": "--command-line-height", "type": "length", "unit": "px", "min": 32, "max": 48 }
+    },
+    "terminal": { "scheme": { "css": "--term-scheme", "type": "choice", "values": ["follow", "dark"] } }
+  },
+  "custom_tokens": {
+    "allowed": true,
+    "groups": {
+      "color": { "type": "color", "used": "Wherever a color or a token color is written." },
+      "number": { "type": "number", "used": "As the whole value of a number field of a part style or of an effect." },
+      "length": {
+        "type": "length",
+        "unit": "px",
+        "used": "As the whole value of a length field in px of a part style or of an effect."
+      }
+    },
+    "json": "In theme.json, tokens.<block>.custom.<group>.<name>.",
+    "reference": "{custom.<name>}",
+    "name": { "pattern": "^[a-z][a-z0-9_-]*$", "max_bytes": 64 },
+    "unique": "A name is given once, whatever its group.",
+    "bounds": "The value of each mode is checked against the bounds of every field that refers to the token.",
+    "css_prefix": "--x-",
+    "max": 64,
+    "note": "How a part style or an effect differs between light and dark without a second set of rules: a glow of 14 px in dark and 5 px in light."
+  },
+  "flags": {
+    "surface": "Has a box with a fill and a border: takes background, border, radius, shadow, frame, corner and pattern.",
+    "control": "Takes pointer or key input: takes lift.",
+    "text": "Sets text of its own: takes color, the text block, marker and leader, and has a contrast pair.",
+    "label": "A short text that takes no pointer input and keeps ::before free: takes tape and tilt.",
+    "display": "May set text.size to a display step, up to the part's display_max.",
+    "heading": "The title of a page, a section, a card, a group or a lane: may set text.size to a heading step.",
+    "note_text": "May set text.size to the note step, for text set in font-note.",
+    "glass": "May be glass.",
+    "glow": "May glow.",
+    "markable": "May carry a mark.",
+    "decorable": "Leaves ::before and ::after free and is relative and isolated: takes decoration. Where the part also carries a mark, the mark has ::after and a decoration has its before layer only.",
+    "animated": "May run an animation of the list.",
+    "in_canvas": "Drawn inside the flow canvas, where spacing, control sizes and type sizes are the host's, but for a step the part is flagged to pick.",
+    "protected": "Drawn only inside a guarded surface, which the part names (surface): it follows the guarded rules."
+  },
+  "state_matching": "part() writes a state into data-state, a list of names separated by spaces. A state the browser knows also matches its own form, listed with the state: a pseudo-class, or an ARIA attribute that is not false.",
+  "state_order": "A part may be in several states at once. Their blocks lie over one another in the order of states, the later over the earlier: active over hover, attention over current, critical over attention.",
+  "states": {
+    "first": {
+      "note": "The first of each row of siblings that the host lays out side by side: columns, tiles, stats. Written by the host; a theme never matches :first-child."
+    },
+    "last": { "note": "The last of each such row." },
+    "hover": { "pseudo": ["hover"] },
+    "active": { "pseudo": ["active"] },
+    "focus": { "pseudo": ["focus-visible"] },
+    "disabled": { "pseudo": ["disabled"], "aria": ["disabled"] },
+    "pressed": { "aria": ["pressed"] },
+    "selected": { "aria": ["selected"] },
+    "checked": { "pseudo": ["checked"], "aria": ["checked"] },
+    "open": { "aria": ["expanded"] },
+    "invalid": { "aria": ["invalid"] },
+    "busy": { "aria": ["busy"] },
+    "current": { "aria": ["current"] },
+    "attention": {
+      "note": "The part asks for the person, or holds the one accent of the view. On nav-item it is set on the current place while something else in its view does: a pending question, the tab of a session. A theme with one accent per view then gives the place a quieter mark."
+    },
+    "critical": { "note": "A meter inside its critical zone (meter.critical-zone). attention is set as well." },
+    "dragging": {},
+    "drop-target": {},
+    "ran": {}
+  },
+  "statuses": {
+    "idle": { "token": "status-idle", "shapes": ["idle", "waiting", "skipped"] },
+    "running": { "token": "status-running", "shapes": ["running"] },
+    "blocked": { "token": "status-warning", "shapes": ["blocked", "stuck"] },
+    "done": { "token": "status-success", "shapes": ["done"] },
+    "failed": { "token": "status-error", "shapes": ["failed"] }
+  },
+  "status_rule": {
+    "decided": "D-100, as ruled on 2026-12-27.",
+    "distinct_by": ["glyph", "label"],
+    "color_may_repeat": true,
+    "rule": "Two run statuses may share a color: one green for running and done, one red for blocked and failed. They are told apart by the shape of the status glyph or by a label, never by color alone. No distance between status colors is asked for.",
+    "glyph": {
+      "slot": "status.glyph",
+      "part": "status-glyph",
+      "rule": "Every family draws one shape per status, and the shapes of a family differ in outline. The host draws them; a theme picks a family and cannot redraw one."
+    },
+    "label": { "slot": "status.label", "rule": "Where a status is shown without its glyph, its word is shown." },
+    "contrast": "Each status color still meets the signal floor on background, card and popover (contrast_pairs).",
+    "shapes": "The fold of statuses is for paint only. The eight shapes of the host (idle, waiting, skipped, running, blocked, stuck, done, failed) stay, each with its own outline and word."
+  },
+  "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+  "parts": {
+    "app-backdrop": { "group": "shell", "flags": ["surface", "decorable", "animated"] },
+    "nav": { "group": "shell", "variants": ["sidebar", "topbar"], "flags": ["surface", "glass", "decorable"] },
+    "rail": { "group": "shell", "flags": ["surface", "decorable"] },
+    "dock": { "group": "shell", "flags": ["surface", "glass", "decorable"] },
+    "context-bar": { "group": "shell", "flags": ["surface", "text", "glass", "decorable"] },
+    "command-line": {
+      "group": "shell",
+      "states": ["focus", "open"],
+      "flags": ["surface", "text", "decorable", "animated"]
+    },
+    "nav-header": { "group": "shell", "flags": ["surface", "text"] },
+    "nav-item": {
+      "group": "shell",
+      "variants": ["sidebar", "rail", "topbar", "dock"],
+      "states": ["hover", "active", "focus", "disabled", "current", "attention"],
+      "flags": ["surface", "control", "text", "glow", "markable", "decorable"],
+      "only": { "glow": { "state": ["current"] } }
+    },
+    "nav-section-label": { "group": "shell", "flags": ["text", "label"] },
+    "page": { "group": "shell", "flags": ["surface", "decorable"] },
+    "page-header": { "group": "shell", "flags": ["surface", "decorable"] },
+    "page-title": { "group": "shell", "flags": ["text", "display", "heading", "markable"], "display_max": 128 },
+    "section-heading": { "group": "shell", "flags": ["text", "heading", "markable"] },
+    "legend": { "group": "shell", "flags": ["text", "label", "heading"] },
+    "toolbar": { "group": "shell", "flags": ["surface", "glass", "decorable"] },
+    "hud": { "group": "shell", "flags": ["surface", "glass", "decorable"] },
+    "card": {
+      "group": "surfaces",
+      "states": ["first", "last", "hover", "focus", "selected", "attention", "dragging"],
+      "flags": ["surface", "markable", "decorable"]
+    },
+    "card-header": { "group": "surfaces", "flags": ["surface", "text", "heading"] },
+    "panel": { "group": "surfaces", "flags": ["surface", "glass", "decorable"] },
+    "well": { "group": "surfaces", "flags": ["surface", "decorable"] },
+    "popover": { "group": "surfaces", "states": ["open"], "flags": ["surface", "glass", "decorable"] },
+    "menu": { "group": "surfaces", "states": ["open"], "flags": ["surface", "glass", "decorable"] },
+    "menu-item": {
+      "group": "surfaces",
+      "tones": ["neutral", "danger"],
+      "states": ["hover", "focus", "disabled", "checked"],
+      "flags": ["surface", "control", "text"]
+    },
+    "menu-label": {
+      "group": "surfaces",
+      "flags": ["text", "label"],
+      "note": "The heading of a group of items: a label in an action menu, the heading of a group in a command list."
+    },
+    "command": {
+      "group": "surfaces",
+      "flags": ["surface", "text"],
+      "note": "A list to search, with its search row, its groups, its items (menu-item) and the line shown when nothing matches: the command palette, inside its dialog, and the pickers that search a list inside a popover."
+    },
+    "command-input": {
+      "group": "surfaces",
+      "states": ["focus"],
+      "flags": ["surface", "text"],
+      "note": "The search row at the top of a command: its glyph and its field. The host writes focus into data-state while its field has the focus (focus within the row): :focus-visible, the browser's form of focus, matches the field, never the row."
+    },
+    "dialog": { "group": "surfaces", "states": ["open"], "flags": ["surface", "glass", "decorable"] },
+    "dialog-header": {
+      "group": "surfaces",
+      "flags": ["surface", "text", "heading"],
+      "note": "The top of a dialog, above a line: its title and the sentence under it. In a destructive confirmation it keeps what the guarded surface allows."
+    },
+    "drawer": {
+      "group": "surfaces",
+      "variants": ["inline", "overlay"],
+      "states": ["open"],
+      "flags": ["surface", "glass", "decorable"]
+    },
+    "resize-handle": {
+      "group": "surfaces",
+      "variants": ["horizontal", "vertical"],
+      "states": ["hover", "active", "focus", "dragging"],
+      "flags": ["surface", "control"],
+      "note": "The bar that changes the size of a drawer, of the navigation or of a split pane (role separator). vertical is a bar that moves sideways, as its aria-orientation says. It is dragging while it is held. Its width and the area that takes the pointer are the host's."
+    },
+    "tooltip": { "group": "surfaces", "flags": ["surface", "text"] },
+    "toast": {
+      "group": "surfaces",
+      "tones": ["info", "success", "warning", "danger"],
+      "flags": ["surface", "text", "glass", "decorable"]
+    },
+    "scrim": { "group": "surfaces", "flags": ["surface"] },
+    "button": {
+      "group": "controls",
+      "variants": ["primary", "secondary", "outline", "danger", "ghost", "link"],
+      "sizes": ["xs", "sm", "md", "icon", "icon-sm"],
+      "states": ["hover", "active", "focus", "disabled", "pressed", "open", "busy"],
+      "flags": ["surface", "control", "text", "glow", "decorable", "animated"],
+      "only": { "glow": { "variant": ["primary"] } },
+      "note": "open: a button whose aria-expanded is true, as the state's ARIA form matches it: the trigger of a menu, a popover or a disclosure while that is open."
+    },
+    "field": {
+      "group": "controls",
+      "sizes": ["xs", "sm", "md"],
+      "states": ["hover", "focus", "disabled", "invalid"],
+      "flags": ["surface", "control", "text"]
+    },
+    "field-label": { "group": "controls", "states": ["disabled", "invalid"], "flags": ["text", "label"] },
+    "toggle-group": { "group": "controls", "sizes": ["xs", "sm", "md"], "flags": ["surface"] },
+    "toggle-item": {
+      "group": "controls",
+      "sizes": ["xs", "sm", "md"],
+      "states": ["hover", "active", "focus", "disabled", "pressed"],
+      "flags": ["surface", "control", "text"]
+    },
+    "tabs": { "group": "controls", "flags": ["surface"] },
+    "tab": {
+      "group": "controls",
+      "states": ["hover", "focus", "disabled", "selected"],
+      "flags": ["surface", "control", "text", "markable"]
+    },
+    "checkbox": {
+      "group": "controls",
+      "states": ["hover", "focus", "disabled", "checked", "invalid"],
+      "flags": ["surface", "control"]
+    },
+    "radio": {
+      "group": "controls",
+      "states": ["hover", "focus", "disabled", "checked", "invalid"],
+      "flags": ["surface", "control"]
+    },
+    "switch": {
+      "group": "controls",
+      "states": ["hover", "focus", "disabled", "checked"],
+      "flags": ["surface", "control"],
+      "note": "The track of an on and off control (role switch)."
+    },
+    "switch-thumb": {
+      "group": "controls",
+      "states": ["disabled", "checked"],
+      "flags": ["surface"],
+      "note": "The knob that slides in the track."
+    },
+    "link": { "group": "controls", "states": ["hover", "active", "focus"], "flags": ["control", "text"] },
+    "row": {
+      "group": "controls",
+      "states": ["hover", "active", "focus", "disabled", "selected", "current", "attention", "dragging", "drop-target"],
+      "flags": ["surface", "control", "text", "markable", "decorable"]
+    },
+    "chip": {
+      "group": "controls",
+      "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+      "states": ["hover", "focus", "disabled", "pressed", "selected"],
+      "flags": ["surface", "control", "text"]
+    },
+    "badge": {
+      "group": "data",
+      "variants": ["default", "secondary", "outline"],
+      "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+      "flags": ["surface", "text", "label", "markable"]
+    },
+    "pill": {
+      "group": "data",
+      "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+      "flags": ["surface", "text", "label"]
+    },
+    "kbd": { "group": "data", "flags": ["surface", "text", "label"] },
+    "stat": {
+      "group": "data",
+      "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+      "states": ["first", "last"],
+      "flags": ["surface", "decorable"]
+    },
+    "stat-value": {
+      "group": "data",
+      "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+      "flags": ["text", "display"],
+      "display_max": 96
+    },
+    "separator": {
+      "group": "data",
+      "variants": ["horizontal", "vertical"],
+      "tones": ["neutral", "danger"],
+      "flags": ["surface", "decorable"]
+    },
+    "skeleton": { "group": "data", "flags": ["surface", "animated"] },
+    "empty": { "group": "data", "flags": ["surface", "text", "note_text", "decorable"] },
+    "alert": {
+      "group": "data",
+      "tones": ["neutral", "success", "warning", "danger"],
+      "flags": ["surface", "text", "decorable"]
+    },
+    "progress": { "group": "data", "flags": ["surface", "animated"] },
+    "meter": {
+      "group": "data",
+      "variants": ["bar", "gauge", "ring", "numeral"],
+      "states": ["first", "last", "attention", "critical"],
+      "flags": ["surface", "text", "markable"]
+    },
+    "meter-fill": {
+      "group": "data",
+      "variants": ["bar", "gauge", "ring", "numeral"],
+      "states": ["attention", "critical"],
+      "flags": ["surface", "glow", "animated"]
+    },
+    "meter-numeral": {
+      "group": "data",
+      "states": ["attention", "critical"],
+      "flags": ["text", "display", "markable"],
+      "display_max": 128
+    },
+    "meter-unit": {
+      "group": "data",
+      "states": ["attention", "critical"],
+      "flags": ["text", "display"],
+      "display_max": 64,
+      "note": "The unit beside the number of a meter: the % sign. The host splits the formatted number, and the side the sign stands on follows the language."
+    },
+    "meter-zone": {
+      "group": "data",
+      "kinds": ["low", "critical", "good"],
+      "flags": ["surface"],
+      "note": "A stretch of a gauge's scale: low (under meter.low-zone), critical (meter.critical-zone) or good (from meter.good-zone up)."
+    },
+    "meter-needle": {
+      "group": "data",
+      "states": ["attention", "critical"],
+      "flags": ["surface"],
+      "note": "The needle of a gauge and its hub. Its background is its color."
+    },
+    "meter-scale": {
+      "group": "data",
+      "flags": ["text"],
+      "note": "The ticks and the numbers of a gauge, in the text color."
+    },
+    "meter-note": {
+      "group": "data",
+      "flags": ["text", "label", "note_text"],
+      "note": "The line under a meter: when it resets, or a note."
+    },
+    "segments": { "group": "data", "flags": ["surface"] },
+    "segment": {
+      "group": "data",
+      "states": ["current", "ran"],
+      "flags": ["surface", "glow", "animated"],
+      "only": { "glow": { "state": ["current"] } }
+    },
+    "avatar": { "group": "data", "variants": ["identicon", "monogram"], "flags": ["surface", "text"] },
+    "status": {
+      "group": "data",
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "text", "label"]
+    },
+    "status-glyph": {
+      "group": "data",
+      "variants": ["dot", "mark", "lamp", "block"],
+      "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["glow", "animated"],
+      "note": "By run status where there is one. By tone where the host shows a tone and no run status, always beside its word: installed or not, allowed or never, the lamp of a lane."
+    },
+    "token-chip": { "group": "data", "flags": ["surface", "text", "label"] },
+    "port-pill": {
+      "group": "data",
+      "kinds": ["text", "json", "asset", "workspace", "any"],
+      "flags": ["surface", "text", "label", "in_canvas"]
+    },
+    "code": { "group": "data", "flags": ["surface", "text"] },
+    "table": { "group": "data", "flags": ["surface"] },
+    "table-row": { "group": "data", "states": ["hover", "selected", "current"], "flags": ["surface", "markable"] },
+    "table-cell": { "group": "data", "variants": ["head", "body"], "flags": ["text"] },
+    "kv-row": { "group": "data", "flags": ["text"] },
+    "hero": { "group": "home", "flags": ["surface", "decorable"] },
+    "hero-value": { "group": "home", "flags": ["text", "display"], "display_max": 200 },
+    "hero-numeral": {
+      "group": "home",
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["text", "display"],
+      "display_max": 200,
+      "note": "The number of the first line of the hero, as a figure or as a number word."
+    },
+    "hero-word": {
+      "group": "home",
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["text", "display", "markable"],
+      "display_max": 200,
+      "note": "The word of the first line of the hero that names the state: running."
+    },
+    "hero-line": {
+      "group": "home",
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "text", "display", "markable"],
+      "display_max": 200,
+      "note": "The second line of the hero, set whole: what waits on the person, or what failed."
+    },
+    "session-tile": {
+      "group": "home",
+      "states": ["first", "last", "hover", "focus", "selected", "attention"],
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "control", "text", "markable", "decorable"]
+    },
+    "session-tile-title": {
+      "group": "home",
+      "flags": ["text", "label", "heading", "note_text"],
+      "note": "The name of the session on its tile."
+    },
+    "graph-canvas": { "group": "graph", "states": ["drop-target"], "flags": ["surface", "in_canvas"] },
+    "node-card": {
+      "group": "graph",
+      "variants": ["standard", "banner"],
+      "kinds": ["agent", "input", "loop", "gate", "start", "end", "subflow"],
+      "states": ["hover", "selected", "disabled", "dragging"],
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "glow", "markable", "decorable", "animated", "in_canvas"],
+      "only": { "glow": { "status": ["running"] } }
+    },
+    "node-header": {
+      "group": "graph",
+      "variants": ["standard", "banner"],
+      "kinds": ["agent", "input", "loop", "gate", "start", "end", "subflow"],
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "text", "in_canvas"]
+    },
+    "node-footer": { "group": "graph", "flags": ["surface", "text", "in_canvas"] },
+    "step-frame": {
+      "group": "graph",
+      "variants": ["plain", "tinted"],
+      "states": ["selected", "drop-target"],
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "markable", "decorable", "in_canvas"]
+    },
+    "step-title": {
+      "group": "graph",
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["text", "label", "display", "note_text", "markable", "in_canvas"],
+      "display_max": 54
+    },
+    "loop-frame": { "group": "graph", "states": ["selected"], "flags": ["surface", "decorable", "in_canvas"] },
+    "port": {
+      "group": "graph",
+      "variants": ["dot", "square", "ring", "socket"],
+      "kinds": ["input", "output"],
+      "states": ["hover", "drop-target", "disabled"],
+      "flags": ["surface", "in_canvas"]
+    },
+    "edge-label": {
+      "group": "graph",
+      "kinds": [
+        "handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back",
+        "step-order", "conditional-default"
+      ],
+      "states": ["selected"],
+      "flags": ["surface", "text", "label", "note_text", "in_canvas"]
+    },
+    "minimap": { "group": "graph", "flags": ["surface", "in_canvas"] },
+    "graph-controls": { "group": "graph", "flags": ["surface", "in_canvas"] },
+    "step-rail": { "group": "graph", "flags": ["surface", "decorable"] },
+    "step-rail-node": {
+      "group": "graph",
+      "variants": ["plain", "tinted"],
+      "states": ["hover", "focus", "selected", "current", "ran"],
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "control", "text", "markable"]
+    },
+    "turn-line": { "group": "session", "states": ["ran"], "flags": ["surface"] },
+    "turn-node": {
+      "group": "session",
+      "states": ["hover", "focus", "selected", "current", "ran"],
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "control", "text", "markable"]
+    },
+    "board-column": {
+      "group": "session",
+      "states": ["first", "last", "drop-target"],
+      "flags": ["surface", "decorable"]
+    },
+    "board-column-title": {
+      "group": "session",
+      "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+      "flags": ["text", "label", "heading", "note_text", "markable"]
+    },
+    "board-card": {
+      "group": "session",
+      "states": ["hover", "focus", "selected", "dragging"],
+      "flags": ["surface", "control", "text", "markable", "decorable"]
+    },
+    "timeline-item": {
+      "group": "session",
+      "states": ["hover", "selected", "current"],
+      "statuses": ["idle", "running", "blocked", "done", "failed"],
+      "flags": ["surface", "text", "markable"]
+    },
+    "chat-bubble": {
+      "group": "session",
+      "kinds": ["agent", "user", "system"],
+      "flags": ["surface", "text", "decorable"]
+    },
+    "diff-line": { "group": "session", "kinds": ["added", "removed", "context"], "flags": ["surface", "text"] },
+    "question-title": {
+      "group": "session",
+      "flags": ["text", "display", "protected"],
+      "surface": "human-decision",
+      "display_max": 128
+    },
+    "answer-key": {
+      "group": "session",
+      "states": ["hover", "active", "focus", "disabled", "selected"],
+      "flags": ["surface", "control", "text", "display", "protected"],
+      "surface": "human-decision",
+      "display_max": 64
+    },
+    "annotation": { "group": "session", "flags": ["text", "label", "note_text"] },
+    "plugin-surface": { "group": "plugin-views", "flags": ["surface", "decorable"] },
+    "view-heading": { "group": "plugin-views", "flags": ["text", "heading", "markable"] },
+    "matrix-cell": {
+      "group": "plugin-views",
+      "tones": ["neutral", "info", "success", "warning", "danger", "accent"],
+      "states": ["hover", "selected"],
+      "flags": ["surface", "text"]
+    },
+    "terminal": { "group": "terminal", "flags": ["surface"] }
+  },
+  "part_style": {
+    "entry": {
+      "base": "The part at rest.",
+      "<state>": "A state the part lists. It lies over base.",
+      "variant": "A map from a variant the part lists to { base, <state> }.",
+      "size": "The same, for a size.",
+      "tone": "The same, for a tone.",
+      "kind": "The same, for a kind.",
+      "status": "The same, for a run status."
+    },
+    "order": ["base", "size", "kind", "variant", "tone", "status", "state"],
+    "order_note": "Later entries lie over earlier ones; among the states of a part, state_order holds. The focus ring is written by the host after every theme rule.",
+    "properties": {
+      "background": {
+        "flag": "surface",
+        "type": "one-of",
+        "forms": {
+          "color": { "type": "color" },
+          "gradient": { "type": "gradient" },
+          "picture": {
+            "type": "object",
+            "fields": {
+              "image": { "type": "asset", "kind": "image", "required": true },
+              "fit": { "type": "choice", "values": ["cover", "contain", "tile", "stretch"], "default": "cover" },
+              "position": {
+                "type": "choice",
+                "values": [
+                  "center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"
+                ],
+                "default": "center"
+              },
+              "opacity": { "type": "number", "min": 0, "max": 1, "default": 1 }
+            }
+          },
+          "pattern": { "effect": "pattern" }
+        }
+      },
+      "color": { "flag": "text", "type": "color" },
+      "icon_color": { "type": "color" },
+      "border": {
+        "flag": "surface",
+        "type": "object",
+        "fields": {
+          "width": { "type": "length", "unit": "px", "min": 0, "max": 4 },
+          "style": { "type": "choice", "values": ["solid", "dashed", "dotted", "double", "none"] },
+          "color": { "type": "color" },
+          "top": {
+            "type": "object",
+            "fields": {
+              "width": { "type": "length", "unit": "px", "min": 0, "max": 4 },
+              "style": { "type": "choice", "values": ["solid", "dashed", "dotted", "double", "none"] },
+              "color": { "type": "color" }
+            }
+          },
+          "right": {
+            "type": "object",
+            "fields": {
+              "width": { "type": "length", "unit": "px", "min": 0, "max": 4 },
+              "style": { "type": "choice", "values": ["solid", "dashed", "dotted", "double", "none"] },
+              "color": { "type": "color" }
+            }
+          },
+          "bottom": {
+            "type": "object",
+            "fields": {
+              "width": { "type": "length", "unit": "px", "min": 0, "max": 4 },
+              "style": { "type": "choice", "values": ["solid", "dashed", "dotted", "double", "none"] },
+              "color": { "type": "color" }
+            }
+          },
+          "left": {
+            "type": "object",
+            "fields": {
+              "width": { "type": "length", "unit": "px", "min": 0, "max": 4 },
+              "style": { "type": "choice", "values": ["solid", "dashed", "dotted", "double", "none"] },
+              "color": { "type": "color" }
+            }
+          }
+        }
+      },
+      "radius": {
+        "flag": "surface",
+        "type": "one-of",
+        "forms": {
+          "token": {
+            "type": "choice",
+            "values": ["xs", "sm", "md", "lg", "xl", "2xl", "pill"],
+            "note": "A radius token by its key."
+          },
+          "length": { "type": "corners", "unit": "px", "min": 0, "max": 32 }
+        }
+      },
+      "shadow": {
+        "flag": "surface",
+        "type": "one-of",
+        "forms": {
+          "token": {
+            "type": "choice",
+            "values": ["2xs", "xs", "sm", "md", "card", "raised", "pop", "primary"],
+            "note": "An elevation token by its key."
+          },
+          "layers": { "type": "shadow" }
+        }
+      },
+      "text": {
+        "flag": "text",
+        "type": "object",
+        "fields": {
+          "font": { "type": "choice", "values": ["sans", "mono", "heading", "display", "note"] },
+          "weight": { "type": "font-weight", "min": 100, "max": 900 },
+          "style": { "type": "choice", "values": ["normal", "italic"] },
+          "transform": { "type": "choice", "values": ["none", "uppercase", "lowercase", "capitalize"] },
+          "tracking": { "type": "number", "min": -0.05, "max": 0.12, "css_unit": "em" },
+          "decoration": { "type": "choice", "values": ["none", "underline", "line-through"] },
+          "shadow": { "type": "shadow", "max_layers": 2, "without": ["spread", "inset"] },
+          "size": {
+            "type": "choice",
+            "values": [
+              "display-1", "display-2", "display-3", "display-4", "heading-1", "heading-2", "heading-3", "note"
+            ],
+            "value_flags": {
+              "display-1": "display",
+              "display-2": "display",
+              "display-3": "display",
+              "display-4": "display",
+              "heading-1": "heading",
+              "heading-2": "heading",
+              "heading-3": "heading",
+              "note": "note_text"
+            },
+            "note": "The only sizes a part style may set: a step of the text tokens that the part is flagged for. A display step is held to the part's display_max."
+          }
+        }
+      },
+      "opacity": { "type": "number", "min": 0.35, "max": 1, "states": ["disabled"] },
+      "transition": {
+        "type": "object",
+        "fields": {
+          "duration": {
+            "type": "one-of",
+            "forms": {
+              "token": { "type": "choice", "values": ["fast", "slow", "enter", "exit"] },
+              "time": { "type": "time", "unit": "ms", "min": 0, "max": 800 }
+            }
+          },
+          "easing": {
+            "type": "one-of",
+            "forms": {
+              "token": { "type": "choice", "values": ["ease", "ease-emphasized", "ease-exit"] },
+              "easing": { "type": "easing" }
+            }
+          }
+        }
+      }
+    },
+    "effects_note": "Every entry of effects is also a property of a style block, under its own name. An effect written as false is off in that block, whatever an earlier block set.",
+    "refused": [
+      "display", "visibility", "position", "z-index", "width", "height", "margin", "padding", "gap", "overflow",
+      "pointer-events", "content", "filter", "font-size", "a selector", "an at-rule", "!important", "a URL"
+    ]
+  },
+  "effects": {
+    "frame": {
+      "flag": "surface",
+      "fields": {
+        "vector": { "type": "vector", "note": "A drawing of vectors.json, cut into nine as a border picture." },
+        "sketch": {
+          "type": "object",
+          "note": "A frame the host draws by hand, seeded.",
+          "fields": {
+            "kind": { "type": "choice", "values": ["box", "dashed-box"], "required": true },
+            "wobble": { "type": "length", "unit": "px", "min": 0, "max": 3, "default": 1 },
+            "width": { "type": "length", "unit": "px", "min": 1, "max": 3, "default": 2 },
+            "seeds": { "type": "integer", "min": 1, "max": 4, "default": 1 }
+          }
+        },
+        "slice": { "type": "number", "min": 8, "max": 32, "default": 16 },
+        "width": { "type": "length", "unit": "px", "min": 8, "max": 32, "default": 16 },
+        "outset": {
+          "type": "length",
+          "unit": "px",
+          "min": 0,
+          "max": 8,
+          "default": 0,
+          "note": "How far outside the box of the part the frame is laid: the border picture of a vector, or the line the stroke of a sketch follows. It is not a bound on how far a drawn stroke strays (reach)."
+        },
+        "color": { "type": "token-color", "required": true }
+      },
+      "exactly_one_of": ["vector", "sketch"],
+      "reach": "A sketch is drawn in a picture as large as its reach: the box laid out by outset, grown by the overshoot of the stroke (the wobble, the 1.5 px a hand carries a line past a corner, and half the width: up to 6 px). The renderer sizes the picture from the reach the sketch reports, never from outset. The frame takes no room and never changes the size of the part.",
+      "generated": "One picture per tone and mode.",
+      "reduced": "Unchanged: a still picture."
+    },
+    "mark": {
+      "flag": "markable",
+      "fields": {
+        "kind": {
+          "type": "choice",
+          "values": ["underline", "double-underline", "squiggle", "ring", "brush-ring", "arrow"],
+          "required": true
+        },
+        "color": { "type": "token-color", "required": true },
+        "sketch": {
+          "type": "object",
+          "note": "How the hand draws the mark: an even line (ink), a pencil that swells and tapers (galley), a brush sampled to pixels (bitfire). Seeded by the part and the mark.",
+          "left_out": "Every field at its default.",
+          "fields": {
+            "wobble": {
+              "type": "length",
+              "unit": "px",
+              "min": 0,
+              "max": 3,
+              "default": 1,
+              "note": "How far the hand strays from the ideal line."
+            },
+            "width": {
+              "type": "length",
+              "unit": "px",
+              "min": 1,
+              "max": 3,
+              "default": 2,
+              "note": "The width of the stroke where the pen presses evenly."
+            },
+            "pressure": {
+              "type": "number",
+              "min": 0,
+              "max": 1,
+              "default": 0,
+              "note": "0 draws a line of even width. Above 0 the stroke is a filled outline that swells and tapers. A mark defaults to 0; the sketch path of an edge defaults to 0.5."
+            },
+            "grain": {
+              "type": "choice",
+              "values": ["hand", "pixel"],
+              "default": "hand",
+              "note": "pixel samples the same stroke to square pixels with crisp edges."
+            },
+            "cell": {
+              "type": "integer",
+              "min": 1,
+              "max": 8,
+              "default": 2,
+              "only_with": { "grain": ["pixel"] },
+              "note": "The side of one pixel, in px."
+            }
+          }
+        },
+        "when": {
+          "type": "choice",
+          "values": ["current", "running", "attention", "danger", "selected"],
+          "maps": {
+            "current": { "state": "current" },
+            "running": { "status": "running" },
+            "attention": { "state": "attention" },
+            "danger": { "tone": "danger" },
+            "selected": { "state": "selected" }
+          },
+          "left_out": "The mark shows whenever its block applies."
+        },
+        "draw_in": { "type": "boolean", "default": false },
+        "seeds": { "type": "integer", "min": 1, "max": 4, "default": 1 }
+      },
+      "drawn": "On the ::after of the part.",
+      "reach": "The picture of a mark is as large as the reach of its sketch: the box of the part grown by the overshoot of the stroke (the wobble, the 1.5 px a hand carries a line past a corner, and the widest half of the stroke; on a pixel grain, rounded up to whole pixels plus one). It may lie outside the part, takes no room and ignores the pointer.",
+      "reduced": "Shown at once, with no draw-in."
+    },
+    "corner": {
+      "flag": "surface",
+      "fields": { "bevel": { "type": "corners", "unit": "px", "min": 0, "max": 12, "required": true } },
+      "focus": "A part with a bevelled corner keeps a visible focus ring: the host draws the ring outside the cut shape.",
+      "reduced": "Unchanged."
+    },
+    "pattern": {
+      "flag": "surface",
+      "where": "As the background of a surface part, of a meter fill, and of the flow canvas.",
+      "fields": {
+        "kind": {
+          "type": "choice",
+          "values": ["dots", "grid", "lines", "weave", "hatch", "checker", "dither", "stripes", "vector"],
+          "required": true
+        },
+        "size": {
+          "type": "length",
+          "unit": "px",
+          "min": 2,
+          "max": 48,
+          "default": 8,
+          "only_with": { "kind": ["dots", "grid", "lines", "weave", "hatch", "checker", "dither", "stripes"] }
+        },
+        "vector": {
+          "type": "vector",
+          "only_with": { "kind": ["vector"] },
+          "note": "The drawing that is repeated. Its paths that are drawn in current take color."
+        },
+        "tile": {
+          "type": "length",
+          "unit": "px",
+          "min": 16,
+          "max": 480,
+          "only_with": { "kind": ["vector"] },
+          "note": "The side of one repeat of the drawing."
+        },
+        "color": { "type": "token-color", "required": true },
+        "color_2": { "type": "token-color", "left_out": "One color." },
+        "level": { "type": "choice", "values": [25, 50, 75, 100], "default": 50, "only_with": { "kind": ["dither"] } },
+        "angle": {
+          "type": "number",
+          "min": 0,
+          "max": 180,
+          "css_unit": "deg",
+          "default": 45,
+          "only_with": { "kind": ["lines", "hatch", "stripes"] }
+        },
+        "animate": { "type": "choice", "values": ["none", "shift"], "default": "none" }
+      },
+      "reduced": "shift stops."
+    },
+    "marker": {
+      "flag": "text",
+      "fields": {
+        "kind": { "type": "choice", "values": ["underline", "block"], "required": true },
+        "color": { "type": "token-color", "required": true },
+        "cover": { "type": "number", "min": 0.2, "max": 1, "default": 1 }
+      },
+      "contrast": "The text is checked against the marker color and, where cover is under 1, against the fill beside it too.",
+      "reduced": "Unchanged."
+    },
+    "glass": {
+      "flag": "glass",
+      "fields": {
+        "blur": { "type": "length", "unit": "px", "min": 0, "max": 40, "default": 12 },
+        "saturate": { "type": "number", "min": 1, "max": 1.6, "default": 1 },
+        "fill": { "type": "token-color", "required": true, "note": "A translucent color." },
+        "fallback": { "type": "token-color", "required": true, "note": "An opaque color." }
+      },
+      "rules": {
+        "nested": "A glass part inside a glass part is drawn flat.",
+        "budget": "At most glass.max panels are blurred on a screen, in document order; the rest take the fallback.",
+        "never": ["node-card", "terminal"]
+      },
+      "reduced": "The fallback fill, with no blur."
+    },
+    "glow": {
+      "flag": "glow",
+      "fields": {
+        "color": { "type": "token-color", "required": true },
+        "radius": { "type": "length", "unit": "px", "min": 0, "max": 16, "default": 8 },
+        "strength": { "type": "number", "min": 0, "max": 1, "default": 0.5 }
+      },
+      "reduced": "Off."
+    },
+    "decoration": {
+      "flag": "decorable",
+      "layers": ["before", "after"],
+      "kinds": {
+        "layer": {
+          "note": "The kind a layer has when it names none.",
+          "fields": {
+            "fill": {
+              "type": "one-of",
+              "forms": {
+                "color": { "type": "color" },
+                "gradient": { "type": "gradient" },
+                "pattern": { "effect": "pattern" }
+              },
+              "left_out": "No fill."
+            },
+            "image": { "type": "asset", "kind": "image", "left_out": "No picture." },
+            "fit": { "type": "choice", "values": ["cover", "contain", "tile", "stretch"], "default": "cover" },
+            "opacity": { "type": "number", "min": 0, "max": 1, "default": 1 },
+            "border": {
+              "type": "object",
+              "left_out": "No border.",
+              "fields": {
+                "width": { "type": "length", "unit": "px", "min": 0, "max": 4, "default": 1 },
+                "style": {
+                  "type": "choice",
+                  "values": ["solid", "dashed", "dotted", "double", "none"],
+                  "default": "solid"
+                },
+                "color": { "type": "color", "required": true }
+              }
+            },
+            "radius": { "type": "corners", "unit": "px", "min": 0, "max": 32, "left_out": "The radius of the part." },
+            "inset": { "type": "length", "unit": "px", "min": -8, "max": 8, "default": 0 },
+            "blend": {
+              "type": "choice",
+              "values": ["normal", "multiply", "screen", "overlay", "soft-light"],
+              "default": "normal"
+            },
+            "animation": { "type": "animation", "left_out": "Still." }
+          }
+        },
+        "corner-marks": {
+          "fields": {
+            "kind": { "type": "choice", "values": ["screw", "bracket", "cross"], "required": true },
+            "corners": {
+              "type": "list",
+              "items": { "type": "choice", "values": ["top-left", "top-right", "bottom-right", "bottom-left"] },
+              "min_items": 1,
+              "max_items": 4,
+              "default": ["top-left", "top-right", "bottom-right", "bottom-left"]
+            },
+            "size": { "type": "length", "unit": "px", "min": 6, "max": 14, "default": 8 },
+            "inset": { "type": "length", "unit": "px", "min": 4, "max": 16, "default": 8 },
+            "color": { "type": "token-color", "required": true }
+          }
+        },
+        "rule": {
+          "fields": {
+            "kind": { "type": "choice", "values": ["double"], "required": true },
+            "color": { "type": "token-color", "required": true }
+          }
+        }
+      },
+      "drawn": "Behind the content of the part, on a pseudo-element that ignores the pointer.",
+      "with_mark": "A mark takes ::after. On a part that also carries a mark, only the before layer is drawn.",
+      "reduced": "Unchanged."
+    },
+    "tape": {
+      "flag": "label",
+      "fields": {
+        "color": { "type": "token-color", "required": true },
+        "tilt": { "type": "number", "min": -2, "max": 2, "css_unit": "deg", "default": 0 },
+        "edge": { "type": "choice", "values": ["torn", "straight"], "default": "straight" }
+      },
+      "drawn": "Behind the text of the label, on its ::before, which ignores the pointer. A torn edge is a generated picture.",
+      "contrast": "The text of the label is checked against the tape color.",
+      "reduced": "Unchanged."
+    },
+    "lift": {
+      "flag": "control",
+      "states": ["hover", "active", "pressed"],
+      "fields": {
+        "translate": {
+          "type": "length",
+          "unit": "px",
+          "min": -2,
+          "max": 2,
+          "note": "Along the vertical axis.",
+          "default": 0
+        },
+        "brightness": { "type": "number", "min": 0.9, "max": 1.15, "default": 1 },
+        "scale": { "type": "number", "min": 0.96, "max": 1.04, "default": 1 }
+      },
+      "reduced": "Unchanged: not motion over time."
+    },
+    "tilt": {
+      "flag": "label",
+      "or_state": "dragging",
+      "or_state_parts": ["card", "board-card", "node-card"],
+      "value": { "type": "number", "min": -3, "max": 3, "css_unit": "deg", "default": 0 },
+      "note": "Without the flag, only a card in the hand may set it, in its dragging state: the parts of or_state_parts. A row being reordered and a resize bar being held do not tilt.",
+      "reduced": "Unchanged."
+    },
+    "leader": {
+      "flag": "text",
+      "parts": ["kv-row"],
+      "value": { "type": "choice", "values": ["none", "dots"], "default": "none" },
+      "reduced": "Unchanged."
+    },
+    "animation": {
+      "flag": "animated",
+      "value": { "type": "animation", "required": true },
+      "reduced": "All stop; the element shows its resting frame."
+    }
+  },
+  "effects_level": {
+    "attribute": "data-effects",
+    "values": ["full", "reduced"],
+    "setting": { "key": "appearance.effects", "values": ["auto", "full", "reduced"] },
+    "reduced": "Turns off blur, glow, drift, sprite play and every animation, and holds a backdrop to assets.backdrop.reduced_max. ?theme=safe implies it."
+  },
+  "slots": {
+    "nav.model": { "values": ["dock", "sidebar", "rail", "topbar"] },
+    "nav.side": { "values": ["left", "right"], "param_of": "nav.model", "when": ["sidebar", "rail"] },
+    "dock.labels": { "values": ["always", "current", "none"], "param_of": "nav.model", "when": ["dock"] },
+    "node.card": { "values": ["standard", "banner"] },
+    "node.ports": { "values": ["sides", "foot"] },
+    "graph.loop.route": { "values": ["direct", "under"] },
+    "palette.model": { "values": ["column", "drawer", "floating"] },
+    "palette.side": { "values": ["left", "right"], "param_of": "palette.model", "when": ["column", "floating"] },
+    "hud.position": { "values": ["bottom", "top"] },
+    "hud.align": { "values": ["center", "start", "end"], "param_of": "hud.position" },
+    "toast.corner": { "values": ["bottom-center", "bottom-right", "bottom-left", "top-right", "top-left"] },
+    "inspector.side": { "values": ["right", "left"] },
+    "dialog.placement": { "values": ["center", "top"] },
+    "page.width": {
+      "values": ["column", "wide", "full"],
+      "note": "The width of a page that asks for none of its own: the centred column of today, a wider one, or the whole width."
+    },
+    "home.layout": { "values": ["sections", "hero"] },
+    "hero.art": { "values": ["none", "picture", "sprite"], "param_of": "home.layout", "when": ["hero"] },
+    "home.sessions": { "values": ["rows", "table", "tiles"] },
+    "tiles.columns": { "values": [2, 3, 4], "param_of": "home.sessions", "when": ["tiles"] },
+    "meter.quota": { "values": ["bar", "gauge", "ring", "numeral"] },
+    "meter.low-zone": {
+      "type": "number",
+      "min": 0.05,
+      "max": 0.5,
+      "default": 0.2,
+      "param_of": "meter.quota",
+      "note": "The share left under which a meter is low: it takes the state attention."
+    },
+    "meter.critical-zone": {
+      "type": "number",
+      "min": 0,
+      "max": 0.3,
+      "default": 0.05,
+      "param_of": "meter.quota",
+      "at_most": "meter.low-zone",
+      "note": "The share left at or under which a meter is critical: it takes the state critical as well. 0 means no critical zone. A value above meter.low-zone is refused (at_most)."
+    },
+    "meter.good-zone": {
+      "type": "number",
+      "min": 0.2,
+      "max": 1,
+      "default": 1,
+      "param_of": "meter.quota",
+      "at_least": "meter.low-zone",
+      "note": "The share left from which the scale of a gauge is marked as good, up to full. 1 means no such stretch. A value under meter.low-zone is refused (at_least)."
+    },
+    "meter.turns": { "values": ["bar", "segments"] },
+    "status.glyph": { "values": ["dot", "mark", "lamp", "block"] },
+    "status.label": { "values": ["auto", "always"] },
+    "group.header": { "values": ["inside", "legend"] },
+    "command.model": { "values": ["palette", "line"] },
+    "kbd.hints": { "values": ["off", "actions"] },
+    "list.hotkeys": { "values": ["off", "numbered"] },
+    "question.layout": { "values": ["form", "spotlight"], "guarded": true, "surface": "human-decision" },
+    "question.art": {
+      "values": ["none", "picture"],
+      "param_of": "question.layout",
+      "when": ["spotlight"],
+      "guarded": true,
+      "surface": "human-decision"
+    },
+    "avatar.model": { "values": ["identicon", "monogram"] },
+    "brand.model": { "values": ["mark", "wordmark"] },
+    "stop.model": { "values": ["button", "round"], "guarded": true, "surface": "emergency-stop" },
+    "voice.hero": { "values": ["count", "sentence", "count-sentence"] },
+    "voice.output": { "values": ["label", "sentence"] },
+    "annotations": { "values": ["off", "on"] },
+    "annotations.max-per-view": {
+      "type": "integer",
+      "min": 1,
+      "max": 3,
+      "default": 2,
+      "param_of": "annotations",
+      "when": ["on"]
+    },
+    "glass.max": { "type": "integer", "min": 1, "max": 8, "default": 6 }
+  },
+  "icons": {
+    "contexts": ["default", "nav"],
+    "format": {
+      "file": "icons.json",
+      "json": "An object { sets: { <context>: set } }. A name a set lacks keeps the built-in icon.",
+      "set": {
+        "grid": {
+          "type": "integer",
+          "min": 12,
+          "max": 48,
+          "default": 24,
+          "note": "The view box of every icon of the set is 0 0 grid grid."
+        },
+        "style": { "type": "choice", "values": ["stroke", "fill"], "default": "stroke" },
+        "stroke_width": { "type": "number", "min": 0.5, "max": 4, "default": 2, "note": "In the units of the grid." },
+        "icons": "An object from an icon name to a list of 1 to 8 path strings."
+      },
+      "max_paths": 8,
+      "color": "The host draws every icon in its own svg element with currentColor."
+    },
+    "scan": {
+      "source": "<Icon>",
+      "command": "node scripts/export-theme-contract.mjs --scan-icons",
+      "files": 139,
+      "identifiers": 134
+    },
+    "drawn": {
+      "names": [],
+      "note": "No icons are drawn outside <Icon>; ThemeToggle moved monitor, moon and sun to <Icon> in ICONS-01."
+    },
+    "names": [
+      "activity", "alert-circle", "alert-triangle", "app-window", "archive", "archive-restore", "arrow-down",
+      "arrow-down-right", "arrow-left", "arrow-left-right", "arrow-right", "arrow-up", "arrow-up-right", "audio-lines",
+      "ban", "book-a", "book-open", "bot", "box", "braces", "check", "check-circle-2", "chevron-down", "chevron-left",
+      "chevron-right", "chevron-up", "clock", "code-2", "copy", "corner-down-left", "corner-down-right",
+      "corner-up-left", "cpu", "database", "diamond", "download", "external-link", "eye", "eye-off", "file-archive",
+      "file-code-2", "file-input", "file-text", "file-up", "film", "flag", "flame", "flask-conical", "fold-vertical",
+      "folder", "folder-git-2", "folder-open", "folder-output", "folder-plus", "gauge", "git-branch",
+      "git-commit-horizontal", "git-compare", "git-fork", "grip-vertical", "hand", "hard-drive", "help-circle",
+      "history", "home", "hourglass", "image", "inbox", "info", "kanban", "layers", "layout-dashboard", "layout-grid",
+      "link-2", "list", "lock", "maximize-2", "message-circle", "message-circle-question-mark", "message-square",
+      "message-square-text", "minimize-2", "minus", "monitor", "moon", "network", "octagon-x", "package", "palette",
+      "panel-left-close", "panel-left-open", "paperclip", "pause", "pause-circle", "pencil", "pin", "pin-off", "play",
+      "plus", "power", "puzzle", "redo-2", "refresh-cw", "repeat", "rotate-ccw", "rotate-cw", "save", "scroll-text",
+      "search", "send", "settings", "share-2", "shield-alert", "shield-check", "sliders-horizontal", "sparkles",
+      "square", "stethoscope", "sun", "terminal", "timer", "trash-2", "type", "undo-2", "unfold-vertical", "unlock",
+      "upload", "user", "workflow", "x", "x-circle", "zap", "zoom-in", "zoom-out"
+    ]
+  },
+  "assets": {
+    "kinds": {
+      "font": {
+        "formats": ["woff2"],
+        "max_bytes": 2097152,
+        "max_count": 8,
+        "axes": "A variable font declares its axes in the manifest."
+      },
+      "image": { "formats": ["png", "jpeg", "webp", "avif"], "max_bytes": 4194304, "still": true, "max_side_px": 4096 },
+      "sound": { "formats": ["ogg", "wav"], "max_bytes": 524288, "max_seconds": 5 }
+    },
+    "limits": {
+      "max_assets": 64,
+      "manifest_bytes": 16384,
+      "theme_bytes": 524288,
+      "icons_bytes": 1048576,
+      "vectors_bytes": 1048576,
+      "raw_css_bytes": 262144,
+      "pack_bytes": 16777216,
+      "pack_bytes_note": "The sum of the bytes of every file of the pack, as they are read: the manifest, theme.json, icons.json, vectors.json, the raw CSS and every asset. An asset of a single-file pack counts as its decoded bytes, not its base64.",
+      "compiled_bytes": 262144,
+      "installed_themes": 64
+    },
+    "slots": {
+      "images": {
+        "backdrop.app": { "takes": ["picture"], "shows": "Behind the whole app." },
+        "backdrop.canvas": {
+          "takes": ["picture"],
+          "shows": "Behind the flow canvas, when its background is transparent."
+        },
+        "backdrop.nav": { "takes": ["picture"], "shows": "Behind the navigation." },
+        "brand.mark": { "takes": ["picture", "vector"], "shows": "The logo." },
+        "empty.default": { "takes": ["picture", "vector", "sprite"], "shows": "Above an empty state." },
+        "empty.sessions": { "takes": ["picture", "vector", "sprite"], "shows": "Above the empty list of sessions." },
+        "hero.home": { "takes": ["picture", "sprite"], "shows": "The art of the Home hero." },
+        "page.banner": { "takes": ["picture", "sprite"], "shows": "A band across the top of a page." },
+        "question.art": {
+          "takes": ["picture"],
+          "shows": "Beside the spotlight question.",
+          "guarded": true,
+          "surface": "human-decision"
+        },
+        "nav.footer": { "takes": ["picture", "vector"], "shows": "At the foot of the navigation." }
+      },
+      "sounds": { "notify": { "shows": "The notification sound, only where and when the app already plays one." } },
+      "empty": "An empty slot shows what the built-in look shows."
+    },
+    "art": {
+      "json": "In theme.json, art: { <art slot>: art }: what fills each slot of slots.images. A slot this file lacks is reported and ignored.",
+      "forms": {
+        "picture": {
+          "key": "image",
+          "fields_of": "assets.picture",
+          "backdrop_fields_of": "assets.backdrop",
+          "note": "A picture takes the fields of picture; on a slot of backdrop.surfaces, those of backdrop as well."
+        },
+        "vector": { "key": "vector", "fields": { "vector": { "type": "vector", "required": true } } },
+        "sprite": { "key": "sprite", "fields": { "sprite": { "type": "sprite", "required": true } } }
+      },
+      "rule": "An art is an object that holds exactly one key of the forms (image, vector or sprite), which says its form, and the slot takes that form (takes). Every other field is a field of that form, or is reported and ignored. An art that holds two keys of the forms is refused. An art that holds none, or whose form its slot does not take, is reported and ignored, and the slot shows the built-in look: a pack written for a later version, with a new form or a slot that takes more, loses that slot only (outcomes).",
+      "outcomes": {
+        "two_forms": { "outcome": "refused", "code": "invalid_value" },
+        "no_form": { "outcome": "ignored", "reported_in": "unknown_names" },
+        "form_not_taken": { "outcome": "ignored", "reported_in": "unknown_names" }
+      },
+      "guarded": "An art slot drawn inside a guarded surface does nothing until guarded.art lists it."
+    },
+    "sounds": {
+      "json": "In theme.json, sounds: { <sound slot>: <asset id> }: what plays in each slot of slots.sounds. A slot this file lacks is reported and ignored.",
+      "value": { "type": "asset", "kind": "sound" }
+    },
+    "picture": {
+      "fields": {
+        "image": {
+          "type": "asset",
+          "kind": "image",
+          "required": true,
+          "per_mode": true,
+          "note": "One id, or { light, dark }."
+        },
+        "rendering": {
+          "type": "choice",
+          "values": ["auto", "pixelated"],
+          "default": "auto",
+          "note": "Pixelated pictures scale by whole numbers only."
+        },
+        "fit": { "type": "choice", "values": ["cover", "contain", "tile", "stretch"], "default": "cover" },
+        "position": {
+          "type": "choice",
+          "values": [
+            "center", "top", "bottom", "left", "right", "top-left", "top-right", "bottom-left", "bottom-right"
+          ],
+          "default": "center"
+        }
+      }
+    },
+    "backdrop": {
+      "fields": {
+        "opacity": {
+          "type": "number",
+          "min": 0,
+          "max": 1,
+          "default": 0.5,
+          "per_mode": true,
+          "note": "How strongly the picture is drawn over the color of its surface. The bound does not keep text readable; the check of readability does. It holds the dark smoke of kiln at about half: at full strength text on its ember band fails. One number, or { light, dark }."
+        },
+        "dim": {
+          "type": "number",
+          "min": 0,
+          "max": 0.6,
+          "default": 0,
+          "per_mode": true,
+          "note": "A black veil laid over the picture and under the content, at this strength. It darkens the picture, so it helps light text and harms dark text. One number, or { light, dark }."
+        },
+        "drift": { "type": "choice", "values": ["none", "slow"], "default": "none" },
+        "drift_image": {
+          "type": "asset",
+          "kind": "image",
+          "per_mode": true,
+          "note": "The second still of a drifting backdrop."
+        },
+        "drift_seconds": { "type": "number", "min": 40, "max": 120, "default": 80, "css_unit": "s" }
+      },
+      "drift": "Two packaged stills moved by transform only, one loop.",
+      "surfaces": { "backdrop.app": "background", "backdrop.canvas": "canvas", "backdrop.nav": "sidebar" },
+      "drawn": "From the bottom: the color of the surface, the picture at opacity, black at dim. Each layer is mixed per channel in sRGB, as a browser does.",
+      "readability": "Every contrast pair whose surface a backdrop lies under (surfaces) is computed against the lightest and the darkest of the picture as drawn (contrast_rules.picture_extremes), in both modes, each with its own opacity and dim. A pack that fails lowers the opacity, changes dim or changes the picture.",
+      "reduced_max": 0.5,
+      "reduced": "Still, and drawn at no more than reduced_max."
+    },
+    "sprite": {
+      "json": "In theme.json, sprites: { <id>: sprite }. A sprite is shown where an art names it (art).",
+      "id": { "pattern": "^[a-z][a-z0-9_-]*$", "max_bytes": 64 },
+      "fields": {
+        "image": { "type": "asset", "kind": "image", "required": true, "per_mode": true, "formats": ["png", "webp"] },
+        "frames": { "type": "integer", "min": 2, "max": 32, "required": true },
+        "axis": { "type": "choice", "values": ["x", "y"], "default": "x" },
+        "fps": { "type": "integer", "min": 1, "max": 24, "required": true },
+        "rendering": { "type": "choice", "values": ["auto", "pixelated"], "default": "auto" }
+      },
+      "max_loops_per_second": 3,
+      "rule": "fps is at most max_loops_per_second times frames, so a sheet never flashes faster than three times a second.",
+      "plays": "The host steps through the sheet, and pauses it off screen and while the window is hidden.",
+      "reduced": "Frame 1."
+    },
+    "vectors": {
+      "file": "vectors.json",
+      "json": "An object { drawings: { <id>: drawing } }.",
+      "max_drawings": 64,
+      "id": { "pattern": "^[a-z][a-z0-9_-]*$", "max_bytes": 64 },
+      "drawing": {
+        "view_box": {
+          "type": "view-box",
+          "required": true,
+          "note": "Each drawing has its own box; every path is checked against it."
+        },
+        "paths": { "type": "list", "min_items": 1, "max_items": 32, "required": true }
+      },
+      "path": {
+        "d": { "type": "path", "required": true },
+        "fill": { "type": "vector-color", "default": "none" },
+        "fill_opacity": {
+          "type": "number",
+          "min": 0,
+          "max": 1,
+          "default": 1,
+          "note": "How strongly the fill is drawn. Has no effect on none."
+        },
+        "stroke": { "type": "vector-color", "default": "none" },
+        "stroke_opacity": {
+          "type": "number",
+          "min": 0,
+          "max": 1,
+          "default": 1,
+          "note": "How strongly the stroke is drawn. Has no effect on none."
+        },
+        "width": {
+          "type": "number",
+          "min": 0,
+          "max": 16,
+          "default": 1,
+          "note": "The stroke width, in the units of the view box."
+        },
+        "dash": {
+          "type": "list",
+          "items": { "type": "number", "min": 0, "max": 64 },
+          "max_items": 4,
+          "default": [],
+          "note": "In the units of the view box. Empty is a solid line."
+        },
+        "cap": { "type": "choice", "values": ["butt", "round", "square"], "default": "butt" },
+        "join": { "type": "choice", "values": ["miter", "round", "bevel"], "default": "miter" }
+      },
+      "uses": [
+        "a frame source", "the tile of a pattern or of the canvas background", "slot art", "a mark", "the brand mark"
+      ]
+    }
+  },
+  "graph": {
+    "json": "In theme.json, graph: { background, edges: { all, <kind>: paint and path, with <state>: paint }, ports: { shape, lit }, charts }.",
+    "edge_kinds": [
+      "handoff", "talk", "loop", "conditional", "data", "next-round", "internal", "router-on", "router-back",
+      "step-order", "conditional-default"
+    ],
+    "edge_kinds_note": {
+      "handoff": "An output handed on to the next agent or step.",
+      "talk": "A talk line between agents of a step that may talk.",
+      "loop": "The way back of a loop.",
+      "conditional": "A branch taken on a condition.",
+      "data": "A data wire.",
+      "next-round": "From the last step of a round to the first step of the next one.",
+      "internal": "A handoff between two agents inside one loop.",
+      "router-on": "From a loop's Router on into the loop.",
+      "router-back": "Back to a loop's Router.",
+      "step-order": "The line of the step order: from Start through the Inputs and each step to End in the flow editor, and between the steps in the session graph. It carries the output label of each step.",
+      "conditional-default": "The branch of a condition that is taken when no condition holds. Its label reads default."
+    },
+    "edge_states": ["idle", "ran", "running", "failed", "hover", "selected"],
+    "edge_state_order": ["idle", "ran", "hover", "selected", "running", "failed"],
+    "edge_state_rule": "An edge may be in several states. A state sets only what it changes and the rest shows the paint under it, in edge_state_order, the later over the earlier: a selected edge that runs keeps the width of selected and takes the color and dash of running. A state a theme leaves out keeps the value of base. The host gives a kind only the states it has for it; step_order names those of the step order line.",
+    "edge_all": {
+      "key": "all",
+      "json": "In graph.edges, the entry all takes what the entry of a kind takes: a path, a paint, and a paint per state.",
+      "rule": "all holds for every kind. For a kind, a field is read from the entry of that kind, then from all, then from base (its entry of the kind, then its all). So all lies under the kinds of the same theme and over everything of base: a theme with one path form or one arrowhead writes it once, and a kind it never names is drawn like the rest.",
+      "states": "The same order holds inside each state. A state of base still lies over the idle paint of a theme: a theme whose running edge takes no dash says so in the running block of all.",
+      "not_a_kind": "No kind is ever named all."
+    },
+    "step_order": {
+      "kind": "step-order",
+      "states": { "flow-editor": ["idle", "hover"], "session-graph": ["idle", "ran", "running", "failed", "selected"] },
+      "states_note": "In the session graph: ran on a line the run has passed along, running on the line into the step that runs, failed on the line into a step that failed, selected on the lines into and out of the picked step.",
+      "path": "Takes every path form, like any kind: the cable of faceplate, the sketch of kiln and of galley. Where the line turns back to start the next row, the route is the host's.",
+      "label": "The output label of a step is the part edge-label with the kind step-order.",
+      "today": "edge-default at 1.75 px on a step path with the radius 8; triangle arrowheads in edge-internal, and in status-success into End; the lines of the picked step edge-active at 2.25 px; no other state painted. base holds these numbers, so the built-in look does not move."
+    },
+    "conditional_default": {
+      "kind": "conditional-default",
+      "today": "status-warning at 1.75 px with the dash 6 4, on the path of conditional; 2.25 px when selected, in the same color. base holds these numbers, so the built-in look does not move."
+    },
+    "edge": {
+      "path": {
+        "json": "The name of a form, or { kind: <form> } with the fields of that form.",
+        "note": "One per edge kind. The path used for hit testing stays the plain one.",
+        "forms": {
+          "step": { "fields": { "radius": { "type": "length", "unit": "px", "min": 0, "max": 16, "default": 8 } } },
+          "smooth": {},
+          "bezier": {},
+          "straight": {},
+          "cable": {
+            "fields": {
+              "sag": { "type": "length", "unit": "px", "min": 0, "max": 120, "default": 70 },
+              "per_dx": { "type": "number", "min": 0, "max": 0.4, "default": 0.2 }
+            },
+            "note": "Sags by sag + per_dx * dx."
+          },
+          "sketch": {
+            "fields": {
+              "base": { "type": "choice", "values": ["step", "bezier"], "required": true },
+              "wobble": { "type": "length", "unit": "px", "min": 0, "max": 3, "default": 1 },
+              "pressure": {
+                "type": "number",
+                "min": 0,
+                "max": 1,
+                "default": 0.5,
+                "note": "As for a mark (effects.mark.sketch). An edge defaults to 0.5, a mark to 0."
+              }
+            },
+            "note": "Seeded by the edge id."
+          }
+        }
+      },
+      "paint": {
+        "width": { "type": "length", "unit": "px", "min": 1, "max": 8 },
+        "dash": {
+          "type": "list",
+          "items": { "type": "length", "unit": "px", "min": 0, "max": 32 },
+          "max_items": 4,
+          "note": "Empty is a solid line."
+        },
+        "march": {
+          "type": "one-of",
+          "forms": {
+            "still": { "type": "choice", "values": ["none"] },
+            "period": { "type": "time", "unit": "ms", "min": 200, "max": 4000 }
+          },
+          "note": "The dashes move along the edge, toward its end, by one repeat of the dash pattern in this time (a repeat is the sum of the pattern, or twice that for an odd count of numbers). none: they stand still. Read only on an edge that has a dash. Today the running edge has dash 6 3 and march 325.",
+          "reduced": "The dashes stand still."
+        },
+        "cap": { "type": "choice", "values": ["butt", "round", "square"] },
+        "color": { "type": "token-color" },
+        "opacity": {
+          "type": "number",
+          "min": 0.25,
+          "max": 1,
+          "note": "Of the line only. The arrowhead and the label keep their full strength."
+        },
+        "casing": {
+          "type": "object",
+          "fields": {
+            "width": { "type": "length", "unit": "px", "min": 1, "max": 12, "required": true },
+            "color": { "type": "token-color", "required": true }
+          },
+          "left_out": "No casing."
+        },
+        "glow": {
+          "type": "object",
+          "fields": {
+            "radius": { "type": "length", "unit": "px", "min": 0, "max": 16, "default": 8 },
+            "color": { "type": "token-color", "required": true }
+          },
+          "reduced": "Off.",
+          "left_out": "No glow."
+        },
+        "arrow": {
+          "type": "one-of",
+          "forms": {
+            "shape": { "type": "choice", "values": ["triangle", "block", "drawn", "none"] },
+            "colored": {
+              "type": "object",
+              "fields": {
+                "shape": { "type": "choice", "values": ["triangle", "block", "drawn", "none"], "required": true },
+                "color": { "type": "token-color", "left_out": "The color of the line." },
+                "end_color": {
+                  "type": "token-color",
+                  "left_out": "The color of the other arrowheads.",
+                  "note": "The arrowhead that points into End. Read on step-order only."
+                }
+              }
+            }
+          },
+          "note": "The name of a shape, drawn in the color of the line, or an object that gives the arrowhead a color of its own. The value is one field: a theme that names a shape drops the arrowhead colors of base with it."
+        },
+        "crisp": { "type": "boolean", "note": "Draws the edge without smoothing." }
+      }
+    },
+    "edge_label": { "part": "edge-label" },
+    "port": {
+      "shape": { "type": "choice", "values": ["dot", "square", "ring", "socket"] },
+      "lit": {
+        "type": "choice",
+        "values": ["none", "edge"],
+        "note": "edge: a port with an edge takes the color of that edge in its state, so a socket lights where its cable ran. none: a port keeps its own colors, as today."
+      },
+      "target": "Always inside the 14 px target."
+    },
+    "background": {
+      "pattern": { "type": "choice", "values": ["dots", "grid", "lines", "cross", "none", "vector", "transparent"] },
+      "vector": {
+        "type": "vector",
+        "note": "The tile, when pattern is vector.",
+        "only_with": { "pattern": ["vector"] }
+      },
+      "tile": {
+        "type": "length",
+        "unit": "px",
+        "min": 16,
+        "max": 480,
+        "only_with": { "pattern": ["vector"] },
+        "note": "The side of one repeat of the drawing."
+      },
+      "gap": {
+        "type": "length",
+        "unit": "px",
+        "min": 8,
+        "max": 48,
+        "only_with": { "pattern": ["dots", "grid", "lines", "cross"] },
+        "left_out": "The gap of base.",
+        "note": "From one dot or line to the next."
+      },
+      "size": {
+        "type": "length",
+        "unit": "px",
+        "min": 0.5,
+        "max": 4,
+        "only_with": { "pattern": ["dots", "grid", "lines", "cross"] },
+        "left_out": "The size of base.",
+        "note": "The dot, or the width of a line."
+      },
+      "overlay": {
+        "type": "object",
+        "left_out": "No overlay.",
+        "note": "A drawing repeated over the pattern: a crosshair every 240 px over a dot grid.",
+        "fields": {
+          "vector": { "type": "vector", "required": true },
+          "tile": { "type": "length", "unit": "px", "min": 16, "max": 480, "required": true }
+        }
+      },
+      "transparent": "Shows backdrop.canvas."
+    },
+    "colors": {
+      "note": "The mini map, the selection and the connection line take their colors from tokens.",
+      "xyflow": {
+        "--xy-background-color": "canvas",
+        "--xy-background-pattern-dots-color": "canvas-dots",
+        "--xy-edge-stroke-default": "edge-default",
+        "--xy-edge-stroke-selected": "edge-active",
+        "--xy-connectionline-stroke-default": "primary",
+        "--xy-minimap-background-color": "card",
+        "--xy-minimap-mask-background-color": "minimap-mask",
+        "--xy-minimap-node-background-color": "minimap-node",
+        "--xy-controls-button-background-color": "popover",
+        "--xy-controls-button-background-color-hover": "accent",
+        "--xy-controls-button-color": "foreground",
+        "--xy-controls-button-border-color": "border"
+      }
+    },
+    "charts": {
+      "series": { "type": "list", "items": { "type": "token-color" }, "min_items": 1, "max_items": 6 },
+      "fills": ["solid", "hatch", "dots", "cross", "rows", "outline"]
+    },
+    "host": "Node sizes, Step frame padding, the grid snap and saved positions are never a theme value.",
+    "host_edges": {
+      "note": "Lines of the canvas that are no kind of their own. A theme sets nothing for them: each is drawn as the kind it follows, in the states the host gives it, with the dash the host gives it.",
+      "follows": { "anchor": "step-order" },
+      "lines": {
+        "anchor": "Start and End tied to the first and the last step when every data wire is shown. Today its dash is 5 4."
+      },
+      "also": "The talk and next-round lines of the session graph, the flow of a project and the small flow pictures have no kinds of their own: each of their edges is drawn as the kind it stands for, and where the host gives such an edge a width, a dash, an opacity or a path of its own, that holds. Arrowhead sizes and the second line under a fan-out edge are the host's."
+    }
+  },
+  "terminal": {
+    "json": "In theme.json, terminal: { cursor, blink, font, font_size, line_height }.",
+    "colors": {
+      "background": "term-background",
+      "foreground": "term-foreground",
+      "cursor": "term-cursor",
+      "selection": "term-selection",
+      "ansi": "term-ansi-0 to term-ansi-15",
+      "handed_to_xterm_as": "#rrggbb"
+    },
+    "scheme": { "token": "terminal.scheme" },
+    "fields": {
+      "font": {
+        "type": "font",
+        "fallback": ["system-mono"],
+        "follows": "mono",
+        "note": "Left out, the terminal uses font-mono (follows). Its faces are written under the family theme-terminal."
+      },
+      "font_size": { "type": "length", "unit": "px", "min": 10, "max": 16 },
+      "line_height": { "type": "number", "min": 1, "max": 1.8 },
+      "cursor": { "type": "choice", "values": ["block", "bar", "underline"] },
+      "blink": { "type": "boolean", "reduced": "Off." }
+    }
+  },
+  "voice": {
+    "rule": "A pack holds no text that the app shows. A voice picks among English catalog keys that language packs translate.",
+    "plural": ["none", "one", "other"],
+    "slots": {
+      "voice.hero": {
+        "count": {
+          "keys": ["home.hero.count", "home.hero.waitingCount", "home.hero.failedCount"],
+          "plural": true,
+          "lines": { "first": ["home.hero.count"], "second": ["home.hero.waitingCount", "home.hero.failedCount"] }
+        },
+        "sentence": {
+          "keys": ["home.hero.running", "home.hero.waiting", "home.hero.failed"],
+          "plural": true,
+          "number_words": { "key": "number.word", "from": 0, "to": 12 },
+          "lines": { "first": ["home.hero.running"], "second": ["home.hero.waiting", "home.hero.failed"] }
+        },
+        "count-sentence": {
+          "keys": ["home.hero.count", "home.hero.waiting", "home.hero.failed"],
+          "plural": true,
+          "lines": { "first": ["home.hero.count"], "second": ["home.hero.waiting", "home.hero.failed"] }
+        }
+      },
+      "voice.output": { "label": { "keys": [] }, "sentence": { "keys": ["flow.output.sentence"] } }
+    },
+    "hero": {
+      "lines": {
+        "first": {
+          "part": "hero-value",
+          "says": "How many sessions run.",
+          "status": "running while a session runs, idle otherwise."
+        },
+        "second": {
+          "part": "hero-line",
+          "says": "What waits on the person, or what failed. Which of its texts shows is the host's choice from the facts; a theme picks the voice only.",
+          "status": "blocked while something waits on the person, failed while it says what failed, idle otherwise."
+        }
+      },
+      "marks": {
+        "number": { "part": "hero-numeral", "note": "The number of the first line, as a figure or as a number word." },
+        "word": { "part": "hero-word", "note": "The word of the first line that names the state: running." }
+      },
+      "marked_lines": ["first"],
+      "rule": "A catalog text of the first line marks its number and its state word, and the host wraps each in its part with the status of the line; a text that marks neither is set whole in hero-value. A text of the second line is set whole in hero-line, its number and its words included: no mark is read there, so the line keeps one size. With display steps a theme sets the number, the word and the second line at sizes of their own."
+    }
+  },
+  "annotations": {
+    "slot": "annotations",
+    "max_per_view": "annotations.max-per-view",
+    "font": "note",
+    "part": "annotation",
+    "select": {
+      "json": "In theme.json, annotations: { anchors: [...] }. Left out, every anchor may show; an empty list shows none. A pack that names its anchors touches layout.",
+      "type": "list",
+      "items": "An anchor name of this section."
+    },
+    "rules": [
+      "It shows host words with a drawn arrow.", "It never covers a control.",
+      "It is hidden from the accessibility tree when it repeats visible text.", "It is left out when it would not fit.",
+      "A theme cannot add an anchor or a word."
+    ],
+    "anchors": {
+      "home.live": { "key": "note.home.live", "plural": true, "where": "Home, beside the running sessions." },
+      "quota.lowest": { "key": "note.quota.lowest", "where": "Beside the plan meter with the least left." },
+      "quota.halfway": { "key": "note.quota.halfway", "where": "Beside a plan meter that is about half used." },
+      "question.recommended": {
+        "key": "note.question.recommended",
+        "where": "Beside the recommended answer of a pending question.",
+        "guarded": true,
+        "surface": "human-decision"
+      },
+      "live.streaming": {
+        "key": "note.live.streaming",
+        "where": "Beside the live token count while an agent streams."
+      },
+      "turns.started": { "key": "note.turns.started", "where": "The turn header, in the first third of the turns." },
+      "turns.halfway": { "key": "note.turns.halfway", "where": "The turn header, around the middle." },
+      "turns.nearly-done": { "key": "note.turns.nearlyDone", "where": "The turn header, in the last third." },
+      "flow.loop": { "key": "note.flow.loop", "plural": true, "where": "On the long stretch of a loop-back edge." },
+      "empty.needs-you": { "key": "note.empty.needsYou", "where": "Home, where nothing needs you." },
+      "empty.sessions": { "key": "note.empty.sessions", "where": "The empty list of sessions." },
+      "empty.flows": { "key": "note.empty.flows", "where": "The empty list of flows." },
+      "empty.agents": { "key": "note.empty.agents", "where": "The empty agent library." },
+      "empty.board": { "key": "note.empty.board", "where": "The empty board." },
+      "empty.outputs": { "key": "note.empty.outputs", "where": "The empty list of outputs of a session." }
+    }
+  },
+  "avatars": {
+    "colors": [
+      "avatar-0", "avatar-1", "avatar-2", "avatar-3", "avatar-4", "avatar-5", "avatar-6", "avatar-7", "avatar-8",
+      "avatar-9"
+    ],
+    "foreground": "avatar-foreground",
+    "pick": "By a stable hash of the id."
+  },
+  "contrast_floors": {
+    "text": 4.5,
+    "display_text": 3,
+    "signal": 3,
+    "note": "A pair names its floor. display_floor holds for a part while it is set at a display step. A pair with a part gives the built-in text and fill of that part; a part style that changes either is checked on what it sets."
+  },
+  "contrast_rules": {
+    "never_lowered": "No pair is dropped and no floor is lowered for a pack. A pack that fails tunes its own values.",
+    "fills": "Where a part style or an effect puts more than one fill under a text, the check takes the worst of them: an inset shadow that covers the control, a decoration layer, every stop of a gradient, both colors of a pattern, a marker that covers part of the line.",
+    "pictures": "Text over a picture (a backdrop, a picture fill of a part, a decoration image) is checked against the lightest and the darkest of the picture as drawn (picture_extremes), in both modes.",
+    "picture_extremes": {
+      "trim": 0.005,
+      "pixels": "Every pixel of the file counts once, as its bytes decode, read as sRGB. What fit, position or the window show of the picture does not matter.",
+      "as_drawn": "Each pixel is laid over the color of its surface the way the picture is drawn there: at its opacity times the alpha of the pixel, then under the dim of a backdrop.",
+      "measure": "The WCAG relative luminance of each pixel as drawn.",
+      "darkest": "With n pixels and k = floor(trim * n), the luminance number k + 1 from the dark end. The k darkest pixels are left out.",
+      "lightest": "The luminance number k + 1 from the light end. The k lightest pixels are left out.",
+      "check": "The text of the pair is measured against the darkest and against the lightest, and the lower ratio is the result.",
+      "stills": "A picture given per mode is measured in its own mode; a drifting backdrop on both of its stills, and the lower ratio is the result.",
+      "why": "Half a percent at each end keeps noise and a few stray pixels from deciding. A band of a picture is far more than that and still decides."
+    },
+    "glass": "Text on glass is checked on the fallback fill, and on the fill laid over the worst case of what lies behind it.",
+    "translucent": "A translucent color is laid over the surface it sits on before it is measured."
+  },
+  "contrast_pairs": [
+    { "text": "foreground", "surface": "background", "floor": "text" },
+    { "text": "canvas-foreground", "surface": "canvas", "floor": "text" },
+    { "text": "card-foreground", "surface": "card", "floor": "text" },
+    { "text": "popover-foreground", "surface": "popover", "floor": "text" },
+    { "text": "sidebar-foreground", "surface": "sidebar", "floor": "text" },
+    { "text": "secondary-foreground", "surface": "secondary", "floor": "text" },
+    { "text": "accent-foreground", "surface": "accent", "floor": "text" },
+    { "text": "muted-foreground", "surface": "muted", "floor": "text" },
+    { "text": "muted-foreground", "surface": "background", "floor": "text" },
+    { "text": "muted-foreground", "surface": "card", "floor": "text" },
+    { "text": "muted-foreground", "surface": "popover", "floor": "text" },
+    { "text": "primary-foreground", "surface": "primary", "floor": "text" },
+    { "text": "primary-solid-foreground", "surface": "primary-solid", "floor": "text" },
+    { "text": "destructive-foreground", "surface": "destructive", "floor": "text" },
+    { "text": "primary", "surface": "background", "floor": "text" },
+    { "text": "canvas-muted-foreground", "surface": "canvas", "floor": "text" },
+    { "part": "context-bar", "text": "foreground", "surface": "background", "floor": "text" },
+    { "part": "command-line", "text": "foreground", "surface": "background", "floor": "text" },
+    { "part": "legend", "text": "foreground", "surface": "background", "floor": "text" },
+    {
+      "part": "hero-value",
+      "text": "foreground",
+      "surface": "background",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "hero-numeral",
+      "text": "foreground",
+      "surface": "background",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "hero-word",
+      "text": "foreground",
+      "surface": "background",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "hero-line",
+      "text": "foreground",
+      "surface": "background",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "stat-value",
+      "text": "card-foreground",
+      "surface": "card",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    { "part": "session-tile", "text": "card-foreground", "surface": "card", "floor": "text" },
+    { "part": "session-tile-title", "text": "card-foreground", "surface": "card", "floor": "text" },
+    { "part": "meter", "text": "card-foreground", "surface": "card", "floor": "text" },
+    {
+      "part": "meter-numeral",
+      "text": "card-foreground",
+      "surface": "card",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "meter-unit",
+      "text": "card-foreground",
+      "surface": "card",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    { "part": "meter-scale", "text": "muted-foreground", "surface": "card", "floor": "text" },
+    { "part": "meter-note", "text": "muted-foreground", "surface": "card", "floor": "text" },
+    { "part": "kv-row", "text": "muted-foreground", "surface": "card", "floor": "text" },
+    {
+      "part": "step-title",
+      "text": "canvas-foreground",
+      "surface": "canvas",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    { "part": "edge-label", "text": "popover-foreground", "surface": "popover", "floor": "text" },
+    {
+      "part": "question-title",
+      "text": "card-foreground",
+      "surface": "card",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    {
+      "part": "answer-key",
+      "text": "secondary-foreground",
+      "surface": "secondary",
+      "floor": "text",
+      "display_floor": "display_text"
+    },
+    { "part": "annotation", "text": "primary", "surface": "background", "floor": "text" },
+    { "part": "board-column-title", "text": "foreground", "surface": "muted", "floor": "text" },
+    { "part": "menu-label", "text": "muted-foreground", "surface": "popover", "floor": "text" },
+    { "part": "command", "text": "popover-foreground", "surface": "popover", "floor": "text" },
+    { "part": "command-input", "text": "popover-foreground", "surface": "popover", "floor": "text" },
+    { "part": "dialog-header", "text": "card-foreground", "surface": "popover", "floor": "text" },
+    { "text": "term-foreground", "surface": "term-background", "floor": "text" },
+    { "signal": "status-idle", "surface": "background", "floor": "signal" },
+    { "signal": "status-idle", "surface": "card", "floor": "signal" },
+    { "signal": "status-idle", "surface": "popover", "floor": "signal" },
+    { "signal": "status-running", "surface": "background", "floor": "signal" },
+    { "signal": "status-running", "surface": "card", "floor": "signal" },
+    { "signal": "status-running", "surface": "popover", "floor": "signal" },
+    { "signal": "status-success", "surface": "background", "floor": "signal" },
+    { "signal": "status-success", "surface": "card", "floor": "signal" },
+    { "signal": "status-success", "surface": "popover", "floor": "signal" },
+    { "signal": "status-warning", "surface": "background", "floor": "signal" },
+    { "signal": "status-warning", "surface": "card", "floor": "signal" },
+    { "signal": "status-warning", "surface": "popover", "floor": "signal" },
+    { "signal": "status-error", "surface": "background", "floor": "signal" },
+    { "signal": "status-error", "surface": "card", "floor": "signal" },
+    { "signal": "status-error", "surface": "popover", "floor": "signal" },
+    { "signal": "status-accent", "surface": "background", "floor": "signal" },
+    { "signal": "status-accent", "surface": "card", "floor": "signal" },
+    { "signal": "status-accent", "surface": "popover", "floor": "signal" },
+    { "signal": "status-idle-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-idle-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-idle-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-running-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-running-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-running-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-success-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-success-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-success-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-warning-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-warning-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-warning-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-error-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-error-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-error-text", "surface": "popover", "floor": "signal" },
+    { "signal": "status-accent-text", "surface": "background", "floor": "signal" },
+    { "signal": "status-accent-text", "surface": "card", "floor": "signal" },
+    { "signal": "status-accent-text", "surface": "popover", "floor": "signal" },
+    { "signal": "ring", "surface": "background", "floor": "signal" },
+    { "signal": "ring", "surface": "card", "floor": "signal" },
+    { "signal": "ring", "surface": "popover", "floor": "signal" }
+  ],
+  "contrast_advisories": {
+    "rule": "Measured like a contrast pair, in both modes, and reported as a warning with its ratio and its floor: in theme check, also under --strict, and in the report of an install. An advisory never refuses a pack and fails no check.",
+    "why": "These colors are quiet on purpose in many looks: a terminal palette is the choice of its author, and an edge may sit back from the nodes. The numbers are still worth a look.",
+    "terminal": "Each ANSI color on the terminal background. The colors that are meant to sink into it are not reported: term-ansi-0 where term-background is darker than term-foreground, term-ansi-7 and term-ansi-15 where it is lighter.",
+    "edges": {
+      "rule": "An edge is measured as it is drawn. Every paint of graph.edges that has a color, per kind and per state and resolved over base, is taken at the opacity it has there, laid over canvas (contrast_rules.translucent), and measured against canvas.",
+      "surface": "canvas",
+      "floor": "signal",
+      "note": "The edge tokens of pairs are measured at full strength as well, so a pack with no graph of its own still gets its numbers."
+    },
+    "pairs": [
+      { "signal": "term-ansi-0", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-1", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-2", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-3", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-4", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-5", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-6", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-7", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-8", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-9", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-10", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-11", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-12", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-13", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-14", "surface": "term-background", "floor": "signal" },
+      { "signal": "term-ansi-15", "surface": "term-background", "floor": "signal" },
+      { "signal": "status-idle", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-running", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-warning", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-success", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-error", "surface": "canvas", "floor": "signal" },
+      { "signal": "status-accent", "surface": "canvas", "floor": "signal" },
+      { "text": "status-idle-text", "surface": "background", "floor": "text" },
+      { "text": "status-idle-text", "surface": "card", "floor": "text" },
+      { "text": "status-idle-text", "surface": "popover", "floor": "text" },
+      { "text": "status-running-text", "surface": "background", "floor": "text" },
+      { "text": "status-running-text", "surface": "card", "floor": "text" },
+      { "text": "status-running-text", "surface": "popover", "floor": "text" },
+      { "text": "status-success-text", "surface": "background", "floor": "text" },
+      { "text": "status-success-text", "surface": "card", "floor": "text" },
+      { "text": "status-success-text", "surface": "popover", "floor": "text" },
+      { "text": "status-warning-text", "surface": "background", "floor": "text" },
+      { "text": "status-warning-text", "surface": "card", "floor": "text" },
+      { "text": "status-warning-text", "surface": "popover", "floor": "text" },
+      { "text": "status-error-text", "surface": "background", "floor": "text" },
+      { "text": "status-error-text", "surface": "card", "floor": "text" },
+      { "text": "status-error-text", "surface": "popover", "floor": "text" },
+      { "text": "status-accent-text", "surface": "background", "floor": "text" },
+      { "text": "status-accent-text", "surface": "card", "floor": "text" },
+      { "text": "status-accent-text", "surface": "popover", "floor": "text" },
+      { "signal": "edge-default", "surface": "canvas", "floor": "signal" },
+      { "signal": "edge-hover", "surface": "canvas", "floor": "signal" },
+      { "signal": "edge-internal", "surface": "canvas", "floor": "signal" },
+      { "signal": "edge-active", "surface": "canvas", "floor": "signal" }
+    ],
+    "status_text": "The status words (status-<status>-text) on background, card and popover, at the text floor. They are required at the signal floor only, the floor their status colors met before the words had colors of their own, so a pack that installs today still installs; a pack sets them to read at the text floor."
+  },
+  "protected": {
+    "levels": {
+      "locked": "Always the built-in theme, in the current mode: no token, slot, part style, effect, anchor or art of a theme reaches it. Raw CSS is switched off while it is on screen.",
+      "guarded": "Takes from the theme only what guarded lists. Everything else there is the built-in look."
+    },
+    "rule": "A file listed here must render <Protected> with that level. A surface with no file yet is built by a later task, which lists its file.",
+    "surfaces": [
+      {
+        "surface": "plugin-notice",
+        "level": "locked",
+        "files": [
+          "packages/canvas/src/settings/PluginTrustReview.tsx", "packages/canvas/src/settings/PluginInstallDialog.tsx",
+          "packages/canvas/src/settings/PluginUpdateDialog.tsx", "packages/canvas/src/settings/PluginsSection.tsx"
+        ]
+      },
+      {
+        "surface": "language-pack-notice",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/PackNotice.tsx"]
+      },
+      {
+        "surface": "theme-pack-notice",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/PackNotice.tsx", "packages/canvas/src/settings/ThemeInstallDialog.tsx"]
+      },
+      {
+        "surface": "raw-css-warning",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/RawCssWarningDialog.tsx"]
+      },
+      { "surface": "raw-css-notice", "level": "locked", "files": ["packages/canvas/src/settings/RawCssUseDialog.tsx"] },
+      {
+        "surface": "raw-css-trial-end",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/RawCssTrialDialog.tsx"]
+      },
+      {
+        "surface": "plugin-grant-prompt",
+        "level": "locked",
+        "files": ["packages/inspectors/src/pluginViews/RunsView.tsx"]
+      },
+      {
+        "surface": "definition-change-proposal",
+        "level": "locked",
+        "files": ["packages/inspectors/src/pluginViews/ProposalsView.tsx"]
+      },
+      {
+        "surface": "execution-disclaimer",
+        "level": "locked",
+        "files": ["packages/canvas/src/trust/ExecutionDisclaimerPanel.tsx"]
+      },
+      {
+        "surface": "theme-keep-or-revert",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/ThemeKeepBar.tsx"]
+      },
+      {
+        "surface": "safe-theme-banner",
+        "level": "locked",
+        "files": ["packages/canvas/src/settings/SafeThemeBanner.tsx"]
+      },
+      {
+        "surface": "destructive-confirmation",
+        "level": "guarded",
+        "files": [
+          "packages/ui/src/overlays/Dialog.tsx", "packages/canvas/src/settings/DeleteImpactDialog.tsx",
+          "packages/canvas/src/settings/ProjectRecordsChoice.tsx"
+        ],
+        "note": "AlertDialogContent (overlays/AlertDialog.tsx) is marked where it renders: DialogContent in overlays/Dialog.tsx wraps the role alertdialog in <Protected>."
+      },
+      {
+        "surface": "error",
+        "level": "guarded",
+        "files": [
+          "packages/ui/src/ErrorBanner.tsx", "packages/ui/src/ErrorBoundary.tsx", "packages/ui/src/FieldErrorText.tsx"
+        ]
+      },
+      {
+        "surface": "human-decision",
+        "level": "guarded",
+        "files": ["packages/canvas/src/session/AnswerGatePanel.tsx", "packages/canvas/src/session/TurnGateBanner.tsx"]
+      },
+      {
+        "surface": "emergency-stop",
+        "level": "guarded",
+        "files": ["packages/canvas/src/shell/nav/NavFooterActions.tsx"],
+        "note": "Stop everything is drawn by NavStopButton in packages/canvas/src/shell/nav/NavFooterActions.tsx, wrapped in <Protected level=\"guarded\">."
+      },
+      {
+        "surface": "state-strip",
+        "level": "guarded",
+        "files": [
+          "packages/canvas/src/ConnectionStatusStrip.tsx", "packages/canvas/src/RecoveryBannerStrip.tsx",
+          "packages/canvas/src/components/LimitHoldStrip.tsx", "packages/canvas/src/NotificationPrompt.tsx"
+        ]
+      }
+    ]
+  },
+  "guarded": {
+    "note": "What a theme reaches inside a guarded surface: D-099 as decided, which is colors and radius only. A slot, an anchor, an art slot or a part that is drawn inside a guarded surface names it (surface) and carries guarded: true (a part: the flag protected). It is inert until it is listed here, so opening one is a change of this section only.",
+    "token_groups": ["color", "radius"],
+    "slots": [],
+    "anchors": [],
+    "art": [],
+    "fonts": [],
+    "effects": [],
+    "part_styles": false
+  },
+  "reserved_ids": ["base", "default", "safe", "system", "light", "dark"],
+  "aliases": {
+    "rule": "Each map goes from an old name to the name of today. A pack that writes an old name is read as if it wrote today's: the use is reported, and what the host keeps is written with today's name. An old name is never a name of today.",
+    "names": {
+      "tokens": "A whole token name on both sides, <group>.<key> (color.foreground), and both in one group: a token never moves to another group inside a version. In theme.json the old key is read in its own block and group: tokens.<block>.<group>.<old key>.",
+      "parts": "A part name on both sides: a key of parts of theme.json.",
+      "slots": "A slot name on both sides: a key of slots of theme.json.",
+      "icons": "An icon name on both sides: a key of an icon set of icons.json."
+    },
+    "references": "A reference that names an old token is read through its alias as well and written back with today's name, and the use is reported: {color.<old>} in a color or a token color, the bare color of a drawing (vector-color), {font.<old>} as a font role, and the key of a font role, a radius, an elevation or a motion token that a part style picks (text.font, radius, shadow, transition).",
+    "tokens": {},
+    "parts": {},
+    "slots": {},
+    "icons": {
+      "circle-alert": "alert-circle",
+      "circle-check": "check-circle-2",
+      "circle-question-mark": "help-circle",
+      "circle-x": "x-circle",
+      "house": "home",
+      "triangle-alert": "alert-triangle"
+    }
+  }
+}

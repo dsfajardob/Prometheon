@@ -1,0 +1,1043 @@
+/* The theme pack sentinel 1.0.0, compiled by the host. Generated: do not edit. */
+@layer pm-guard, theme, base, components, utilities, vendor, host, pm-pack, pm-raw;
+@layer pm-pack {
+@font-face {
+  font-family: "asset-sentinel-face";
+  src: url("/api/themes/sentinel/assets/ce88674c48b1cf659701b393e39d78376c74f8dbccd6d21f754ad99561166201.woff2") format("woff2");
+  font-display: swap;
+}
+@font-face {
+  font-family: "theme-display";
+  src: url("/api/themes/sentinel/assets/ce88674c48b1cf659701b393e39d78376c74f8dbccd6d21f754ad99561166201.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "theme-heading";
+  src: url("/api/themes/sentinel/assets/ce88674c48b1cf659701b393e39d78376c74f8dbccd6d21f754ad99561166201.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "theme-mono";
+  src: url("/api/themes/sentinel/assets/ce88674c48b1cf659701b393e39d78376c74f8dbccd6d21f754ad99561166201.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "theme-note";
+  src: url("/api/themes/sentinel/assets/ce88674c48b1cf659701b393e39d78376c74f8dbccd6d21f754ad99561166201.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "theme-sans";
+  src: url("/api/themes/sentinel/assets/ce88674c48b1cf659701b393e39d78376c74f8dbccd6d21f754ad99561166201.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+:root[data-theme-pack="sentinel"] {
+  --asset-sentinel-tile: url("/api/themes/sentinel/assets/c080661cf04298f704021418eb5c621bc824e1b45db644d0863f4cb94dc0364c.png");
+}
+:root[data-theme-pack="sentinel"] {
+  --accent: oklch(0.928 0.0081 268);
+  --accent-foreground: oklch(0.19 0.0122 270);
+  --avatar-0: oklch(0.585 0.1453 238);
+  --avatar-1: oklch(0.6 0.1454 162);
+  --avatar-2: oklch(0.555 0.1855 288);
+  --avatar-3: oklch(0.66 0.1656 68);
+  --avatar-4: oklch(0.575 0.2007 22);
+  --avatar-5: oklch(0.54 0.1958 268);
+  --avatar-6: oklch(0.61 0.1359 185);
+  --avatar-7: oklch(0.52 0.231 272);
+  --avatar-8: oklch(0.59 0.1761 340);
+  --avatar-9: oklch(0.64 0.1612 132);
+  --avatar-foreground: oklch(0.985 0.0013 0);
+  --background: oklch(0.985 0.0044 268);
+  --border: oklch(0.25 0.0215 270 / 0.1);
+  --border-strong: oklch(0.25 0.0216 270 / 0.22);
+  --canvas: oklch(0.962 0.0067 268);
+  --canvas-dots: oklch(0.85 0.0118 268);
+  --canvas-foreground: oklch(0.19 0.0139 270);
+  --canvas-muted-foreground: oklch(0.49 0.018 268);
+  --card: oklch(1 0.0021 0);
+  --card-foreground: oklch(0.19 0.0142 270);
+  --destructive: oklch(0.575 0.2173 27);
+  --destructive-foreground: oklch(0.985 0.0024 0);
+  --edge-active: oklch(0.52 0.2325 274);
+  --edge-default: oklch(0.76 0.0146 268);
+  --edge-hover: oklch(0.48 0.0187 268);
+  --edge-internal: oklch(0.62 0.0168 268);
+  --field: oklch(1 0.0029 0);
+  --foreground: oklch(0.19 0.015 270);
+  --input: oklch(0.25 0.0231 270 / 0.14);
+  --minimap-mask: oklch(0.92 0.0092 268 / 0.65);
+  --minimap-node: oklch(0.835 0.0133 268);
+  --muted: oklch(0.958 0.0084 268);
+  --muted-foreground: oklch(0.49 0.0195 268);
+  --popover: oklch(1 0.0036 0);
+  --popover-foreground: oklch(0.19 0.0157 270);
+  --port-bg: oklch(1 0.0038 0);
+  --port-border: oklch(0.7 0.0179 268);
+  --primary: oklch(0.52 0.234 274);
+  --primary-foreground: oklch(0.985 0.0041 0);
+  --primary-solid: oklch(0.52 0.2342 274);
+  --primary-solid-foreground: oklch(0.985 0.0043 0);
+  --ring: oklch(0.52 0.2344 274);
+  --scrim: oklch(0.25 0.0345 270 / 0.32);
+  --scrollbar: oklch(0.25 0.0246 270 / 0.22);
+  --secondary: oklch(0.948 0.0107 268);
+  --secondary-foreground: oklch(0.25 0.0168 270);
+  --selection: oklch(0.52 0.2349 274 / 0.32);
+  --sidebar: oklch(0.968 0.01 268);
+  --sidebar-accent: oklch(0.25 0.0251 270 / 0.06);
+  --sidebar-accent-foreground: oklch(0.19 0.0172 270);
+  --sidebar-border: oklch(0.25 0.0253 270 / 0.08);
+  --sidebar-foreground: oklch(0.19 0.0174 270);
+  --status-accent: oklch(0.525 0.2155 292);
+  --status-accent-text: var(--status-accent);
+  --status-error: oklch(0.575 0.2206 27);
+  --status-error-text: var(--status-error);
+  --status-idle: oklch(0.62 0.0177 260);
+  --status-idle-text: var(--status-idle);
+  --status-running: oklch(0.585 0.1508 238);
+  --status-running-text: var(--status-running);
+  --status-success: oklch(0.6 0.1509 162);
+  --status-success-text: var(--status-success);
+  --status-warning: oklch(0.66 0.171 68);
+  --status-warning-text: var(--status-warning);
+  --term-ansi-0: oklch(0.3201 0.0151 219.75);
+  --term-ansi-1: oklch(0.5143 0.204 16.93);
+  --term-ansi-10: oklch(0.6959 0.1554 162.48);
+  --term-ansi-11: oklch(0.6658 0.1638 58.32);
+  --term-ansi-12: oklch(0.6888 0.0929 250.73);
+  --term-ansi-13: oklch(0.6551 0.0865 330.18);
+  --term-ansi-14: oklch(0.5876 0.1456 241.97);
+  --term-ansi-15: oklch(0.9486 0.0095 106.45);
+  --term-ansi-2: oklch(0.5134 0.116 163.34);
+  --term-ansi-3: oklch(0.5553 0.1525 49);
+  --term-ansi-4: oklch(0.5039 0.1212 255.67);
+  --term-ansi-5: oklch(0.4878 0.0876 321.77);
+  --term-ansi-6: oklch(0.5 0.1266 242.75);
+  --term-ansi-7: oklch(0.8738 0.0191 128.61);
+  --term-ansi-8: oklch(0.4536 0.0144 128.63);
+  --term-ansi-9: oklch(0.5858 0.2296 17.58);
+  --term-background: oklch(0.9605 0.0123 258.32);
+  --term-cursor: oklch(0.9605 0.0124 258.32);
+  --term-foreground: oklch(0.1869 0.0186 268.11);
+  --term-selection: oklch(0.5461 0.2232 262.88 / 0.2);
+  --control-height-md: 32.01px;
+  --control-height-sm: 28.02px;
+  --control-height-xs: 24.03px;
+  --spacing: 0.2501rem;
+  --spacing-compact: 0.2001rem;
+  --ambient: linear-gradient(181deg, oklch(0.5 0.1 101), oklch(0 0 0 / 0) 71%);
+  --blur-md: 12.03px;
+  --blur-sm: 8.02px;
+  --blur-xs: 4.01px;
+  --saturate-glass: 1.0101;
+  --elevation-2xs: 0px 1.01px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-card: 0px 1.02px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-md: 0px 1.03px 2px 0px oklch(0 0 0 / 0.1);
+  --node-shadow: 0px 1.04px 2px 0px oklch(0 0 0 / 0.1);
+  --node-shadow-selected: 0px 1.05px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-pop: 0px 1.06px 2px 0px oklch(0 0 0 / 0.1);
+  --port-shadow: 0px 1.07px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-primary: 0px 1.08px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-raised: 0px 1.09px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-sm: 0px 1.1px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-xs: 0px 1.11px 2px 0px oklch(0 0 0 / 0.1);
+  --font-display: "theme-display", "Sentinel Display", ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  --font-heading: "theme-heading", "Sentinel Heading", ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+  --font-mono: "theme-mono", "Sentinel Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-note: "theme-note", "Sentinel Note", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans: "theme-sans", "Sentinel Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-heading-min-px: 18.01px;
+  --font-note-min-px: 13.02px;
+  --font-display-tracking: 0.0131em;
+  --font-heading-tracking: 0.0121em;
+  --font-mono-tracking: 0.0111em;
+  --font-note-tracking: 0.0141em;
+  --font-sans-tracking: 0.0101em;
+  --font-display-variation: "wght" 404;
+  --font-heading-variation: "wght" 403;
+  --font-mono-variation: "wght" 402;
+  --font-note-variation: "wght" 405;
+  --font-sans-variation: "wght" 401;
+  --font-display-weight-bold: 704;
+  --font-display-weight-medium: 504;
+  --font-display-weight-normal: 404;
+  --font-display-weight-semibold: 604;
+  --font-heading-weight-bold: 703;
+  --font-heading-weight-medium: 503;
+  --font-heading-weight-normal: 403;
+  --font-heading-weight-semibold: 603;
+  --font-mono-weight-bold: 702;
+  --font-mono-weight-medium: 502;
+  --font-mono-weight-normal: 402;
+  --font-mono-weight-semibold: 602;
+  --font-note-weight-bold: 705;
+  --font-note-weight-medium: 505;
+  --font-note-weight-normal: 405;
+  --font-note-weight-semibold: 605;
+  --font-sans-weight-bold: 701;
+  --font-sans-weight-medium: 501;
+  --font-sans-weight-normal: 401;
+  --font-sans-weight-semibold: 601;
+  --ease-standard: cubic-bezier(0.401, 0, 0.2, 1);
+  --ease-emphasized: cubic-bezier(0.221, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.402, 0, 0.2, 1);
+  --duration-enter: 203ms;
+  --duration-exit: 154ms;
+  --duration-fast: 151ms;
+  --duration-slow: 302ms;
+  --radius-2xl: 16.01px;
+  --radius-lg: 8.02px;
+  --radius-md: 6.03px;
+  --radius-pill: 4.04px;
+  --radius-sm: 4.05px;
+  --radius-xl: 12.06px;
+  --radius-xs: 3.07px;
+  --command-line-height: 36.01px;
+  --dock-clearance: 88.02px;
+  --nav-bar-height: 48.03px;
+  --nav-rail-width: 88.04px;
+  --term-scheme: dark;
+  --text-2xl: 24.01px;
+  --text-2xs: 11.02px;
+  --text-3xl: 30.03px;
+  --text-3xs: 10.04px;
+  --text-4xs: 9.05px;
+  --text-base: 16.06px;
+  --text-display-1: 64.07px;
+  --text-display-2: 48.08px;
+  --text-display-3: 36.09px;
+  --text-display-4: 28.1px;
+  --text-heading-1: 20.11px;
+  --text-heading-2: 18.12px;
+  --text-heading-3: 16.03px;
+  --text-lg: 18.14px;
+  --text-mid: 13.15px;
+  --text-note: 16.16px;
+  --text-sm: 14.17px;
+  --text-xl: 20.18px;
+  --text-xs: 12.19px;
+  --x-sentinel-glow: oklch(0.7 0.1234 200);
+  --x-sentinel-lean: 0.0123;
+  --x-sentinel-thick: 2.01px;
+  --xy-background-color: var(--canvas);
+  --xy-background-pattern-dots-color: var(--canvas-dots);
+  --xy-connectionline-stroke-default: var(--primary);
+  --xy-controls-button-background-color: var(--popover);
+  --xy-controls-button-background-color-hover: var(--accent);
+  --xy-controls-button-border-color: var(--border);
+  --xy-controls-button-color: var(--foreground);
+  --xy-edge-stroke-default: var(--edge-default);
+  --xy-edge-stroke-selected: var(--edge-active);
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-mask-background-color: var(--minimap-mask);
+  --xy-minimap-node-background-color: var(--minimap-node);
+  --control-scale-compact: 0.8001;
+  color-scheme: light;
+}
+:root[data-theme-pack="sentinel"].dark {
+  --accent: oklch(0.288 0.0321 274);
+  --accent-foreground: oklch(0.966 0.0132 274);
+  --avatar-0: oklch(0.585 0.1533 238);
+  --avatar-1: oklch(0.6 0.1534 162);
+  --avatar-2: oklch(0.555 0.1935 288);
+  --avatar-3: oklch(0.66 0.1736 68);
+  --avatar-4: oklch(0.575 0.2087 22);
+  --avatar-5: oklch(0.54 0.2038 268);
+  --avatar-6: oklch(0.61 0.1439 185);
+  --avatar-7: oklch(0.52 0.239 272);
+  --avatar-8: oklch(0.59 0.1841 340);
+  --avatar-9: oklch(0.64 0.1692 132);
+  --avatar-foreground: oklch(0.985 0.0093 0);
+  --background: oklch(0.16 0.0234 274);
+  --border: oklch(1 0.0095 0 / 0.075);
+  --border-strong: oklch(1 0.0096 0 / 0.16);
+  --canvas: oklch(0.128 0.0217 274);
+  --canvas-dots: oklch(0.262 0.0278 274);
+  --canvas-foreground: oklch(0.966 0.0149 274);
+  --canvas-muted-foreground: oklch(0.69 0.03 274);
+  --card: oklch(0.198 0.0271 274);
+  --card-foreground: oklch(0.966 0.0152 274);
+  --destructive: oklch(0.715 0.1953 24);
+  --destructive-foreground: oklch(0.16 0.0244 274);
+  --edge-active: oklch(0.73 0.1605 278);
+  --edge-default: oklch(0.4 0.0346 274);
+  --edge-hover: oklch(0.66 0.0307 274);
+  --edge-internal: oklch(0.52 0.0328 274);
+  --field: oklch(0 0.0109 0 / 0.26);
+  --foreground: oklch(0.966 0.016 274);
+  --input: oklch(1 0.0111 0 / 0.1);
+  --minimap-mask: oklch(0.128 0.0232 274 / 0.72);
+  --minimap-node: oklch(0.33 0.0333 274);
+  --muted: oklch(0.142 0.0234 274);
+  --muted-foreground: oklch(0.69 0.0315 274);
+  --popover: oklch(0.228 0.0316 274);
+  --popover-foreground: oklch(0.966 0.0167 274);
+  --port-bg: oklch(0.198 0.0288 274);
+  --port-border: oklch(0.54 0.0339 274);
+  --primary: oklch(0.73 0.162 278);
+  --primary-foreground: oklch(0.16 0.0261 274);
+  --primary-solid: oklch(0.56 0.2272 277);
+  --primary-solid-foreground: oklch(0.99 0.0123 0);
+  --ring: oklch(0.73 0.1624 278);
+  --scrim: oklch(0.08 0.0275 274 / 0.68);
+  --scrollbar: oklch(1 0.0126 0 / 0.16);
+  --secondary: oklch(0.256 0.0327 274);
+  --secondary-foreground: oklch(0.925 0.0208 274);
+  --selection: oklch(0.73 0.1629 278 / 0.32);
+  --sidebar: oklch(0.143 0.026 274);
+  --sidebar-accent: oklch(1 0.0131 0 / 0.06);
+  --sidebar-accent-foreground: oklch(0.966 0.0182 274);
+  --sidebar-border: oklch(1 0.0133 0 / 0.055);
+  --sidebar-foreground: oklch(0.966 0.0184 274);
+  --status-accent: oklch(0.765 0.1635 300);
+  --status-accent-text: var(--status-accent);
+  --status-error: oklch(0.715 0.1986 24);
+  --status-error-text: var(--status-error);
+  --status-idle: oklch(0.56 0.0297 274);
+  --status-idle-text: var(--status-idle);
+  --status-running: oklch(0.765 0.1488 232);
+  --status-running-text: var(--status-running);
+  --status-success: oklch(0.79 0.1689 162);
+  --status-success-text: var(--status-success);
+  --status-warning: oklch(0.83 0.164 80);
+  --status-warning-text: var(--status-warning);
+  --term-ansi-0: oklch(0.3201 0.0231 219.75);
+  --term-ansi-1: oklch(0.7192 0.1832 13.43);
+  --term-ansi-10: oklch(0.8452 0.1442 164.98);
+  --term-ansi-11: oklch(0.879 0.1678 91.61);
+  --term-ansi-12: oklch(0.6888 0.1009 250.73);
+  --term-ansi-13: oklch(0.6551 0.0945 330.18);
+  --term-ansi-14: oklch(0.8276 0.116 230.32);
+  --term-ansi-15: oklch(0.9486 0.0175 106.45);
+  --term-ansi-2: oklch(0.7729 0.1684 163.22);
+  --term-ansi-3: oklch(0.8369 0.1794 84.43);
+  --term-ansi-4: oklch(0.5039 0.1292 255.67);
+  --term-ansi-5: oklch(0.4878 0.0956 321.77);
+  --term-ansi-6: oklch(0.7535 0.1543 232.66);
+  --term-ansi-7: oklch(0.8738 0.0271 128.61);
+  --term-ansi-8: oklch(0.4536 0.0224 128.63);
+  --term-ansi-9: oklch(0.8097 0.1217 11.64);
+  --term-background: oklch(0.164 0.0268 268.01);
+  --term-cursor: oklch(0.164 0.0269 268.01);
+  --term-foreground: oklch(0.9638 0.0217 264.53);
+  --term-selection: oklch(0.7535 0.155 232.66 / 0.24);
+  --control-height-md: 32.01px;
+  --control-height-sm: 28.02px;
+  --control-height-xs: 24.03px;
+  --spacing: 0.2501rem;
+  --spacing-compact: 0.2001rem;
+  --ambient: linear-gradient(181deg, oklch(0.5 0.1 101), oklch(0 0 0 / 0) 71%);
+  --blur-md: 12.03px;
+  --blur-sm: 8.02px;
+  --blur-xs: 4.01px;
+  --saturate-glass: 1.0101;
+  --elevation-2xs: 0px 1.01px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-card: 0px 1.02px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-md: 0px 1.03px 2px 0px oklch(0 0 0 / 0.1);
+  --node-shadow: 0px 1.04px 2px 0px oklch(0 0 0 / 0.1);
+  --node-shadow-selected: 0px 1.05px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-pop: 0px 1.06px 2px 0px oklch(0 0 0 / 0.1);
+  --port-shadow: 0px 1.07px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-primary: 0px 1.08px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-raised: 0px 1.09px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-sm: 0px 1.1px 2px 0px oklch(0 0 0 / 0.1);
+  --elevation-xs: 0px 1.11px 2px 0px oklch(0 0 0 / 0.1);
+  --font-display: "theme-display", "Sentinel Display", ui-rounded, "SF Pro Rounded", system-ui, sans-serif;
+  --font-heading: "theme-heading", "Sentinel Heading", ui-serif, Georgia, Cambria, "Times New Roman", Times, serif;
+  --font-mono: "theme-mono", "Sentinel Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-note: "theme-note", "Sentinel Note", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-sans: "theme-sans", "Sentinel Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-heading-min-px: 18.01px;
+  --font-note-min-px: 13.02px;
+  --font-display-tracking: 0.0131em;
+  --font-heading-tracking: 0.0121em;
+  --font-mono-tracking: 0.0111em;
+  --font-note-tracking: 0.0141em;
+  --font-sans-tracking: 0.0101em;
+  --font-display-variation: "wght" 404;
+  --font-heading-variation: "wght" 403;
+  --font-mono-variation: "wght" 402;
+  --font-note-variation: "wght" 405;
+  --font-sans-variation: "wght" 401;
+  --font-display-weight-bold: 704;
+  --font-display-weight-medium: 504;
+  --font-display-weight-normal: 404;
+  --font-display-weight-semibold: 604;
+  --font-heading-weight-bold: 703;
+  --font-heading-weight-medium: 503;
+  --font-heading-weight-normal: 403;
+  --font-heading-weight-semibold: 603;
+  --font-mono-weight-bold: 702;
+  --font-mono-weight-medium: 502;
+  --font-mono-weight-normal: 402;
+  --font-mono-weight-semibold: 602;
+  --font-note-weight-bold: 705;
+  --font-note-weight-medium: 505;
+  --font-note-weight-normal: 405;
+  --font-note-weight-semibold: 605;
+  --font-sans-weight-bold: 701;
+  --font-sans-weight-medium: 501;
+  --font-sans-weight-normal: 401;
+  --font-sans-weight-semibold: 601;
+  --ease-standard: cubic-bezier(0.401, 0, 0.2, 1);
+  --ease-emphasized: cubic-bezier(0.221, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.402, 0, 0.2, 1);
+  --duration-enter: 203ms;
+  --duration-exit: 154ms;
+  --duration-fast: 151ms;
+  --duration-slow: 302ms;
+  --radius-2xl: 16.01px;
+  --radius-lg: 8.02px;
+  --radius-md: 6.03px;
+  --radius-pill: 4.04px;
+  --radius-sm: 4.05px;
+  --radius-xl: 12.06px;
+  --radius-xs: 3.07px;
+  --command-line-height: 36.01px;
+  --dock-clearance: 88.02px;
+  --nav-bar-height: 48.03px;
+  --nav-rail-width: 88.04px;
+  --term-scheme: dark;
+  --text-2xl: 24.01px;
+  --text-2xs: 11.02px;
+  --text-3xl: 30.03px;
+  --text-3xs: 10.04px;
+  --text-4xs: 9.05px;
+  --text-base: 16.06px;
+  --text-display-1: 64.07px;
+  --text-display-2: 48.08px;
+  --text-display-3: 36.09px;
+  --text-display-4: 28.1px;
+  --text-heading-1: 20.11px;
+  --text-heading-2: 18.12px;
+  --text-heading-3: 19.03px;
+  --text-lg: 18.14px;
+  --text-mid: 13.15px;
+  --text-note: 16.16px;
+  --text-sm: 14.17px;
+  --text-xl: 20.18px;
+  --text-xs: 12.19px;
+  --x-sentinel-glow: oklch(0.7 0.1234 200);
+  --x-sentinel-lean: 0.0123;
+  --x-sentinel-thick: 2.01px;
+  --xy-background-color: var(--canvas);
+  --xy-background-pattern-dots-color: var(--canvas-dots);
+  --xy-connectionline-stroke-default: var(--primary);
+  --xy-controls-button-background-color: var(--popover);
+  --xy-controls-button-background-color-hover: var(--accent);
+  --xy-controls-button-border-color: var(--border);
+  --xy-controls-button-color: var(--foreground);
+  --xy-edge-stroke-default: var(--edge-default);
+  --xy-edge-stroke-selected: var(--edge-active);
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-mask-background-color: var(--minimap-mask);
+  --xy-minimap-node-background-color: var(--minimap-node);
+  --control-scale-compact: 0.8001;
+  color-scheme: dark;
+}
+:root[data-theme-pack="sentinel"] [data-part="graph-canvas"] {
+  --control-height-md: 32px;
+  --control-height-sm: 28px;
+  --control-height-xs: 24px;
+  --spacing: 0.25rem;
+  --spacing-compact: 0.2rem;
+  --text-2xl: 24px;
+  --text-2xs: 11px;
+  --text-3xl: 30px;
+  --text-3xs: 10px;
+  --text-4xs: 9px;
+  --text-base: 16px;
+  --text-lg: 18px;
+  --text-mid: 13px;
+  --text-sm: 14px;
+  --text-xl: 20px;
+  --text-xs: 12px;
+  --control-scale: 1;
+}
+:root[data-theme-pack="sentinel"].dark [data-part="graph-canvas"] {
+  --control-height-md: 32px;
+  --control-height-sm: 28px;
+  --control-height-xs: 24px;
+  --spacing: 0.25rem;
+  --spacing-compact: 0.2rem;
+  --text-2xl: 24px;
+  --text-2xs: 11px;
+  --text-3xl: 30px;
+  --text-3xs: 10px;
+  --text-4xs: 9px;
+  --text-base: 16px;
+  --text-lg: 18px;
+  --text-mid: 13px;
+  --text-sm: 14px;
+  --text-xl: 20px;
+  --text-xs: 12px;
+  --control-scale: 1;
+}
+:root[data-theme-pack="sentinel"] [data-part="alert"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 1);
+  letter-spacing: 0.05em;
+  transition-duration: 101ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="annotation"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0501em;
+  transition-duration: 102ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="app-backdrop"]:not(:where([data-protected], [data-protected] *)) {
+  background-image: var(--asset-sentinel-tile);
+  background-size: auto;
+  background-repeat: repeat;
+  background-position: center;
+  border-color: oklch(0.5 0.1 10);
+  transition-duration: 104ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="avatar"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 13);
+  letter-spacing: 0.0504em;
+  transition-duration: 105ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="badge"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 16);
+  letter-spacing: calc(var(--x-sentinel-lean) * 1em);
+  transition-duration: 106ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="board-card"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 19);
+  letter-spacing: 0.0506em;
+  transition-duration: 107ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="board-column"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 22);
+  transition-duration: 108ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="board-column-title"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0508em;
+  transition-duration: 109ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="button"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 28);
+  letter-spacing: 0.0509em;
+  transition-duration: 110ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="button"]:where([data-variant="primary"]):not(:where([data-protected], [data-protected] *)) {
+  background-color: var(--x-sentinel-glow);
+  color: oklch(0.15 0.01 200);
+}
+:root[data-theme-pack="sentinel"] [data-part="button"]:where([data-variant="primary"]):not(:where([data-protected], [data-protected] *)) {
+  box-shadow: 0 0 8px 0 color-mix(in oklab, var(--x-sentinel-glow) 50%, transparent);
+}
+:root[data-theme-pack="sentinel"]:where([data-effects="reduced"]) [data-part="button"]:where([data-variant="primary"]):not(:where([data-protected], [data-protected] *)) {
+  box-shadow: none;
+}
+:root[data-theme-pack="sentinel"] [data-part="button"]:where([data-variant="primary"]):where([data-state~="hover"], :hover):not(:where([data-protected], [data-protected] *)) {
+  box-shadow: var(--elevation-pop);
+}
+:root[data-theme-pack="sentinel"] [data-part="button"]:where([data-state~="disabled"], :disabled, [aria-disabled]:not([aria-disabled="false"])):not(:where([data-protected], [data-protected] *)) {
+  opacity: 0.351;
+}
+:root[data-theme-pack="sentinel"] [data-part="card"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 31);
+  transition-duration: 111ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="card"]:not(:where([data-protected], [data-protected] *)):not(:where(:has([data-protected])))::before {
+  content: "";
+  position: absolute;
+  pointer-events: none;
+  z-index: -1;
+  inset: 2px;
+  border-radius: inherit;
+  background-color: color-mix(in oklab, var(--primary) 10%, transparent);
+  opacity: 0.5;
+}
+:root[data-theme-pack="sentinel"] [data-part="card"]:where([data-state~="hover"], :hover):not(:where([data-protected], [data-protected] *)) {
+  border-radius: 1px 2px 3px 4px;
+}
+:root[data-theme-pack="sentinel"] [data-part="card-header"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 34);
+  font-size: var(--text-heading-1);
+  font-family: var(--font-heading);
+  font-variation-settings: var(--font-heading-variation);
+  letter-spacing: var(--font-heading-tracking);
+  transition-duration: 112ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="chat-bubble"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 37);
+  letter-spacing: 0.0512em;
+  transition-duration: 113ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="checkbox"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 40);
+  transition-duration: 114ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="chip"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 43);
+  letter-spacing: 0.0514em;
+  transition-duration: 115ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="chip"]:where([data-tone="danger"]):not(:where([data-protected], [data-protected] *)) {
+  background-color: oklch(0.5 0.2 25);
+  color: oklch(0.985 0 0);
+}
+:root[data-theme-pack="sentinel"] [data-part="code"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 46);
+  letter-spacing: 0.0515em;
+  transition-duration: 116ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="command"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 49);
+  letter-spacing: 0.0516em;
+  transition-duration: 117ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="command-input"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 52);
+  letter-spacing: 0.0517em;
+  transition-duration: 118ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="command-line"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 55);
+  letter-spacing: 0.0518em;
+  transition-duration: 119ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="context-bar"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 58);
+  letter-spacing: 0.0519em;
+  transition-duration: 120ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="dialog"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 61);
+  transition-duration: 121ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="dialog-header"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 64);
+  letter-spacing: 0.0521em;
+  transition-duration: 122ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="diff-line"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 67);
+  letter-spacing: 0.0522em;
+  transition-duration: 123ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="dock"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 70);
+  transition-duration: 124ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="drawer"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 73);
+  transition-duration: 125ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="edge-label"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 76);
+  letter-spacing: 0.0525em;
+  transition-duration: 126ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="empty"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 79);
+  letter-spacing: 0.0526em;
+  transition-duration: 127ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="field"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 82);
+  letter-spacing: 0.0527em;
+  transition-duration: 128ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="field"]:where([data-state~="invalid"], [aria-invalid]:not([aria-invalid="false"])):not(:where([data-protected], [data-protected] *)) {
+  border-color: var(--destructive);
+}
+:root[data-theme-pack="sentinel"] [data-part="field-label"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0528em;
+  transition-duration: 129ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="graph-canvas"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 88);
+  transition-duration: 130ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="graph-controls"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 91);
+  transition-duration: 131ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="hero"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 94);
+  transition-duration: 132ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="hero-line"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 97);
+  letter-spacing: 0.0532em;
+  transition-duration: 133ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="hero-numeral"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0533em;
+  transition-duration: 134ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="hero-value"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0534em;
+  transition-duration: 135ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="hero-word"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0535em;
+  transition-duration: 136ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="hud"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 109);
+  transition-duration: 137ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="kbd"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 112);
+  letter-spacing: 0.0537em;
+  transition-duration: 138ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="kv-row"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0538em;
+  transition-duration: 139ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="legend"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0539em;
+  transition-duration: 140ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="link"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.054em;
+  transition-duration: 141ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="loop-frame"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 124);
+  transition-duration: 142ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="matrix-cell"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 127);
+  letter-spacing: 0.0542em;
+  transition-duration: 143ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="menu"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 130);
+  transition-duration: 144ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="menu-item"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 133);
+  letter-spacing: 0.0544em;
+  transition-duration: 145ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="menu-item"]:not(:where([data-protected], [data-protected] *)) svg:not(:where([data-protected], [data-protected] *)) {
+  color: var(--muted-foreground);
+}
+:root[data-theme-pack="sentinel"] [data-part="menu-label"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0545em;
+  transition-duration: 146ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="meter"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 139);
+  letter-spacing: 0.0546em;
+  transition-duration: 147ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="meter-fill"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 142);
+  transition-duration: 148ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="meter-needle"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 145);
+  transition-duration: 149ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="meter-note"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0549em;
+  transition-duration: 150ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="meter-numeral"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.055em;
+  transition-duration: 151ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="meter-scale"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0551em;
+  transition-duration: 152ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="meter-unit"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0552em;
+  transition-duration: 153ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="meter-zone"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 160);
+  transition-duration: 154ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="minimap"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 163);
+  transition-duration: 155ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="nav"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 166);
+  transition-duration: 156ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="nav-header"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 169);
+  letter-spacing: 0.0556em;
+  transition-duration: 157ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="nav-item"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 172);
+  border-radius: var(--radius-pill);
+  letter-spacing: 0.0557em;
+  transition-duration: 158ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="nav-item"]:where([data-state~="current"], [aria-current]:not([aria-current="false"])):not(:where([data-protected], [data-protected] *)) {
+  font-weight: 650;
+}
+:root[data-theme-pack="sentinel"] [data-part="nav-section-label"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0558em;
+  transition-duration: 159ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="node-card"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 178);
+  transition-duration: 160ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="node-card"]:where([data-status="running"]):not(:where([data-protected], [data-protected] *)) {
+  border-width: 2px;
+}
+:root[data-theme-pack="sentinel"] [data-part="node-footer"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 181);
+  letter-spacing: 0.056em;
+  transition-duration: 161ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="node-header"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 184);
+  letter-spacing: 0.0561em;
+  transition-duration: 162ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="page"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 187);
+  transition-duration: 163ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="page-header"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 190);
+  transition-duration: 164ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="page-title"]:not(:where([data-protected], [data-protected] *)) {
+  font-size: min(var(--text-display-1), 128px);
+  font-family: var(--font-heading);
+  font-variation-settings: var(--font-heading-variation);
+  letter-spacing: 0.0611em;
+  transition-duration: 165ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="panel"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 196);
+  transition-duration: 166ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="pill"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 199);
+  letter-spacing: 0.0566em;
+  transition-duration: 167ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="plugin-surface"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 202);
+  transition-duration: 168ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="popover"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 205);
+  transition-duration: 169ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="port"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 208);
+  transition-duration: 170ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="port-pill"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 211);
+  letter-spacing: 0.057em;
+  transition-duration: 171ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="progress"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 214);
+  transition-duration: 172ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="radio"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 220);
+  transition-duration: 174ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="rail"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 223);
+  transition-duration: 175ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="resize-handle"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 226);
+  transition-duration: 176ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="row"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 229);
+  letter-spacing: 0.0576em;
+  transition-duration: 177ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="scrim"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 232);
+  transition-duration: 178ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="section-heading"]:not(:where([data-protected], [data-protected] *)) {
+  font-size: var(--text-heading-3);
+  transition-duration: 179ms;
+}
+:root[data-theme-pack="sentinel"].dark [data-part="section-heading"]:not(:where([data-protected], [data-protected] *)) {
+  font-family: var(--font-heading);
+  font-variation-settings: var(--font-heading-variation);
+  letter-spacing: var(--font-heading-tracking);
+}
+:root[data-theme-pack="sentinel"]:not(.dark) [data-part="section-heading"]:not(:where([data-protected], [data-protected] *)) {
+  font-family: var(--font-sans);
+  font-variation-settings: var(--font-sans-variation);
+  letter-spacing: var(--font-sans-tracking);
+}
+:root[data-theme-pack="sentinel"] [data-part="segment"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 238);
+  transition-duration: 180ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="segments"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 241);
+  transition-duration: 181ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="separator"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 244);
+  transition-duration: 182ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="session-tile"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 247);
+  letter-spacing: 0.0582em;
+  transition-duration: 183ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="session-tile-title"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0583em;
+  transition-duration: 184ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="skeleton"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 253);
+  transition-duration: 185ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="stat"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 256);
+  transition-duration: 186ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="stat-value"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0586em;
+  transition-duration: 187ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="status"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 262);
+  letter-spacing: 0.0587em;
+  transition-duration: 188ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="status-glyph"]:not(:where([data-protected], [data-protected] *)) {
+  transition-duration: 189ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="step-frame"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 268);
+  transition-duration: 190ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="step-rail"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 271);
+  transition-duration: 191ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="step-rail-node"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 274);
+  letter-spacing: 0.0591em;
+  transition-duration: 192ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="step-title"]:not(:where([data-protected], [data-protected] *)) {
+  font-size: min(var(--text-display-1), 54px);
+  transition-duration: 193ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="switch"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 280);
+  transition-duration: 194ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="switch-thumb"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 283);
+  transition-duration: 195ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="tab"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 286);
+  letter-spacing: 0.0595em;
+  transition-duration: 196ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="table"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 289);
+  transition-duration: 197ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="table-cell"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.0597em;
+  transition-duration: 198ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="table-row"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 295);
+  transition-duration: 199ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="tabs"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 298);
+  transition-duration: 200ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="terminal"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 301);
+  transition-duration: 201ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="timeline-item"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 304);
+  letter-spacing: 0.0601em;
+  transition-duration: 202ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="toast"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 307);
+  letter-spacing: 0.0602em;
+  transition-duration: 203ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="toggle-group"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 310);
+  transition-duration: 204ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="toggle-item"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 313);
+  letter-spacing: 0.0604em;
+  transition-duration: 205ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="token-chip"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 316);
+  letter-spacing: 0.0605em;
+  transition-duration: 206ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="toolbar"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 319);
+  transition-duration: 207ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="tooltip"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 322);
+  letter-spacing: 0.0607em;
+  transition-duration: 208ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="turn-line"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 325);
+  transition-duration: 209ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="turn-node"]:not(:where([data-protected], [data-protected] *)) {
+  border-color: oklch(0.5 0.1 328);
+  letter-spacing: 0.0609em;
+  transition-duration: 210ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="view-heading"]:not(:where([data-protected], [data-protected] *)) {
+  letter-spacing: 0.061em;
+  transition-duration: 211ms;
+}
+:root[data-theme-pack="sentinel"] [data-part="well"]:not(:where([data-protected], [data-protected] *)) {
+  border-width: var(--x-sentinel-thick);
+  border-top-style: dashed;
+  transition-duration: 212ms;
+}
+:root[data-theme-pack="sentinel"] [data-part]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+}
+@layer components {
+:root[data-theme-pack="sentinel"] :where([data-part="card"]) {
+  position: relative;
+  isolation: isolate;
+}
+}

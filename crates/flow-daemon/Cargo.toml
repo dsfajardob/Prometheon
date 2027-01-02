@@ -7,12 +7,16 @@ license.workspace = true
 [dependencies]
 async-trait.workspace = true
 axum.workspace = true
+blake3.workspace = true
 clap.workspace = true
 flow-contracts.workspace = true
 flow-engine.workspace = true
 flow-git-cas.workspace = true
 flow-harnesses.workspace = true
 futures-util.workspace = true
+# PDF text of context files (FILES-02, Line A ruling): already in the lockfile through png.
+flate2.workspace = true
+glob.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
@@ -25,5 +29,17 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 uuid.workspace = true
 
+[features]
+# Test-only helpers (`#[cfg(any(test, feature = "test-support"))]`); production never enables it.
+test-support = []
+
+[target.'cfg(unix)'.dependencies]
+rustix = { workspace = true, features = ["fs", "process"] }
+
 [dev-dependencies]
+flow-daemon = { path = ".", features = ["test-support"] }
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true

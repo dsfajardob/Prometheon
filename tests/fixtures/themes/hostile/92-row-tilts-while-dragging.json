@@ -1,0 +1,24 @@
+{
+  "why": "A row being reordered may not tilt: the dragging state opens tilt only to the parts of effects.tilt.or_state_parts.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/row/dragging/tilt"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    },
+    "theme.json": {
+      "parts": {
+        "row": {
+          "dragging": {
+            "tilt": 2
+          }
+        }
+      }
+    }
+  }
+}

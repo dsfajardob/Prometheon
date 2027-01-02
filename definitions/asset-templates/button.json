@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "button",
+  "name": "Button",
+  "description": "A rounded button with a label, a border and a soft light on its upper half.",
+  "sort_index": 20,
+  "view_width": 200,
+  "view_height": 56,
+  "params": [
+    { "kind": "color", "name": "fill", "default": "#2F6FEB" },
+    { "kind": "color", "name": "border", "default": "#1D4FBF" },
+    { "kind": "color", "name": "label_color", "default": "#FFFFFF" },
+    { "kind": "text", "name": "label", "default": "Continue", "max_chars": 24 },
+    { "kind": "size", "name": "width", "default": 400, "min": 64, "max": 2048 }
+  ],
+  "shapes": [
+    { "shape": "rect", "x": 1, "y": 1, "width": 198, "height": 54, "radius": 12, "style": { "fill": { "param": "fill" }, "stroke": { "param": "border" }, "stroke_width": 2 } },
+    { "shape": "rect", "x": 4, "y": 4, "width": 192, "height": 24, "radius": 10, "style": { "fill": { "hex": "#FFFFFF" }, "opacity": 0.12 } },
+    { "shape": "text", "x": 100, "y": 35, "size": 20, "text": { "param": "label" }, "anchor": "middle", "weight": "bold", "style": { "fill": { "param": "label_color" } } }
+  ]
+}

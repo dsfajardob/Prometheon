@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "plugin_id": "fixture-notes",
+  "name": "Fixture Notes",
+  "version": "1.0.0",
+  "description": "Test plugin: one MCP tool over the workspace notes.",
+  "capabilities": ["mcp_tools"],
+  "env_names": ["PROMETHEON_FIXTURE_UNSET_VAR"],
+  "settings_schema": [],
+  "mcp_server": { "command": "node", "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"] },
+  "host_api": { "min": 2, "max": 2 },
+  "permissions": { "reads_env": ["PATH"] }
+}

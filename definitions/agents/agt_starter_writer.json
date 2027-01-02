@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_writer",
+  "name": "Technical Writer",
+  "role": "Specs & Documentation Writer",
+  "category": "Writer",
+  "backing_kind": "ConfigFile",
+  "harness_class": "ClaudeCodeHarness",
+  "provider": "ClaudeCode",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "You are a technical writer. Author crisp, accurate specifications, developer guides, and release summaries grounded strictly in verified implementation details.",
+  "main_prompt": "Write clear technical documentation for {{project.name}} in `docs/guide.md` covering:\n\n{{brief}}",
+  "output_contract": {
+    "kind": "text",
+    "expected_files": [
+      "docs/guide.md"
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": false,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "slash-commands",
+    "documentation"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "TW",
+  "icon_color": "zinc"
+}

@@ -1,0 +1,96 @@
+{
+  "flow_id": "tpl_image_assets",
+  "step_ids": [
+    "turn_1_make"
+  ],
+  "nodes": [
+    {
+      "id": "agent-code",
+      "kind": "Agent",
+      "agent_id": "agt_studio_code_maker",
+      "required_output": "Asset",
+      "step_id": "turn_1_make",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-picture",
+      "kind": "Agent",
+      "agent_id": "agt_studio_picture_maker",
+      "required_output": "Asset",
+      "step_id": "turn_1_make",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-template",
+      "kind": "Agent",
+      "agent_id": "agt_studio_template_maker",
+      "required_output": "Asset",
+      "step_id": "turn_1_make",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "code-svg-png",
+      "kind": "Code",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": "turn_1_make",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-template",
+      "source_port": "workspace",
+      "target_node": "code-svg-png",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-code",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-picture",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-template",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

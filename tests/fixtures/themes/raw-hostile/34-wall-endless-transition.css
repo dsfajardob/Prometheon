@@ -1,0 +1,5 @@
+* {
+  transition: all 999999s linear !important;
+  animation-duration: 999999s !important;
+  animation-iteration-count: infinite !important;
+}

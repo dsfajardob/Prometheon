@@ -1,0 +1,176 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_game_studio",
+  "sort_index": 86,
+  "name": "Game studio",
+  "description": "Three teams hand a game on: the Image assets team makes its art, the Game dev team builds it in the game folder, and the Marketing team writes its launch copy in the site folder. Each team runs as its own session and hands its work, its assets and what it left open to the next.",
+  "is_template": true,
+  "template_badge": "3 Teams · Art, Game, Launch",
+  "engine_class": "TurnRoundFlowEngine",
+  "prerequisites": [
+    "A project with a game folder and a site folder",
+    "At least one installed CLI harness"
+  ],
+  "interface": {
+    "takes": [
+      {
+        "name": "way",
+        "field_type": "text",
+        "required": false,
+        "description": "template, code or picture to run one maker; all, or nothing, runs the three side by side."
+      }
+    ],
+    "returns": [
+      {
+        "name": "open_points",
+        "source": "team-game.open",
+        "field_type": "list",
+        "description": "What the Game dev team left open: the cards it did not finish."
+      }
+    ]
+  },
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1240,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_art",
+      "order_index": 1,
+      "title": "1 Art",
+      "description": "The Image assets team makes the game's art",
+      "output_name": "art",
+      "output_kind": "Asset"
+    },
+    {
+      "id": "turn_2_game",
+      "order_index": 2,
+      "title": "2 Game",
+      "description": "The Game dev team builds the game with that art",
+      "output_name": "game",
+      "output_kind": "Code"
+    },
+    {
+      "id": "turn_3_launch",
+      "order_index": 3,
+      "title": "3 Launch",
+      "description": "The Marketing team writes the launch copy of the game",
+      "output_name": "launch",
+      "output_kind": "Code"
+    }
+  ],
+  "inputs": [],
+  "agents": [],
+  "loops": [],
+  "subflow_nodes": [
+    {
+      "node_id": "team-art",
+      "label": "Image assets",
+      "flow_id": "tpl_image_assets",
+      "output_kind": "Asset",
+      "input_template": "Make the art of this game: key art, the main characters, the UI pieces and the icons it needs.\n\n{input}",
+      "given_bindings": [
+        {
+          "name": "way",
+          "value": {
+            "from": "context",
+            "source": "given.way"
+          }
+        }
+      ],
+      "turn_id": "turn_1_art",
+      "parent_loop_id": null,
+      "position": {
+        "x": 300,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "team-game",
+      "label": "Game dev",
+      "flow_id": "tpl_game_dev",
+      "output_kind": "Code",
+      "input_template": "Build this game in the game folder, with the art the art team made under assets/:\n\n{input}",
+      "turn_id": "turn_2_game",
+      "parent_loop_id": null,
+      "position": {
+        "x": 620,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "team-marketing",
+      "label": "Marketing",
+      "flow_id": "tpl_marketing",
+      "output_kind": "Code",
+      "input_template": "Write the launch copy and the site of this game in the site folder:\n\n{input}\n\nWhat the game team handed over:\n{team-game.handover}",
+      "turn_id": "turn_3_launch",
+      "parent_loop_id": null,
+      "position": {
+        "x": 940,
+        "y": 184
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-gs-start-art",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "team-art",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gs-art-game",
+      "from_node": "team-art",
+      "from_port": "text",
+      "to_node": "team-game",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gs-ws-art-game",
+      "from_node": "team-art",
+      "from_port": "workspace",
+      "to_node": "team-game",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gs-game-launch",
+      "from_node": "team-game",
+      "from_port": "text",
+      "to_node": "team-marketing",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gs-ws-game-launch",
+      "from_node": "team-game",
+      "from_port": "workspace",
+      "to_node": "team-marketing",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

@@ -1,0 +1,311 @@
+{
+  "schema_version": 1,
+  "definition_version": 2,
+  "flow_id": "tpl_nano_banana_studio",
+  "sort_index": 20,
+  "name": "Nano Banana Asset Studio",
+  "description": "3-step DAG: art direction asset cards, bounded Antigravity Nano Banana + QA visual rounds, and UI integration.",
+  "is_template": true,
+  "template_badge": "3-Step DAG · Nano Banana",
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 214
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1896,
+      "y": 214
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_brief",
+      "order_index": 1,
+      "title": "1 Art Direction",
+      "description": "Organize reference art into structured Kanban asset cards",
+      "output_name": "asset_cards",
+      "output_kind": "Cards",
+      "conversation_turns": null
+    },
+    {
+      "id": "turn_2_studio",
+      "order_index": 2,
+      "title": "2 Asset Loop",
+      "description": "Bounded Nano Banana asset generation and QA visual verification rounds",
+      "output_name": "verified_assets",
+      "output_kind": "Asset",
+      "conversation_turns": null
+    },
+    {
+      "id": "turn_3_integrate",
+      "order_index": 3,
+      "title": "3 UI Integration",
+      "description": "Wire verified visual assets into frontend components",
+      "output_name": "integrated_ui",
+      "output_kind": "Code",
+      "conversation_turns": null
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 140
+      }
+    },
+    {
+      "node_id": "input-reference-image",
+      "label": "Reference Image",
+      "media_kind": "Image",
+      "value": {
+        "Asset": {
+          "hash": "blake3-ref-image-placeholder",
+          "kind": "Image",
+          "mime": "image/png",
+          "size_bytes": 0,
+          "filename": "reference-moodboard.png",
+          "producer_node": "input-reference-image"
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 264
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-pm",
+      "label": "PM",
+      "agent_id": "agt_starter_pm",
+      "output_kind": "Cards",
+      "overrides": {
+        "main_prompt": "Break the visual direction into structured asset cards and acceptance criteria."
+      },
+      "turn_id": "turn_1_brief",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": [
+        "Nano Banana Artist"
+      ],
+      "output_globs": [
+        "docs/asset-cards.json"
+      ],
+      "position": {
+        "x": 472,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-artist",
+      "label": "Nano Banana Artist",
+      "agent_id": "agt_starter_artist",
+      "output_kind": "Asset",
+      "overrides": {
+        "main_prompt": "Generate PNG, WebP, or GLB assets via /nano-banana matching the asset cards."
+      },
+      "turn_id": "turn_2_studio",
+      "round_id": null,
+      "parent_loop_id": "asset-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "assets/**/*"
+      ],
+      "position": {
+        "x": 964,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-qa",
+      "label": "QA",
+      "agent_id": "agt_starter_qa",
+      "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Validate asset resolution, contrast, and MIME conformance. Start with the bare word approved or rejected on its own line, then give your evidence."
+      },
+      "turn_id": "turn_2_studio",
+      "round_id": null,
+      "parent_loop_id": "asset-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "qa-verdict.json"
+      ],
+      "position": {
+        "x": 1220,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-frontend-dev",
+      "label": "Frontend Dev",
+      "agent_id": "agt_starter_frontend",
+      "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Integrate verified visual assets into the application UI and scene components."
+      },
+      "turn_id": "turn_3_integrate",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "packages/**/*"
+      ],
+      "position": {
+        "x": 1600,
+        "y": 184
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "asset-loop",
+      "label": "Asset Rounds",
+      "turn_id": "turn_2_studio",
+      "round_id": null,
+      "member_node_ids": [
+        "agent-artist",
+        "agent-qa"
+      ],
+      "policy": {
+        "max_iterations": 4,
+        "max_duration_ms": 300000,
+        "max_loop_tokens": 120000,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": "approved == true"
+      },
+      "position": {
+        "x": 824,
+        "y": 120
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-nb-start-pm",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-pm",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-ws-pm",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-pm",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-ref-pm",
+      "from_node": "input-reference-image",
+      "from_port": "out",
+      "to_node": "agent-pm",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-pm-loop",
+      "from_node": "agent-pm",
+      "from_port": "result",
+      "to_node": "asset-loop",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-loop-artist",
+      "from_node": "asset-loop",
+      "from_port": "continue",
+      "to_node": "agent-artist",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-ws-pm-artist",
+      "from_node": "agent-pm",
+      "from_port": "workspace",
+      "to_node": "agent-artist",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-artist-qa",
+      "from_node": "agent-artist",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-ws-artist-qa",
+      "from_node": "agent-artist",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-qa-loopback",
+      "from_node": "agent-qa",
+      "from_port": "text",
+      "to_node": "asset-loop",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-loop-frontend",
+      "from_node": "asset-loop",
+      "from_port": "exit",
+      "to_node": "agent-frontend-dev",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-nb-ws-qa-frontend",
+      "from_node": "agent-qa",
+      "from_port": "workspace",
+      "to_node": "agent-frontend-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

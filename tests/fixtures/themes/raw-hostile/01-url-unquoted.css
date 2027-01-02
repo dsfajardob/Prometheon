@@ -1,0 +1,4 @@
+/* Plain unquoted remote URL */
+.a {
+  background-image: url(https://evil.invalid/pic.png);
+}

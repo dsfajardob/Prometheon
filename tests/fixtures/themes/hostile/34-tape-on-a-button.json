@@ -1,0 +1,26 @@
+{
+  "why": "Tape on a part without the label flag.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/tape"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "tape": {
+              "color": "{color.primary}"
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

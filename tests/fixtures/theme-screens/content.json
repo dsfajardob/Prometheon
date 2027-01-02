@@ -1,0 +1,608 @@
+{
+  "about": "What the ten-screen capture shows (KIT-01). seed.mjs makes it through the public API with fake CLIs only, in two steps: the sessions of step 1 (Home, 01, nothing waiting), then those of step 2. Sessions are listed in the order they are made; Home shows the newest first. Times are offsets in minutes from the capture start, so every run shows the same clock. No personal data. A third step, only when asked for (seed-step.mjs 3), adds two sessions whose agent starts three sub-agents (streams/claude-sub-agents.script.jsonl): one still running with one sub-agent at work, one done and one failed; and one finished.",
+  "projects": [
+    {
+      "key": "hop",
+      "name": "Hop",
+      "description": "A small hopping game.",
+      "readme": "# Hop\n\nA small hopping game.\n"
+    },
+    {
+      "key": "site",
+      "name": "Site",
+      "description": "The site of the game.",
+      "readme": "# Site\n\nThe pages of Hop.\n"
+    }
+  ],
+  "agents": [
+    {
+      "key": "coder",
+      "name": "Coder",
+      "role": "Engineer",
+      "category": "Dev",
+      "provider": "ClaudeCode",
+      "model": "claude-sonnet-4-6",
+      "output": {
+        "kind": "code",
+        "check_command": null
+      }
+    },
+    {
+      "key": "painter",
+      "name": "Pixel Painter",
+      "role": "Artist",
+      "category": "Artist",
+      "provider": "ClaudeCode",
+      "model": "claude-sonnet-4-6",
+      "output": {
+        "kind": "any"
+      }
+    },
+    {
+      "key": "writer",
+      "name": "Doc Writer",
+      "role": "Writer",
+      "category": "Writer",
+      "provider": "ClaudeCode",
+      "model": "claude-sonnet-4-6",
+      "output": {
+        "kind": "text",
+        "expected_files": []
+      }
+    },
+    {
+      "key": "planner",
+      "name": "Card Planner",
+      "role": "Planner",
+      "category": "Product",
+      "provider": "ClaudeCode",
+      "model": "claude-sonnet-4-6",
+      "output": {
+        "kind": "cards"
+      }
+    },
+    {
+      "key": "analyst",
+      "name": "Market Analyst",
+      "role": "Analyst",
+      "category": "Research",
+      "provider": "Codex",
+      "model": "gpt-5.4",
+      "output": {
+        "kind": "text",
+        "expected_files": []
+      }
+    },
+    {
+      "key": "risk",
+      "name": "Risk Checker",
+      "role": "Reviewer",
+      "category": "Qa",
+      "provider": "Codex",
+      "model": "gpt-5.4",
+      "output": {
+        "kind": "any"
+      }
+    },
+    {
+      "key": "trader",
+      "name": "Order Desk",
+      "role": "Trader",
+      "category": "Product",
+      "provider": "Antigravity",
+      "model": "gemini-4-carbon",
+      "output": {
+        "kind": "any"
+      }
+    },
+    {
+      "key": "deployer",
+      "name": "Deploy Checker",
+      "role": "Engineer",
+      "category": "Dev",
+      "provider": "Antigravity",
+      "model": "gemini-4-carbon",
+      "output": {
+        "kind": "any"
+      }
+    }
+  ],
+  "flows": [
+    {
+      "id": "flw_ask_first",
+      "name": "Ask first",
+      "description": "A planner asks when the brief is unclear, then writes the cards; a coder builds each one.",
+      "question_policy": "when_unclear",
+      "steps": [
+        {
+          "id": "plan",
+          "title": "Plan",
+          "agent": "planner",
+          "output_name": "cards",
+          "output_kind": "Cards"
+        },
+        {
+          "id": "build",
+          "title": "Build",
+          "agent": "coder",
+          "output_name": "code",
+          "output_kind": "Code",
+          "step_mode": "per_card_loop",
+          "max_parallel_cards": 3,
+          "app_tools": [
+            "ask_user",
+            "submit_output"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "flw_code_it",
+      "name": "Code it",
+      "description": "One coder.",
+      "steps": [
+        {
+          "id": "code",
+          "title": "Code",
+          "agent": "coder",
+          "output_name": "code",
+          "output_kind": "Code"
+        }
+      ]
+    },
+    {
+      "id": "flw_paint_write",
+      "name": "Paint and write",
+      "description": "A painter, then a writer.",
+      "steps": [
+        {
+          "id": "paint",
+          "title": "Paint",
+          "agent": "painter",
+          "output_name": "art",
+          "output_kind": "Any"
+        },
+        {
+          "id": "write",
+          "title": "Write",
+          "agent": "writer",
+          "output_name": "notes",
+          "output_kind": "Text"
+        }
+      ],
+      "question_policy": "when_unclear"
+    },
+    {
+      "id": "flw_trading_desk",
+      "name": "Trading desk",
+      "description": "An analyst, a risk check and an order desk, round after round until stopped.",
+      "repeat": {
+        "mode": {
+          "kind": "until_stopped",
+          "max_rounds": 100
+        }
+      },
+      "steps": [
+        {
+          "id": "analyse",
+          "title": "Analyse",
+          "agent": "analyst",
+          "output_name": "idea",
+          "output_kind": "Text"
+        },
+        {
+          "id": "risk",
+          "title": "Check risk",
+          "agent": "risk",
+          "output_name": "verdict",
+          "output_kind": "Verdict"
+        },
+        {
+          "id": "order",
+          "title": "Place order",
+          "agent": "trader",
+          "output_name": "fill",
+          "output_kind": "Data"
+        }
+      ],
+      "next_round": true
+    },
+    {
+      "id": "flw_deploy_check",
+      "name": "Deploy check",
+      "description": "One check before a deploy.",
+      "steps": [
+        {
+          "id": "verify",
+          "title": "Build",
+          "agent": "deployer",
+          "output_name": "report",
+          "output_kind": "Any"
+        }
+      ]
+    }
+  ],
+  "sessions": [
+    {
+      "key": "title",
+      "title": "Title screen art",
+      "project": "hop",
+      "flow": "flw_paint_write",
+      "brief": "Paint the title screen.",
+      "running_step": "paint",
+      "step": 1
+    },
+    {
+      "key": "physics",
+      "title": "Hop physics",
+      "project": "hop",
+      "flow": "flw_code_it",
+      "brief": "Tune the jump arc and the landing.",
+      "running_step": "code",
+      "step": 1
+    },
+    {
+      "key": "level",
+      "title": "Level two art, with a much longer title that may need to be cut",
+      "project": "hop",
+      "flow": "flw_paint_write",
+      "brief": "Paint the backgrounds of level two and write their notes.",
+      "running_step": "write",
+      "step": 1
+    },
+    {
+      "key": "sound",
+      "title": "Sound effects",
+      "project": "hop",
+      "flow": "flw_code_it",
+      "brief": "Make the jump, landing and coin sounds.",
+      "running_step": "code",
+      "step": 1
+    },
+    {
+      "key": "headline",
+      "step": 2,
+      "title": "Launch headline",
+      "project": "site",
+      "flow": "flw_paint_write",
+      "brief": "Paint the launch banner, then write the headline of the launch page.",
+      "asks": true
+    },
+    {
+      "key": "launch",
+      "title": "Site launch",
+      "project": "site",
+      "flow": "flw_ask_first",
+      "brief": "Build the launch page of the site.",
+      "cards": [
+        {
+          "code": "K-1",
+          "title": "Hero banner",
+          "brief": "Draw the hero banner of the launch page.",
+          "does": "finish",
+          "column": "Done"
+        },
+        {
+          "code": "K-2",
+          "title": "Download button",
+          "brief": "Add the download button and its states.",
+          "does": "hold",
+          "column": "InProgress"
+        },
+        {
+          "code": "K-3",
+          "title": "Screenshots strip",
+          "brief": "Lay out the strip of game screenshots.",
+          "does": "hold",
+          "column": "InProgress"
+        },
+        {
+          "code": "K-4",
+          "title": "Release notes",
+          "brief": "Write the release notes page.",
+          "does": "fail",
+          "column": "Blocked"
+        },
+        {
+          "code": "K-5",
+          "title": "Footer links",
+          "brief": "Add the footer links under the download button.",
+          "does": "finish",
+          "column": "Backlog",
+          "depends_on": [
+            "K-2"
+          ]
+        }
+      ],
+      "step": 2,
+      "chat": {
+        "message": "How far along is the launch page?",
+        "reply": "Hero banner is done. Download button and Screenshots strip are being built. Release notes stopped on a failed build, and Footer links waits for the download button."
+      }
+    },
+    {
+      "key": "survey",
+      "title": "Level survey",
+      "project": "hop",
+      "flow": "flw_code_it",
+      "brief": "Survey the level files with three sub-agents.",
+      "running_step": "code",
+      "step": 3
+    },
+    {
+      "key": "audit",
+      "title": "Sprite audit",
+      "project": "hop",
+      "flow": "flw_paint_write",
+      "brief": "Audit the sprites with three sub-agents, then write the notes.",
+      "done": true,
+      "step": 3
+    }
+  ],
+  "rules": [
+    {
+      "match": "jump, landing and coin",
+      "does": "hold"
+    },
+    {
+      "match": "level two",
+      "node": "agent-paint",
+      "does": "finish",
+      "result": "Painted the three backgrounds of level two."
+    },
+    {
+      "match": "level two",
+      "node": "agent-write",
+      "does": "hold"
+    },
+    {
+      "match": "jump arc",
+      "does": "hold"
+    },
+    {
+      "match": "title screen",
+      "does": "hold"
+    },
+    {
+      "match": "launch banner",
+      "node": "agent-paint",
+      "does": "finish",
+      "result": "Painted the launch banner."
+    },
+    {
+      "match": "headline of the launch page",
+      "node": "agent-write",
+      "does": "ask"
+    },
+    {
+      "match": "",
+      "node": "agent-verify",
+      "does": "hold",
+      "log": "deploy_log",
+      "quota": false
+    },
+    {
+      "match": "level files with three sub-agents",
+      "does": "hold",
+      "stream": "streams/claude-sub-agents.script.jsonl"
+    },
+    {
+      "match": "Audit the sprites with three sub-agents",
+      "node": "agent-paint",
+      "does": "finish",
+      "stream": "streams/claude-sub-agents.script.jsonl"
+    }
+  ],
+  "question": {
+    "question": "Which headline should the launch page lead with?",
+    "why": "The brief names the game but not the words.",
+    "choices": [
+      "Hop is out now",
+      "Jump into Hop"
+    ],
+    "default_answer": "Hop is out now"
+  },
+  "agy_usage": [
+    [
+      "Gemini Models",
+      "Weekly Limit Remaining",
+      "81%",
+      8000
+    ],
+    [
+      "Gemini Models",
+      "Five Hour Limit Remaining",
+      "46%",
+      190
+    ],
+    [
+      "Claude and GPT models",
+      "Weekly Limit Remaining",
+      "12%",
+      6100
+    ],
+    [
+      "Claude and GPT models",
+      "Five Hour Limit Remaining",
+      "4%",
+      75
+    ]
+  ],
+  "plan_windows": {
+    "five_hour": {
+      "utilization": 0.38,
+      "resets_in_min": 130
+    },
+    "seven_day": {
+      "utilization": 0.91,
+      "resets_in_min": 5200
+    }
+  },
+  "live_log": [
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "The title screen needs the logo, the hero mid-jump and a start prompt. I will look at the art folder first."
+          }
+        ],
+        "usage": {
+          "input_tokens": 900,
+          "output_tokens": 60
+        }
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Reading the brief and the files of the project."
+          }
+        ],
+        "usage": {
+          "input_tokens": 1200,
+          "output_tokens": 40
+        }
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_ts_1",
+            "name": "Bash",
+            "input": {
+              "command": "ls src assets"
+            }
+          }
+        ],
+        "usage": {
+          "input_tokens": 300,
+          "output_tokens": 20
+        }
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_ts_1",
+            "content": "main.rs\nlevel.rs\nsounds/\nart/"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Starting with the first part of the task."
+          }
+        ],
+        "usage": {
+          "input_tokens": 400,
+          "output_tokens": 30
+        }
+      }
+    }
+  ],
+  "deploy_log": [
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Step 1: read the deploy settings of the site."
+          }
+        ],
+        "usage": {
+          "input_tokens": 600,
+          "output_tokens": 20
+        }
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Step 2: built the site."
+          }
+        ],
+        "usage": {
+          "input_tokens": 400,
+          "output_tokens": 15
+        }
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_dc_1",
+            "name": "Bash",
+            "input": {
+              "command": "make check"
+            }
+          }
+        ],
+        "usage": {
+          "input_tokens": 300,
+          "output_tokens": 10
+        }
+      }
+    },
+    {
+      "type": "user",
+      "message": {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_dc_1",
+            "content": "12 checks passed"
+          }
+        ]
+      }
+    },
+    {
+      "type": "assistant",
+      "message": {
+        "model": "claude-sonnet-4-6",
+        "content": [
+          {
+            "type": "text",
+            "text": "Step 3: checked the build output."
+          }
+        ],
+        "usage": {
+          "input_tokens": 350,
+          "output_tokens": 15
+        }
+      }
+    }
+  ],
+  "hold_minutes": 20
+}

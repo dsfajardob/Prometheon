@@ -1,116 +1,331 @@
-use std::collections::BTreeMap;
-
-use flow_contracts::{QuotaStatus, TokenUsage};
+use flow_contracts::{
+    HarnessStreamEvent, QuotaStatus, StreamSource, TokenUsage, UnreportedTokens, UsageScope,
+};
 use serde_json::{Map, Value};
 
-/// Structured telemetry and result fields parsed from a single harness stdout/stderr line.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct ParsedLine {
-    pub token_usage: Option<TokenUsage>,
-    pub quota_status: Option<QuotaStatus>,
-    pub result_json: Option<Value>,
-}
+const QUOTA_EXHAUSTED_PHRASES: &[&str] = &[
+    "http 429",
+    "429 too many requests",
+    "api error: 429",
+    "status 429",
+    "status: 429",
+    "too many requests",
+    "rate_limit_exceeded",
+    "rate limit exceeded",
+    "rate_limit_error",
+    "rate limit reached",
+    "resource_exhausted",
+    "usage limit",
+    "hour limit reached",
+    "weekly limit",
+    "quota exhausted",
+    "quota exceeded",
+    "subscription limit",
+];
 
-/// Pure telemetry & structured output parser for a single line emitted by a CLI harness.
+const QUOTA_WARNING_PHRASES: &[&str] =
+    &["quota warning", "approaching usage limit", "80% of quota"];
+
+/// Pure shared stream-line parser for generic JSON usage/quota/result/error envelopes and plain text.
 #[must_use]
-pub fn parse_telemetry_line(line: &str) -> ParsedLine {
+pub fn parse_generic_stream_line(line: &str, source: StreamSource) -> Vec<HarnessStreamEvent> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
-        return ParsedLine::default();
+        return Vec::new();
     }
-
     if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
-        return parse_json_object(map, trimmed);
+        return parse_generic_json_events(&map, trimmed, source);
     }
+    parse_non_json_stream_line(line, trimmed, source)
+}
 
-    ParsedLine {
-        token_usage: None,
-        quota_status: detect_quota_in_text(trimmed),
-        result_json: None,
+/// Pure shared parser for non-JSON stdout/stderr lines (preserves stdout text; checks quota on stderr only).
+#[must_use]
+pub fn parse_non_json_stream_line(
+    line: &str,
+    trimmed: &str,
+    source: StreamSource,
+) -> Vec<HarnessStreamEvent> {
+    match source {
+        StreamSource::Stdout => vec![HarnessStreamEvent::Text {
+            text: line.to_owned(),
+        }],
+        StreamSource::Stderr => detect_quota_in_text(trimmed)
+            .map(|status| HarnessStreamEvent::Quota { status })
+            .into_iter()
+            .collect(),
     }
 }
 
-fn parse_json_object(map: Map<String, Value>, raw_trimmed: &str) -> ParsedLine {
-    let envelope_type = map.get("type").and_then(Value::as_str);
+/// Pure helper building `Error` (and optional `Quota` checked on `error.data.statusCode == 429`
+/// or the extracted error message only).
+#[must_use]
+pub fn error_events(map: &Map<String, Value>, raw_trimmed: &str) -> Vec<HarnessStreamEvent> {
+    let extracted = try_extract_error_message(map);
+    let quota = if has_error_status_code_429(map) {
+        Some(QuotaStatus::Exhausted {
+            provider: "cli".to_owned(),
+            reset_unix_ms: None,
+        })
+    } else {
+        extracted.as_deref().and_then(detect_quota_in_text)
+    };
+    let mut events = vec![HarnessStreamEvent::Error {
+        message: extracted.unwrap_or_else(|| raw_trimmed.to_owned()),
+    }];
+    if let Some(status) = quota {
+        events.push(HarnessStreamEvent::Quota { status });
+    }
+    events
+}
 
-    match envelope_type {
-        Some("usage") => ParsedLine {
-            token_usage: extract_token_usage(&map),
-            quota_status: None,
-            result_json: None,
-        },
-        Some("quota") => ParsedLine {
-            token_usage: None,
-            quota_status: extract_quota_envelope(&map),
-            result_json: None,
-        },
-        Some(_) | None => {
-            let token_usage = extract_token_usage(&map);
-            let pure_usage = token_usage.is_some() && is_pure_usage_object(&map);
+fn has_error_status_code_429(map: &Map<String, Value>) -> bool {
+    map.get("error")
+        .and_then(Value::as_object)
+        .and_then(|err| err.get("data"))
+        .and_then(Value::as_object)
+        .and_then(|data| data.get("statusCode"))
+        .and_then(Value::as_u64)
+        == Some(429)
+}
 
-            if pure_usage {
-                return ParsedLine {
-                    token_usage,
-                    quota_status: None,
-                    result_json: None,
-                };
-            }
+/// Pure helper parsing a `"type": "result"` envelope with a pre-extracted optional `Usage` event.
+#[must_use]
+pub fn result_events(
+    map: &Map<String, Value>,
+    raw_trimmed: &str,
+    source: StreamSource,
+    usage_event: Option<HarnessStreamEvent>,
+) -> Vec<HarnessStreamEvent> {
+    let mut events = Vec::new();
+    if let Some(id) = first_non_empty_str(map, &["session_id"]) {
+        events.push(HarnessStreamEvent::Conversation {
+            conversation_id: id.to_owned(),
+        });
+    }
+    if let Some(usage) = usage_event {
+        events.push(usage);
+    }
+    if map.get("is_error").and_then(Value::as_bool) == Some(true) {
+        events.extend(error_events(map, raw_trimmed));
+    } else if source == StreamSource::Stdout {
+        let text = first_non_empty_str(map, &["result", "text"])
+            .unwrap_or_default()
+            .to_owned();
+        events.push(HarnessStreamEvent::Result {
+            text,
+            json: Some(Value::Object(map.clone())),
+        });
+    }
+    events
+}
 
-            let is_error_envelope =
-                envelope_type == Some("error") || map.contains_key("error");
-            let quota_status = if is_error_envelope {
-                detect_quota_in_text(raw_trimmed)
+/// Pure shared parser for JSON objects not handled by a CLI's bespoke event schema.
+#[must_use]
+pub fn parse_generic_json_events(
+    map: &Map<String, Value>,
+    raw_trimmed: &str,
+    source: StreamSource,
+) -> Vec<HarnessStreamEvent> {
+    match map.get("type").and_then(Value::as_str) {
+        Some("usage") => generic_usage_from_envelope(map).into_iter().collect(),
+        Some("quota") => extract_quota_envelope(map)
+            .map(|status| HarnessStreamEvent::Quota { status })
+            .into_iter()
+            .collect(),
+        Some("error") => error_events(map, raw_trimmed),
+        Some("result") => {
+            let usage = map.get("usage").and_then(Value::as_object).and_then(|u| {
+                map_usage_fields(
+                    u,
+                    UsageScope::Delta,
+                    ("input_tokens", "output_tokens"),
+                    generic_cached_tokens(u),
+                    None,
+                    None,
+                )
+            });
+            result_events(map, raw_trimmed, source, usage)
+        }
+        Some(other_kind) => {
+            let kind = if other_kind.trim().is_empty() {
+                "unknown"
             } else {
-                None
+                other_kind
             };
-
-            ParsedLine {
-                token_usage,
-                quota_status,
-                result_json: Some(Value::Object(map)),
+            vec![HarnessStreamEvent::Unknown {
+                kind: kind.to_owned(),
+            }]
+        }
+        None => {
+            let usage_event = generic_usage_from_envelope(map);
+            if usage_event.is_some() && is_pure_usage_object(map) {
+                return usage_event.into_iter().collect();
             }
+            let mut events: Vec<HarnessStreamEvent> = usage_event.into_iter().collect();
+            if map.get("error").is_some_and(|v| !v.is_null()) {
+                events.extend(error_events(map, raw_trimmed));
+            } else if source == StreamSource::Stdout {
+                events.push(HarnessStreamEvent::Result {
+                    text: String::new(),
+                    json: Some(Value::Object(map.clone())),
+                });
+            }
+            events
         }
     }
 }
 
-fn extract_token_usage(map: &Map<String, Value>) -> Option<TokenUsage> {
-    if let Some(usage_obj) = map.get("usage").and_then(Value::as_object)
-        && let Some(usage) = extract_usage_fields(usage_obj)
+/// Pure key-mapping helper turning a known usage JSON object into [`HarnessStreamEvent::Usage`].
+#[must_use]
+pub fn map_usage_fields(
+    usage_obj: &Map<String, Value>,
+    scope: UsageScope,
+    io_keys: (&str, &str),
+    cached_input_tokens: Option<u64>,
+    reasoning_tokens: Option<u64>,
+    cost_usd: Option<f64>,
+) -> Option<HarnessStreamEvent> {
+    let raw_input = usage_obj.get(io_keys.0).and_then(Value::as_u64);
+    let raw_output = usage_obj.get(io_keys.1).and_then(Value::as_u64);
+    if raw_input.is_none()
+        && raw_output.is_none()
+        && cached_input_tokens.is_none()
+        && reasoning_tokens.is_none()
     {
-        return Some(usage);
+        return None;
     }
 
-    if let Some(usage) = extract_usage_fields(map) {
-        return Some(usage);
-    }
-
-    if let Some(message_obj) = map.get("message").and_then(Value::as_object)
-        && let Some(usage_obj) = message_obj.get("usage").and_then(Value::as_object)
-    {
-        return extract_usage_fields(usage_obj);
-    }
-
-    None
+    Some(HarnessStreamEvent::Usage {
+        usage: TokenUsage {
+            input_tokens: raw_input.unwrap_or(0),
+            output_tokens: raw_output.unwrap_or(0),
+        },
+        scope,
+        model: None,
+        cache_write_tokens: None,
+        cached_input_tokens,
+        reasoning_tokens,
+        cost_usd,
+        not_reported: UnreportedTokens::of(raw_input, raw_output),
+    })
 }
 
-fn extract_usage_fields(obj: &Map<String, Value>) -> Option<TokenUsage> {
-    let input = obj
-        .get("input_tokens")
-        .or_else(|| obj.get("prompt_tokens"))
-        .and_then(Value::as_u64);
-    let output = obj
-        .get("output_tokens")
-        .or_else(|| obj.get("completion_tokens"))
-        .and_then(Value::as_u64);
-
-    if input.is_some() || output.is_some() {
-        Some(TokenUsage {
-            input_tokens: input.unwrap_or(0),
-            output_tokens: output.unwrap_or(0),
-        })
+fn generic_usage_from_envelope(map: &Map<String, Value>) -> Option<HarnessStreamEvent> {
+    let obj = map.get("usage").and_then(Value::as_object).unwrap_or(map);
+    let scope = if map.get("scope").and_then(Value::as_str) == Some("total") {
+        UsageScope::Total
     } else {
-        None
+        UsageScope::Delta
+    };
+    let io_keys = if obj.contains_key("prompt_tokens") || obj.contains_key("completion_tokens") {
+        ("prompt_tokens", "completion_tokens")
+    } else {
+        ("input_tokens", "output_tokens")
+    };
+    map_usage_fields(obj, scope, io_keys, generic_cached_tokens(obj), None, None)
+}
+
+/// Input served from the prompt cache, under the names CLIs use for it.
+fn generic_cached_tokens(obj: &Map<String, Value>) -> Option<u64> {
+    [
+        "cached_tokens",
+        "cache_read_input_tokens",
+        "cached_input_tokens",
+    ]
+    .iter()
+    .find_map(|key| obj.get(*key).and_then(Value::as_u64))
+    .or_else(|| {
+        (obj.get("prompt_tokens_details").and_then(Value::as_object))
+            .and_then(|d| d.get("cached_tokens"))
+            .and_then(Value::as_u64)
+    })
+}
+
+/// Returns the first non-empty string field found in `map` among `keys`.
+#[must_use]
+pub fn first_non_empty_str<'a>(map: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a str> {
+    keys.iter().find_map(|key| {
+        map.get(*key)
+            .and_then(Value::as_str)
+            .filter(|val| !val.trim().is_empty())
+    })
+}
+
+/// Formats an optional JSON value as a short summary string for tool calls and results.
+#[must_use]
+pub fn value_summary(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => String::new(),
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => other.to_string(),
     }
+}
+
+fn try_extract_error_message(map: &Map<String, Value>) -> Option<String> {
+    if let Some(err_val) = map.get("error") {
+        if let Some(err_str) = err_val.as_str().filter(|val| !val.trim().is_empty()) {
+            return Some(err_str.to_owned());
+        }
+        if let Some(err_obj) = err_val.as_object() {
+            if let Some(data_msg) = err_obj
+                .get("data")
+                .and_then(Value::as_object)
+                .and_then(|data| first_non_empty_str(data, &["message"]))
+            {
+                return Some(data_msg.to_owned());
+            }
+            if let Some(msg) = first_non_empty_str(err_obj, &["message", "type"]) {
+                return Some(msg.to_owned());
+            }
+        }
+    }
+    first_non_empty_str(map, &["message", "result", "response", "subtype", "status"])
+        .map(str::to_owned)
+}
+
+const TOOL_SERVER_FAILURE_PHRASES: &[&str] = &[
+    "failed to connect",
+    "failed to start",
+    "connection failed",
+    "connection refused",
+    "could not connect",
+    "unreachable",
+];
+
+fn mentions_tool_server_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("mcp")
+        && TOOL_SERVER_FAILURE_PHRASES
+            .iter()
+            .any(|phrase| lower.contains(phrase))
+}
+
+/// Pure detector for a CLI reporting that a per-run MCP tool server did not attach: a JSON
+/// `mcp_servers` list with a `failed` entry, a JSON error naming MCP, or such a stderr line.
+/// Returns a short reason; stdout prose is never matched because the agent may discuss MCP.
+#[must_use]
+pub fn detect_tool_server_failure(line: &str, source: StreamSource) -> Option<String> {
+    let trimmed = line.trim();
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(trimmed) {
+        let failed_server = map
+            .get("mcp_servers")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .find(|server| server.get("status").and_then(Value::as_str) == Some("failed"));
+        if let Some(server) = failed_server {
+            let name = first_non_empty_str(server, &["name"]).unwrap_or("unnamed");
+            return Some(format!("MCP server '{name}' failed to attach"));
+        }
+        let is_error =
+            map.contains_key("error") || map.get("type").and_then(Value::as_str) == Some("error");
+        return try_extract_error_message(&map)
+            .filter(|message| is_error && mentions_tool_server_failure(message));
+    }
+    (source == StreamSource::Stderr && mentions_tool_server_failure(trimmed))
+        .then(|| trimmed.chars().take(240).collect())
 }
 
 fn is_pure_usage_object(map: &Map<String, Value>) -> bool {
@@ -158,14 +373,17 @@ fn extract_quota_envelope(map: &Map<String, Value>) -> Option<QuotaStatus> {
     }
 }
 
-fn detect_quota_in_text(trimmed: &str) -> Option<QuotaStatus> {
+/// Detects anchored HTTP 429, rate-limit, and subscription quota notices in stderr or error messages.
+#[must_use]
+pub fn detect_quota_in_text(trimmed: &str) -> Option<QuotaStatus> {
     let lower = trimmed.to_ascii_lowercase();
+    let without_warnings = QUOTA_WARNING_PHRASES
+        .iter()
+        .fold(lower.clone(), |acc, phrase| acc.replace(phrase, " "));
 
-    if contains_status_429(&lower)
-        || lower.contains("rate_limit_exceeded")
-        || lower.contains("quota exhausted")
-        || lower.contains("rate limit exceeded")
-        || lower.contains("subscription limit")
+    if QUOTA_EXHAUSTED_PHRASES
+        .iter()
+        .any(|phrase| without_warnings.contains(phrase))
     {
         return Some(QuotaStatus::Exhausted {
             provider: "cli".to_owned(),
@@ -173,9 +391,9 @@ fn detect_quota_in_text(trimmed: &str) -> Option<QuotaStatus> {
         });
     }
 
-    if lower.contains("quota warning")
-        || lower.contains("approaching limit")
-        || lower.contains("80% of quota")
+    if QUOTA_WARNING_PHRASES
+        .iter()
+        .any(|phrase| lower.contains(phrase))
     {
         return Some(QuotaStatus::Warning {
             message: trimmed.to_owned(),
@@ -183,30 +401,6 @@ fn detect_quota_in_text(trimmed: &str) -> Option<QuotaStatus> {
     }
 
     None
-}
-
-fn contains_status_429(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    let needle_len = 3;
-    let mut search_from = 0;
-
-    while let Some(rel) = text.get(search_from..).and_then(|slice| slice.find("429")) {
-        let start = search_from + rel;
-        let end = start + needle_len;
-
-        let before_ok = start == 0
-            || bytes
-                .get(start - 1)
-                .is_none_or(|byte| !byte.is_ascii_digit());
-        let after_ok = bytes.get(end).is_none_or(|byte| !byte.is_ascii_digit());
-
-        if before_ok && after_ok {
-            return true;
-        }
-        search_from = start + 1;
-    }
-
-    false
 }
 
 /// Merges two [`QuotaStatus`] values keeping the highest severity (`Exhausted > Warning > Healthy`).
@@ -262,196 +456,279 @@ pub fn merge_quota_status(current: QuotaStatus, next: QuotaStatus) -> QuotaStatu
     }
 }
 
-/// Pure single-pass `{{key}}` template renderer.
-///
-/// Unknown placeholders are preserved verbatim and substituted values are never re-scanned.
-#[must_use]
-pub fn render_template(template: &str, vars: &BTreeMap<String, String>) -> String {
-    let mut output = String::with_capacity(template.len());
-    let mut pos = 0;
-
-    while let Some(tail) = template.get(pos..) {
-        let Some(open_rel) = tail.find("{{") else {
-            output.push_str(tail);
-            break;
-        };
-
-        let open = pos + open_rel;
-        if let Some(prefix) = template.get(pos..open) {
-            output.push_str(prefix);
-        }
-
-        if template.get(open..).is_some_and(|rest| rest.starts_with("{{{")) {
-            output.push('{');
-            pos = open + 1;
-            continue;
-        }
-
-        let after_open = open + 2;
-        let Some(close_rel) = template.get(after_open..).and_then(|rest| rest.find("}}")) else {
-            if let Some(rest) = template.get(open..) {
-                output.push_str(rest);
-            }
-            break;
-        };
-
-        let close = after_open + close_rel;
-        if let Some(inner) = template.get(after_open..close) {
-            if let Some(nested_open_rel) = inner.find("{{") {
-                let nested_open = after_open + nested_open_rel;
-                if let Some(literal) = template.get(open..nested_open) {
-                    output.push_str(literal);
-                }
-                pos = nested_open;
-                continue;
-            }
-
-            let key = inner.trim();
-            if let Some(value) = vars.get(key) {
-                output.push_str(value);
-            } else if let Some(raw_placeholder) = template.get(open..close + 2) {
-                output.push_str(raw_placeholder);
-            }
-        }
-
-        pos = close + 2;
-    }
-
-    output
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::classes::{AntigravityHarness, ClaudeCodeHarness, CodexHarness, OpenCodeHarness};
+    use flow_contracts::CliHarnessBackend;
     use serde_json::json;
 
     #[test]
-    fn parses_usage_envelopes_for_claude_openai_and_generic() {
-        let claude = parse_telemetry_line(
-            r#"{"type":"usage","usage":{"input_tokens":120,"output_tokens":45}}"#,
+    fn a_null_error_key_is_no_error() {
+        let ok = parse_generic_stream_line(r#"{"status":"ok","error":null}"#, StreamSource::Stdout);
+        assert!(
+            !ok.iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
         );
-        assert_eq!(
-            claude.token_usage,
-            Some(TokenUsage {
-                input_tokens: 120,
-                output_tokens: 45,
-            })
+        let err = parse_generic_stream_line(r#"{"error":"boom"}"#, StreamSource::Stdout);
+        assert!(
+            err.iter()
+                .any(|e| matches!(e, HarnessStreamEvent::Error { .. }))
         );
-        assert_eq!(claude.quota_status, None);
-        assert_eq!(claude.result_json, None);
-
-        let wrapped = parse_telemetry_line(r#"{"usage":{"input_tokens":10,"output_tokens":20}}"#);
-        assert_eq!(
-            wrapped.token_usage,
-            Some(TokenUsage {
-                input_tokens: 10,
-                output_tokens: 20,
-            })
-        );
-        assert_eq!(wrapped.result_json, None);
-
-        let openai =
-            parse_telemetry_line(r#"{"usage":{"prompt_tokens":300,"completion_tokens":75}}"#);
-        assert_eq!(
-            openai.token_usage,
-            Some(TokenUsage {
-                input_tokens: 300,
-                output_tokens: 75,
-            })
-        );
-        assert_eq!(openai.result_json, None);
-
-        let flat = parse_telemetry_line(r#"{"input_tokens":7,"output_tokens":9}"#);
-        assert_eq!(
-            flat.token_usage,
-            Some(TokenUsage {
-                input_tokens: 7,
-                output_tokens: 9,
-            })
-        );
-        assert_eq!(flat.result_json, None);
     }
 
     #[test]
-    fn parses_quota_warning_and_exhausted_json_and_text() {
-        let warning_json = parse_telemetry_line(
-            r#"{"type":"quota","status":"warning","message":"Approaching subscription quota"}"#,
+    fn parses_usage_envelopes_for_claude_openai_and_generic() {
+        let cases = [
+            (
+                r#"{"type":"usage","usage":{"input_tokens":120,"output_tokens":45}}"#,
+                (120, 45),
+            ),
+            (
+                r#"{"usage":{"input_tokens":10,"output_tokens":20}}"#,
+                (10, 20),
+            ),
+            (
+                r#"{"usage":{"prompt_tokens":300,"completion_tokens":75}}"#,
+                (300, 75),
+            ),
+            (r#"{"input_tokens":7,"output_tokens":9}"#, (7, 9)),
+        ];
+
+        for (line, (input_tokens, output_tokens)) in cases {
+            assert_eq!(
+                parse_generic_stream_line(line, StreamSource::Stdout),
+                vec![HarnessStreamEvent::Usage {
+                    usage: TokenUsage {
+                        input_tokens,
+                        output_tokens,
+                    },
+                    scope: UsageScope::Delta,
+                    model: None,
+                    cache_write_tokens: None,
+                    cached_input_tokens: None,
+                    reasoning_tokens: None,
+                    cost_usd: None,
+                    not_reported: None,
+                }]
+            );
+        }
+    }
+
+    #[test]
+    fn parses_quota_envelopes_and_rejects_stdout_or_unanchored_429_false_positives() {
+        assert_eq!(
+            parse_generic_stream_line(
+                r#"{"type":"quota","status":"warning","message":"Approaching subscription quota"}"#,
+                StreamSource::Stdout,
+            ),
+            vec![HarnessStreamEvent::Quota {
+                status: QuotaStatus::Warning {
+                    message: "Approaching subscription quota".to_owned(),
+                },
+            }]
         );
         assert_eq!(
-            warning_json.quota_status,
-            Some(QuotaStatus::Warning {
-                message: "Approaching subscription quota".to_owned(),
-            })
+            parse_generic_stream_line(
+                r#"{"type":"quota","status":"exhausted","provider":"fake-cli","reset_unix_ms":1799999999000}"#,
+                StreamSource::Stdout,
+            ),
+            vec![HarnessStreamEvent::Quota {
+                status: QuotaStatus::Exhausted {
+                    provider: "fake-cli".to_owned(),
+                    reset_unix_ms: Some(1_799_999_999_000),
+                },
+            }]
         );
-        assert_eq!(warning_json.result_json, None);
 
-        let exhausted_json = parse_telemetry_line(
-            r#"{"type":"quota","status":"exhausted","provider":"fake-cli","reset_unix_ms":1799999999000}"#,
+        let cli_exhausted = Some(QuotaStatus::Exhausted {
+            provider: "cli".to_owned(),
+            reset_unix_ms: None,
+        });
+        let stderr_cases: &[(&str, Option<QuotaStatus>)] = &[
+            (
+                "HTTP 429: subscription quota exhausted",
+                cli_exhausted.clone(),
+            ),
+            ("429 Too Many Requests", cli_exhausted.clone()),
+            (
+                "ERROR: RATE_LIMIT_EXCEEDED for current tier",
+                cli_exhausted.clone(),
+            ),
+            (
+                "Error: rate limit exceeded, retry later",
+                cli_exhausted.clone(),
+            ),
+            (
+                "Notice: you have consumed 80% of quota today",
+                Some(QuotaStatus::Warning {
+                    message: "Notice: you have consumed 80% of quota today".to_owned(),
+                }),
+            ),
+            (
+                "Warning: approaching usage limit",
+                Some(QuotaStatus::Warning {
+                    message: "Warning: approaching usage limit".to_owned(),
+                }),
+            ),
+            // False positives on stderr: standalone numbers, durations, line numbers, and IDs.
+            ("Request completed, took 429ms", None),
+            ("spawned worker pid=14290 successfully", None),
+            ("warning at src/parser.rs:429:12", None),
+            ("closing session ses-429-abc", None),
+        ];
+        for (line, expected) in stderr_cases {
+            let got = parse_generic_stream_line(line, StreamSource::Stderr)
+                .into_iter()
+                .find_map(|ev| {
+                    if let HarnessStreamEvent::Quota { status } = ev {
+                        Some(status)
+                    } else {
+                        None
+                    }
+                });
+            assert_eq!(&got, expected, "stderr quota mismatch for '{line}'");
+        }
+
+        let cli_quota_cases: &[(
+            &dyn CliHarnessBackend,
+            StreamSource,
+            &str,
+            Option<QuotaStatus>,
+        )] = &[
+            (
+                &ClaudeCodeHarness,
+                StreamSource::Stdout,
+                r#"{"type":"result","subtype":"success","is_error":true,"result":"Claude AI usage limit reached|1700000000"}"#,
+                cli_exhausted.clone(),
+            ),
+            (
+                &ClaudeCodeHarness,
+                StreamSource::Stdout,
+                r#"{"type":"result","subtype":"success","is_error":true,"result":"5-hour limit reached"}"#,
+                cli_exhausted.clone(),
+            ),
+            (
+                &CodexHarness,
+                StreamSource::Stdout,
+                r#"{"type":"turn.failed","error":{"message":"You've hit your usage limit"}}"#,
+                cli_exhausted.clone(),
+            ),
+            (
+                &AntigravityHarness,
+                StreamSource::Stdout,
+                r#"{"conversation_id":"ses_01","status":"FAILED","error":"RESOURCE_EXHAUSTED"}"#,
+                cli_exhausted.clone(),
+            ),
+            (
+                &OpenCodeHarness,
+                StreamSource::Stdout,
+                r#"{"type":"error","sessionID":"ses_01","error":{"name":"APIError","data":{"statusCode":429,"message":"Too Many Requests"}}}"#,
+                cli_exhausted,
+            ),
+        ];
+        for (backend, source, line, expected) in cli_quota_cases {
+            let got = backend
+                .parse_stream_line(line, *source)
+                .into_iter()
+                .find_map(|ev| {
+                    if let HarnessStreamEvent::Quota { status } = ev {
+                        Some(status)
+                    } else {
+                        None
+                    }
+                });
+            assert_eq!(
+                &got,
+                expected,
+                "CLI quota mismatch for {} on '{line}'",
+                backend.class_name()
+            );
+        }
+
+        // Plain stdout lines never trigger free-text quota checks (even with "429" or "HTTP 429").
+        for stdout_line in [
+            "Answer took 429ms.",
+            "HTTP 429 Too Many Requests means retry later.",
+        ] {
+            assert_eq!(
+                parse_generic_stream_line(stdout_line, StreamSource::Stdout),
+                vec![HarnessStreamEvent::Text {
+                    text: stdout_line.to_owned(),
+                }]
+            );
+        }
+
+        // JSON error envelopes check only the extracted error message, ignoring IDs on the raw line.
+        assert_eq!(
+            parse_generic_stream_line(
+                r#"{"type":"error","session_id":"ses-http-429","message":"Compilation failed"}"#,
+                StreamSource::Stdout,
+            ),
+            vec![HarnessStreamEvent::Error {
+                message: "Compilation failed".to_owned(),
+            }]
         );
         assert_eq!(
-            exhausted_json.quota_status,
-            Some(QuotaStatus::Exhausted {
-                provider: "fake-cli".to_owned(),
-                reset_unix_ms: Some(1_799_999_999_000),
-            })
+            parse_generic_stream_line(
+                r#"{"type":"error","session_id":"ses-01","message":"429 Too Many Requests"}"#,
+                StreamSource::Stdout,
+            ),
+            vec![
+                HarnessStreamEvent::Error {
+                    message: "429 Too Many Requests".to_owned(),
+                },
+                HarnessStreamEvent::Quota {
+                    status: QuotaStatus::Exhausted {
+                        provider: "cli".to_owned(),
+                        reset_unix_ms: None,
+                    },
+                },
+            ]
         );
-        assert_eq!(exhausted_json.result_json, None);
-
-        let http_429 = parse_telemetry_line("HTTP 429: subscription quota exhausted");
-        assert_eq!(
-            http_429.quota_status,
-            Some(QuotaStatus::Exhausted {
-                provider: "cli".to_owned(),
-                reset_unix_ms: None,
-            })
-        );
-
-        let rate_limit = parse_telemetry_line("ERROR: RATE_LIMIT_EXCEEDED for current tier");
-        assert!(matches!(
-            rate_limit.quota_status,
-            Some(QuotaStatus::Exhausted { .. })
-        ));
-
-        let text_warning = parse_telemetry_line("Notice: you have consumed 80% of quota today");
-        assert_eq!(
-            text_warning.quota_status,
-            Some(QuotaStatus::Warning {
-                message: "Notice: you have consumed 80% of quota today".to_owned(),
-            })
-        );
-
-        // Numeric substrings containing "429" inside larger numbers must not falsely trigger 429.
-        let pid_line = parse_telemetry_line("spawned worker pid=14290 successfully");
-        assert_eq!(pid_line.quota_status, None);
     }
 
     #[test]
     fn extracts_result_json_and_combined_usage_result() {
-        let result = parse_telemetry_line(r#"{"tests_passed":true,"iteration":2}"#);
-        assert_eq!(result.token_usage, None);
-        assert_eq!(result.quota_status, None);
         assert_eq!(
-            result.result_json,
-            Some(json!({ "tests_passed": true, "iteration": 2 }))
+            parse_generic_stream_line(
+                r#"{"tests_passed":true,"iteration":2}"#,
+                StreamSource::Stdout
+            ),
+            vec![HarnessStreamEvent::Result {
+                text: String::new(),
+                json: Some(json!({ "tests_passed": true, "iteration": 2 })),
+            }]
         );
 
-        let combined = parse_telemetry_line(
-            r#"{"type":"result","ok":true,"usage":{"input_tokens":50,"output_tokens":25}}"#,
-        );
         assert_eq!(
-            combined.token_usage,
-            Some(TokenUsage {
-                input_tokens: 50,
-                output_tokens: 25,
-            })
-        );
-        assert_eq!(
-            combined.result_json,
-            Some(json!({
-                "type": "result",
-                "ok": true,
-                "usage": { "input_tokens": 50, "output_tokens": 25 }
-            }))
+            parse_generic_stream_line(
+                r#"{"type":"result","ok":true,"usage":{"input_tokens":50,"output_tokens":25}}"#,
+                StreamSource::Stdout,
+            ),
+            vec![
+                HarnessStreamEvent::Usage {
+                    usage: TokenUsage {
+                        input_tokens: 50,
+                        output_tokens: 25,
+                    },
+                    scope: UsageScope::Delta,
+                    model: None,
+                    cache_write_tokens: None,
+                    cached_input_tokens: None,
+                    reasoning_tokens: None,
+                    cost_usd: None,
+                    not_reported: None,
+                },
+                HarnessStreamEvent::Result {
+                    text: String::new(),
+                    json: Some(json!({
+                        "type": "result",
+                        "ok": true,
+                        "usage": { "input_tokens": 50, "output_tokens": 25 }
+                    })),
+                },
+            ]
         );
     }
 
@@ -470,8 +747,11 @@ mod tests {
             reset_unix_ms: Some(1_799_999_999_000),
         };
 
-        assert_eq!(merge_quota_status(healthy.clone(), warning.clone()), warning);
-        assert_eq!(merge_quota_status(warning.clone(), healthy.clone()), warning);
+        assert_eq!(
+            merge_quota_status(healthy.clone(), warning.clone()),
+            warning
+        );
+        assert_eq!(merge_quota_status(warning.clone(), healthy), warning);
         assert_eq!(
             merge_quota_status(warning.clone(), rich_exhausted.clone()),
             rich_exhausted
@@ -492,19 +772,45 @@ mod tests {
     }
 
     #[test]
-    fn renders_templates_in_single_pass() {
-        let mut vars = BTreeMap::new();
-        vars.insert("prompt".to_owned(), "Keep {{iteration}} literal".to_owned());
-        vars.insert("iteration".to_owned(), "3".to_owned());
-        vars.insert("node_id".to_owned(), "coder".to_owned());
-
-        assert_eq!(
-            render_template("run {{node_id}} iter={{iteration}}: {{prompt}}", &vars),
-            "run coder iter=3: Keep {{iteration}} literal"
-        );
-        assert_eq!(
-            render_template("keep {{unknown}} and {{{node_id}}}", &vars),
-            "keep {{unknown}} and {coder}"
-        );
+    fn detects_tool_server_attach_failures_without_matching_agent_prose() {
+        let cases: &[(&str, StreamSource, Option<&str>)] = &[
+            (
+                r#"{"type":"system","subtype":"init","mcp_servers":[{"name":"ok","status":"connected"},{"name":"prometheon-tools","status":"failed"}]}"#,
+                StreamSource::Stdout,
+                Some("MCP server 'prometheon-tools' failed to attach"),
+            ),
+            (
+                r#"{"type":"error","error":{"message":"MCP client failed to start: spawn ENOENT"}}"#,
+                StreamSource::Stdout,
+                Some("MCP client failed to start: spawn ENOENT"),
+            ),
+            (
+                "ERROR mcp server `tools` connection refused",
+                StreamSource::Stderr,
+                Some("ERROR mcp server `tools` connection refused"),
+            ),
+            (
+                r#"{"mcp_servers":[{"name":"ok","status":"connected"}]}"#,
+                StreamSource::Stdout,
+                None,
+            ),
+            (
+                "The MCP server was unreachable last week.",
+                StreamSource::Stdout,
+                None,
+            ),
+            (
+                r#"{"type":"error","error":{"message":"boom"}}"#,
+                StreamSource::Stdout,
+                None,
+            ),
+        ];
+        for (line, source, expected) in cases {
+            assert_eq!(
+                detect_tool_server_failure(line, *source).as_deref(),
+                *expected,
+                "line: {line}"
+            );
+        }
     }
 }

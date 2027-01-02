@@ -1,0 +1,4 @@
+{
+  "bundled": ["kiln", "bored", "ink", "faceplate", "bitfire"],
+  "default": "kiln"
+}

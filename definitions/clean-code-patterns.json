@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "about": "Files a finished card may not add when its project sets no clean_code_patterns. Each entry is a pattern (the glob rules of crates/flow-engine/src/clean_code.rs: case-insensitive, `*` and `?` stay inside one path part, a pattern without `/` matches any part, a trailing `/` matches folders) and a short why. Keep it to files no commit ever needs. A project that sets its own list replaces this one; an empty list turns the check off.",
+  "patterns": [
+    { "pattern": ".prometheon/", "why": "Prometheon's own run records inside the workspace" },
+    { "pattern": "*.orig", "why": "Left behind by a merge tool or patch" },
+    { "pattern": "*.rej", "why": "Rejected hunks left behind by patch" },
+    { "pattern": ".DS_Store", "why": "macOS Finder metadata" },
+    { "pattern": "Thumbs.db", "why": "Windows Explorer thumbnail cache" },
+    { "pattern": ".env", "why": "Local environment values, often keys" },
+    { "pattern": ".env.local", "why": "Local environment overrides, often keys" },
+    { "pattern": ".env.*.local", "why": "Local environment overrides per mode, often keys" },
+    { "pattern": "*.swp", "why": "Vim swap file" },
+    { "pattern": "*~", "why": "Editor backup file" }
+  ]
+}

@@ -1,0 +1,5 @@
+{"type":"step_start","sessionID":"ses_opencode_rec_01","part":{"type":"step-start"}}
+{"type":"tool_use","sessionID":"ses_opencode_rec_01","part":{"type":"tool","tool":"bash","callID":"call_oc_01","state":{"status":"completed","title":"cargo check","output":"Finished"}}}
+{"type":"telemetry_heartbeat","sessionID":"ses_opencode_rec_01"}
+{"type":"text","sessionID":"ses_opencode_rec_01","part":{"type":"text","text":"OpenCode stream parsed."}}
+{"type":"step_finish","sessionID":"ses_opencode_rec_01","part":{"type":"step-finish","cost":0.0042,"tokens":{"input":140,"output":45,"reasoning":12,"cache":{"read":60,"write":10}}}}

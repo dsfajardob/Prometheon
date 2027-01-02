@@ -15,7 +15,13 @@ specta-util.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+unicode-normalization.workspace = true
+unicode-properties.workspace = true
+uuid.workspace = true
 
 [[bin]]
 name = "export-types"
 path = "src/bin/export_types.rs"
+
+[lints]
+workspace = true

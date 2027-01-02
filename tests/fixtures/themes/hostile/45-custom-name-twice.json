@@ -1,0 +1,23 @@
+{
+  "why": "One custom name in two groups.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/tokens/shared/custom/number/glow"
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "custom": {
+            "color": {
+              "glow": "#fff"
+            },
+            "number": {
+              "glow": 1
+            }
+          }
+        }
+      }
+    }
+  }
+}

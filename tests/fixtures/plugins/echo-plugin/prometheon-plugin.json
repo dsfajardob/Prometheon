@@ -1,0 +1,16 @@
+{
+  "schema_version": 2,
+  "plugin_id": "echo-plugin",
+  "name": "Echo fixture plugin",
+  "version": "1.0.0",
+  "description": "Test fixture for the bounded host-to-plugin tool runner: echoes, fails, hangs, floods and leaves a grandchild process.",
+  "capabilities": ["mcp_tools"],
+  "env_names": ["CARGO_PKG_NAME"],
+  "settings_schema": [],
+  "mcp_server": {
+    "command": "node",
+    "args": ["${PROMETHEON_PLUGIN_ROOT}/server.mjs"],
+    "transport": "stdio"
+  },
+  "host_api": { "min": 2, "max": 2 }
+}

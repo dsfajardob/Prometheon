@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "sideEffects": ["./src/i18n/store.ts"],
   "exports": {
     ".": {
       "types": "./src/index.ts",
@@ -11,7 +12,9 @@
   },
   "dependencies": {
     "@prometheon/contracts": "workspace:*",
-    "react": "^19.3.1"
+    "lucide-react": "^1.91.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@testing-library/react": "^16.3.3",

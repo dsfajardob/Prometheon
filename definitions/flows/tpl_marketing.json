@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_marketing",
+  "sort_index": 84,
+  "name": "Marketing",
+  "description": "The Marketer finds the tagline and the key features of the project, and the Copywriter writes the launch copy from them into the project's files.",
+  "is_template": true,
+  "template_badge": "2 Steps · Tagline to Copy",
+  "engine_class": "TurnRoundFlowEngine",
+  "interface": {
+    "returns": [
+      {
+        "name": "tagline",
+        "source": "agent-marketer.tagline",
+        "field_type": "text",
+        "description": "The tagline the Marketer wrote."
+      },
+      {
+        "name": "features",
+        "source": "agent-marketer.features",
+        "field_type": "list",
+        "description": "The key features, most important first."
+      }
+    ]
+  },
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 140
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 940,
+      "y": 140
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_message",
+      "order_index": 1,
+      "title": "1 Message",
+      "description": "The Marketer writes the tagline and the key features",
+      "output_name": "message",
+      "output_kind": "Data"
+    },
+    {
+      "id": "turn_2_copy",
+      "order_index": 2,
+      "title": "2 Copy",
+      "description": "The Copywriter writes the launch copy from them",
+      "output_name": "copy",
+      "output_kind": "Code"
+    }
+  ],
+  "inputs": [],
+  "agents": [
+    {
+      "node_id": "agent-marketer",
+      "label": "Marketer",
+      "agent_id": "agt_studio_marketer",
+      "output_kind": "Data",
+      "turn_id": "turn_1_message",
+      "parent_loop_id": null,
+      "position": {
+        "x": 300,
+        "y": 124
+      }
+    },
+    {
+      "node_id": "agent-copywriter",
+      "label": "Copywriter",
+      "agent_id": "agt_studio_copywriter",
+      "output_kind": "Code",
+      "turn_id": "turn_2_copy",
+      "parent_loop_id": null,
+      "position": {
+        "x": 620,
+        "y": 124
+      },
+      "overrides": {
+        "main_prompt": "Write the launch copy of {{project.name}} from the tagline and the features you are given: the landing page, the store page and the release notes, in the site folder when the project has one. Claim nothing the features do not say.\n\n{{brief}}"
+      }
+    }
+  ],
+  "loops": [],
+  "connections": [
+    {
+      "id": "edge-mk-start-marketer",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-marketer",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-mk-marketer-copy",
+      "from_node": "agent-marketer",
+      "from_port": "result",
+      "to_node": "agent-copywriter",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-mk-ws-marketer-copy",
+      "from_node": "agent-marketer",
+      "from_port": "workspace",
+      "to_node": "agent-copywriter",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

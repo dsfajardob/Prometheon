@@ -1,0 +1,27 @@
+{
+  "why": "A mark on a part without the markable flag.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/mark"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "mark": {
+              "kind": "underline",
+              "color": "{color.primary}"
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

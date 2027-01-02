@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "id": "sentinel",
+  "name": "Sentinel",
+  "description": "Every token and every part set to a value seen nowhere else, so a test can find each one where it lands.",
+  "version": "1.0.0",
+  "author": "Prometheon tests",
+  "core": {
+    "min": "0.1.0"
+  },
+  "contract": 1,
+  "modes": [
+    "light",
+    "dark"
+  ],
+  "theme": "theme.json",
+  "touches": [
+    "tokens",
+    "fonts",
+    "parts",
+    "images"
+  ],
+  "assets": [
+    {
+      "id": "sentinel-face",
+      "kind": "font",
+      "file": "assets/sentinel-face.woff2",
+      "axes": [
+        "wght"
+      ]
+    },
+    {
+      "id": "sentinel-tile",
+      "kind": "image",
+      "file": "assets/sentinel-tile.png"
+    }
+  ]
+}

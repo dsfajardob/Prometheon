@@ -68,7 +68,7 @@ pub fn evaluate_loop_break(
     None
 }
 
-fn evaluate_data_predicate(
+pub(crate) fn evaluate_data_predicate(
     predicate: &DataPredicate,
     outputs: &BTreeMap<PortId, FlowValue>,
 ) -> bool {
@@ -145,6 +145,7 @@ mod tests {
             max_run_tokens: Some(5_000),
             break_on_quota_warning: false,
             until_data: Vec::new(),
+            exit_when: None,
         }
     }
 
@@ -301,6 +302,7 @@ mod tests {
                 port: PortId::from("result"),
                 pointer: "/ok".to_owned(),
             }],
+            exit_when: None,
         };
 
         let mut ctx = ExecutionContext {

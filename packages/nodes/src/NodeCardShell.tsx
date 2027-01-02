@@ -1,83 +1,174 @@
-import type { ReactElement, ReactNode } from 'react';
+import type { ReactElement } from 'react';
 import type {
-  NodeId,
+  FlowNode,
   NodeRunStatus,
-  NodeRuntimeState,
-  PortDataType,
-  PortSpec,
+  ThemePartKind,
+  ThemePartVariant,
+  ThemeStatusName,
 } from '@prometheon/contracts';
 import {
-  Badge,
-  NodeStatusBadge,
-  PortPill,
-  QuotaStatusBadge,
-  TokenChip,
+  BUILTIN_THEME_RUNTIME,
+  getLocale,
+  translate,
+  useThemeRuntime,
+  useThemeSlot,
+  joinClassNames,
 } from '@prometheon/ui';
-import type { BadgeTone } from '@prometheon/ui';
-import { Handle, Position } from '@xyflow/react';
-import { joinClassNames } from './classNames';
-import {
-  extractQuotaUiProps,
-  formatBreakReason,
-  getBreakReasonTone,
-} from './telemetry';
+import { useStore } from '@xyflow/react';
+import { BannerCardFrame } from './nodeCard/BannerCardFrame';
+import { StandardCardFrame } from './nodeCard/StandardCardFrame';
+import type {
+  NodeCardFrameProps,
+  NodeCardShellProps,
+  ZoomDetailTier,
+} from './nodeCard/types';
 
-export interface NodeCardShellProps {
-  readonly nodeId: NodeId;
-  readonly title: string;
-  readonly kindLabel: string;
-  readonly kindBadgeTone: BadgeTone;
-  readonly accentClass: string;
-  readonly icon: ReactNode;
-  readonly selected: boolean;
-  readonly runtime: NodeRuntimeState | undefined;
-  readonly inputs: readonly PortSpec[];
-  readonly outputs: readonly PortSpec[];
-  readonly maxIterations?: number;
-  readonly children: ReactNode;
-  readonly testId?: string;
+export type { NodeCardShellProps, NodeCardTurn, ZoomDetailTier } from './nodeCard/types';
+
+export function resolveZoomDetailTier(zoom: number): ZoomDetailTier {
+  if (!Number.isFinite(zoom)) return 'near';
+  if (zoom < 0.55) return 'far';
+  if (zoom < 0.9) return 'middle';
+  return 'near';
 }
 
-function getStatusBorderClass(status: NodeRunStatus): string {
+export function useZoomDetailTier(): ZoomDetailTier {
+  return useStore((state) => resolveZoomDetailTier(state.transform[2]));
+}
+
+export function isNodeCardDisabled(node: FlowNode): boolean {
+  if ('Start' in node.kind || 'End' in node.kind) return false;
+  if (node.ui_meta?.enabled === false || node.ui_meta?.override_patch?.enabled === false) {
+    return true;
+  }
+  return 'Agent' in node.kind && node.kind.Agent.overrides?.enabled === false;
+}
+
+/** Maps a node run status to the theme contract's five-way run status (`data-status`). */
+export function resolveNodePartStatus(
+  status: NodeRunStatus | undefined,
+): ThemeStatusName {
+  if (status === undefined) return 'idle';
   switch (status) {
     case 'Pending':
     case 'Skipped':
     case 'Cancelled':
-      return 'border-slate-700/90 hover:border-slate-600';
+      return 'idle';
     case 'Running':
-      return 'border-cyan-500/75';
-    case 'Succeeded':
-      return 'border-emerald-500/55';
-    case 'Failed':
-      return 'border-rose-500/75';
+      return 'running';
     case 'RolledBack':
-      return 'border-amber-500/75';
+      return 'blocked';
+    case 'Succeeded':
+      return 'done';
+    case 'Failed':
+      return 'failed';
     default:
       return status satisfies never;
   }
 }
 
-function getHandleColorClass(
-  dataType: PortDataType,
-  isLoopFeedback: boolean,
-): string {
-  if (isLoopFeedback) {
-    return '!bg-amber-400';
+/** Maps a node (or its display label when `node` is omitted) to the contract's `node-card` kind. */
+export function resolveNodePartKind(
+  node: FlowNode | undefined,
+  kindLabel: string,
+): ThemePartKind<'node-card'> | undefined {
+  if (node !== undefined) {
+    const kind = node.kind;
+    if ('Start' in kind) return 'start';
+    if ('End' in kind) return 'end';
+    if ('Input' in kind) return 'input';
+    if ('LoopController' in kind) return 'loop';
+    if ('Router' in kind) return 'gate';
+    if ('SubFlow' in kind) return 'subflow';
+    if ('Code' in kind) return 'agent';
+    if ('Agent' in kind || 'Harness' in kind) {
+      return node.ui_meta?.gate_role != null ? 'gate' : 'agent';
+    }
+    return kind satisfies never;
   }
-  switch (dataType) {
-    case 'Text':
-      return '!bg-sky-400';
-    case 'Json':
-      return '!bg-violet-400';
-    case 'Asset':
-      return '!bg-emerald-400';
-    case 'Workspace':
-      return '!bg-amber-400';
-    case 'Any':
-      return '!bg-slate-400';
+  const normalized = kindLabel.trim().toLowerCase();
+  if (normalized.length === 0) return undefined;
+  const locale = getLocale();
+  if (normalized === 'input' || normalized === translate(locale, 'nodes.slot.input').toLowerCase()) {
+    return 'input';
+  }
+  if (
+    normalized === 'agent' ||
+    normalized === 'code' ||
+    normalized === translate(locale, 'modelControl.layer.agent').toLowerCase() ||
+    normalized === translate(locale, 'nodes.code.kind').toLowerCase()
+  ) {
+    return 'agent';
+  }
+  if (normalized === 'loop') return 'loop';
+  if (
+    normalized === 'gate' ||
+    normalized === 'router' ||
+    normalized === translate(locale, 'nodes.router.kind').toLowerCase()
+  ) {
+    return 'gate';
+  }
+  if (normalized === 'start' || normalized === translate(locale, 'nodes.start.kind').toLowerCase()) {
+    return 'start';
+  }
+  if (normalized === 'end' || normalized === translate(locale, 'nodes.end.kind').toLowerCase()) {
+    return 'end';
+  }
+  if (
+    normalized === 'subflow' ||
+    normalized === 'flow' ||
+    normalized === translate(locale, 'glossary.flow.label').toLowerCase()
+  ) {
+    return 'subflow';
+  }
+  return undefined;
+}
+
+function isPlainRecord(value: unknown): value is Readonly<Record<string, unknown>> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** Validates a theme runtime port shape against the contract's `port` variants. */
+export function resolvePortShape(shape: unknown): ThemePartVariant<'port'> {
+  switch (shape) {
+    case 'dot':
+    case 'square':
+    case 'ring':
+    case 'socket':
+      return shape;
     default:
-      return dataType satisfies never;
+      return 'dot';
   }
+}
+
+export function resolveRuntimePortShape(rawPorts: unknown): ThemePartVariant<'port'> {
+  return isPlainRecord(rawPorts) ? resolvePortShape(rawPorts['shape']) : 'dot';
+}
+
+export const DEFAULT_PORT_SHAPE: ThemePartVariant<'port'> = resolveRuntimePortShape(
+  BUILTIN_THEME_RUNTIME.graph?.['ports'],
+);
+
+// From this share of a limit the ring warns, and from the second it reads as reached.
+const LIMIT_RING_WARNING_RATIO = 0.8;
+const LIMIT_RING_ERROR_RATIO = 0.95;
+
+/** A small ring that fills as the tightest limit of a running agent is used. */
+export function LimitRing(props: { readonly ratio: number; readonly label: string; readonly testId?: string | undefined }): ReactElement {
+  const used = Math.min(1, Math.max(0, props.ratio));
+  const tone = used >= LIMIT_RING_ERROR_RATIO ? 'error' : used >= LIMIT_RING_WARNING_RATIO ? 'warning' : 'calm';
+  const title = `${props.label}: ${String(Math.round(used * 100))}% used`;
+  return (
+    <svg
+      viewBox="0 0 16 16" role="img" aria-label={title} data-limit-tone={tone}
+      {...(props.testId !== undefined ? { 'data-testid': props.testId } : {})}
+      className={joinClassNames('size-2 shrink-0 -rotate-90', tone === 'error' ? 'text-status-error' : tone === 'warning' ? 'text-status-warning' : 'text-muted-foreground')}
+    >
+      <title>{title}</title>
+      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity={0.25} strokeWidth={4} />
+      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeWidth={4} pathLength={100} strokeDasharray={`${String(used * 100)} 100`} />
+    </svg>
+  );
 }
 
 export function NodeCardShell(props: NodeCardShellProps): ReactElement {
@@ -95,177 +186,68 @@ export function NodeCardShell(props: NodeCardShellProps): ReactElement {
     maxIterations,
     children,
     testId,
+    widthClass,
+    minHeightClass,
+    agentId,
+    headerRight,
+    footerSlot,
+    node,
+    disabled,
+    zoomTier = 'near',
+    middleSlot,
+    cardVariant,
+    nodeKind,
+    portShape,
+    portsPlace,
+    dragging = false,
+    turn,
   } = props;
 
-  const borderClass = selected
-    ? 'border-cyan-400 ring-2 ring-cyan-400/35'
-    : runtime !== undefined
-      ? getStatusBorderClass(runtime.status)
-      : 'border-slate-700/90 hover:border-slate-600';
+  const slotVariant = useThemeSlot('node.card');
+  const slotPorts = useThemeSlot('node.ports');
+  const themeRuntime = useThemeRuntime();
+  const resolvedVariant = cardVariant ?? slotVariant;
+  const resolvedPortsPlace = portsPlace ?? slotPorts;
+  const resolvedPortShape =
+    portShape ?? resolveRuntimePortShape(themeRuntime.graph?.['ports']);
+  const isDisabled =
+    disabled ?? (node !== undefined ? isNodeCardDisabled(node) : false);
+  const partKind = nodeKind ?? resolveNodePartKind(node, kindLabel);
+  const partStatus = resolveNodePartStatus(runtime?.status);
 
-  const quotaUi =
-    runtime !== undefined
-      ? extractQuotaUiProps(runtime.quotaStatus)
-      : undefined;
+  const frame: NodeCardFrameProps = {
+    nodeId,
+    title,
+    kindLabel,
+    kindBadgeTone,
+    accentClass,
+    icon,
+    selected,
+    isDisabled,
+    dragging,
+    partKind,
+    partStatus,
+    portShape: resolvedPortShape,
+    portsPlace: resolvedPortsPlace,
+    runtime,
+    inputs,
+    outputs,
+    maxIterations,
+    children,
+    testId,
+    widthClass,
+    minHeightClass,
+    trimmedAgentId: agentId?.trim() ?? '',
+    headerRight,
+    footerSlot,
+    zoomTier,
+    middleSlot,
+    turn,
+  };
 
-  const trimmedError =
-    runtime !== undefined && runtime.error !== null
-      ? runtime.error.trim()
-      : '';
-
-  return (
-    <div
-      data-node-id={nodeId}
-      data-selected={selected ? 'true' : 'false'}
-      data-testid={testId ?? `node-card-${nodeId}`}
-      className={joinClassNames(
-        'min-w-[270px] max-w-[320px] rounded-xl border bg-slate-900/95 text-slate-100 shadow-lg transition-colors',
-        borderClass,
-      )}
-    >
-      <header className="flex items-start justify-between gap-2 border-b border-slate-800/90 px-3 py-2.5">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span
-            aria-hidden="true"
-            className={joinClassNames(
-              'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border',
-              accentClass,
-            )}
-          >
-            {icon}
-          </span>
-          <div className="min-w-0 flex-1">
-            <div className="truncate text-sm font-semibold leading-5 tracking-tight text-slate-100">
-              {title}
-            </div>
-            <div className="mt-0.5 flex items-center gap-1.5">
-              <Badge tone={kindBadgeTone}>{kindLabel}</Badge>
-            </div>
-          </div>
-        </div>
-        {runtime !== undefined ? (
-          <div className="shrink-0 pt-0.5">
-            <NodeStatusBadge
-              status={runtime.status}
-              testId={`node-status-${nodeId}`}
-            />
-          </div>
-        ) : null}
-      </header>
-
-      <div className="px-3 py-2.5 text-xs text-slate-300">{children}</div>
-
-      {runtime !== undefined ? (
-        <div
-          data-testid={`node-telemetry-${nodeId}`}
-          className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 bg-slate-950/50 px-3 py-2"
-        >
-          <Badge tone="neutral" testId={`node-iteration-${nodeId}`}>
-            <span className="font-mono tabular-nums">
-              {maxIterations !== undefined
-                ? `iter ${String(runtime.iteration)} / ${String(maxIterations)}`
-                : `iter ${String(runtime.iteration)}`}
-            </span>
-          </Badge>
-          <TokenChip
-            inputTokens={runtime.tokenUsage.input_tokens}
-            outputTokens={runtime.tokenUsage.output_tokens}
-            compact
-            testId={`node-tokens-${nodeId}`}
-          />
-          {quotaUi !== undefined && quotaUi.kind !== 'Healthy' ? (
-            <QuotaStatusBadge
-              kind={quotaUi.kind}
-              testId={`node-quota-${nodeId}`}
-              {...(quotaUi.detail !== undefined
-                ? { detail: quotaUi.detail }
-                : {})}
-            />
-          ) : null}
-          {runtime.breakReason !== null ? (
-            <Badge
-              tone={getBreakReasonTone(runtime.breakReason)}
-              testId={`node-break-reason-${nodeId}`}
-            >
-              {formatBreakReason(runtime.breakReason)}
-            </Badge>
-          ) : null}
-          {trimmedError.length > 0 ? (
-            <p
-              data-testid={`node-error-${nodeId}`}
-              title={trimmedError}
-              className="w-full truncate font-mono text-[11px] text-rose-300"
-            >
-              {trimmedError}
-            </p>
-          ) : null}
-        </div>
-      ) : null}
-
-      {inputs.length > 0 || outputs.length > 0 ? (
-        <div className="space-y-1.5 border-t border-slate-800/80 py-2">
-          {inputs.length > 0 ? (
-            <div className="space-y-1">
-              {inputs.map((port) => (
-                <div
-                  key={port.id}
-                  data-testid={`port-row-in-${port.id}`}
-                  className="relative flex items-center justify-start px-3 py-0.5"
-                >
-                  <Handle
-                    type="target"
-                    position={Position.Left}
-                    id={port.id}
-                    className={joinClassNames(
-                      '!h-2.5 !w-2.5 !border-2 !border-slate-950',
-                      getHandleColorClass(
-                        port.data_type,
-                        port.is_loop_feedback,
-                      ),
-                    )}
-                  />
-                  <PortPill
-                    label={port.label}
-                    dataType={port.data_type}
-                    direction="Input"
-                    isLoopFeedback={port.is_loop_feedback}
-                  />
-                </div>
-              ))}
-            </div>
-          ) : null}
-          {outputs.length > 0 ? (
-            <div className="space-y-1">
-              {outputs.map((port) => (
-                <div
-                  key={port.id}
-                  data-testid={`port-row-out-${port.id}`}
-                  className="relative flex items-center justify-end px-3 py-0.5"
-                >
-                  <PortPill
-                    label={port.label}
-                    dataType={port.data_type}
-                    direction="Output"
-                    isLoopFeedback={port.is_loop_feedback}
-                  />
-                  <Handle
-                    type="source"
-                    position={Position.Right}
-                    id={port.id}
-                    className={joinClassNames(
-                      '!h-2.5 !w-2.5 !border-2 !border-slate-950',
-                      getHandleColorClass(
-                        port.data_type,
-                        port.is_loop_feedback,
-                      ),
-                    )}
-                  />
-                </div>
-              ))}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </div>
+  return resolvedVariant === 'banner' ? (
+    <BannerCardFrame {...frame} />
+  ) : (
+    <StandardCardFrame {...frame} />
   );
 }

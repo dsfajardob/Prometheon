@@ -1,0 +1,27 @@
+{
+  "why": "Glass on a part without the glass flag.",
+  "expect": {
+    "code": "invalid_value",
+    "path": "theme.json#/parts/button/base/glass"
+  },
+  "patch": {
+    "theme.json": {
+      "parts": {
+        "button": {
+          "base": {
+            "glass": {
+              "fill": "{color.popover}",
+              "fallback": "{color.popover}"
+            }
+          }
+        }
+      }
+    },
+    "prometheon-theme.json": {
+      "touches": [
+        "tokens",
+        "parts"
+      ]
+    }
+  }
+}

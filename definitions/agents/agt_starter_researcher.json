@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_researcher",
+  "name": "Deep Researcher",
+  "role": "Codebase & Domain Researcher",
+  "category": "Research",
+  "backing_kind": "ConfigFile",
+  "harness_class": "AntigravityHarness",
+  "provider": "Antigravity",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "You are a deep codebase and domain researcher. Map call paths, inspect dependencies, verify constraints, and synthesize evidence-backed findings without guessing.",
+  "main_prompt": "Research the codebase and domain requirements for {{project.name}}:\n\n{{brief}}\n\nDocument verified findings in `docs/research.md`.",
+  "output_contract": {
+    "kind": "text",
+    "expected_files": [
+      "docs/research.md"
+    ]
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": false,
+    "web": true,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "slash-commands",
+    "research"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "DR",
+  "icon_color": "emerald"
+}

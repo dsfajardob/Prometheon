@@ -1,0 +1,138 @@
+import { createContext, useContext, useEffect, useState } from 'react';
+import type { Context, ReactElement } from 'react';
+import type {
+  AgentId, AgentMessageRecord, CardId, ConversationRecord, NodeId, SessionId, TurnAgentExecution, TurnId,
+} from '@prometheon/contracts';
+import type { ConversationsApiClient, ConversationsListing } from '@prometheon/domain';
+import { getLocale, translate } from '@prometheon/ui';
+import type { MessageKey, MessageParams } from '@prometheon/ui';
+
+const tr = (key: MessageKey, params?: MessageParams): string => translate(getLocale(), key, params);
+
+/** The client for `GET /api/conversations`, provided once at the app root. Without one nothing is fetched. */
+export const ConversationsClientContext: Context<ConversationsApiClient | null> = createContext<ConversationsApiClient | null>(null);
+
+const LIVE_REFRESH_MS = 4000;
+
+export interface ConversationsScope {
+  readonly sessionId: SessionId;
+  readonly turnId?: TurnId | undefined;
+  readonly cardId?: CardId | undefined;
+}
+
+/**
+ * Loads the consultations of a scope, refreshing while `live`; `null` until loaded or without a
+ * client. A new `refreshKey` reads it again at once (a consult frame went by).
+ */
+export function useConversations(scope: ConversationsScope | null, live: boolean, refreshKey?: number): ConversationsListing | null {
+  const client = useContext(ConversationsClientContext);
+  const sessionId = scope?.sessionId;
+  const turnId = scope?.turnId;
+  const cardId = scope?.cardId;
+  const key = `${client === null ? '' : 'client'}|${sessionId ?? ''}|${turnId ?? ''}|${cardId ?? ''}`;
+  const [loaded, setLoaded] = useState<{ readonly key: string; readonly listing: ConversationsListing; readonly read: number } | null>(null);
+  useEffect(() => {
+    if (client === null || sessionId === undefined) return undefined;
+    let cancelled = false;
+    const load = (): void => {
+      client.listConversations({ sessionId, turnId, cardId }).then(
+        (listing) => { if (!cancelled) setLoaded({ key, listing, read: refreshKey ?? 0 }); },
+        () => { /* A failed read leaves the last listing in place. */ },
+      );
+    };
+    load();
+    const timer = live ? setInterval(load, LIVE_REFRESH_MS) : null;
+    return () => {
+      cancelled = true;
+      if (timer !== null) clearInterval(timer);
+    };
+  }, [client, key, sessionId, turnId, cardId, live, refreshKey]);
+  return loaded !== null && loaded.key === key ? loaded.listing : null;
+}
+
+export function isConversationAtLimit(conversation: ConversationRecord): boolean {
+  return conversation.used >= conversation.max_messages;
+}
+
+export interface ConversationThread {
+  readonly threadId: string;
+  readonly messages: readonly AgentMessageRecord[];
+}
+
+export interface ConversationThreadGroup {
+  readonly conversation: ConversationRecord;
+  readonly threads: readonly ConversationThread[];
+}
+
+/** Each conversation with its question-and-answer threads, messages in the order they were written. */
+export function groupConversationThreads(listing: ConversationsListing): readonly ConversationThreadGroup[] {
+  const byTime = (a: { readonly created_at_utc_ms: number }, b: { readonly created_at_utc_ms: number }): number =>
+    a.created_at_utc_ms - b.created_at_utc_ms;
+  const messages = [...listing.messages].sort(byTime);
+  return [...listing.conversations].sort(byTime).map((conversation) => {
+    const threads = new Map<string, AgentMessageRecord[]>();
+    for (const message of messages) {
+      if (message.conversation_id !== conversation.id) continue;
+      const thread = threads.get(message.thread_id) ?? [];
+      thread.push(message);
+      threads.set(message.thread_id, thread);
+    }
+    return {
+      conversation,
+      threads: Array.from(threads, ([threadId, items]) => ({ threadId, messages: items })),
+    };
+  });
+}
+
+/** Names a node of a conversation by the agent recorded for it, else by the node id. */
+export type ConversationLabeler = (conversation: ConversationRecord, node: NodeId) => string;
+
+/** The agent the conversation recorded for one of its nodes, if any. */
+export function conversationAgentOf(conversation: ConversationRecord, node: NodeId): AgentId | null {
+  if (node === conversation.from_node) return conversation.from_agent_id ?? null;
+  if (node === conversation.to_node) return conversation.to_agent_id ?? null;
+  return null;
+}
+
+/** Labels a conversation's nodes with the display names of the turn's agents. */
+export function buildConversationLabeler(agents: readonly TurnAgentExecution[]): ConversationLabeler {
+  const names = new Map<string, string>();
+  for (const exec of agents) {
+    if (exec.agent_id != null) names.set(exec.agent_id, exec.agent_name);
+  }
+  return (conversation, node) => {
+    const agent = conversationAgentOf(conversation, node);
+    return (agent === null ? undefined : names.get(agent)) ?? node;
+  };
+}
+
+/** The latest conversation between an agent (any of its ids) and a consult target, in either direction. */
+export function findTalkLineConversation(
+  conversations: readonly ConversationRecord[],
+  selfIds: readonly string[],
+  target: string,
+  labelFor: ConversationLabeler,
+): ConversationRecord | null {
+  const self = new Set(selfIds);
+  let latest: ConversationRecord | null = null;
+  for (const c of conversations) {
+    const idOf = (node: NodeId): string => conversationAgentOf(c, node) ?? node;
+    const isTarget = (node: NodeId): boolean => idOf(node) === target || labelFor(c, node) === target;
+    const matches = (self.has(idOf(c.from_node)) && isTarget(c.to_node)) || (self.has(idOf(c.to_node)) && isTarget(c.from_node));
+    if (matches && (latest === null || c.created_at_utc_ms >= latest.created_at_utc_ms)) latest = c;
+  }
+  return latest;
+}
+
+export function ConversationCounter(props: { readonly conversation: ConversationRecord; readonly testId: string }): ReactElement {
+  const { conversation, testId } = props;
+  return (
+    <span
+      data-testid={testId}
+      title={tr('conversations.counterHint')}
+      className={`shrink-0 tabular-nums ${isConversationAtLimit(conversation) ? 'text-status-warning' : 'text-muted-foreground'}`}
+    >
+      {`${String(conversation.used)}/${String(conversation.max_messages)}`}
+    </span>
+  );
+}

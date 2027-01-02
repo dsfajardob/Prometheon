@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "id": "banner",
+  "name": "Banner",
+  "description": "A wide banner with a title on a dark ground, an accent wave and a circle.",
+  "sort_index": 40,
+  "view_width": 600,
+  "view_height": 150,
+  "params": [
+    { "kind": "color", "name": "background", "default": "#1D2433" },
+    { "kind": "color", "name": "accent", "default": "#F2A541" },
+    { "kind": "color", "name": "title_color", "default": "#FFFFFF" },
+    { "kind": "text", "name": "title", "default": "Welcome", "max_chars": 40 },
+    { "kind": "size", "name": "width", "default": 1200, "min": 300, "max": 4096 }
+  ],
+  "shapes": [
+    { "shape": "rect", "x": 0, "y": 0, "width": 600, "height": 150, "style": { "fill": { "param": "background" } } },
+    { "shape": "path", "d": "M0 118 C150 96 300 140 600 104 L600 150 L0 150 Z", "style": { "fill": { "param": "accent" } } },
+    { "shape": "circle", "cx": 548, "cy": 40, "r": 22, "style": { "fill": { "param": "accent" }, "opacity": 0.35 } },
+    { "shape": "text", "x": 40, "y": 84, "size": 44, "text": { "param": "title" }, "weight": "bold", "style": { "fill": { "param": "title_color" } } }
+  ]
+}

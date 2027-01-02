@@ -1,0 +1,291 @@
+{
+  "slots": {
+    "annotations": "off",
+    "annotations.max-per-view": 2,
+    "avatar.model": "identicon",
+    "brand.model": "mark",
+    "command.model": "palette",
+    "dialog.placement": "center",
+    "dock.labels": "always",
+    "glass.max": 6,
+    "graph.loop.route": "direct",
+    "group.header": "inside",
+    "hero.art": "none",
+    "home.layout": "sections",
+    "home.sessions": "rows",
+    "hud.align": "center",
+    "hud.position": "bottom",
+    "inspector.side": "right",
+    "kbd.hints": "off",
+    "list.hotkeys": "off",
+    "meter.critical-zone": 0.05,
+    "meter.good-zone": 1,
+    "meter.low-zone": 0.2,
+    "meter.quota": "bar",
+    "meter.turns": "bar",
+    "nav.model": "dock",
+    "nav.side": "left",
+    "node.card": "standard",
+    "node.ports": "sides",
+    "page.width": "column",
+    "palette.model": "column",
+    "palette.side": "left",
+    "status.glyph": "dot",
+    "status.label": "auto",
+    "tiles.columns": 2,
+    "toast.corner": "bottom-center",
+    "voice.hero": "count",
+    "voice.output": "label"
+  },
+  "graph": {
+    "background": {
+      "gap": 20,
+      "pattern": "dots",
+      "size": 1.2
+    },
+    "charts": {
+      "fills": [
+        "solid",
+        "hatch",
+        "dots",
+        "cross",
+        "rows",
+        "outline"
+      ],
+      "series": [
+        "var(--primary)"
+      ]
+    },
+    "edges": {
+      "all": {
+        "arrow": "triangle",
+        "cap": "butt",
+        "color": "var(--edge-default)",
+        "crisp": false,
+        "dash": [],
+        "hover": {
+          "color": "var(--edge-hover)",
+          "width": 2.25
+        },
+        "march": "none",
+        "opacity": 1,
+        "path": {
+          "kind": "step",
+          "radius": 5
+        },
+        "running": {
+          "color": "var(--status-running)",
+          "dash": [
+            6,
+            3
+          ],
+          "march": 325,
+          "width": 2
+        },
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "conditional": {
+        "color": "var(--edge-default)",
+        "dash": [
+          6,
+          4
+        ],
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "conditional-default": {
+        "color": "var(--status-warning)",
+        "dash": [
+          6,
+          4
+        ],
+        "selected": {
+          "color": "var(--status-warning)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "data": {
+        "color": "var(--edge-default)",
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "handoff": {
+        "color": "var(--edge-default)",
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "internal": {
+        "color": "var(--edge-internal)",
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "loop": {
+        "color": "var(--status-warning)",
+        "dash": [
+          5,
+          4
+        ],
+        "opacity": 0.72,
+        "path": {
+          "kind": "step",
+          "radius": 8
+        },
+        "selected": {
+          "color": "var(--status-warning)",
+          "opacity": 1,
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "next-round": {
+        "color": "var(--edge-internal)",
+        "dash": [
+          6,
+          4
+        ],
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2
+        },
+        "width": 1.6
+      },
+      "router-back": {
+        "color": "var(--status-warning)",
+        "dash": [
+          4,
+          4
+        ],
+        "opacity": 0.5,
+        "selected": {
+          "color": "var(--status-warning)",
+          "opacity": 1,
+          "width": 2.2
+        },
+        "width": 1.5
+      },
+      "router-on": {
+        "color": "var(--edge-internal)",
+        "dash": [
+          4,
+          3
+        ],
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.2
+        },
+        "width": 1.5
+      },
+      "step-order": {
+        "arrow": {
+          "color": "var(--edge-internal)",
+          "end_color": "var(--status-success)",
+          "shape": "triangle"
+        },
+        "color": "var(--edge-default)",
+        "path": {
+          "kind": "step",
+          "radius": 8
+        },
+        "selected": {
+          "color": "var(--edge-active)",
+          "width": 2.25
+        },
+        "width": 1.75
+      },
+      "talk": {
+        "color": "var(--status-accent)",
+        "dash": [
+          3,
+          4
+        ],
+        "opacity": 0.72,
+        "path": "bezier",
+        "selected": {
+          "color": "var(--status-accent)",
+          "opacity": 1,
+          "width": 2
+        },
+        "width": 1.5
+      }
+    },
+    "ports": {
+      "lit": "none",
+      "shape": "dot"
+    }
+  },
+  "terminal": {
+    "blink": false,
+    "colors": {
+      "dark": {
+        "ansi": [
+          "#2e3436",
+          "#fb7185",
+          "#34d399",
+          "#fbbf24",
+          "#3465a4",
+          "#75507b",
+          "#38bdf8",
+          "#d3d7cf",
+          "#555753",
+          "#fda4af",
+          "#6ee7b7",
+          "#fcd34d",
+          "#729fcf",
+          "#ad7fa8",
+          "#7dd3fc",
+          "#eeeeec"
+        ],
+        "background": "#0d0d0d",
+        "cursor": "#f2f2f2",
+        "foreground": "#f2f2f2",
+        "scheme": "follow",
+        "selection": "#ffffff38"
+      },
+      "light": {
+        "ansi": [
+          "#2e3436",
+          "#be123c",
+          "#057a55",
+          "#b45309",
+          "#3465a4",
+          "#75507b",
+          "#0369a1",
+          "#d3d7cf",
+          "#555753",
+          "#e11d48",
+          "#10b981",
+          "#d97706",
+          "#729fcf",
+          "#ad7fa8",
+          "#0284c7",
+          "#eeeeec"
+        ],
+        "background": "#fafafa",
+        "cursor": "#090909",
+        "foreground": "#090909",
+        "scheme": "follow",
+        "selection": "#1616162e"
+      }
+    },
+    "cursor": "block",
+    "font_size": 12,
+    "line_height": 1.35
+  }
+}

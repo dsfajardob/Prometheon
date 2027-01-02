@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_cli_codex",
+  "name": "Codex",
+  "role": "CLI Harness",
+  "category": "Cli",
+  "backing_kind": "CliHarnessClass",
+  "harness_class": "CodexHarness",
+  "provider": "Codex",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "",
+  "main_prompt": "",
+  "output_contract": {
+    "kind": "any"
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": true,
+    "web": true,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "raw-cli",
+    "slash-commands",
+    "sandbox-exec",
+    "worktree-aware"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 3
+  },
+  "icon_glyph": "CX",
+  "icon_color": "emerald"
+}

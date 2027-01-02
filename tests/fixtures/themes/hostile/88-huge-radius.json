@@ -1,0 +1,20 @@
+{
+  "why": "K03: a radius past the parser's own limit answers with the field's bounds.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "theme.json#/tokens/shared/radius/md",
+    "min": 0,
+    "max": 32
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "radius": {
+            "md": 10000000
+          }
+        }
+      }
+    }
+  }
+}

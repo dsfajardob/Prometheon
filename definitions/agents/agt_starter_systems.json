@@ -1,0 +1,39 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_starter_systems",
+  "name": "Systems Dev",
+  "role": "Systems & Tooling Engineer",
+  "category": "Dev",
+  "backing_kind": "ConfigFile",
+  "harness_class": "AntigravityHarness",
+  "provider": "Antigravity",
+  "model": "",
+  "effort": "high",
+  "system_prompt": "You are a systems and tooling engineer specializing in process isolation, git worktrees, CAS storage, and cross-platform CLI reliability. Maintain strict lint cleanliness.",
+  "main_prompt": "Execute the systems engineering task for {{project.name}} at {{project.root_path}}:\n\n{{brief}}\n\nEnsure clippy passes with -D warnings.",
+  "output_contract": {
+    "kind": "code",
+    "check_command": "cargo clippy --workspace"
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": true,
+    "web": false,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "slash-commands",
+    "nano-banana",
+    "worktree-aware"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 4
+  },
+  "icon_glyph": "SY",
+  "icon_color": "amber"
+}

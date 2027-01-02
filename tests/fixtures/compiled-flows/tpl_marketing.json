@@ -1,0 +1,71 @@
+{
+  "flow_id": "tpl_marketing",
+  "step_ids": [
+    "turn_1_message",
+    "turn_2_copy"
+  ],
+  "nodes": [
+    {
+      "id": "agent-copywriter",
+      "kind": "Agent",
+      "agent_id": "agt_studio_copywriter",
+      "required_output": "Code",
+      "step_id": "turn_2_copy",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "agent-marketer",
+      "kind": "Agent",
+      "agent_id": "agt_studio_marketer",
+      "required_output": "Data",
+      "step_id": "turn_1_message",
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-end",
+      "kind": "End",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    },
+    {
+      "id": "node-start",
+      "kind": "Start",
+      "agent_id": null,
+      "required_output": null,
+      "step_id": null,
+      "parent_loop_id": null,
+      "loop_member_ids": []
+    }
+  ],
+  "edges": [
+    {
+      "source_node": "agent-marketer",
+      "source_port": "result",
+      "target_node": "agent-copywriter",
+      "target_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "agent-marketer",
+      "source_port": "workspace",
+      "target_node": "agent-copywriter",
+      "target_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "source_node": "node-start",
+      "source_port": "out",
+      "target_node": "agent-marketer",
+      "target_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

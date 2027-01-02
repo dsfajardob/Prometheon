@@ -1,0 +1,231 @@
+{
+  "schema_version": 1,
+  "flow_id": "tpl_review_my_code",
+  "sort_index": 25,
+  "name": "Review My Code",
+  "description": "2-step read-only DAG: collaborative Code Reviewer + QA security and edge-case audit followed by a distilled review report.",
+  "is_template": true,
+  "template_badge": "2-Step DAG · Read-Only Audit",
+  "engine_class": "TurnRoundFlowEngine",
+  "prerequisites": [
+    "Target folder or Git workspace",
+    "At least one installed CLI harness"
+  ],
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 210
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1120,
+      "y": 210
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_audit",
+      "order_index": 1,
+      "title": "1 Code Audit",
+      "description": "Code Reviewer and QA co-audit quality, edge cases, and security without editing files",
+      "output_name": "findings",
+      "output_kind": "Verdict",
+      "conversation_turns": 2
+    },
+    {
+      "id": "turn_2_report",
+      "order_index": 2,
+      "title": "2 Review Report",
+      "description": "Distill actionable findings and overall review verdict",
+      "output_name": "review_report",
+      "output_kind": "Text",
+      "conversation_turns": null
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    },
+    {
+      "node_id": "input-focus",
+      "label": "Review Focus",
+      "media_kind": "Text",
+      "value": {
+        "Text": "Audit the target workspace for security issues, boundary violations, edge cases, and maintainability without editing files."
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 248
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-reviewer",
+      "label": "Code Reviewer",
+      "agent_id": "agt_starter_reviewer",
+      "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Perform a strictly read-only security and architecture audit of the workspace and share concrete findings with QA."
+      },
+      "turn_id": "turn_1_audit",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "review-verdict.json"
+      ],
+      "position": {
+        "x": 472,
+        "y": 112
+      }
+    },
+    {
+      "node_id": "agent-qa",
+      "label": "QA",
+      "agent_id": "agt_starter_qa",
+      "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Perform a strictly read-only audit of edge cases, error handling, and test gaps without modifying any workspace files."
+      },
+      "turn_id": "turn_1_audit",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "qa-verdict.json"
+      ],
+      "position": {
+        "x": 472,
+        "y": 268
+      }
+    },
+    {
+      "node_id": "agent-writer",
+      "label": "Technical Writer",
+      "agent_id": "agt_starter_writer",
+      "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Distill the audit findings and verdicts into a clear, prioritized read-only review report without modifying source files."
+      },
+      "turn_id": "turn_2_report",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 824,
+        "y": 182
+      }
+    }
+  ],
+  "loops": [],
+  "connections": [
+    {
+      "id": "edge-rmc-start-reviewer",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-reviewer",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rmc-ws-reviewer",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-reviewer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rmc-focus-reviewer",
+      "from_node": "input-focus",
+      "from_port": "out",
+      "to_node": "agent-reviewer",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rmc-focus-qa",
+      "from_node": "input-focus",
+      "from_port": "out",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rmc-reviewer-qa-ws",
+      "from_node": "agent-reviewer",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "Conversation"
+    },
+    {
+      "id": "edge-rmc-reviewer-qa-talk",
+      "from_node": "agent-reviewer",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "Conversation"
+    },
+    {
+      "id": "edge-rmc-reviewer-writer",
+      "from_node": "agent-reviewer",
+      "from_port": "result",
+      "to_node": "agent-writer",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rmc-qa-writer",
+      "from_node": "agent-qa",
+      "from_port": "result",
+      "to_node": "agent-writer",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-rmc-ws-qa-writer",
+      "from_node": "agent-qa",
+      "from_port": "workspace",
+      "to_node": "agent-writer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

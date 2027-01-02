@@ -1,0 +1,28 @@
+{
+  "why": "A sound longer than five seconds.",
+  "expect": {
+    "code": "too_large",
+    "path": "chime",
+    "size": 6,
+    "max": 5,
+    "unit": "seconds"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "assets": [
+        {
+          "id": "chime",
+          "kind": "sound",
+          "file": "assets/chime.wav"
+        }
+      ],
+      "touches": [
+        "tokens",
+        "sounds"
+      ]
+    },
+    "assets/chime.wav": {
+      "$hex": "524946462a00000057415645666d742010000000010001000100000001000000010008006461746106000000000000000000"
+    }
+  }
+}

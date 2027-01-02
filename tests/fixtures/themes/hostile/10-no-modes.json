@@ -1,0 +1,12 @@
+{
+  "why": "A theme with no mode.",
+  "expect": {
+    "code": "invalid_manifest",
+    "field": "modes"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "modes": []
+    }
+  }
+}

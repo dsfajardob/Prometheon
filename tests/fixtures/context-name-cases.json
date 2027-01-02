@@ -1,0 +1,116 @@
+{
+  "name_max_chars": 200,
+  "parse": [
+    {"text":"input","ref":{"root":"input"}},
+    {"text":"round","ref":{"root":"round"}},
+    {"text":"agent-qa.verdict","ref":{"root":"node","node_id":"agent-qa","part":"verdict"}},
+    {"text":"agent-qa.findings","ref":{"root":"node","node_id":"agent-qa","part":"findings"}},
+    {"text":"writer.text","ref":{"root":"node","node_id":"writer","part":"text"}},
+    {"text":"pricer.total_eur","ref":{"root":"node","node_id":"pricer","part":"total_eur"}},
+    {"text":"step.one.summary","ref":{"root":"node","node_id":"step.one","part":"summary"}},
+    {"text":"previous.agent-qa.verdict","ref":{"root":"previous","node_id":"agent-qa","part":"verdict"}},
+    {"text":"previous.pricer.total_eur","ref":{"root":"previous","node_id":"pricer","part":"total_eur"}},
+    {"text":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.text","ref":{"root":"node","node_id":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn","part":"text"}},
+    {"text":"","problem":{"code":"empty"},"error":"Name a value"},
+    {"text":"nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn.text","problem":{"code":"too_long"},"error":"This name is longer than 200 characters"},
+    {"text":"agent-qa","problem":{"code":"no_part"},"error":"'agent-qa' needs a part after a dot: a field, text, verdict or findings"},
+    {"text":"agent-qa.","problem":{"code":"no_part"},"error":"'agent-qa.' needs a part after a dot: a field, text, verdict or findings"},
+    {"text":"previous.writer","problem":{"code":"no_part"},"error":"'previous.writer' needs a part after a dot: a field, text, verdict or findings"},
+    {"text":"agent-qa.Verdict","problem":{"code":"bad_part","part":"Verdict"},"error":"'Verdict' is not a field name: small letters, digits and _ only"},
+    {"text":"pricer.total-eur","problem":{"code":"bad_part","part":"total-eur"},"error":"'total-eur' is not a field name: small letters, digits and _ only"},
+    {"text":"pricer.2nd","problem":{"code":"bad_part","part":"2nd"},"error":"'2nd' is not a field name: small letters, digits and _ only"},
+    {"text":"input.text","problem":{"code":"root_has_no_part","root":"input"},"error":"'input' has no parts"},
+    {"text":"round.number","problem":{"code":"root_has_no_part","root":"round"},"error":"'round' has no parts"},
+    {"text":"previous.input.text","problem":{"code":"root_has_no_part","root":"input"},"error":"'input' has no parts"},
+    {"text":"previous.round.x","problem":{"code":"root_has_no_part","root":"round"},"error":"'round' has no parts"}
+  ],
+  "contracts": {
+    "agent-qa": {"kind":"verdict"},
+    "writer": {"kind":"text","expected_files":[]},
+    "pricer": {"kind":"data","json_schema":null,"fields":[{"name":"total_eur","field_type":"number","required":true,"description":"The total in euros"},{"name":"text","field_type":"text","required":false}]},
+    "scout": {"kind":"data","json_schema":null},
+    "builder": {"kind":"code","check_command":null}
+  },
+  "check": [
+    {"text":"input","check":"known"},
+    {"text":"round","check":"known"},
+    {"text":"agent-qa.verdict","check":"known"},
+    {"text":"agent-qa.findings","check":"known"},
+    {"text":"previous.agent-qa.verdict","check":"known"},
+    {"text":"writer.text","check":"known"},
+    {"text":"pricer.total_eur","check":"known"},
+    {"text":"pricer.text","check":"known"},
+    {"text":"scout.anything","check":"unchecked"},
+    {"text":"ghost.text","check":"refused","problem":{"code":"unknown_node","node_id":"ghost"},"error":"No agent or code node 'ghost' is in this flow, or it is switched off"},
+    {"text":"agent-qa.text","check":"refused","problem":{"code":"no_such_part","node_id":"agent-qa","part":"text","kind":"Verdict"},"error":"'agent-qa' returns a verdict: it has verdict and findings, not 'text'"},
+    {"text":"writer.verdict","check":"refused","problem":{"code":"no_such_part","node_id":"writer","part":"verdict","kind":"Text"},"error":"'writer' returns text: it has text, not 'verdict'"},
+    {"text":"pricer.verdict","check":"refused","problem":{"code":"undeclared_field","node_id":"pricer","field":"verdict"},"error":"'pricer' does not declare a field 'verdict'"},
+    {"text":"previous.pricer.vat","check":"refused","problem":{"code":"undeclared_field","node_id":"pricer","field":"vat"},"error":"'pricer' does not declare a field 'vat'"},
+    {"text":"builder.summary","check":"known"},
+    {"text":"builder.files","check":"known"},
+    {"text":"builder.lines","check":"known"},
+    {"text":"builder.commit","check":"known"},
+    {"text":"previous.builder.files","check":"known"},
+    {"text":"builder.text","check":"known"},
+    {"text":"builder.verdict","check":"refused","problem":{"code":"no_such_part","node_id":"builder","part":"verdict","kind":"Code"},"error":"'builder' returns code: it has text, summary, files, lines and commit, not 'verdict'"},
+    {"text":"previous.builder.diff","check":"refused","problem":{"code":"no_such_part","node_id":"builder","part":"diff","kind":"Code"},"error":"'builder' returns code: it has text, summary, files, lines and commit, not 'diff'"}
+  ],
+  "snapshot": {
+    "input": "Price the order and review it",
+    "round": 2,
+    "nodes": {
+      "agent-qa": {"kind":"verdict","passed":false,"findings":["No test covers a refund","The total leaves out VAT"]},
+      "builder": {"kind":"text","text":"Nothing left to change."},
+      "pricer": {"kind":"data","fields":{"note":["net","gross"],"total_eur":41.5}},
+      "writer": {"kind":"text","text":"The order comes to 41.50 euros."}
+    },
+    "previous": {
+      "agent-qa": {"kind":"verdict","passed":true,"findings":[]},
+      "builder": {"kind":"changes","summary":"Add the parser","files":["src/parse.rs","README.md"],"lines":12,"commit":"0123456789abcdef0123456789abcdef01234567","text":"Parser added"},
+      "pricer": {"kind":"data","fields":{"total_eur":39}}
+    }
+  },
+  "resolve": [
+    {"text":"input","value":"Price the order and review it"},
+    {"text":"round","value":2},
+    {"text":"agent-qa.verdict","value":"fail"},
+    {"text":"agent-qa.findings","value":"No test covers a refund\nThe total leaves out VAT"},
+    {"text":"previous.agent-qa.verdict","value":"pass"},
+    {"text":"writer.text","value":"The order comes to 41.50 euros."},
+    {"text":"pricer.total_eur","value":41.5},
+    {"text":"pricer.note","value":["net","gross"]},
+    {"text":"previous.pricer.total_eur","value":39},
+    {"text":"pricer.vat"},
+    {"text":"previous.writer.text"},
+    {"text":"ghost.text"},
+    {"text":"builder.text","value":"Nothing left to change."},
+    {"text":"builder.summary"},
+    {"text":"previous.builder.summary","value":"Add the parser"},
+    {"text":"previous.builder.files","value":["src/parse.rs","README.md"]},
+    {"text":"previous.builder.lines","value":12},
+    {"text":"previous.builder.commit","value":"0123456789abcdef0123456789abcdef01234567"},
+    {"text":"previous.builder.text","value":"Parser added"}
+  ],
+  "given": {
+    "about": "The values a flow takes (HANDOVER-02), read as given.<name>: 'parse' and 'check' as above, each name checked against 'takes' and 'contracts'; 'resolve' against 'snapshot' given 'values'. The engine and the editor's twin both read this group.",
+    "takes": [{"name":"way","field_type":"text","required":true}],
+    "values": {"way":"with ink"},
+    "parse": [
+      {"text":"given.way","ref":{"root":"given","name":"way"}},
+      {"text":"given","problem":{"code":"no_part"},"error":"'given' needs a part after a dot: a field, text, verdict or findings"},
+      {"text":"given.","problem":{"code":"no_part"},"error":"'given.' needs a part after a dot: a field, text, verdict or findings"},
+      {"text":"given.Way","problem":{"code":"bad_part","part":"Way"},"error":"'Way' is not a field name: small letters, digits and _ only"},
+      {"text":"given.way.text","problem":{"code":"bad_part","part":"way.text"},"error":"'way.text' is not a field name: small letters, digits and _ only"},
+      {"text":"previous.given.way","problem":{"code":"reserved","name":"given"},"error":"'previous.given' cannot be named: what the flow takes is the same in every round"}
+    ],
+    "check": [
+      {"text":"given.way","check":"known"},
+      {"text":"given.size","check":"refused","problem":{"code":"undeclared_given","name":"size"},"error":"This flow does not take a value 'size'"},
+      {"text":"writer.text","check":"known"}
+    ],
+    "resolve": [
+      {"text":"given.way","value":"with ink"},
+      {"text":"given.size"}
+    ]
+  }
+}

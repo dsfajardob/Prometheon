@@ -13,7 +13,30 @@
     "typescript/switch-exhaustiveness-check": "error",
     "react/react-in-jsx-scope": "off"
   },
+  "overrides": [
+    {
+      "files": ["**/*"],
+      "excludeFiles": [
+        "**/*.test.*",
+        "packages/domain/src/testing/**"
+      ],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "@prometheon/domain/testing",
+                "message": "@prometheon/domain/testing fixtures are for tests only."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
   "ignorePatterns": [
+    ".agents/**",
     "**/dist/**",
     "**/target/**",
     "**/node_modules/**",

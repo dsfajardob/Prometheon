@@ -1,5 +1,7 @@
 import type { ReactElement, ReactNode } from 'react';
-import { joinClassNames } from './classNames';
+import { cn } from './classNames';
+import { part } from './theming/part';
+import type { PartAttributes } from './theming/part';
 
 export type BadgeTone =
   | 'neutral'
@@ -9,41 +11,80 @@ export type BadgeTone =
   | 'danger'
   | 'accent';
 
+export type BadgeVariant = 'default' | 'secondary' | 'outline' | 'destructive';
+
 export interface BadgeProps {
-  readonly tone?: BadgeTone;
+  readonly tone?: BadgeTone | undefined;
+  readonly variant?: BadgeVariant | undefined;
+  /** Optional part attributes override (e.g. `part('status', { status })` for status badges). */
+  readonly part?: PartAttributes<'badge'> | PartAttributes<'status'> | undefined;
   readonly children: ReactNode;
-  readonly className?: string;
-  readonly testId?: string;
+  readonly className?: string | undefined;
+  readonly testId?: string | undefined;
+  readonly title?: string | undefined;
 }
 
 function getToneClasses(tone: BadgeTone): string {
   switch (tone) {
     case 'neutral':
-      return 'border-slate-700 bg-slate-900/90 text-slate-300';
+      return 'border-transparent bg-secondary text-secondary-foreground';
     case 'info':
-      return 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300';
+      return 'border-transparent bg-status-running/14 text-status-running';
     case 'success':
-      return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300';
+      return 'border-transparent bg-status-success/14 text-status-success';
     case 'warning':
-      return 'border-amber-500/40 bg-amber-500/10 text-amber-300';
+      return 'border-transparent bg-status-warning/14 text-status-warning';
     case 'danger':
-      return 'border-rose-500/40 bg-rose-500/10 text-rose-300';
+      return 'border-transparent bg-status-error/14 text-status-error';
     case 'accent':
-      return 'border-violet-500/40 bg-violet-500/10 text-violet-300';
+      return 'border-transparent bg-status-accent/14 text-status-accent';
     default:
       return tone satisfies never;
   }
 }
 
+function getVariantClasses(variant: BadgeVariant): string {
+  switch (variant) {
+    case 'default':
+      return 'border-transparent bg-primary/14 text-primary';
+    case 'secondary':
+      return 'border-transparent bg-secondary text-secondary-foreground';
+    case 'outline':
+      return 'border-border bg-transparent text-foreground';
+    case 'destructive':
+      return 'border-transparent bg-destructive/14 text-destructive';
+    default:
+      return variant satisfies never;
+  }
+}
+
+/** The badge in the contract's words: a tone, or a variant; `destructive` is no variant there but the danger tone. */
+function badgePart(variant: BadgeVariant | undefined, tone: BadgeTone): PartAttributes<'badge'> {
+  switch (variant) {
+    case undefined:
+      return part('badge', { tone });
+    case 'destructive':
+      return part('badge', { tone: 'danger' });
+    case 'default':
+    case 'secondary':
+    case 'outline':
+      return part('badge', { variant });
+    default:
+      return variant satisfies never;
+  }
+}
+
 export function Badge(props: BadgeProps): ReactElement {
-  const { tone = 'neutral', children, className, testId } = props;
+  const { tone = 'neutral', variant, part: partOverride, children, className, testId, title } = props;
 
   return (
     <span
-      data-testid={testId}
-      className={joinClassNames(
-        'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium leading-4 whitespace-nowrap',
-        getToneClasses(tone),
+      {...(partOverride ?? badgePart(variant, tone))}
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
+      {...(title !== undefined ? { title } : {})}
+      className={cn(
+        'inline-flex items-center gap-1.5 rounded-pill border px-2 py-0.5 text-2xs font-medium leading-4 whitespace-nowrap',
+        variant !== undefined ? getVariantClasses(variant) : getToneClasses(tone),
         className,
       )}
     >

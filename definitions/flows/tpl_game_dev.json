@@ -1,0 +1,503 @@
+{
+  "schema_version": 1,
+  "definition_version": 1,
+  "flow_id": "tpl_game_dev",
+  "sort_index": 90,
+  "name": "Game dev",
+  "description": "The PM plans the game as cards tagged by who makes them. Game cards go to the Game Dev; template, code and picture art cards go to an Image assets session and model and sprite cards to a Tool assets session, each on its card's branch. QA checks every card, and a card QA sends back goes to the same maker again.",
+  "is_template": true,
+  "template_badge": "2 Steps · Card Rounds · Art Teams",
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 220
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1580,
+      "y": 220
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_plan",
+      "order_index": 1,
+      "title": "1 Plan",
+      "description": "The PM turns the brief into cards, each tagged with who makes it",
+      "output_name": "cards",
+      "output_kind": "Cards"
+    },
+    {
+      "id": "turn_2_build",
+      "order_index": 2,
+      "title": "2 Build",
+      "description": "Each card goes to its maker, and QA checks it, for up to three rounds until QA approves",
+      "output_name": "build",
+      "output_kind": "Code",
+      "step_mode": "per_card_loop",
+      "max_parallel_cards": 2
+    }
+  ],
+  "inputs": [],
+  "agents": [
+    {
+      "node_id": "agent-pm",
+      "label": "PM",
+      "agent_id": "agt_starter_pm",
+      "output_kind": "Cards",
+      "turn_id": "turn_1_plan",
+      "parent_loop_id": null,
+      "position": {
+        "x": 300,
+        "y": 204
+      },
+      "overrides": {
+        "main_prompt": "Plan the game {{project.name}} as cards, from this brief:\n\n{{brief}}\n\nTag each card with who makes it: game for the game's code; template for flat art made from templates (icons, badges, buttons, UI shapes); code for art drawn in code (three.js scenes, procedural textures); picture for painted art a picture maker draws (splash screens, backgrounds, character portraits); model for 3D models; sprite for pixel sprites and their animations."
+      }
+    },
+    {
+      "node_id": "agent-game-dev",
+      "label": "Game Dev",
+      "agent_id": "agt_starter_frontend",
+      "output_kind": "Code",
+      "turn_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "position": {
+        "x": 940,
+        "y": 200
+      },
+      "overrides": {
+        "main_prompt": "Build this card of the game {{project.name}} in the game's code, with the art the art cards put under assets/. From the second round on, you receive QA's finding: fix what it names, and only that.\n\n{{brief}}"
+      }
+    },
+    {
+      "node_id": "agent-qa",
+      "label": "QA",
+      "agent_id": "agt_starter_qa",
+      "output_kind": "Verdict",
+      "turn_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "position": {
+        "x": 1260,
+        "y": 416
+      },
+      "overrides": {
+        "main_prompt": "Check this card of the game {{project.name}} against its acceptance criteria: run the game's checks for code, and for art check that the files exist, open and fit the game's art direction. Start with the bare word approved or rejected on its own line, then give your evidence:\n\n{{brief}}\n\nThe maker's report:\n{{prompt}}"
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "dev-loop",
+      "label": "Card Rounds",
+      "turn_id": "turn_2_build",
+      "member_node_ids": [
+        "agent-game-dev",
+        "agent-qa"
+      ],
+      "policy": {
+        "max_iterations": 3,
+        "max_duration_ms": 1800000,
+        "max_loop_tokens": 400000,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": "approved == true"
+      },
+      "position": {
+        "x": 620,
+        "y": 200
+      }
+    }
+  ],
+  "routers": [
+    {
+      "node_id": "build-router",
+      "label": "Card maker",
+      "turn_id": "turn_2_build",
+      "routes": [
+        {
+          "id": "game",
+          "label": "Game",
+          "when": "tag == 'game'",
+          "is_default": true
+        },
+        {
+          "id": "template",
+          "label": "Template art",
+          "when": "tag == 'template'",
+          "is_default": false
+        },
+        {
+          "id": "code",
+          "label": "Code art",
+          "when": "tag == 'code'",
+          "is_default": false
+        },
+        {
+          "id": "picture",
+          "label": "Picture art",
+          "when": "tag == 'picture'",
+          "is_default": false
+        },
+        {
+          "id": "tool",
+          "label": "Model or sprite",
+          "when": "tag == 'model' or tag == 'sprite'",
+          "is_default": false
+        }
+      ],
+      "position": {
+        "x": 620,
+        "y": 60
+      }
+    }
+  ],
+  "subflow_nodes": [
+    {
+      "node_id": "flow-art-template",
+      "label": "Image assets · Template",
+      "flow_id": "tpl_image_assets",
+      "output_kind": "Code",
+      "given_bindings": [
+        {
+          "name": "way",
+          "value": {
+            "from": "text",
+            "text": "template"
+          }
+        }
+      ],
+      "turn_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "position": {
+        "x": 940,
+        "y": 356
+      }
+    },
+    {
+      "node_id": "flow-art-code",
+      "label": "Image assets · Code",
+      "flow_id": "tpl_image_assets",
+      "output_kind": "Code",
+      "given_bindings": [
+        {
+          "name": "way",
+          "value": {
+            "from": "text",
+            "text": "code"
+          }
+        }
+      ],
+      "turn_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "position": {
+        "x": 940,
+        "y": 512
+      }
+    },
+    {
+      "node_id": "flow-art-picture",
+      "label": "Image assets · Picture",
+      "flow_id": "tpl_image_assets",
+      "output_kind": "Code",
+      "given_bindings": [
+        {
+          "name": "way",
+          "value": {
+            "from": "text",
+            "text": "picture"
+          }
+        }
+      ],
+      "turn_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "position": {
+        "x": 940,
+        "y": 668
+      }
+    },
+    {
+      "node_id": "flow-art-tool",
+      "label": "Tool assets",
+      "flow_id": "tpl_tool_assets",
+      "output_kind": "Code",
+      "turn_id": "turn_2_build",
+      "parent_loop_id": "dev-loop",
+      "position": {
+        "x": 940,
+        "y": 824
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-gd-start-pm",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-pm",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-cards-router",
+      "from_node": "agent-pm",
+      "from_port": "result",
+      "to_node": "build-router",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-cards-loop",
+      "from_node": "agent-pm",
+      "from_port": "result",
+      "to_node": "dev-loop",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-route-game",
+      "from_node": "build-router",
+      "from_port": "game",
+      "to_node": "agent-game-dev",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-route-template",
+      "from_node": "build-router",
+      "from_port": "template",
+      "to_node": "flow-art-template",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-route-code",
+      "from_node": "build-router",
+      "from_port": "code",
+      "to_node": "flow-art-code",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-route-picture",
+      "from_node": "build-router",
+      "from_port": "picture",
+      "to_node": "flow-art-picture",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-route-tool",
+      "from_node": "build-router",
+      "from_port": "tool",
+      "to_node": "flow-art-tool",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-pm-agent-game-dev",
+      "from_node": "agent-pm",
+      "from_port": "workspace",
+      "to_node": "agent-game-dev",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-pm-flow-art-template",
+      "from_node": "agent-pm",
+      "from_port": "workspace",
+      "to_node": "flow-art-template",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-pm-flow-art-code",
+      "from_node": "agent-pm",
+      "from_port": "workspace",
+      "to_node": "flow-art-code",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-pm-flow-art-picture",
+      "from_node": "agent-pm",
+      "from_port": "workspace",
+      "to_node": "flow-art-picture",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-pm-flow-art-tool",
+      "from_node": "agent-pm",
+      "from_port": "workspace",
+      "to_node": "flow-art-tool",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-loop-agent-game-dev",
+      "from_node": "dev-loop",
+      "from_port": "continue",
+      "to_node": "agent-game-dev",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-loop-flow-art-template",
+      "from_node": "dev-loop",
+      "from_port": "continue",
+      "to_node": "flow-art-template",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-loop-flow-art-code",
+      "from_node": "dev-loop",
+      "from_port": "continue",
+      "to_node": "flow-art-code",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-loop-flow-art-picture",
+      "from_node": "dev-loop",
+      "from_port": "continue",
+      "to_node": "flow-art-picture",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-loop-flow-art-tool",
+      "from_node": "dev-loop",
+      "from_port": "continue",
+      "to_node": "flow-art-tool",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-agent-game-dev-qa",
+      "from_node": "agent-game-dev",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-flow-art-template-qa",
+      "from_node": "flow-art-template",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-flow-art-code-qa",
+      "from_node": "flow-art-code",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-flow-art-picture-qa",
+      "from_node": "flow-art-picture",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-ws-flow-art-tool-qa",
+      "from_node": "flow-art-tool",
+      "from_port": "workspace",
+      "to_node": "agent-qa",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-report-agent-game-dev-qa",
+      "from_node": "agent-game-dev",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-report-flow-art-template-qa",
+      "from_node": "flow-art-template",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-report-flow-art-code-qa",
+      "from_node": "flow-art-code",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-report-flow-art-picture-qa",
+      "from_node": "flow-art-picture",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-report-flow-art-tool-qa",
+      "from_node": "flow-art-tool",
+      "from_port": "text",
+      "to_node": "agent-qa",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-gd-qa-loopback",
+      "from_node": "agent-qa",
+      "from_port": "text",
+      "to_node": "dev-loop",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

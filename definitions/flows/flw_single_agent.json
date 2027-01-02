@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "flow_id": "flw_single_agent",
+  "sort_index": 50,
+  "name": "Single Agent Flow",
+  "description": "Run one configured worker agent against a brief or spec and materialize deliverables directly into the project workspace.",
+  "is_template": true,
+  "template_badge": "1-Step DAG · Single Worker",
+  "engine_class": "TurnRoundFlowEngine",
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 200
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 768,
+      "y": 200
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_work",
+      "order_index": 1,
+      "title": "1 Execute",
+      "description": "Execute brief or spec deliverable in the project workspace",
+      "output_name": "deliverable",
+      "output_kind": "Any",
+      "conversation_turns": null
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 124
+      }
+    },
+    {
+      "node_id": "input-brief",
+      "label": "Brief",
+      "media_kind": "Text",
+      "value": {
+        "Text": "Execute the requested deliverable in the project workspace."
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 248
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "worker",
+      "label": "Worker Agent",
+      "agent_id": "agt_cli_claude",
+      "output_kind": "Any",
+      "turn_id": "turn_1_work",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [],
+      "position": {
+        "x": 472,
+        "y": 172
+      }
+    }
+  ],
+  "loops": [],
+  "connections": [
+    {
+      "id": "edge-sa-start-worker",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "worker",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sa-ws-worker",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "worker",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sa-brief-worker",
+      "from_node": "input-brief",
+      "from_port": "out",
+      "to_node": "worker",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

@@ -1,11 +1,282 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="oklch(0.985 0 0)" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg?v=4" data-default-favicon="true" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=4" data-default-favicon="true" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16x16.png?v=4" data-default-favicon="true" />
+    <link rel="icon" href="/favicon.ico?v=4" sizes="any" data-default-favicon="true" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>Prometheon — Flow Orchestrator</title>
+    <script>
+      (function () {
+        var root = document.documentElement;
+        var safeTheme = false;
+        try {
+          safeTheme = new URLSearchParams(window.location.search).get('theme') === 'safe';
+        } catch (_err) {
+          safeTheme = false;
+        }
+        var pref = 'light';
+        var systemDark = false;
+        var resolved = 'light';
+        try {
+          var raw = localStorage.getItem('prometheon.theme.v1');
+          pref = raw === 'dark' || raw === 'system' || raw === 'light' ? raw : 'light';
+          systemDark =
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-color-scheme: dark)').matches;
+          resolved = pref === 'system' ? (systemDark ? 'dark' : 'light') : pref;
+          root.classList.toggle('dark', resolved === 'dark');
+          root.dataset.theme = resolved;
+          root.dataset.themePreference = pref;
+          root.style.colorScheme = resolved;
+        } catch (_err) {
+          root.style.colorScheme = 'light';
+        }
+        var prefs = {};
+        try {
+          var parsedPrefs = JSON.parse(localStorage.getItem('prometheon.prefs.v1') || '{}');
+          if (parsedPrefs && typeof parsedPrefs === 'object') prefs = parsedPrefs;
+          if (prefs.density === 'comfortable' || prefs.density === 'compact') {
+            root.dataset.density = prefs.density;
+          }
+          if (prefs.motion === 'system' || prefs.motion === 'reduced') {
+            root.dataset.motion = prefs.motion;
+          }
+        } catch (_err) {
+          // No copy yet: the settings load sets density, motion and effects.
+        }
+        try {
+          var effectsLevel = 'full';
+          if (safeTheme) {
+            effectsLevel = 'reduced';
+          } else if (prefs.effects === 'reduced' || prefs.effects === 'full') {
+            effectsLevel = prefs.effects;
+          } else {
+            var sysReduced =
+              typeof window.matchMedia === 'function' &&
+              (window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+                window.matchMedia('(prefers-reduced-transparency: reduce)').matches);
+            if (sysReduced) {
+              effectsLevel = 'reduced';
+            } else {
+              var probed = localStorage.getItem('prometheon.effects.probe.v1');
+              effectsLevel = probed === 'reduced' ? 'reduced' : 'full';
+            }
+          }
+          root.dataset.effects = effectsLevel;
+        } catch (_err) {
+          root.dataset.effects = safeTheme ? 'reduced' : 'full';
+        }
+        var syncThemeColor = function (mode) {
+          try {
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (!meta) return;
+            var computed =
+              typeof window.getComputedStyle === 'function'
+                ? window.getComputedStyle(root).getPropertyValue('--background').trim()
+                : '';
+            meta.setAttribute(
+              'content',
+              computed || (mode === 'dark' ? 'oklch(0.18 0 0)' : 'oklch(0.985 0 0)'),
+            );
+          } catch (_themeColorErr) {
+            // Non-fatal in minimal test DOMs.
+          }
+        };
+        var defaultFaviconSpecs = [
+          { href: '/favicon.svg?v=4', type: 'image/svg+xml' },
+          { href: '/favicon-32x32.png?v=4', type: 'image/png', sizes: '32x32' },
+          { href: '/favicon-16x16.png?v=4', type: 'image/png', sizes: '16x16' },
+          { href: '/favicon.ico?v=4', sizes: 'any' }
+        ];
+        var restoreDefaultFavicons = function () {
+          var themeFavicons = document.head.querySelectorAll('link[data-theme-favicon]');
+          var hadTheme = themeFavicons.length > 0;
+          for (var fvi = 0; fvi < themeFavicons.length; fvi += 1) themeFavicons[fvi].remove();
+          var existingDefaults = document.head.querySelectorAll('link[data-default-favicon]');
+          if (!hadTheme && existingDefaults.length > 0) return;
+          for (var dfi = 0; dfi < existingDefaults.length; dfi += 1) existingDefaults[dfi].remove();
+          for (var di = 0; di < defaultFaviconSpecs.length; di += 1) {
+            var spec = defaultFaviconSpecs[di];
+            var defLink = document.createElement('link');
+            defLink.rel = 'icon';
+            if (spec.type) defLink.type = spec.type;
+            if (spec.sizes) defLink.setAttribute('sizes', spec.sizes);
+            defLink.href = spec.href;
+            defLink.dataset.defaultFavicon = 'true';
+            document.head.appendChild(defLink);
+          }
+        };
+        var removePackDom = function () {
+          delete root.dataset.themePack;
+          var existingStyle = document.getElementById('prometheon-theme-pack-style');
+          if (existingStyle) existingStyle.remove();
+          var preloads = document.head.querySelectorAll('link[data-theme-preload]');
+          for (var pi = 0; pi < preloads.length; pi += 1) preloads[pi].remove();
+          restoreDefaultFavicons();
+        };
+        if (safeTheme) {
+          try {
+            removePackDom();
+          } catch (_err) {
+            // Safe theme never loads a pack stylesheet.
+          }
+        } else {
+          try {
+            var rawPack = localStorage.getItem('prometheon.themepack.v1');
+            if (rawPack) {
+              var pack = JSON.parse(rawPack);
+              var valid =
+                pack &&
+                typeof pack === 'object' &&
+                typeof pack.id === 'string' &&
+                /^[a-z][a-z0-9_-]{1,39}$/.test(pack.id) &&
+                pack.id !== 'base' &&
+                typeof pack.stylesheet === 'string' &&
+                Array.isArray(pack.modes);
+              if (!valid) throw new Error('Invalid theme pack copy');
+              var packModes = [];
+              for (var mi = 0; mi < pack.modes.length; mi += 1) {
+                if (pack.modes[mi] === 'light' || pack.modes[mi] === 'dark') {
+                  packModes.push(pack.modes[mi]);
+                }
+              }
+              if (packModes.length === 1) {
+                resolved = packModes[0];
+                root.classList.toggle('dark', resolved === 'dark');
+                root.dataset.theme = resolved;
+                root.style.colorScheme = resolved;
+              }
+              var originRaw = window.__PROMETHEON_DAEMON_ORIGIN__;
+              var origin =
+                typeof originRaw === 'string' && /^https?:\/\/[^"'()\\\r\n]+$/.test(originRaw)
+                  ? originRaw.replace(/\/+$/, '')
+                  : '';
+              var css = pack.stylesheet;
+              var assets = Array.isArray(pack.assets) ? pack.assets : [];
+              var assetById = {};
+              var packPathRe = /^\/api\/themes\/[a-z][a-z0-9_-]{1,39}\/assets\/[A-Za-z0-9_-]+\.[A-Za-z0-9]+$/;
+              for (var ai = 0; ai < assets.length; ai += 1) {
+                var asset = assets[ai];
+                if (asset && typeof asset.id === 'string' && typeof asset.path === 'string' && packPathRe.test(asset.path)) {
+                  assetById[asset.id] = asset;
+                  if (origin) {
+                    var needle = 'url("' + asset.path + '")';
+                    if (css.indexOf(needle) !== -1) {
+                      css = css.split(needle).join('url("' + origin + asset.path + '")');
+                    }
+                  }
+                }
+              }
+              root.dataset.themePack = pack.id;
+              var styleEl = document.getElementById('prometheon-theme-pack-style');
+              if (!styleEl || styleEl.tagName !== 'STYLE') {
+                if (styleEl) styleEl.remove();
+                styleEl = document.createElement('style');
+                styleEl.id = 'prometheon-theme-pack-style';
+                document.head.appendChild(styleEl);
+              }
+              styleEl.dataset.themePack = pack.id;
+              styleEl.textContent = css;
+              if (Array.isArray(pack.preload_fonts)) {
+                for (var fi = 0; fi < pack.preload_fonts.length; fi += 1) {
+                  var fid = pack.preload_fonts[fi];
+                  var fontAsset = typeof fid === 'string' ? assetById[fid] : null;
+                  if (fontAsset) {
+                    var link = document.createElement('link');
+                    link.rel = 'preload';
+                    link.as = 'font';
+                    if (typeof fontAsset.media_type === 'string' && fontAsset.media_type) {
+                      link.type = fontAsset.media_type;
+                    }
+                    link.crossOrigin = 'anonymous';
+                    link.dataset.themePreload = pack.id;
+                    link.href = origin ? origin + fontAsset.path : fontAsset.path;
+                    document.head.appendChild(link);
+                  }
+                }
+              }
+              if (typeof pack.app_icon_path === 'string' && packPathRe.test(pack.app_icon_path)) {
+                var staleIcons = document.head.querySelectorAll('link[data-theme-favicon], link[data-default-favicon]');
+                for (var sfi = 0; sfi < staleIcons.length; sfi += 1) staleIcons[sfi].remove();
+                var favLink = document.createElement('link');
+                favLink.rel = 'icon';
+                favLink.setAttribute('sizes', 'any');
+                var extMatch = /\.([A-Za-z0-9]+)$/.exec(pack.app_icon_path);
+                var ext = extMatch ? extMatch[1].toLowerCase() : '';
+                favLink.type =
+                  ext === 'webp' ? 'image/webp'
+                  : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg'
+                  : ext === 'avif' ? 'image/avif'
+                  : ext === 'ico' ? 'image/x-icon'
+                  : 'image/png';
+                favLink.dataset.themeFavicon = pack.id;
+                favLink.href = origin ? origin + pack.app_icon_path : pack.app_icon_path;
+                document.head.appendChild(favLink);
+              } else {
+                restoreDefaultFavicons();
+              }
+            } else {
+              removePackDom();
+            }
+          } catch (_err) {
+            try {
+              removePackDom();
+              var fallbackMode = pref === 'system' ? (systemDark ? 'dark' : 'light') : pref;
+              resolved = fallbackMode;
+              root.classList.toggle('dark', fallbackMode === 'dark');
+              root.dataset.theme = fallbackMode;
+              root.style.colorScheme = fallbackMode;
+            } catch (_restoreErr) {
+              // Fall back cleanly to the built-in theme.
+            }
+          }
+        }
+        syncThemeColor(resolved);
+        // The language on the first paint: the kept copy of the active pack's words (its served
+        // messages under their messages_hash), when the chosen tag is its language or, with none
+        // chosen, when the browser asks for it (pickBrowserLanguage in @prometheon/ui). The i18n
+        // module reads the same copy before the first render; English otherwise.
+        try {
+          var lang = 'en';
+          var shape = /^[a-z]{2,3}(-[A-Z][a-z]{3})?(-([A-Z]{2}|[0-9]{3}))?$/;
+          var copy = JSON.parse(localStorage.getItem('prometheon.locale.pack.v1') || 'null');
+          var chosen = localStorage.getItem('prometheon.locale.v1');
+          if (chosen !== null && !shape.test(chosen)) chosen = null;
+          if (
+            copy !== null && typeof copy === 'object' && typeof copy.language === 'string' &&
+            shape.test(copy.language) && copy.language !== 'en' && typeof copy.messages_hash === 'string' &&
+            copy.messages !== null && typeof copy.messages === 'object' && !Array.isArray(copy.messages)
+          ) {
+            var tag = copy.language;
+            if (chosen !== null) {
+              if (chosen === tag) lang = tag;
+            } else {
+              var wanted = navigator.languages && navigator.languages.length > 0 ? navigator.languages : [navigator.language || ''];
+              var own = tag.toLowerCase();
+              for (var i = 0; i < wanted.length; i++) {
+                var w = String(wanted[i]).toLowerCase();
+                var base = w.split('-')[0];
+                if (own === w || (base !== 'en' && (own === base || own.split('-')[0] === base))) {
+                  lang = tag;
+                  break;
+                }
+                if (base === 'en') break;
+              }
+            }
+          }
+          root.lang = lang;
+        } catch (_err) {
+          root.lang = 'en';
+        }
+      })();
+    </script>
   </head>
-  <body class="bg-slate-950 text-slate-100 antialiased overflow-hidden">
+  <body class="bg-background text-foreground font-sans antialiased overflow-hidden">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

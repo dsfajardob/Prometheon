@@ -1,0 +1,20 @@
+{
+  "why": "A pack that sets slots but does not say layout.",
+  "expect": {
+    "code": "touches_mismatch",
+    "stated": [
+      "tokens"
+    ],
+    "found": [
+      "tokens",
+      "layout"
+    ]
+  },
+  "patch": {
+    "theme.json": {
+      "slots": {
+        "nav.model": "rail"
+      }
+    }
+  }
+}

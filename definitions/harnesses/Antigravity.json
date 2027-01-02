@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "harness_id": "Antigravity",
+  "harness_class": "AntigravityHarness",
+  "display_name": "Antigravity",
+  "binary_name": "agy",
+  "checked_versions": "1.6.6",
+  "sort_index": 30,
+  "estimate_defaults": {
+    "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
+    "m": { "duration_secs": { "min": 240, "max": 720 }, "tokens": { "min": 60000, "max": 200000 } },
+    "l": { "duration_secs": { "min": 480, "max": 1200 }, "tokens": { "min": 150000, "max": 500000 } },
+    "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
+    "cache_read_ratio": 0.95
+  },
+  "isolation_limits": [
+    "Antigravity's own memory, your settings and instruction files may all reach a run: its help shows no switch that keeps them out."
+  ],
+  "commands": [
+    {
+      "command": "/usage",
+      "label": "Usage",
+      "description": "Quota used per model family, per 5-hour and weekly window",
+      "args": ["usage", "--json"],
+      "output_parser": "usage"
+    },
+    {
+      "command": "/models",
+      "label": "Models",
+      "description": "The models this Antigravity offers, as agy models lists them",
+      "args": ["models"],
+      "output_parser": "models"
+    },
+    {
+      "command": "/mcp",
+      "label": "MCP servers",
+      "description": "agy mcp list: the MCP servers Antigravity loads",
+      "args": ["mcp", "list"]
+    },
+    {
+      "command": "/plugin",
+      "label": "Plugins",
+      "description": "agy plugin list: the plugins installed for Antigravity",
+      "args": ["plugin", "list"]
+    },
+    {
+      "command": "/swarm",
+      "label": "Swarm",
+      "description": "A coordinator, several workers and a verifier on one task; uses quota much faster than one conversation"
+    },
+    {
+      "command": "/boost",
+      "label": "Boost",
+      "description": "Several agents reason on one hard question; paid plans only"
+    },
+    {
+      "command": "/plan",
+      "label": "Plan",
+      "description": "Draft a plan before any file changes"
+    },
+    {
+      "command": "/goal",
+      "label": "Goal",
+      "description": "Set the goal of a long task and keep working toward it"
+    },
+    {
+      "command": "/compact",
+      "label": "Compact",
+      "description": "Summarize the conversation to free context"
+    },
+    {
+      "command": "/context",
+      "label": "Context",
+      "description": "How full the conversation's context window is"
+    },
+    {
+      "command": "/agents",
+      "label": "Agents",
+      "description": "The agents you can switch to"
+    },
+    {
+      "command": "/nano-banana",
+      "label": "Pictures",
+      "description": "Not a command: ask in words and Antigravity makes or edits pictures with its image sub-agent"
+    }
+  ],
+  "models": []
+}

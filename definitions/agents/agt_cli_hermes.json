@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "agent_id": "agt_cli_hermes",
+  "name": "Hermes",
+  "role": "CLI Harness",
+  "category": "Cli",
+  "backing_kind": "CliHarnessClass",
+  "harness_class": "HermesHarness",
+  "provider": "Hermes",
+  "model": "hermes-default",
+  "effort": "high",
+  "system_prompt": "",
+  "main_prompt": "",
+  "output_contract": {
+    "kind": "any"
+  },
+  "tools": {
+    "read": true,
+    "edit": true,
+    "shell": true,
+    "web": true,
+    "library_item_ids": []
+  },
+  "fallback_models": [],
+  "fallback_when_judging": false,
+  "capabilities": [
+    "raw-cli",
+    "slash-commands"
+  ],
+  "budgets": {
+    "timeout_secs": 300,
+    "max_turns": 12,
+    "max_consults": 3
+  },
+  "icon_glyph": "HM",
+  "icon_color": "amber"
+}

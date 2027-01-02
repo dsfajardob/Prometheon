@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "id": "base",
+  "name": "Base",
+  "description": "The plain, high-contrast built-in look that every theme is laid over and that locked surfaces, safe mode, and installs without a pack wear.",
+  "version": "0.1.0",
+  "author": "Prometheon",
+  "core": { "min": "0.1.0" },
+  "contract": 1,
+  "modes": ["light", "dark"],
+  "theme": "theme.json",
+  "touches": ["tokens", "fonts", "layout", "graph", "terminal"]
+}

@@ -1,0 +1,21 @@
+{
+  "why": "Raw CSS over its cap.",
+  "expect": {
+    "code": "too_large",
+    "path": "raw.css",
+    "unit": "bytes"
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "raw_css": "raw.css",
+      "touches": [
+        "tokens",
+        "raw_css"
+      ]
+    },
+    "raw.css": {
+      "$text": "a{}",
+      "$pad": 262200
+    }
+  }
+}

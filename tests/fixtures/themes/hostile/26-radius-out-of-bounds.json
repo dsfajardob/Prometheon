@@ -1,0 +1,20 @@
+{
+  "why": "A radius over 32 px.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "theme.json#/tokens/shared/radius/md",
+    "min": 0,
+    "max": 32
+  },
+  "patch": {
+    "theme.json": {
+      "tokens": {
+        "shared": {
+          "radius": {
+            "md": 40
+          }
+        }
+      }
+    }
+  }
+}

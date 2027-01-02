@@ -1,13 +1,13 @@
 import type { ReactElement } from 'react';
+import { formatNumber, useI18n } from './i18n';
+import { part } from './theming/part';
 
 export interface TokenChipProps {
   readonly inputTokens: number;
   readonly outputTokens: number;
-  readonly compact?: boolean;
-  readonly testId?: string;
+  readonly compact?: boolean | undefined;
+  readonly testId?: string | undefined;
 }
-
-const TOKEN_FORMATTER = new Intl.NumberFormat('en-US');
 
 function sanitizeCount(value: number): number {
   if (!Number.isFinite(value) || value < 0) {
@@ -16,12 +16,10 @@ function sanitizeCount(value: number): number {
   return Math.round(value);
 }
 
-function formatTokenCount(value: number): string {
-  return TOKEN_FORMATTER.format(sanitizeCount(value));
-}
-
 export function TokenChip(props: TokenChipProps): ReactElement {
   const { inputTokens, outputTokens, compact = false, testId } = props;
+  const { locale, t } = useI18n();
+  const formatTokenCount = (value: number): string => formatNumber(value, locale);
 
   const safeInput = sanitizeCount(inputTokens);
   const safeOutput = sanitizeCount(outputTokens);
@@ -30,30 +28,31 @@ export function TokenChip(props: TokenChipProps): ReactElement {
   const formattedInput = formatTokenCount(safeInput);
   const formattedOutput = formatTokenCount(safeOutput);
   const formattedTotal = formatTokenCount(totalTokens);
-  const breakdownTitle = `Input: ${formattedInput} | Output: ${formattedOutput} | Total: ${formattedTotal}`;
+  const breakdownTitle = t('ui.tokens.breakdown', { input: formattedInput, output: formattedOutput, total: formattedTotal });
 
   return (
     <span
-      data-testid={testId}
+      {...part('token-chip')}
+      {...(testId !== undefined ? { 'data-testid': testId } : {})}
       title={breakdownTitle}
-      className="inline-flex items-center gap-1.5 rounded border border-slate-800 bg-slate-900/90 px-2 py-0.5 font-mono text-[11px] leading-4 tabular-nums text-slate-300"
+      className="inline-flex items-center gap-1.5 rounded-sm bg-secondary/70 px-2 py-0.5 font-mono text-2xs leading-4 tabular-nums text-muted-foreground"
     >
       {compact ? (
-        <span className="font-semibold text-cyan-300">
-          {formattedTotal} tok
+        <span className="font-semibold text-foreground">
+          {t('ui.tokens.total', { count: formattedTotal })}
         </span>
       ) : (
         <>
-          <span className="text-slate-400">{formattedInput} in</span>
-          <span aria-hidden="true" className="text-slate-600">
+          <span>{t('ui.tokens.in', { count: formattedInput })}</span>
+          <span aria-hidden="true" className="opacity-50">
             /
           </span>
-          <span className="text-slate-400">{formattedOutput} out</span>
-          <span aria-hidden="true" className="text-slate-600">
+          <span>{t('ui.tokens.out', { count: formattedOutput })}</span>
+          <span aria-hidden="true" className="opacity-50">
             ·
           </span>
-          <span className="font-semibold text-cyan-300">
-            {formattedTotal} tok
+          <span className="font-semibold text-foreground">
+            {t('ui.tokens.total', { count: formattedTotal })}
           </span>
         </>
       )}

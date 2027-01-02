@@ -1,0 +1,9 @@
+{"type":"thread.started","thread_id":"thr_codex_rec_01"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_r1","type":"reasoning","text":"Checking pure parser helpers."}}
+{"type":"item.started","item":{"id":"item_c1","type":"command_execution","command":"cargo test"}}
+{"type":"item.completed","item":{"id":"item_c1","type":"command_execution","command":"cargo test","aggregated_output":"test result: ok. 3 passed","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_f1","type":"file_change","changes":[{"path":"src/lib.rs","kind":"update"}],"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_u1","type":"future_widget","label":"preview"}}
+{"type":"item.completed","item":{"id":"item_m1","type":"agent_message","text":"All tests green."}}
+{"type":"turn.completed","usage":{"input_tokens":320,"cached_input_tokens":120,"output_tokens":90}}

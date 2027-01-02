@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "harness_id": "Codex",
+  "harness_class": "CodexHarness",
+  "display_name": "Codex",
+  "binary_name": "codex",
+  "checked_versions": "0.180.0",
+  "sub_agent_token_accounting": "added_separately",
+  "sort_index": 20,
+  "estimate_defaults": {
+    "s": { "duration_secs": { "min": 120, "max": 360 }, "tokens": { "min": 20000, "max": 80000 } },
+    "m": { "duration_secs": { "min": 240, "max": 720 }, "tokens": { "min": 60000, "max": 200000 } },
+    "l": { "duration_secs": { "min": 480, "max": 1200 }, "tokens": { "min": 150000, "max": 500000 } },
+    "integration": { "duration_secs": { "min": 900, "max": 2700 }, "tokens": { "min": 300000, "max": 1000000 } },
+    "cache_read_ratio": 0.95
+  },
+  "isolation_limits": [
+    "Instruction files (AGENTS.md) in the working folder and the folders above it may still be read: Codex's help shows no switch for them.",
+    "Your own Codex config.toml, its MCP servers included, still applies to every run."
+  ],
+  "commands": [
+    {
+      "command": "/usage",
+      "label": "Usage",
+      "description": "How much of your Codex plan is used, per window",
+      "args": ["app-server", "--stdio"],
+      "output_parser": "usage"
+    },
+    {
+      "command": "/model",
+      "label": "Models",
+      "description": "The models this Codex offers, as it reports them; /model inside the CLI picks one",
+      "args": ["app-server", "--stdio"],
+      "output_parser": "models"
+    },
+    {
+      "command": "/doctor",
+      "label": "Health check",
+      "description": "codex doctor: install, config, sign-in, network and MCP checks",
+      "args": ["doctor"]
+    },
+    {
+      "command": "/features",
+      "label": "Features",
+      "description": "codex features list: each feature, its stage and whether it is on",
+      "args": ["features", "list"]
+    },
+    {
+      "command": "/status",
+      "label": "Status",
+      "description": "The session's settings and token use"
+    },
+    {
+      "command": "/permissions",
+      "label": "Permissions",
+      "description": "Choose what Codex may do without asking"
+    },
+    {
+      "command": "/diff",
+      "label": "Diff",
+      "description": "Show the git diff, untracked files included"
+    },
+    {
+      "command": "/compact",
+      "label": "Compact",
+      "description": "Summarize the conversation to stay within the context window"
+    },
+    {
+      "command": "/review",
+      "label": "Review",
+      "description": "Review the current changes and find issues"
+    },
+    {
+      "command": "/mcp",
+      "label": "MCP tools",
+      "description": "List the MCP tools Codex can call"
+    },
+    {
+      "command": "/plan",
+      "label": "Plan mode",
+      "description": "Switch to Plan mode"
+    },
+    {
+      "command": "/init",
+      "label": "Init",
+      "description": "Write an AGENTS.md file with instructions for Codex"
+    }
+  ],
+  "models": []
+}

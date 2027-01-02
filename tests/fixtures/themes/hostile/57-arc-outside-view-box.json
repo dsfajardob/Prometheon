@@ -1,0 +1,34 @@
+{
+  "why": "An arc whose end points are inside the box but which bulges out of it.",
+  "expect": {
+    "code": "out_of_bounds",
+    "path": "vectors.json#/drawings/corner/paths/0/d",
+    "max": 16
+  },
+  "patch": {
+    "prometheon-theme.json": {
+      "vectors": "vectors.json",
+      "touches": [
+        "tokens",
+        "images"
+      ]
+    },
+    "vectors.json": {
+      "drawings": {
+        "corner": {
+          "view_box": [
+            0,
+            0,
+            32,
+            16
+          ],
+          "paths": [
+            {
+              "d": "M0 8 A16 16 0 0 1 32 8"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

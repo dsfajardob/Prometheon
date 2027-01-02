@@ -1,0 +1,307 @@
+{
+  "schema_version": 1,
+  "definition_version": 2,
+  "flow_id": "tpl_small_fix",
+  "sort_index": 15,
+  "name": "Small Fix",
+  "description": "3-step DAG: targeted root-cause fix plan, bounded Systems Dev + Code Reviewer verification rounds, and fix summary.",
+  "is_template": true,
+  "template_badge": "3-Step DAG · Fix Rounds",
+  "engine_class": "TurnRoundFlowEngine",
+  "prerequisites": [
+    "Git repository workspace",
+    "At least one installed coding CLI harness"
+  ],
+  "start_node": {
+    "node_id": "node-start",
+    "label": "Start",
+    "position": {
+      "x": 20,
+      "y": 214
+    }
+  },
+  "end_node": {
+    "node_id": "node-end",
+    "label": "End",
+    "position": {
+      "x": 1896,
+      "y": 214
+    }
+  },
+  "rounds": [],
+  "turns": [
+    {
+      "id": "turn_1_plan",
+      "order_index": 1,
+      "title": "1 Plan",
+      "description": "Investigate root cause and write a minimal fix plan",
+      "output_name": "fix_plan",
+      "output_kind": "Text",
+      "conversation_turns": null
+    },
+    {
+      "id": "turn_2_implement",
+      "order_index": 2,
+      "title": "2 Implement and Verify",
+      "description": "Bounded implementation and read-only code review rounds",
+      "output_name": "verified_patch",
+      "output_kind": "Code",
+      "conversation_turns": null
+    },
+    {
+      "id": "turn_3_summary",
+      "order_index": 3,
+      "title": "3 Summary",
+      "description": "Summarize the root cause and verified fix",
+      "output_name": "fix_summary",
+      "output_kind": "Text",
+      "conversation_turns": null
+    }
+  ],
+  "inputs": [
+    {
+      "node_id": "input-workspace",
+      "label": "Workspace",
+      "media_kind": "Workspace",
+      "value": {
+        "Workspace": {
+          "repo_root": ".",
+          "commit_sha": "HEAD",
+          "hidden_ref": "HEAD",
+          "diff_asset": null
+        }
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 140
+      }
+    },
+    {
+      "node_id": "input-brief",
+      "label": "Bug Brief",
+      "media_kind": "Text",
+      "value": {
+        "Text": "Investigate the reported issue, implement a minimal verified fix, and summarize the root cause."
+      },
+      "turn_id": null,
+      "position": {
+        "x": 164,
+        "y": 264
+      }
+    }
+  ],
+  "agents": [
+    {
+      "node_id": "agent-fix-planner",
+      "label": "Fix Planner",
+      "agent_id": "agt_starter_fix_planner",
+      "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Investigate the root cause of the issue and produce a targeted fix plan with exact file slices and checks."
+      },
+      "turn_id": "turn_1_plan",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "docs/fix-plan.md"
+      ],
+      "position": {
+        "x": 472,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-coder",
+      "label": "Systems Dev",
+      "agent_id": "agt_starter_systems",
+      "output_kind": "Code",
+      "overrides": {
+        "main_prompt": "Implement the fix plan cleanly and run relevant verification checks."
+      },
+      "turn_id": "turn_2_implement",
+      "round_id": null,
+      "parent_loop_id": "fix-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "crates/**/*",
+        "packages/**/*"
+      ],
+      "position": {
+        "x": 964,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-reviewer",
+      "label": "Code Reviewer",
+      "agent_id": "agt_starter_reviewer",
+      "output_kind": "Verdict",
+      "overrides": {
+        "main_prompt": "Audit the proposed patch for correctness, regressions, and edge cases. Start with the bare word approved or rejected on its own line, then give your evidence."
+      },
+      "turn_id": "turn_2_implement",
+      "round_id": null,
+      "parent_loop_id": "fix-loop",
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "review-verdict.json"
+      ],
+      "position": {
+        "x": 1220,
+        "y": 184
+      }
+    },
+    {
+      "node_id": "agent-writer",
+      "label": "Technical Writer",
+      "agent_id": "agt_starter_writer",
+      "output_kind": "Text",
+      "overrides": {
+        "main_prompt": "Summarize the root cause, verified patch, and test evidence concisely."
+      },
+      "turn_id": "turn_3_summary",
+      "round_id": null,
+      "parent_loop_id": null,
+      "gate_role": null,
+      "consult_agent_names": null,
+      "output_globs": [
+        "docs/fix-summary.md"
+      ],
+      "position": {
+        "x": 1600,
+        "y": 184
+      }
+    }
+  ],
+  "loops": [
+    {
+      "node_id": "fix-loop",
+      "label": "Fix Rounds",
+      "turn_id": "turn_2_implement",
+      "round_id": null,
+      "member_node_ids": [
+        "agent-coder",
+        "agent-reviewer"
+      ],
+      "policy": {
+        "max_iterations": 3,
+        "max_duration_ms": 300000,
+        "max_loop_tokens": 150000,
+        "max_run_tokens": null,
+        "break_on_quota_warning": true,
+        "until_data": [],
+        "exit_when": "approved == true"
+      },
+      "position": {
+        "x": 824,
+        "y": 120
+      }
+    }
+  ],
+  "connections": [
+    {
+      "id": "edge-sf-fix-start-planner",
+      "from_node": "node-start",
+      "from_port": "out",
+      "to_node": "agent-fix-planner",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-ws-planner",
+      "from_node": "input-workspace",
+      "from_port": "out",
+      "to_node": "agent-fix-planner",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-brief-planner",
+      "from_node": "input-brief",
+      "from_port": "out",
+      "to_node": "agent-fix-planner",
+      "to_port": "prompt",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-planner-loop",
+      "from_node": "agent-fix-planner",
+      "from_port": "text",
+      "to_node": "fix-loop",
+      "to_port": "in",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-ws-coder",
+      "from_node": "agent-fix-planner",
+      "from_port": "workspace",
+      "to_node": "agent-coder",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-loop-coder",
+      "from_node": "fix-loop",
+      "from_port": "continue",
+      "to_node": "agent-coder",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-coder-reviewer-ws",
+      "from_node": "agent-coder",
+      "from_port": "workspace",
+      "to_node": "agent-reviewer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-coder-reviewer-text",
+      "from_node": "agent-coder",
+      "from_port": "text",
+      "to_node": "agent-reviewer",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-reviewer-loopback",
+      "from_node": "agent-reviewer",
+      "from_port": "text",
+      "to_node": "fix-loop",
+      "to_port": "feedback",
+      "kind": "LoopBack",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-loop-writer",
+      "from_node": "fix-loop",
+      "from_port": "exit",
+      "to_node": "agent-writer",
+      "to_port": "feedback",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    },
+    {
+      "id": "edge-sf-fix-ws-reviewer-writer",
+      "from_node": "agent-reviewer",
+      "from_port": "workspace",
+      "to_node": "agent-writer",
+      "to_port": "workspace",
+      "kind": "Forward",
+      "interaction": "OutputHandoff"
+    }
+  ]
+}

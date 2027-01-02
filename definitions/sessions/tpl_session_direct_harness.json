@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "template_id": "tpl_session_direct_harness",
+  "sort_index": 30,
+  "name": "Direct CLI Harness Session",
+  "description": "Single-turn direct CLI execution session without Kanban cards.",
+  "flow_id": "tpl_direct_cli_harness",
+  "delivery_policy": "Manual",
+  "commit_author_mode": "UseGitConfig",
+  "yolo_default": true,
+  "turns": [
+    {
+      "id": "turn_execute",
+      "order_index": 1,
+      "round": 1,
+      "title": "1 Execute",
+      "requires": "Workspace & prompt",
+      "output_spec": {
+        "requirement": "Optional",
+        "expected_kind": "Any",
+        "description": "Direct CLI output"
+      },
+      "human_gate": false,
+      "loop_label": null,
+      "agent_ids": [
+        "agt_cli_antigravity"
+      ]
+    }
+  ]
+}
