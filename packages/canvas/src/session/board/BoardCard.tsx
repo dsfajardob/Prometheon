@@ -131,7 +131,8 @@ function Chip(props: { readonly chip: CardChip; readonly face: CardFace; readonl
   const title = chip.title ?? chip.text;
   const testId = chip.testId ?? undefined;
   const words = <span className="truncate">{chip.text}</span>;
-  const give = props.keep === true ? 'shrink-0' : 'min-w-0';
+  // A count chip (three characters or fewer) never gives way; only worded chips truncate.
+  const give = props.keep === true || chip.text.length <= 3 ? 'shrink-0' : 'min-w-0';
   switch (chip.look) {
     case 'badge_danger':
     case 'badge_warning':
@@ -210,14 +211,15 @@ function SignalAction(props: { readonly signal: CardSignal; readonly face: CardF
           testId={action.testId}
           disabled={face.actionBusy || offline}
           onClick={run}
-          className="shrink-0 bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
+          title={action.label}
+          className="min-w-0 max-w-[50%] shrink-0 bg-status-success/14 text-status-success hover:bg-status-success/22 hover:text-status-success"
         >
-          {action.label}
+          <span className="truncate">{action.label}</span>
         </Button>
       )}</OfflineGuard>
     );
   }
-  return <Button variant="secondary" size="xs" testId={action.testId} disabled={face.actionBusy} onClick={run} className="shrink-0">{action.label}</Button>;
+  return <Button variant="secondary" size="xs" testId={action.testId} disabled={face.actionBusy} onClick={run} title={action.label} className="min-w-0 max-w-[50%] shrink-0"><span className="truncate">{action.label}</span></Button>;
 }
 
 function SignalLine(props: { readonly face: CardFace; readonly sessionId: SessionId; readonly handlers: BoardCardHandlers }): ReactElement | null {

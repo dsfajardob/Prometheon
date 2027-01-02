@@ -255,7 +255,10 @@ async fn classify_attempt_outcome(
         ));
     }
     if timed_out {
-        let msg = format!("Ran past its {}s time budget.", budgets.timeout_secs);
+        let msg = format!(
+            "Timed out after {} s: its CLI was stopped.",
+            budgets.timeout_secs
+        );
         Err((Class::Timeout, msg))
     } else if let Some(stuck) = &trace.stuck {
         let msg = match (stuck.reason, silence) {
@@ -572,7 +575,10 @@ impl InvocationRunner {
     ) -> Result<Option<SubmitOutputPayload>, Failure> {
         let (plan, budgets) = (&req.plan, &req.plan.budgets);
         let Some(remaining) = remaining_timeout(budgets, clock.elapsed()) else {
-            let msg = format!("The {}s time budget is spent.", budgets.timeout_secs);
+            let msg = format!(
+                "Timed out after {} s: no time was left for another try.",
+                budgets.timeout_secs
+            );
             return Err((Class::Timeout, msg));
         };
         let provider = &plan.agent_snapshot.provider;

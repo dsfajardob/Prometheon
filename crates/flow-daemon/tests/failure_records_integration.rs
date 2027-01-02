@@ -268,6 +268,73 @@ async fn a_failed_cli_run_records_its_kind_and_words_on_its_turn_and_agent_only(
     outcome
 }
 
+/// Whether the process `pid` is gone.
+fn gone(pid: &str) -> bool {
+    let alive = std::process::Command::new("kill")
+        .args(["-0", pid])
+        .stderr(std::process::Stdio::null())
+        .status();
+    alive.is_ok_and(|s| !s.success())
+}
+
+/// A flow node's own time (its `budgets.timeout_secs`, 2 s) bounds its CLI, not the flow's
+/// day-long bound nor its agent's own 60 s: a CLI still working is cut at 2 s, its process and
+/// the child it started are stopped, and the step fails as timed out, naming the time.
+#[tokio::test]
+async fn a_node_timeout_cuts_its_cli_and_the_step_fails_naming_the_time() -> TestResult {
+    let tmp = tempfile::TempDir::new()?;
+    let root = std::fs::canonicalize(tmp.path())?;
+    let dir = root.display();
+    let slow = format!(
+        "sleep 45 &\necho $! > '{dir}/child.pid'\necho $$ > '{dir}/cli.pid'\nwait\necho finished"
+    );
+    let (d, project) = boot(&root, &[("SLOW_STEP", slow.as_str())]).await?;
+    let outcome = async {
+        let flow: FlowConfigFile = serde_json::from_value(json!({
+            "schema_version": 1, "flow_id": "flw_slow", "name": "flw_slow", "description": "",
+            "is_template": false, "engine_class": "TurnRoundFlowEngine",
+            "start_node": {"node_id": "start", "label": "Start", "position": {"x": 0, "y": 0}},
+            "end_node": {"node_id": "end", "label": "End", "position": {"x": 99, "y": 0}},
+            "turns": [{"id": "s_build", "order_index": 1, "title": "Build", "description": ""}],
+            "agents": [{"node_id": "n_slow", "label": "n_slow", "turn_id": "s_build",
+                "agent_id": "agt_slow_step", "position": {"x": 1, "y": 0},
+                "overrides": {"budgets": {"timeout_secs": 2, "max_turns": null, "max_consults": null}}}],
+            "connections": [{"id": "c0", "from_node": "start", "from_port": "out", "to_node": "n_slow",
+                "to_port": "prompt", "kind": "Forward", "interaction": "OutputHandoff"}],
+            "inputs": [], "loops": [],
+        }))?;
+        let graph = serde_json::to_value(TurnRoundFlowEngine.compile_config_to_graph(&flow)?)?;
+        ok(&d, Method::POST, "/api/flows", graph).await?;
+        let started = std::time::Instant::now();
+        let sid = launch(&d, &project, "flw_slow").await?;
+        let s = failed(&d, &sid).await?;
+        assert!(started.elapsed() < Duration::from_secs(30), "cut long before 45 s");
+        let build = (s.turns.iter().find(|t| t.title == "Build")).ok_or("no Build")?;
+        let failure = build.failure.as_ref().ok_or("the turn recorded no failure")?;
+        assert_eq!(failure.kind, FailureKind::Timeout, "{failure:?}");
+        assert!(
+            failure.summary.contains("Timed out after 2 s"),
+            "{failure:?}"
+        );
+        // The CLI and the child it started were both stopped.
+        let mut stopped = false;
+        for _ in 0..50 {
+            let pid = |f: &str| std::fs::read_to_string(root.join(f)).map(|p| p.trim().to_owned());
+            let (cli, child) = (pid("cli.pid")?, pid("child.pid")?);
+            if gone(&cli) && gone(&child) {
+                stopped = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(stopped, "the CLI's process tree was left running");
+        Ok::<(), Box<dyn std::error::Error>>(())
+    }
+    .await;
+    d.shutdown().await;
+    outcome
+}
+
 /// Saves flow `id`: a step "Plan" whose agent (`planner`) writes the cards, then a step "Build"
 /// whose agent (`builder`) works on each card.
 async fn save_card_flow(d: &RunningDaemon, id: &str, planner: &str, builder: &str) -> TestResult {
