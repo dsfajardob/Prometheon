@@ -321,6 +321,13 @@ pub fn detect_git_repo_readonly(dir: &Path) -> bool {
     resolve_git_dirs_readonly(dir).is_some()
 }
 
+/// The top folder of the Git repository `dir` is inside (or the bare repository it is), read
+/// from the disk alone; `None` outside any repository.
+#[must_use]
+pub fn git_repo_top_readonly(dir: &Path) -> Option<PathBuf> {
+    resolve_git_dirs_readonly(dir).map(|dirs| dirs.top)
+}
+
 /// Lists local Git branches (`refs/heads/*` and `packed-refs`) via pure `std::fs` (zero subprocesses).
 #[must_use]
 pub fn list_branches_readonly(dir: &Path) -> Vec<String> {

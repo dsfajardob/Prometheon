@@ -16,6 +16,7 @@ pub mod delivery;
 pub mod diagnostics;
 pub mod disclaimer;
 pub mod environment;
+pub mod examples;
 pub mod export;
 pub mod extensions;
 pub mod failures;
@@ -141,6 +142,11 @@ pub use environment::{
     EnvCatalogFile, EnvCliReadName, EnvFilterRequest, EnvHeldBack, EnvHeldBackReason, EnvNameRules,
     EnvScope, EnvStartPreview, HarnessEnvFacts, ProjectEnvPolicy, ProjectEnvironmentResponse,
     StartupWarning, StartupWarningKind,
+};
+pub use examples::{
+    CopyExampleRequest, CopyExampleResponse, EXAMPLE_SCHEMA_VERSION, ExampleAppNeed,
+    ExampleManifestFile, ExampleMinutes, ExampleMissingApp, ExampleNeeds, ExampleSummary,
+    ExamplesResponse,
 };
 pub use extensions::*;
 pub use failures::*;

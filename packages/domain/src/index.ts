@@ -116,6 +116,7 @@ export * from './gitDeliveryApiClient';
 export * from './changeSetsApiClient';
 export * from './modelPrices';
 export * from './estimateApiClient';
+export * from './examplesApiClient';
 export * from './codeNodesApiClient';
 export * from './promptPartsClient';
 export * from './usageApiClient';

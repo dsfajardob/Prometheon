@@ -1274,6 +1274,12 @@ pub fn collect_types() -> Types {
         .register::<crate::DiagnosticRefusedThemePack>()
         .register::<crate::DiagnosticsThemes>()
         .register::<crate::DiagnosticsExtensions>()
+        // W8-EXAMPLES: "Try an example".
+        .register::<crate::ExampleMissingApp>()
+        .register::<crate::ExampleSummary>()
+        .register::<crate::ExamplesResponse>()
+        .register::<crate::CopyExampleRequest>()
+        .register::<crate::CopyExampleResponse>()
 }
 
 /// Renders the TypeScript contract definitions as a deterministic string.

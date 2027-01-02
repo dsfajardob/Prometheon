@@ -74,6 +74,7 @@ pub mod env_policy;
 pub mod error;
 pub(crate) mod estimate_routes;
 pub mod event_store;
+pub mod examples;
 pub mod flow_configs;
 pub(crate) mod flow_tree_routes;
 pub mod folder_probe;

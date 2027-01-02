@@ -66,6 +66,7 @@ import { resolveApiBaseUrl } from '../origin';
 import { RecentlyDeletedDrawer } from '../versions/RecentlyDeletedDrawer';
 import { useDefinitionUpdates } from './useDefinitionUpdates';
 import { DeleteImpactDialog } from '../settings/DeleteImpactDialog';
+import { openTryExample, useCanTryExample } from '../examples/tryExampleRequest';
 import { RenameField } from '../settings/RenameField';
 
 export interface FlowsOverviewPageProps {
@@ -216,6 +217,7 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
     retentionClient,
   } = props;
   const { locale, t } = useI18n();
+  const canTryExample = useCanTryExample();
   // The offers of newer shipped templates are read through the same client that imports a flow.
   const definitionUpdates = useDefinitionUpdates(harnessClient, { onChanged: onTemplatesChanged });
 
@@ -686,6 +688,11 @@ export function FlowsOverviewPage(props: FlowsOverviewPageProps): ReactElement {
             title={t('flows.templates')}
             count={templates.length}
             countTestId="flows-templates-count"
+            actions={canTryExample ? (
+              <Button variant="ghost" size="md" onClick={openTryExample} testId="flows-try-example">
+                <span>{t('examples.open')}</span>
+              </Button>
+            ) : undefined}
           />
 
           <FlowTemplateGallery

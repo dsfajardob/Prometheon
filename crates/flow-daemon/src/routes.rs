@@ -838,6 +838,7 @@ pub fn build_router(
         .merge(crate::attention_routes::attention_router())
         .merge(crate::dashboard_routes::dashboard_router())
         .merge(crate::estimate_routes::estimate_router())
+        .merge(crate::examples::examples_router())
         .merge(settings_router())
         .merge(crate::settings_portable::settings_portable_router())
         .merge(crate::backup_routes::backup_router())
