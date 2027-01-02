@@ -336,8 +336,11 @@ function packShadow(value, varOf) {
   );
 }
 
+/** What the compiler writes for a shadow token with no layer (one transparent layer, so a list it is read in keeps its rings). */
+const NO_SHADOW_LAYER = '0 0 #0000';
+
 function cssShadow(text) {
-  if (text.trim() === 'none') return 'none';
+  if (text.trim() === 'none' || text.trim() === NO_SHADOW_LAYER) return 'none';
   return canonShadowLayers(
     splitTop(text, ',').map((layer) => {
       const words = splitTop(layer, ' ');
